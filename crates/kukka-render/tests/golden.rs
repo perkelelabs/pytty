@@ -47,6 +47,7 @@ fn cases(cell: (u32, u32)) -> Vec<(&'static str, Frame)> {
         ("flash", support::flash_scene()),
         ("cursor_guide", support::cursor_guide_scene()),
         ("broadcast", support::broadcast_scene()),
+        ("timestamps", support::timestamps_scene()),
         ("background_cover", support::background_scene(40, ImageFit::Cover)),
         ("background_contain", support::background_scene(41, ImageFit::Contain)),
         ("background_tile", support::background_scene(42, ImageFit::Tile)),

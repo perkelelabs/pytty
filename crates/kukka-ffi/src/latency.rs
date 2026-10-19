@@ -40,24 +40,40 @@ pub(crate) struct LatencyProbe {
 impl LatencyProbe {
     /// Before `frame` is rendered: if it shows the armed character just left of `cursor`
     /// (the echo of the key), traces the frame to the display.
-    pub(crate) fn check(&mut self, frame: &Frame, cursor: (u16, u16, bool), renderer: &mut Renderer) {
+    pub(crate) fn check(
+        &mut self,
+        frame: &Frame,
+        cursor: (u16, u16, bool),
+        renderer: &mut Renderer,
+    ) {
         let Some((text, _)) = &self.armed else { return };
         let (col, row, _) = cursor;
         let echoed = col
             .checked_sub(1)
-            .and_then(|col| frame.rows.get(usize::from(row))?.cells.get(usize::from(col)))
+            .and_then(|col| {
+                frame
+                    .rows
+                    .get(usize::from(row))?
+                    .cells
+                    .get(usize::from(col))
+            })
             .is_some_and(|cell| cell.text == text.as_str());
         if !echoed {
             return;
         }
-        let Some((_, t0)) = self.armed.take() else { return };
+        let Some((_, t0)) = self.armed.take() else {
+            return;
+        };
         let built = (now_ns() - t0) as f64 / 1e6;
         let samples = self.samples.clone();
         renderer.trace_next_present(move |presented| {
             // 0: never displayed (occluded window); no sample.
             if presented > 0.0 {
                 let shown = presented * 1e3 - t0 as f64 / 1e6;
-                samples.lock().unwrap_or_else(PoisonError::into_inner).push([built, shown]);
+                samples
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push([built, shown]);
             }
         });
     }
@@ -70,8 +86,14 @@ impl LatencyProbe {
 /// # Safety
 /// `surface` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_surface_debug_latency_arm(surface: *mut KukkaSurface, codepoint: u32, t0_ns: u64) {
-    let Some(c) = char::from_u32(codepoint) else { return };
+pub unsafe extern "C" fn kukka_surface_debug_latency_arm(
+    surface: *mut KukkaSurface,
+    codepoint: u32,
+    t0_ns: u64,
+) {
+    let Some(c) = char::from_u32(codepoint) else {
+        return;
+    };
     unsafe { &*surface }.lock().latency.armed = Some((c.to_string(), t0_ns));
 }
 
@@ -82,7 +104,9 @@ pub unsafe extern "C" fn kukka_surface_debug_latency_arm(surface: *mut KukkaSurf
 /// # Safety
 /// `surface` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_surface_debug_latency_take(surface: *mut KukkaSurface) -> *mut c_char {
+pub unsafe extern "C" fn kukka_surface_debug_latency_take(
+    surface: *mut KukkaSurface,
+) -> *mut c_char {
     let samples = unsafe { &*surface }.lock().latency.samples.clone();
     let taken = std::mem::take(&mut *samples.lock().unwrap_or_else(PoisonError::into_inner));
     if taken.is_empty() {

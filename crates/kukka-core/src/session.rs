@@ -14,16 +14,16 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use kukka_frame::Frame;
-use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use crate::config::{BackgroundImage as BackgroundImageConfig, DownloadPolicy};
-use kukka_frame::{BackgroundImage, ImageData};
 use crate::tmux::{self, Gateway};
+use kukka_frame::Frame;
+use kukka_frame::{BackgroundImage, ImageData};
+use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
-    AccessibilityText, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode,
-    KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape, OptionAsAlt,
-    Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus, SemanticMark, Stop,
-    TermColors, Vt, VtEvent,
+    AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
+    KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
+    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus,
+    SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
@@ -182,7 +182,10 @@ pub enum Event {
     },
     /// The program sent a file to be saved (OSC 1337 File with `inline=0`, iTerm2's
     /// `it2dl`). Ask the user before writing it anywhere, e.g. to the downloads folder.
-    Download { name: String, data: Vec<u8> },
+    Download {
+        name: String,
+        data: Vec<u8>,
+    },
     /// The child process exited. The terminal stays readable.
     ChildExited(ExitStatus),
 }
@@ -376,6 +379,10 @@ struct Shared {
     tmux: Mutex<Option<Arc<Gateway>>>,
     downloads_denied: AtomicBool,
     visual_bell: AtomicBool,
+    /// Copy mode is on: typing checks it without taking the terminal lock.
+    copy_mode: AtomicBool,
+    /// In its window's broadcast group, for the frame.
+    broadcast: AtomicBool,
     /// When the last visual bell rang, while its flash fades.
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
@@ -435,6 +442,8 @@ impl Shared {
             tmux: Mutex::new(None),
             downloads_denied: AtomicBool::new(false),
             visual_bell: AtomicBool::new(false),
+            copy_mode: AtomicBool::new(false),
+            broadcast: AtomicBool::new(false),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
@@ -721,7 +730,10 @@ pub struct Session {
 /// Where a session's program runs.
 enum Program {
     /// Its own process on a PTY.
-    Pty { master: PtyMaster, child: Arc<Child> },
+    Pty {
+        master: PtyMaster,
+        child: Arc<Child>,
+    },
     /// A tmux pane, reached through the session running `tmux -CC` ([`crate::tmux`]).
     Tmux,
 }
@@ -943,6 +955,54 @@ impl Session {
     /// otherwise, unsafe control bytes stripped. Text that could run commands is not sent.
     pub fn paste(&self, text: &str) -> Result<PasteOutcome> {
         self.paste_inner(text, false)
+    }
+
+    /// Start copy mode: keys move a cursor over the screen and history and select, vim
+    /// style ([`kukka_vt::Vt::copy_mode_key`]), until `y` copies or Escape ends it. Returns
+    /// whether it started.
+    pub fn enter_copy_mode(&self) -> bool {
+        let started = self.shared.vt.lock().enter_copy_mode();
+        if started {
+            self.shared.copy_mode.store(true, Ordering::Release);
+            self.shared.mark_dirty();
+        }
+        started
+    }
+
+    pub fn copy_mode(&self) -> bool {
+        self.shared.copy_mode.load(Ordering::Acquire)
+    }
+
+    pub fn exit_copy_mode(&self) {
+        if self.shared.copy_mode.swap(false, Ordering::AcqRel) {
+            self.shared.vt.lock().exit_copy_mode();
+            self.shared.mark_dirty();
+        }
+    }
+
+    /// What a key does in copy mode; `None` when it is off and the key is the program's.
+    pub fn copy_mode_key(&self, event: &KeyEvent) -> Option<CopyModeKey> {
+        if !self.copy_mode() {
+            return None;
+        }
+        let outcome = {
+            let mut vt = self.shared.vt.lock();
+            let outcome = vt.copy_mode_key(event);
+            self.shared
+                .copy_mode
+                .store(vt.copy_mode(), Ordering::Release);
+            outcome
+        };
+        self.shared.mark_dirty();
+        Some(outcome)
+    }
+
+    /// Mark the pane as getting broadcast input ([`kukka_frame::Frame::broadcast`]); the
+    /// workspace keeps it current.
+    pub fn set_broadcasting(&self, on: bool) {
+        if self.shared.broadcast.swap(on, Ordering::AcqRel) != on {
+            self.shared.mark_dirty();
+        }
     }
 
     /// Whether [`Session::paste`] would take `text` without asking.
@@ -1269,15 +1329,22 @@ impl Session {
     /// Put the background image in `frame`, with its pixels the first time and the previous
     /// one's dropped. Returns whether that changed anything.
     fn fill_background(&self, frame: &mut Frame, sent: &mut Option<u64>) -> bool {
-        let background = self.shared.background.lock().as_ref().and_then(|(config, image)| {
-            let image = image.clone()?;
-            Some((image, config.opacity, config.fit))
-        });
-        let shown = background.as_ref().map(|(image, opacity, fit)| BackgroundImage {
-            image_id: image.id,
-            opacity: *opacity,
-            fit: *fit,
-        });
+        let background = self
+            .shared
+            .background
+            .lock()
+            .as_ref()
+            .and_then(|(config, image)| {
+                let image = image.clone()?;
+                Some((image, config.opacity, config.fit))
+            });
+        let shown = background
+            .as_ref()
+            .map(|(image, opacity, fit)| BackgroundImage {
+                image_id: image.id,
+                opacity: *opacity,
+                fit: *fit,
+            });
         let id = shown.map(|b| b.image_id);
         let mut changed = shown != frame.background_image;
         if *sent != id {
@@ -1799,6 +1866,7 @@ impl Session {
                     .map(|(text, caret)| (text.as_str(), *caret)),
                 badge: side.badge.as_deref(),
                 flash,
+                broadcast: self.shared.broadcast.load(Ordering::Acquire),
             },
         )?;
         if flash > 0.0 {
@@ -2035,9 +2103,16 @@ fn process_output(
                 vt.place_image(prepared);
             }
             let (used, stop) = vt.feed_until(output);
-            (used, vt.take_replies(), vt.take_events(), vt.render_held(), stop)
+            // Under the terminal lock, so the trigger worker knows how far ahead it is.
+            shared.triggers.output(&output[..used]);
+            (
+                used,
+                vt.take_replies(),
+                vt.take_events(),
+                vt.render_held(),
+                stop,
+            )
         };
-        shared.triggers.output(&output[..used]);
         output = &output[used..];
         if let Some(replies) = replies
             && !reply.is_empty()
@@ -2118,7 +2193,10 @@ fn decode_user_var(value: &str) -> Option<(String, String)> {
     let decoded = base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT
         .decode(encoded.trim())
         .ok()?;
-    Some((name.to_owned(), String::from_utf8_lossy(&decoded).into_owned()))
+    Some((
+        name.to_owned(),
+        String::from_utf8_lossy(&decoded).into_owned(),
+    ))
 }
 
 fn write_loop(mut writer: PtyWriter, input: &mpsc::Receiver<Vec<u8>>) {

@@ -49,7 +49,8 @@ pub struct KukkaImportPlan {
     pub skipped_count: usize,
 }
 
-pub type KukkaImportPlanCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, plan: *const KukkaImportPlan)>;
+pub type KukkaImportPlanCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, plan: *const KukkaImportPlan)>;
 
 /// Plans importing iTerm2's settings into the config file without writing anything, calls
 /// `callback` with the plan and keeps it for `kukka_app_import_iterm2_apply`. False with
@@ -79,7 +80,13 @@ pub unsafe extern "C" fn kukka_app_import_iterm2_plan(
         let strings: Vec<[Option<CString>; 3]> = plan
             .skipped
             .iter()
-            .map(|s| [s.profile.as_deref().map(c_string), Some(c_string(&s.setting)), Some(c_string(&s.reason))])
+            .map(|s| {
+                [
+                    s.profile.as_deref().map(c_string),
+                    Some(c_string(&s.setting)),
+                    Some(c_string(&s.reason)),
+                ]
+            })
             .collect();
         let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         let skipped: Vec<KukkaImportSkipped> = strings
@@ -115,7 +122,10 @@ pub unsafe extern "C" fn kukka_app_import_iterm2_plan(
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `error` is NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_import_iterm2_apply(app: *mut KukkaApp, error: *mut *mut c_char) -> bool {
+pub unsafe extern "C" fn kukka_app_import_iterm2_apply(
+    app: *mut KukkaApp,
+    error: *mut *mut c_char,
+) -> bool {
     let app = unsafe { self::app(app) };
     let Some(plan) = app.import_plan.take() else {
         // SAFETY: guaranteed by the caller.

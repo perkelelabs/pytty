@@ -27,6 +27,8 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) badge: Option<&'a str>,
     /// The visual bell's flash, 0.0 to 1.0.
     pub(crate) flash: f32,
+    /// The pane is in its window's broadcast group.
+    pub(crate) broadcast: bool,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -210,7 +212,8 @@ pub(crate) fn fill(
         || background != frame.background
         || theme.background_opacity != frame.background_opacity
         || badge != frame.badge
-        || inputs.flash != frame.flash;
+        || inputs.flash != frame.flash
+        || inputs.broadcast != frame.broadcast;
     frame.cursor = cursor;
     frame.preedit = preedit;
     frame.overlays = overlays;
@@ -218,6 +221,7 @@ pub(crate) fn fill(
     frame.background_opacity = theme.background_opacity;
     frame.badge = badge;
     frame.flash = inputs.flash;
+    frame.broadcast = inputs.broadcast;
     Ok(changed)
 }
 

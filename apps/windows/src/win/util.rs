@@ -33,10 +33,12 @@ pub fn wparam_hiword_signed(wp: WPARAM) -> i16 {
 /// Log lines kept while a debug script runs, for its `expectlog` step.
 static CAPTURED: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
+/// Keep log lines for `logged` (debug scripts) from now on; again is harmless.
 pub fn capture_logs() {
-    *CAPTURED
+    CAPTURED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Vec::new);
 }
 
 pub fn capturing_logs() -> bool {
@@ -56,18 +58,23 @@ pub fn logged(matches: impl Fn(&str) -> bool) -> bool {
 }
 
 /// Debug output to the debugger (DebugView, VS, `WINEDEBUG=+debugstr`) and stderr.
+/// Release builds print to stderr only while a debug script runs (their self-test log).
 pub fn log_line(msg: &str) {
-    if let Some(lines) = CAPTURED
+    let capturing = match CAPTURED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_mut()
     {
-        lines.push(msg.to_owned());
-    }
+        Some(lines) => {
+            lines.push(msg.to_owned());
+            true
+        }
+        None => false,
+    };
     let line = wide(&format!("kukka: {msg}\n"));
     // SAFETY: `line` is NUL-terminated and outlives the call.
     unsafe { OutputDebugStringW(pcwstr(&line)) };
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || capturing {
         eprintln!("kukka: {msg}");
     }
 }

@@ -95,11 +95,16 @@ pub unsafe extern "C" fn kukka_app_config_options(
     let Some(callback) = callback else { return };
     for option in app.ws.config().options() {
         let (kind, min, max, choices) = kind(option.kind);
-        let choice_strings: Vec<(CString, CString)> =
-            choices.iter().map(|c| (c_string(c.value), c_string(c.label))).collect();
+        let choice_strings: Vec<(CString, CString)> = choices
+            .iter()
+            .map(|c| (c_string(c.value), c_string(c.label)))
+            .collect();
         let c_choices: Vec<KukkaChoice> = choice_strings
             .iter()
-            .map(|(v, l)| KukkaChoice { value: v.as_ptr(), label: l.as_ptr() })
+            .map(|(v, l)| KukkaChoice {
+                value: v.as_ptr(),
+                label: l.as_ptr(),
+            })
             .collect();
         let strings = [
             c_string(&option.key),
@@ -135,12 +140,19 @@ pub unsafe extern "C" fn kukka_app_config_options(
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `key` is a valid string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_config_get(app: *mut KukkaApp, key: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn kukka_app_config_get(
+    app: *mut KukkaApp,
+    key: *const c_char,
+) -> *mut c_char {
     let app = unsafe { self::app(app) };
     let Some(option) = unsafe { read_str(key) }.and_then(|k| app.ws.config().option(k)) else {
         return std::ptr::null_mut();
     };
-    let value = if option.value == ConfigValue::Unset { option.default } else { option.value };
+    let value = if option.value == ConfigValue::Unset {
+        option.default
+    } else {
+        option.value
+    };
     owned_string(&value.to_string())
 }
 
@@ -232,7 +244,11 @@ pub unsafe extern "C" fn kukka_app_color_schemes(
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_chrome_is_dark(app: *mut KukkaApp, system_dark: bool) -> bool {
-    let system = if system_dark { Appearance::Dark } else { Appearance::Light };
+    let system = if system_dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
     unsafe { self::app(app) }.ws.config().appearance(system) == Appearance::Dark
 }
 
@@ -260,8 +276,14 @@ pub unsafe extern "C" fn kukka_parse_shortcut(text: *const c_char) -> KukkaShort
         Key::Code(code) => Some(code),
         Key::Char(c) => us_key(c),
     };
-    let Some(keycode) = code.and_then(macos_keycode) else { return KukkaShortcut::default() };
-    KukkaShortcut { valid: true, keycode, mods: chord.mods.bits() }
+    let Some(keycode) = code.and_then(macos_keycode) else {
+        return KukkaShortcut::default();
+    };
+    KukkaShortcut {
+        valid: true,
+        keycode,
+        mods: chord.mods.bits(),
+    }
 }
 
 /// The physical key typing `c` on a US layout.
@@ -301,8 +323,14 @@ mod tests {
         assert_eq!(s.keycode, 0x32);
         assert_eq!(s.mods, crate::KUKKA_MODS_CTRL);
         let s = unsafe { kukka_parse_shortcut(c"cmd+shift+t".as_ptr()) };
-        assert_eq!((s.keycode, s.mods), (0x11, crate::KUKKA_MODS_SUPER | crate::KUKKA_MODS_SHIFT));
-        assert_eq!(unsafe { kukka_parse_shortcut(c"f12".as_ptr()) }.keycode, 0x6f);
+        assert_eq!(
+            (s.keycode, s.mods),
+            (0x11, crate::KUKKA_MODS_SUPER | crate::KUKKA_MODS_SHIFT)
+        );
+        assert_eq!(
+            unsafe { kukka_parse_shortcut(c"f12".as_ptr()) }.keycode,
+            0x6f
+        );
         assert!(!unsafe { kukka_parse_shortcut(c"".as_ptr()) }.valid);
     }
 }

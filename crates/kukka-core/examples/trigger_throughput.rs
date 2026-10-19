@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use kukka_core::{Appearance, Config, Event, GridSize, Session};
 
 /// Twenty triggers of the kinds people configure: errors, warnings, URLs, addresses,
-/// ticket numbers, prompts. Few of them match the generated output.
+/// ticket numbers, prompts. One line in 500 of the generated output matches some.
 const TRIGGERS: &str = r##"
 [[triggers]]
 regex = '\berror\b'
@@ -110,14 +110,12 @@ fn main() {
         let stats = session.trigger_stats();
         let load = |n: &AtomicU64| n.load(Ordering::Relaxed);
         // Let the worker finish the output already read.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let mut last = u64::MAX;
-        while load(&stats.lines) != last && Instant::now() < deadline {
-            last = load(&stats.lines);
-            if last >= produced {
-                break;
+        let mut progress = (load(&stats.lines), Instant::now());
+        while load(&stats.lines) < produced && progress.1.elapsed() < Duration::from_secs(1) {
+            std::thread::park_timeout(Duration::from_millis(1));
+            if load(&stats.lines) != progress.0 {
+                progress = (load(&stats.lines), Instant::now());
             }
-            std::thread::park_timeout(Duration::from_millis(100));
         }
         let caught_up = start.elapsed();
         let coverage = load(&stats.lines) as f64 / produced as f64;
@@ -145,7 +143,10 @@ fn main() {
         b.as_secs_f64(),
         (b.as_secs_f64() / a.as_secs_f64() - 1.0) * 100.0
     );
-    println!("  coverage:     {:.2} % (worst run)", worst_coverage * 100.0);
+    println!(
+        "  coverage:     {:.2} % (worst run)",
+        worst_coverage * 100.0
+    );
 }
 
 /// Time `cat data` in a session until its exit is reported (after all output is parsed).
@@ -175,7 +176,7 @@ fn time_cat(config: &Config, data: &std::path::Path) -> (Duration, Session, Inst
 
 /// A deterministic file of shell-like lines with colours, generated once, and its line count.
 fn data_file(megabytes: usize) -> (PathBuf, u64) {
-    let path = std::env::temp_dir().join(format!("kukka-throughput-{megabytes}mb.txt"));
+    let path = std::env::temp_dir().join(format!("kukka-throughput-v2-{megabytes}mb.txt"));
     let lines = |path: &PathBuf| {
         let data = std::fs::read(path).expect("data file");
         data.iter().filter(|&&b| b == b'\n').count() as u64
@@ -189,8 +190,14 @@ fn data_file(megabytes: usize) -> (PathBuf, u64) {
     let mut n = 0u64;
     while written < megabytes << 20 {
         n += 1;
+        // Now and then a line some of the triggers match.
+        let note = match n % 1000 {
+            0 => " error: see https://example.com/build/log",
+            500 => " warning: deprecated, TODO: fix ABC-123",
+            _ => "",
+        };
         let line = format!(
-            "\x1b[38;5;{}m{:>8}\x1b[0m \x1b[38;2;{};{};{}mdrwxr-xr-x\x1b[0m  user  staff  {:>6}  Oct 19 12:{:02}  file-{n}.rs  build output line with some words\r\n",
+            "\x1b[38;5;{}m{:>8}\x1b[0m \x1b[38;2;{};{};{}mdrwxr-xr-x\x1b[0m  user  staff  {:>6}  Oct 19 12:{:02}  file-{n}.rs  build output line with some words{note}\r\n",
             n % 256,
             n,
             n % 200,

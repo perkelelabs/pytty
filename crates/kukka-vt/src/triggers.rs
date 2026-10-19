@@ -30,6 +30,11 @@ impl ScreenLine {
     pub fn text(&self) -> &str {
         self.line.text()
     }
+
+    /// The screen row the line starts on.
+    pub fn first_row(&self) -> Option<u64> {
+        self.line.rows().next().map(|(row, _)| row)
+    }
 }
 
 /// A highlight a trigger left, with its colours.
@@ -112,20 +117,23 @@ impl TriggerState {
     }
 }
 
-/// The logical lines of the last `rows` screen rows up to and including the cursor's line,
-/// oldest first. Empty lines are left out.
-pub(crate) fn recent_lines(term: &Terminal<'static, 'static>, rows: u64) -> Vec<ScreenLine> {
-    let Some(cursor) = term
-        .scrollback_rows()
-        .ok()
-        .and_then(|s| u64::try_from(s).ok())
-        .zip(term.cursor_y().ok())
-        .map(|(scrollback, y)| scrollback + u64::from(y))
-    else {
+/// The screen row of the cursor.
+pub(crate) fn cursor_row(term: &Terminal<'static, 'static>) -> Option<u64> {
+    let scrollback = u64::try_from(term.scrollback_rows().ok()?).ok()?;
+    Some(scrollback + u64::from(term.cursor_y().ok()?))
+}
+
+/// The logical lines in screen rows `rows` (no further down than the cursor's
+/// line), oldest first. Empty lines are left out.
+pub(crate) fn lines_in(term: &Terminal<'static, 'static>, rows: Range<u64>) -> Vec<ScreenLine> {
+    let Some(cursor) = cursor_row(term) else {
         return Vec::new();
     };
-    let end = cursor + 1;
-    let from = line_start(term, end.saturating_sub(rows.max(1)));
+    let end = rows.end.min(cursor + 1);
+    if rows.start >= end {
+        return Vec::new();
+    }
+    let from = line_start(term, rows.start);
     let Some(text) = rows_text(term, from..end) else {
         return Vec::new();
     };
@@ -145,9 +153,4 @@ pub(crate) fn recent_lines(term: &Terminal<'static, 'static>, rows: u64) -> Vec<
     }
     out.retain(|l| !l.text().trim().is_empty());
     out
-}
-
-/// The first row of `line`, for marks.
-pub(crate) fn first_row(line: &ScreenLine) -> Option<u64> {
-    line.line.rows().next().map(|(row, _)| row)
 }

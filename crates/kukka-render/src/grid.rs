@@ -2,7 +2,7 @@
 //! dirty, gained or lost the cursor, or whose atlas positions went stale are rebuilt and
 //! re-uploaded.
 
-use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, Rgb, Style, Underline};
+use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, Rgb, RowTimestamp, Style, Underline};
 use kukka_text::{CellMetrics, FaceId, Fit, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite, symbol_cols};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -143,26 +143,49 @@ impl Grid {
         }
         let (fg, bg) = (preedit.fg, preedit.bg);
         let style = Style { fg, bg, underline: Underline::Single, ..Style::default() };
-        let mut cells = Vec::new();
-        let mut caret = None;
-        for (byte, grapheme) in preedit.text.grapheme_indices(true) {
-            if caret.is_none() && byte >= preedit.cursor_byte {
-                caret = Some(cells.len());
-            }
-            let wide = grapheme.width() >= 2;
-            let width = if wide { CellWidth::Wide } else { CellWidth::Narrow };
-            cells.push(Cell { text: grapheme.into(), width, style });
-            if wide {
-                cells.push(Cell { text: Default::default(), width: CellWidth::Spacer, style });
-            }
-        }
-        let caret = caret.unwrap_or(cells.len());
+        let cells = text_cells(&preedit.text, style);
+        let caret = preedit.text.get(..preedit.cursor_byte).map_or(cells.len(), |before| text_cells(before, style).len());
         let len = cells.len();
         let start = (preedit.col as usize).min((self.cols as usize).saturating_sub(len));
+        let m = *fonts.metrics();
+        let (cw, ch, y) = (m.cell_width as i32, m.cell_height as i32, preedit.row as i32 * m.cell_height as i32);
+        out.push(solid(start as i32 * cw, y, len as i32 * cw, ch, bg, 255));
+        self.text_over_grid(preedit.row, start, cells, fonts, atlas, out);
+        let caret_color = frame.cursor.map_or(fg, |cursor| cursor.color);
+        let caret_width = (m.box_thickness as i32).max(2);
+        out.push(solid((start + caret) as i32 * cw, y, caret_width, ch, caret_color, 255));
+    }
+
+    /// Row timestamps at the right end of their rows, over the text on the frame background
+    /// with a blank column before them. A row with the same time as the row right above it
+    /// gets none.
+    pub fn timestamp_quads(&mut self, frame: &Frame, fonts: &mut Fonts, atlas: &mut GlyphAtlas, out: &mut Vec<Quad>) {
+        let Some(timestamps) = frame.timestamps.as_ref() else { return };
+        let style = Style { fg: timestamps.color, bg: frame.background, ..Style::default() };
+        let m = *fonts.metrics();
+        let (cw, ch) = (m.cell_width as i32, m.cell_height as i32);
+        let mut above: Option<&RowTimestamp> = None;
+        for stamp in &timestamps.rows {
+            let repeat = above.is_some_and(|above| above.row + 1 == stamp.row && above.text == stamp.text);
+            above = Some(stamp);
+            if repeat || stamp.row as usize >= self.rows.len() {
+                continue;
+            }
+            let cells = text_cells(&stamp.text, style);
+            let start = (self.cols as usize).saturating_sub(cells.len());
+            let left = start.saturating_sub(1) as i32;
+            out.push(solid(left * cw, stamp.row as i32 * ch, (self.cols as i32 - left) * cw, ch, frame.background, 255));
+            self.text_over_grid(stamp.row, start, cells, fonts, atlas, out);
+        }
+    }
+
+    /// The glyph quads of `cells` drawn over the grid from column `start` of `row`, shaped
+    /// like a row of cells.
+    fn text_over_grid(&mut self, row: u16, start: usize, cells: Vec<Cell>, fonts: &mut Fonts, atlas: &mut GlyphAtlas, out: &mut Vec<Quad>) {
         let mut cache = RowCache { cells: vec![Cell::default(); start], ..RowCache::default() };
         cache.cells.extend(cells);
         let mut builder = RowBuilder {
-            row: preedit.row,
+            row,
             cols: self.cols,
             metrics: *fonts.metrics(),
             key: RowKey { epoch: atlas.epoch, split: None, block: None },
@@ -172,13 +195,7 @@ impl Grid {
         };
         // Not strict: a full atlas skips glyphs instead of failing.
         let _ = builder.build(&mut cache, fonts, atlas);
-        let m = fonts.metrics();
-        let (cw, ch, y) = (m.cell_width as i32, m.cell_height as i32, preedit.row as i32 * m.cell_height as i32);
-        out.push(solid(start as i32 * cw, y, len as i32 * cw, ch, bg, 255));
         out.append(&mut cache.quads);
-        let caret_color = frame.cursor.map_or(fg, |cursor| cursor.color);
-        let caret_width = (m.box_thickness as i32).max(2);
-        out.push(solid((start + caret) as i32 * cw, y, caret_width, ch, caret_color, 255));
     }
 
     /// Sends rebuilt rows to the GPU and returns the quad count of every row slot.
@@ -201,6 +218,20 @@ impl Grid {
         }
         &self.row_lengths
     }
+}
+
+/// `text` laid out in cells of `style`: a grapheme per cell, wide ones taking two.
+fn text_cells(text: &str, style: Style) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for grapheme in text.graphemes(true) {
+        let wide = grapheme.width() >= 2;
+        let width = if wide { CellWidth::Wide } else { CellWidth::Narrow };
+        cells.push(Cell { text: grapheme.into(), width, style });
+        if wide {
+            cells.push(Cell { text: Default::default(), width: CellWidth::Spacer, style });
+        }
+    }
+    cells
 }
 
 fn block_cursor(cursor: Cursor) -> BlockCursor {

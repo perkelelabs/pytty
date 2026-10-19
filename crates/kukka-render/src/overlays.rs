@@ -15,11 +15,9 @@ const BROADCAST: (Rgb, u8) = (Rgb::new(0xff, 0x30, 0x30), 0x18);
 /// background.
 const FLASH_ALPHA: f32 = 0.1;
 
-/// Cursor, overlay and prompt-mark quads, drawn below (`under`) or above (`over`) text.
-/// `surface` is the whole surface relative to the grid origin: x, y, width, height.
+/// Appends the cursor, overlay and prompt-mark quads, drawn below (`under`) or above (`over`)
+/// text. `surface` is the whole surface relative to the grid origin: x, y, width, height.
 pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, surface: [i32; 4], under: &mut Vec<Quad>, over: &mut Vec<Quad>) {
-    under.clear();
-    over.clear();
     if frame.broadcast {
         let (color, alpha) = BROADCAST;
         under.push(Quad { kind: quad_kind::STRIPES, ..solid(surface[0], surface[1], surface[2], surface[3], color, alpha) });

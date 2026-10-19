@@ -11,9 +11,17 @@ build = "build/main.rs"
 name = "kukka"
 path = "src/main.rs"
 
+# The console CLI shipped as `bin\kukka.exe` (on PATH): release `kukka.exe` is a GUI app, which
+# a shell neither waits for nor gives its console. Anything that is not a CLI subcommand
+# starts the app next to it.
+[[bin]]
+name = "kukka-console"
+path = "src/console.rs"
+
 # Platform-independent logic (chrome geometry, modifier mapping) builds and is unit-tested
 # on every host; everything that touches Win32 lives in `src/win` and only builds on Windows.
 [dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
 kukka-cli = { version = "0.1.0", path = "../../crates/kukka-cli" }
 kukka-core = { version = "0.1.0", path = "../../crates/kukka-core" }
 kukka-ipc = { version = "0.1.0", path = "../../crates/kukka-ipc" }

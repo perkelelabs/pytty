@@ -154,10 +154,14 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
                 .collect();
             posix_spawn_child(&helper, &argv, &envp, tty, cwd.as_deref())
         };
-        match spawn(&ctty_exec(false)?) {
-            // The system cleaned the temporary directory since: write the helper again.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => spawn(&ctty_exec(true)?),
-            result => result,
+        match CTTY_HELPER.get() {
+            // A signed copy shipped with the app: never fall back to writing one.
+            Some(helper) => spawn(helper),
+            None => match spawn(&ctty_exec(false)?) {
+                // The system cleaned the temporary directory since: write the helper again.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => spawn(&ctty_exec(true)?),
+                result => result,
+            },
         }
     };
     #[cfg(not(target_os = "macos"))]
@@ -235,6 +239,29 @@ fn posix_spawn_child(
 /// macOS: the exec helper, built for this target by `build.rs`.
 #[cfg(target_os = "macos")]
 const CTTY_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kukka-ctty-exec"));
+
+/// macOS: an exec helper installed with the app (e.g. `Kukka.app/Contents/Helpers`).
+#[cfg(target_os = "macos")]
+static CTTY_HELPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// macOS: use `path` as the exec helper for every spawn in this process, instead of the
+/// embedded copy written under the temporary directory. A notarized app bundle must call this
+/// before its first spawn: Gatekeeper may refuse an unsigned executable the app writes itself.
+/// Fails if `path` is not an executable file, or if a helper was already set.
+#[cfg(target_os = "macos")]
+pub fn set_ctty_helper(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = path.metadata()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not an executable file", path.display()),
+        ));
+    }
+    CTTY_HELPER
+        .set(path.to_path_buf())
+        .map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "ctty helper already set"))
+}
 
 /// The exec helper on disk, written once per process (again with `refresh`): in a private
 /// directory of the per-user temporary directory, named by its contents.

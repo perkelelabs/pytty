@@ -3,25 +3,29 @@
 //! a worker thread per session turns the bytes back into lines itself ([`stream`]) and
 //! matches every line with one `RegexSet` over all triggers, then only the matching
 //! triggers' regexes for their captures. So triggers see every line, also during floods,
-//! and the terminal lock is not involved at all.
+//! without the terminal lock.
 //!
 //! Notifications, sent text and user variables act from the stream alone. Highlights and
-//! marks need a place on the screen: they are collected and placed together (at most once
-//! per [`PLACE_PACE`]) by finding the newest unclaimed match of the same trigger with the
-//! same text in the last [`PLACE_ROWS`] screen rows. A match that scrolled further away by
-//! then is counted in [`TriggerStats::unplaced`].
+//! marks need a place on the screen: they are collected and placed together, at most once
+//! per [`PLACE_PACE`] while output flows. The worker counts the screen rows the lines take,
+//! so it knows how far above the cursor a match is, also long after it scrolled by; the
+//! match is looked for there, then around there, then (when a program moved the cursor
+//! itself) in the last [`PLACE_ROWS`] rows. Matches not found are counted in
+//! [`TriggerStats::unplaced`].
 //!
 //! If the worker falls more than [`BUFFER_BYTES`] behind, further output is not matched and
 //! counted in [`TriggerStats::lost_bytes`]; output itself is never held up.
 
 mod stream;
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kukka_vt::Vt;
+use kukka_vt::{ScreenLine, Vt};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use regex::RegexSet;
 
@@ -34,8 +38,11 @@ pub const BUFFER_BYTES: usize = 32 << 20;
 /// Highlights and marks are placed on the screen at most once per this long.
 pub const PLACE_PACE: Duration = Duration::from_millis(20);
 
-/// How far up the screen a match is looked for when it is placed.
+/// How far up the screen a match is looked for when it is not where it was counted to be.
 pub const PLACE_ROWS: u64 = 500;
+
+/// How many rows off from where it was counted to be a match is looked for.
+const WINDOW_ROWS: u64 = 16;
 
 /// Matches waiting to be placed, at most; older ones are dropped (and counted).
 const MAX_PENDING_PLACEMENTS: usize = 1_000;
@@ -63,9 +70,14 @@ pub struct TriggerStats {
 /// A trigger's effect outside the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    Notify { body: String },
+    Notify {
+        body: String,
+    },
     Send(Vec<u8>),
-    UserVar { name: String, value: String },
+    UserVar {
+        name: String,
+        value: String,
+    },
     /// Highlights or marks changed: redraw.
     Redraw,
 }
@@ -105,6 +117,8 @@ struct Placement {
     trigger: usize,
     /// The matched text, to find the same match on the screen.
     text: String,
+    /// [`Worker::rows`] when its line started.
+    row: u64,
 }
 
 /// Per-session trigger state shared by the session, its reader and the worker.
@@ -225,7 +239,7 @@ impl Triggers {
             flowing = !data.is_empty();
             if flowing {
                 last_output = Instant::now();
-                worker.feed(self, &compiled, &data, &mut effects);
+                worker.feed(self, &*host, &compiled, &data, &mut effects);
             } else if worker.instant_due && last_output.elapsed() >= INSTANT_DELAY {
                 worker.instant(self, &compiled, &mut effects);
             }
@@ -251,7 +265,10 @@ impl Triggers {
 /// The worker's own state.
 struct Worker {
     stream: LineStream,
-    placements: Vec<Placement>,
+    /// Screen rows the lines so far took, and the width that is counted for.
+    rows: u64,
+    cols: u16,
+    placements: VecDeque<Placement>,
     last_place: Instant,
     /// Output came since the unfinished line was looked at.
     instant_due: bool,
@@ -263,7 +280,9 @@ impl Default for Worker {
     fn default() -> Self {
         Self {
             stream: LineStream::default(),
-            placements: Vec::new(),
+            rows: 0,
+            cols: 0,
+            placements: VecDeque::new(),
             last_place: Instant::now(),
             instant_due: false,
             instant_fired: Vec::new(),
@@ -272,11 +291,22 @@ impl Default for Worker {
 }
 
 impl Worker {
-    fn feed(&mut self, triggers: &Triggers, compiled: &Compiled, data: &[u8], effects: &mut Vec<Effect>) {
+    fn feed<H: Host>(
+        &mut self,
+        triggers: &Triggers,
+        host: &H,
+        compiled: &Compiled,
+        data: &[u8],
+        effects: &mut Vec<Effect>,
+    ) {
+        if self.cols == 0 {
+            self.cols = host.vt().lock().size().cols.max(1);
+        }
         let mut stream = std::mem::take(&mut self.stream);
         stream.feed(data, |line| {
             let skip = std::mem::take(&mut self.instant_fired);
             self.on_line(triggers, compiled, line, &skip, false, effects);
+            self.rows += rows_taken(line, self.cols);
         });
         self.stream = stream;
         self.instant_due = compiled.any_instant;
@@ -311,8 +341,7 @@ impl Worker {
         if !compiled.set.is_match(line) {
             return fired;
         }
-        let matching = compiled.set.matches(line);
-        for t in matching.iter() {
+        for t in compiled.set.matches(line).iter() {
             let trigger = &compiled.triggers[t];
             if (partial && !trigger.instant) || skip.contains(&t) {
                 continue;
@@ -331,16 +360,21 @@ impl Worker {
                 match &trigger.action {
                     TriggerAction::Highlight { .. } | TriggerAction::Mark => {
                         if self.placements.len() >= MAX_PENDING_PLACEMENTS {
-                            self.placements.remove(0);
+                            self.placements.pop_front();
                             triggers.stats.unplaced.fetch_add(1, Ordering::Relaxed);
                         }
-                        self.placements.push(Placement {
+                        self.placements.push_back(Placement {
                             trigger: t,
                             text: whole.as_str().to_owned(),
+                            row: self.rows,
                         });
                     }
-                    TriggerAction::Notify { body } => effects.push(Effect::Notify { body: expand(body) }),
-                    TriggerAction::SendText(text) => effects.push(Effect::Send(expand(text).into_bytes())),
+                    TriggerAction::Notify { body } => {
+                        effects.push(Effect::Notify { body: expand(body) })
+                    }
+                    TriggerAction::SendText(text) => {
+                        effects.push(Effect::Send(expand(text).into_bytes()))
+                    }
                     TriggerAction::SetUserVar { name, value } => effects.push(Effect::UserVar {
                         name: name.clone(),
                         value: expand(value),
@@ -355,43 +389,86 @@ impl Worker {
         fired
     }
 
-    /// Put the pending highlights and marks on the screen: each at the newest unclaimed
-    /// match of its trigger with its text in the last [`PLACE_ROWS`] rows, newest first.
-    fn place<H: Host>(&mut self, triggers: &Triggers, host: &H, compiled: &Compiled, effects: &mut Vec<Effect>) {
+    /// Put the pending highlights and marks on the screen, newest first. Each goes where
+    /// the rows counted since its line put it, give or take [`WINDOW_ROWS`] (long lines
+    /// wrap differently than counted); failing that (a program moved the cursor up), at
+    /// the newest unclaimed match in the last [`PLACE_ROWS`] rows.
+    fn place<H: Host>(
+        &mut self,
+        triggers: &Triggers,
+        host: &H,
+        compiled: &Compiled,
+        effects: &mut Vec<Effect>,
+    ) {
         self.last_place = Instant::now();
         let placements = std::mem::take(&mut self.placements);
+        let unplaced = |n: usize| {
+            triggers
+                .stats
+                .unplaced
+                .fetch_add(n as u64, Ordering::Relaxed)
+        };
         let mut vt = host.vt().lock();
-        let lines = vt.trigger_screen_lines(PLACE_ROWS);
-        let mut upto = lines.len();
-        let mut claimed: Vec<(usize, usize)> = Vec::new();
-        let mut marked: Vec<usize> = Vec::new();
+        self.cols = vt.size().cols.max(1);
+        let Some(cursor) = vt.trigger_cursor_row() else {
+            unplaced(placements.len());
+            return;
+        };
+        // The terminal is ahead by the output the worker has not taken yet (the reader
+        // hands it over under the terminal lock).
+        let ahead = triggers
+            .buffer
+            .lock()
+            .iter()
+            .filter(|&&b| matches!(b, b'\n' | 0x0b | 0x0c))
+            .count() as u64;
+        let now = self.rows + ahead;
+        let mut window: Option<(Range<u64>, Vec<ScreenLine>)> = None;
+        let mut recent: Option<Vec<ScreenLine>> = None;
+        let mut claimed: Vec<(u64, usize)> = Vec::new();
+        let mut marked: Vec<u64> = Vec::new();
         let mut placed = false;
         for placement in placements.iter().rev() {
             let Some(trigger) = compiled.triggers.get(placement.trigger) else {
                 continue;
             };
-            let found = (0..upto).rev().find_map(|index| {
-                trigger
-                    .regex
-                    .find_iter(lines[index].text())
-                    .find(|m| m.as_str() == placement.text && !claimed.contains(&(index, m.start())))
-                    .map(|m| (index, m.range()))
-            });
-            let Some((index, range)) = found else {
-                triggers.stats.unplaced.fetch_add(1, Ordering::Relaxed);
+            let back = now.saturating_sub(placement.row);
+            let mut found = None;
+            if let Some(estimate) = cursor.checked_sub(back) {
+                // Usually the count is right: look there first, then around it.
+                for slack in [0, WINDOW_ROWS] {
+                    let rows = estimate.saturating_sub(slack)..estimate + slack + 1;
+                    if window.as_ref().is_none_or(|(at, _)| *at != rows) {
+                        window = Some((rows.clone(), vt.trigger_screen_lines(rows)));
+                    }
+                    if let Some((_, lines)) = &window {
+                        found = nearest_match(lines, estimate, trigger, &placement.text, &claimed);
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            if found.is_none() && back <= PLACE_ROWS {
+                let lines = recent.get_or_insert_with(|| {
+                    vt.trigger_screen_lines(cursor.saturating_sub(PLACE_ROWS)..cursor + 1)
+                });
+                found = nearest_match(lines, cursor, trigger, &placement.text, &claimed);
+            }
+            let Some((line, range)) = found else {
+                unplaced(1);
                 continue;
             };
-            claimed.push((index, range.start));
-            upto = index + 1;
-            let line = &lines[index];
+            let row = line.first_row().unwrap_or_default();
+            claimed.push((row, range.start));
             placed |= match &trigger.action {
                 TriggerAction::Highlight { color, text_color } => {
-                    vt.add_trigger_highlight(line, range, *color, *text_color)
+                    vt.add_trigger_highlight(&line, range, *color, *text_color)
                 }
-                _ if marked.contains(&index) => false,
+                _ if marked.contains(&row) => false,
                 _ => {
-                    marked.push(index);
-                    vt.add_trigger_mark(line)
+                    marked.push(row);
+                    vt.add_trigger_mark(&line)
                 }
             };
         }
@@ -402,34 +479,34 @@ impl Worker {
     }
 }
 
-#[cfg(test)]
-mod bench_tmp {
-    use super::*;
-    #[test]
-    #[ignore]
-    fn bench() {
-        let toml = std::fs::read_to_string("examples/trigger_throughput.rs").unwrap();
-        let start = toml.find("r##\"").unwrap() + 4;
-        let end = toml[start..].find("\"##").unwrap() + start;
-        let config = crate::Config::from_toml(&toml[start..end]).unwrap();
-        let compiled = Compiled::new(Arc::from(config.triggers_for(None))).unwrap();
-        let data = std::fs::read(std::env::temp_dir().join("kukka-throughput-100mb.txt")).unwrap();
-        let t = Instant::now();
-        let mut stream = LineStream::default();
-        let mut n = 0;
-        for chunk in data.chunks(65536) { stream.feed(chunk, |l| n += l.len()); }
-        eprintln!("stream {:?} {n}", t.elapsed());
-        let mut lines = Vec::new();
-        stream.feed(&data, |l| lines.push(l.to_owned()));
-        let t = Instant::now();
-        let mut m = 0;
-        for l in &lines { if compiled.set.matches(l).matched_any() { m += 1; } }
-        eprintln!("set.matches {:?} {m}", t.elapsed());
-        let t = Instant::now();
-        for l in &lines { if compiled.set.is_match(l) { m += 1; } }
-        eprintln!("set.is_match {:?} {m}", t.elapsed());
-        let all = lines.join("\n");
-        let t = Instant::now();
-        eprintln!("whole is_match {:?} {:?}", compiled.set.is_match(&all), t.elapsed());
-    }
+/// The unclaimed match of `trigger` with `text` in `lines` nearest to row `near`.
+fn nearest_match(
+    lines: &[ScreenLine],
+    near: u64,
+    trigger: &Trigger,
+    text: &str,
+    claimed: &[(u64, usize)],
+) -> Option<(ScreenLine, Range<usize>)> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let row = line.first_row()?;
+            let found = trigger
+                .regex
+                .find_iter(line.text())
+                .find(|m| m.as_str() == text && !claimed.contains(&(row, m.start())))?;
+            Some((row.abs_diff(near), line, found.range()))
+        })
+        .min_by_key(|(distance, ..)| *distance)
+        .map(|(_, line, range)| (line.clone(), range))
+}
+
+/// The screen rows a line of output takes `cols` wide (wide characters and tabs aside).
+fn rows_taken(line: &str, cols: u16) -> u64 {
+    let width = if line.is_ascii() {
+        line.len()
+    } else {
+        line.chars().count()
+    };
+    width.div_ceil(usize::from(cols.max(1))).max(1) as u64
 }

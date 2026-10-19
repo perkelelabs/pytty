@@ -303,6 +303,26 @@ pub struct Frame {
     pub background_image: Option<BackgroundImage>,
     /// The pane gets broadcast input (iTerm2's Broadcast Input): the renderer stripes it.
     pub broadcast: bool,
+    /// When each visible row was last written (iTerm2's Show Timestamps), while the pane shows
+    /// them; `None` otherwise.
+    pub timestamps: Option<Timestamps>,
+}
+
+/// Row times, drawn at the right end of their rows over the text, on the frame background.
+/// A row showing the same time as the row right above it gets none drawn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Timestamps {
+    /// Text colour (a dimmed foreground).
+    pub color: Rgb,
+    /// Rows with a time, top to bottom; rows never written are left out.
+    pub rows: Vec<RowTimestamp>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowTimestamp {
+    pub row: u16,
+    /// Local time as the core formats it ("14:03:59", "Mon 14:03:59", "2026-10-12 14:03").
+    pub text: CompactString,
 }
 
 /// A pane badge (iTerm2's): text in the terminal font's bold face, as large as fits half the

@@ -75,7 +75,8 @@ fn group(
         return first.to_node(pane);
     }
     // The rest takes its cells plus the borders between them.
-    let rest_size: u32 = rest.iter().map(|c| u32::from(size(c))).sum::<u32>() + rest.len() as u32 - 1;
+    let rest_size: u32 =
+        rest.iter().map(|c| u32::from(size(c))).sum::<u32>() + rest.len() as u32 - 1;
     let total = u32::from(size(first)) + 1 + rest_size;
     let ratio = (f32::from(size(first)) + 0.5) / total as f32;
     let first = first.to_node(pane);
@@ -142,7 +143,10 @@ impl Parser<'_> {
         while self.text.get(self.at).is_some_and(u8::is_ascii_digit) {
             self.at += 1;
         }
-        std::str::from_utf8(&self.text[start..self.at]).ok()?.parse().ok()
+        std::str::from_utf8(&self.text[start..self.at])
+            .ok()?
+            .parse()
+            .ok()
     }
 
     fn expect(&mut self, byte: u8) -> Option<()> {
@@ -165,11 +169,15 @@ mod tests {
             })
         );
         // Left pane, right column split top and bottom.
-        let cell = Cell::parse("5b6d,159x48,0,0{79x48,0,0,1,79x48,80,0[79x24,80,0,2,79x23,80,25,3]}")
-            .unwrap();
+        let cell =
+            Cell::parse("5b6d,159x48,0,0{79x48,0,0,1,79x48,80,0[79x24,80,0,2,79x23,80,25,3]}")
+                .unwrap();
         assert_eq!(cell.panes(), vec![(1, 79, 48), (2, 79, 24), (3, 79, 23)]);
         assert!(Cell::parse("bad").is_none());
-        assert!(Cell::parse("abcd,80x24,0,0{80x24,0,0,1}").is_none(), "a group of one");
+        assert!(
+            Cell::parse("abcd,80x24,0,0{80x24,0,0,1}").is_none(),
+            "a group of one"
+        );
         assert!(Cell::parse("abcd,80x24,0,0,1trailing").is_none());
     }
 

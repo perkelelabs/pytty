@@ -7,22 +7,49 @@
 pub(crate) enum Message {
     /// The answer to the oldest command kukka sent that has none yet: its output lines,
     /// and whether it failed.
-    Reply { lines: Vec<Vec<u8>>, error: bool },
+    Reply {
+        lines: Vec<Vec<u8>>,
+        error: bool,
+    },
     /// Output of a program in a pane, unescaped.
-    Output { pane: u32, data: Vec<u8> },
+    Output {
+        pane: u32,
+        data: Vec<u8>,
+    },
     /// A window's panes or their sizes changed.
-    LayoutChange { window: u32, layout: String },
-    WindowAdd { window: u32 },
-    WindowClose { window: u32 },
-    WindowRenamed { window: u32, name: String },
+    LayoutChange {
+        window: u32,
+        layout: String,
+    },
+    WindowAdd {
+        window: u32,
+    },
+    WindowClose {
+        window: u32,
+    },
+    WindowRenamed {
+        window: u32,
+        name: String,
+    },
     /// The active pane of a window changed.
-    WindowPaneChanged { window: u32, pane: u32 },
+    WindowPaneChanged {
+        window: u32,
+        pane: u32,
+    },
     /// The client's session changed (also right after attaching).
-    SessionChanged { session: u32, name: String },
+    SessionChanged {
+        session: u32,
+        name: String,
+    },
     /// The active window of a session changed.
-    SessionWindowChanged { session: u32, window: u32 },
+    SessionWindowChanged {
+        session: u32,
+        window: u32,
+    },
     /// The client detached or tmux exited; the control stream ends after this.
-    Exit { reason: Option<String> },
+    Exit {
+        reason: Option<String>,
+    },
     /// The control stream ended (the ST after `%exit`): the gateway is a terminal again.
     /// Bytes after it belong to the terminal.
     End,
@@ -132,9 +159,11 @@ impl Reader {
                 let body = &line["%extended-output ".len()..];
                 let (pane, rest) = split_id(body)?;
                 // `%pane age ... : data`
-                let at = rest.windows(3).position(|w| w == b" : ").map(|at| at + 3).or_else(|| {
-                    rest.starts_with(b": ").then_some(2)
-                })?;
+                let at = rest
+                    .windows(3)
+                    .position(|w| w == b" : ")
+                    .map(|at| at + 3)
+                    .or_else(|| rest.starts_with(b": ").then_some(2))?;
                 Some(Message::Output {
                     pane: parse_id(pane, '%')?,
                     data: unescape(&rest[at..]),
@@ -390,7 +419,10 @@ mod tests {
         // Split anywhere; a reply may start with an ESC (captured colours).
         let mut reader = Reader::default();
         let mut got = Vec::new();
-        for chunk in [&b"%begin 1 1 1\n\x1b[31mred\n%end 1 1 1\n%ex"[..], b"it detached\n\x1b"] {
+        for chunk in [
+            &b"%begin 1 1 1\n\x1b[31mred\n%end 1 1 1\n%ex"[..],
+            b"it detached\n\x1b",
+        ] {
             let used = reader.feed(chunk, |m| got.push(m));
             if reader.ended() {
                 assert_eq!(&chunk[used..], b"\x1b");

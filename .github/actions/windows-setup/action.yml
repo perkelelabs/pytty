@@ -1,0 +1,88 @@
+# Rust, Zig and the build caches for a Windows job (windows.yml's test and package jobs).
+# The Zig global cache is only restored here; the job saves it after its first build with
+# actions/cache/save and this action's outputs (see windows.yml for why).
+name: Windows build setup
+description: Rust toolchain, Zig 0.16 (native, or the x86_64 build under emulation) and caches
+
+inputs:
+  target:
+    description: Rust target triple
+    required: true
+  zig:
+    description: "native (setup-zig) or x64-emulated (the x86_64 Zig on windows-11-arm)"
+    required: true
+  cache-key:
+    description: Swatinem/rust-cache key (one per target and profile)
+    required: true
+
+outputs:
+  zig-cache-key:
+    description: Key to save the Zig global cache under (x64-emulated only)
+    value: ${{ steps.zig-global.outputs.cache-primary-key }}
+  zig-cache-hit:
+    description: Whether the Zig global cache was restored exactly (x64-emulated only)
+    value: ${{ steps.zig-global.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.target }}
+
+    - uses: mlugg/setup-zig@v2
+      if: inputs.zig == 'native'
+      with:
+        version: ${{ env.ZIG_VERSION }}
+        cache-key: ${{ inputs.target }}
+
+    # The native aarch64-windows Zig 0.16.0 crashes (0xc0000005) on windows-11-arm, and
+    # there is no 0.16.x fix release. Its x86_64 build runs under Windows on ARM's x64
+    # emulation and still targets aarch64-windows-msvc (libghostty-vt-sys always passes
+    # -Dtarget for msvc targets). Pinned by SHA-256 and kept in the tool cache.
+    - name: Zig (x86_64 build under emulation)
+      if: inputs.zig == 'x64-emulated'
+      id: zig-x64
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/zig-x86_64-windows-${{ env.ZIG_VERSION }}
+        key: zig-x86_64-windows-${{ env.ZIG_VERSION }}
+
+    - name: Install Zig (x86_64 build)
+      if: inputs.zig == 'x64-emulated'
+      shell: pwsh
+      env:
+        ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+        CACHE_HIT: ${{ steps.zig-x64.outputs.cache-hit }}
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION"
+        if ($env:CACHE_HIT -ne "true") {
+          $zip = Join-Path $env:RUNNER_TEMP "zig.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:ZIG_SHA256) { throw "Zig download checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+        }
+        $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        & (Join-Path $dir "zig.exe") version
+
+    # Zig's global cache (package downloads, compiled build runner); setup-zig does this for
+    # the native job.
+    - name: Restore Zig global cache
+      if: inputs.zig == 'x64-emulated'
+      id: zig-global
+      uses: actions/cache/restore@v6
+      with:
+        path: ~\AppData\Local\zig
+        key: zig-global-${{ inputs.target }}-${{ env.ZIG_VERSION }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+        restore-keys: zig-global-${{ inputs.target }}-${{ env.ZIG_VERSION }}-
+
+    # The libghostty-vt build (git fetch of the pinned Ghostty commit, Zig's local .zig-cache
+    # passed as --cache-dir) lives in the vendored path crate's OUT_DIR, so workspace crates
+    # must be cached too: that is what makes later runs skip the 6-10 minute engine build.
+    # Saved on failure too: a red run should still spare the next one that build.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
+        cache-workspace-crates: "true"
+        cache-on-failure: "true"
+        save-if: ${{ github.ref == 'refs/heads/main' }}

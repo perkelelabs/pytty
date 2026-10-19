@@ -3,7 +3,9 @@
 use std::ffi::{CString, c_char, c_void};
 
 use kukka_core::workspace::AppUi;
-use kukka_core::{ClipboardTarget, Event, PaneId, ProgramState, Progress, WindowId, WorkspaceEvent};
+use kukka_core::{
+    ClipboardTarget, Event, PaneId, ProgramState, Progress, WindowId, WorkspaceEvent,
+};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
@@ -143,7 +145,8 @@ pub struct KukkaEvent {
     pub data_len: usize,
 }
 
-pub type KukkaEventCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, event: *const KukkaEvent)>;
+pub type KukkaEventCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, event: *const KukkaEvent)>;
 
 /// Drains everything that happened (layout, session events, clipboard, config reloads) and
 /// calls `callback` for each. Call it on every notify with `pane` == 0 and after redrawing
@@ -153,7 +156,11 @@ pub type KukkaEventCallback = Option<unsafe extern "C" fn(userdata: *mut c_void,
 /// `app` is a live `KukkaApp` (main thread); `callback` is valid. The callback must not
 /// free the app.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: KukkaEventCallback, userdata: *mut c_void) {
+pub unsafe extern "C" fn kukka_app_poll_events(
+    app: *mut KukkaApp,
+    callback: KukkaEventCallback,
+    userdata: *mut c_void,
+) {
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
     let emit = |e: &Builder| {
@@ -165,10 +172,16 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
         emit(&Builder::new(KukkaEventKind::ConfigWarning).text(&warning));
     }
     // Scripting requests run first, so their effects arrive as events below.
-    let requests = app.ipc.as_ref().map(|ipc| ipc.process(&mut app.ws)).unwrap_or_default();
+    let requests = app
+        .ipc
+        .as_ref()
+        .map(|ipc| ipc.process(&mut app.ws))
+        .unwrap_or_default();
     for request in requests {
         match request {
-            kukka_ipc::AppRequest::ToggleHotkeyWindow => emit(&Builder::new(KukkaEventKind::ToggleHotkeyWindow)),
+            kukka_ipc::AppRequest::ToggleHotkeyWindow => {
+                emit(&Builder::new(KukkaEventKind::ToggleHotkeyWindow))
+            }
             kukka_ipc::AppRequest::Notify { title, body } => {
                 let mut e = Builder::new(KukkaEventKind::AppNotification).text(&body);
                 e.title = Some(c_string(&title));
@@ -182,7 +195,9 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
         let builder = match event {
             WorkspaceEvent::WindowOpened(w) => Builder::new(KukkaEventKind::WindowOpened).window(w),
             WorkspaceEvent::WindowClosed(w) => Builder::new(KukkaEventKind::WindowClosed).window(w),
-            WorkspaceEvent::LayoutChanged(w) => Builder::new(KukkaEventKind::LayoutChanged).window(w),
+            WorkspaceEvent::LayoutChanged(w) => {
+                Builder::new(KukkaEventKind::LayoutChanged).window(w)
+            }
             WorkspaceEvent::Pane { pane, event } => {
                 let b = |kind| {
                     let mut b = Builder::new(kind);
@@ -301,7 +316,9 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                 e.number = points;
                 e
             }
-            WorkspaceEvent::ToggleFullscreen(w) => Builder::new(KukkaEventKind::ToggleFullscreen).window(w),
+            WorkspaceEvent::ToggleFullscreen(w) => {
+                Builder::new(KukkaEventKind::ToggleFullscreen).window(w)
+            }
             WorkspaceEvent::OpenConfig(path) => {
                 Builder::new(KukkaEventKind::OpenConfig).text(&path.to_string_lossy())
             }
@@ -314,7 +331,9 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                 }
                 continue;
             }
-            WorkspaceEvent::ConfigFailed(message) => Builder::new(KukkaEventKind::ConfigFailed).text(&message.to_string()),
+            WorkspaceEvent::ConfigFailed(message) => {
+                Builder::new(KukkaEventKind::ConfigFailed).text(&message.to_string())
+            }
             WorkspaceEvent::Quit => Builder::new(KukkaEventKind::Quit),
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
                 let mut e = Builder::new(KukkaEventKind::PaneAppearanceChanged);
@@ -331,14 +350,20 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                     AppUi::FindGlobally => KukkaUi::FindGlobally,
                     AppUi::ToggleHotkeyWindow => KukkaUi::ToggleHotkeyWindow,
                     AppUi::ConfirmClose(id) => {
-                        e.count = crate::features::register_close_request(&mut app.close_requests, &mut app.next_close_request, id);
+                        e.count = crate::features::register_close_request(
+                            &mut app.close_requests,
+                            &mut app.next_close_request,
+                            id,
+                        );
                         KukkaUi::ConfirmClose
                     }
                     _ => KukkaUi::Other,
                 } as i32;
                 e
             }
-            WorkspaceEvent::ActivateWindow(w) => Builder::new(KukkaEventKind::ActivateWindow).window(w),
+            WorkspaceEvent::ActivateWindow(w) => {
+                Builder::new(KukkaEventKind::ActivateWindow).window(w)
+            }
         };
         emit(&builder);
     }
@@ -403,7 +428,11 @@ impl Builder {
             count: self.count,
             index: self.index,
             code: self.code,
-            data: if self.data.is_empty() { std::ptr::null() } else { self.data.as_ptr() },
+            data: if self.data.is_empty() {
+                std::ptr::null()
+            } else {
+                self.data.as_ptr()
+            },
             data_len: self.data.len(),
         }
     }
@@ -420,7 +449,9 @@ mod tests {
         let text = if e.text.is_null() {
             String::new()
         } else {
-            unsafe { std::ffi::CStr::from_ptr(e.text) }.to_string_lossy().into_owned()
+            unsafe { std::ffi::CStr::from_ptr(e.text) }
+                .to_string_lossy()
+                .into_owned()
         };
         out.push((e.kind, text));
     }
@@ -437,7 +468,9 @@ mod tests {
         unsafe { kukka_app_poll_events(app, Some(collect), (&raw mut events).cast()) };
         unsafe { crate::kukka_app_free(app) };
         assert!(
-            events.iter().any(|(k, t)| *k == KukkaEventKind::ConfigWarning && t.contains("big")),
+            events
+                .iter()
+                .any(|(k, t)| *k == KukkaEventKind::ConfigWarning && t.contains("big")),
             "{events:?}"
         );
     }

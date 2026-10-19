@@ -85,8 +85,8 @@ impl Script {
 }
 
 impl Window {
+    /// Logs are already being captured (`run_app` starts that when a script is set).
     pub(super) fn start_script(&self, script: Script) {
-        super::super::util::capture_logs();
         log!("debug script: {} steps", script.steps.len());
         *self.script.borrow_mut() = Some(script);
         // SAFETY: timer on our own window.

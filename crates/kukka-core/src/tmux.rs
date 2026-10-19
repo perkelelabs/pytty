@@ -28,7 +28,8 @@ const PANE_STATE: &str = "#{pane_id} #{cursor_x} #{cursor_y} #{alternate_on} \
 
 /// `list-windows` (and `display-message` for one window) format: `window_id
 /// window_active window_layout window_name`.
-pub(crate) const WINDOW_INFO: &str = "#{window_id} #{window_active} #{window_layout} #{window_name}";
+pub(crate) const WINDOW_INFO: &str =
+    "#{window_id} #{window_active} #{window_layout} #{window_name}";
 
 /// Why a command was sent, so its reply goes where it is needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +125,10 @@ impl Gateway {
             .panes
             .insert(pane, Route::Opening { sink, state: None });
         self.send(
-            &format!("display-message -p -t %{pane} {}", protocol::quote(PANE_STATE)),
+            &format!(
+                "display-message -p -t %{pane} {}",
+                protocol::quote(PANE_STATE)
+            ),
             Request::PaneState { pane },
         );
         self.send(
@@ -211,7 +215,10 @@ impl Gateway {
             panes.panes.insert(pane, Route::Live(sink.clone()));
             (sink, state)
         };
-        sink.feed(&screen_bytes(lines.as_deref().unwrap_or_default(), state.as_ref()));
+        sink.feed(&screen_bytes(
+            lines.as_deref().unwrap_or_default(),
+            state.as_ref(),
+        ));
     }
 }
 
@@ -361,7 +368,10 @@ mod tests {
     #[test]
     fn rebuilds_a_screen() {
         let lines = vec![b"one".to_vec(), b"\x1b[1mtwo".to_vec()];
-        assert_eq!(screen_bytes(&lines, None), b"one\r\n\x1b[1mtwo\x1b[0m".to_vec());
+        assert_eq!(
+            screen_bytes(&lines, None),
+            b"one\r\n\x1b[1mtwo\x1b[0m".to_vec()
+        );
     }
 
     #[test]

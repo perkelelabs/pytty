@@ -12,6 +12,7 @@ mod dropdown;
 mod geometry;
 mod keymap;
 mod labels;
+mod launch;
 mod palette_model;
 mod settings_model;
 #[cfg(windows)]
@@ -23,7 +24,14 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = kukka_cli::run(std::env::args_os()) {
         return code;
     }
-    match win::run() {
+    let launch = match launch::Launch::parse(std::env::args_os()) {
+        Ok(launch) => launch,
+        Err(message) => {
+            win::fatal(&message);
+            return std::process::ExitCode::from(2);
+        }
+    };
+    match win::run(launch) {
         Ok(code) => std::process::exit(code),
         Err(message) => {
             win::fatal(&message);

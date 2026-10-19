@@ -108,7 +108,7 @@ with an estimate (the source pane's size, halved for splits).
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. Also typed into the rest of the pane's [broadcast group](#broadcast-input). |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
@@ -175,6 +175,7 @@ tab for `select_tab:N`).
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
 | `select_all` | Select All | in the core |
+| `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
 | `find` | Find | `ShowFind`; the find bar calls `search_query` |
 | `find_next` `find_previous` | Find Next... | `SearchUpdated` (next walks into older output) |
 | `open_link` | Open Link | `Pane { event: OpenUrl / OpenFile }` for the underlined link or a selection that is one (disabled otherwise) |
@@ -286,24 +287,31 @@ are left alone, and the result is validated before anything is written. The CLI 
 pane's profile changes (the workspace does both). A worker thread starts with the first
 trigger.
 
-- The reader thread only flags new output (a short lock and a condvar notify). The worker
-  asks the terminal for the lines completed since its last look (`Vt::trigger_lines`:
-  logical lines, soft wraps joined, tracked with engine references so scrollback trimming
-  cannot misplace them; the alternate screen is not scanned) and matches them with one
-  `RegexSet` over all triggers, then runs only the matching triggers' regexes for captures.
-- Pace: at most one look per 4 ms and 1000 rows; while output comes faster than that it
-  backs off to one look per 25 ms at the newest 200 rows. Skipped rows are counted:
-  `session.trigger_stats()` has `lines`, `fired` and `skipped_rows`. `cat` of 100 MB with 20
-  triggers takes as long as without (`cargo run --release -p kukka-core --example
-  trigger_throughput`; 0.79 s against 0.80 s on an M5 Pro).
+- The reader thread copies each piece of output into a bounded buffer (32 MiB) under the
+  terminal lock it already holds; it never waits for triggers. A worker turns the bytes back
+  into lines itself (`triggers/stream.rs`: escape sequences dropped, CR, LF and backspace
+  applied, the alternate screen left out) and matches every line with one `RegexSet` over
+  all triggers, then runs only the matching triggers' regexes for captures. While output
+  flows it takes the buffer every 4 ms instead of being woken per read.
+- Notifications, `send_text` and user variables act from the stream. Highlights and marks
+  are placed at most every 20 ms while output flows: the worker counts the screen rows the
+  lines take, so it knows how far above the cursor a match is (`Vt::trigger_cursor_row`),
+  looks for it on that row, then 16 rows around it, then (a program moved the cursor) in
+  the last 500 rows (`Vt::trigger_screen_lines`). Highlights are tracked engine references
+  (`Vt::add_trigger_highlight`), so they follow scrolling into the scrollback.
+- `session.trigger_stats()` has `lines`, `fired`, `lost_bytes` (output the worker fell more
+  than the buffer behind on) and `unplaced` (highlights and marks not found on the screen).
+  `cat` of 100 MB with 20 triggers matches all 734,046 lines, places all 4,404 highlights
+  and takes 1-2 % longer than without (`cargo run --release -p kukka-core --example
+  trigger_throughput`; performance.md).
 - Instant triggers also match the unfinished line once output pauses for 30 ms, and fire
   once per line.
 - Actions: `highlight` adds a `TriggerHighlight` overlay (and recolours the text with
   `text_color`), `mark` a prompt-style gutter mark, `notify` an `Event::Notification` with an
   empty title, `send_text` writes to the program, `set_user_var` sets `session.user_var`.
   `$0`, `$1`... and `${name}` expand to the match and its groups.
-- Triggers added by a reload do not fire on what the pane showed before, nor on restored
-  contents.
+- Triggers see output from when they are set: not what a pane showed before a reload, nor
+  restored contents.
 
 ## Command palette
 
@@ -596,7 +604,7 @@ go only to the pane they address, and tmux gateways get no broadcast input.
 ws.perform(Action::BroadcastTab, pane)?;     // the actions toggle
 ws.broadcast(window) -> Option<&Broadcast>   // Window | Tabs(Vec<TabId>) | Panes(Vec<PaneId>)
 ws.set_broadcast(window, Some(Broadcast::Panes(vec![a, b]))) -> bool
-ws.is_broadcasting(pane) -> bool             // in its window's group: show an indicator
+ws.is_broadcasting(pane) -> bool             // in its window's group (Frame::broadcast)
 ```
 
 - `broadcast_window`: every pane of the window, also tabs and splits opened later.
@@ -610,10 +618,38 @@ ws.is_broadcasting(pane) -> bool             // in its window's group: show an i
   it.
 - Pastes ask (`NeedsConfirmation`) when the text could run commands in any pane of the
   group, and go nowhere until `paste_unchecked`.
-- Changes emit `LayoutChanged(window)`: draw an indicator on panes where
-  `is_broadcasting(pane)` (iTerm2 stripes them in red) and check the menu items with
+- Panes in the group have `Frame::broadcast` set, and kukka-render stripes them (as iTerm2
+  does). Changes emit `LayoutChanged(window)`; check the menu items with
   `action_info(action, pane).checked`. Closed or moved-away panes and tabs leave the group,
   and a group with none left ends. Groups are not saved with sessions.
+
+## Copy mode
+
+Selecting with the keyboard, as iTerm2's Copy Mode, tmux's copy mode and Alacritty's vi
+mode: `copy_mode` (or `Session::enter_copy_mode`) puts a cursor at the terminal cursor, and
+`Workspace::key` hands keys to it instead of the program (shortcuts still run). Its cursor
+is the frame's `cursor` (a steady block; the program's cursor is hidden meanwhile, `None`
+while scrolled out of view), its selection the usual one. The program keeps running; the
+cursor stays on its text as output scrolls it.
+
+| Keys | Do |
+|---|---|
+| `h` `j` `k` `l`, arrows | Move; `j` and `k` keep the column across shorter rows. Counts: `5j` |
+| `w` `b` `e`, `W` `B` `E` | Next word, word start, word end (capitals: words between blanks); on to other lines |
+| `0` `^` `$`, Home, End | Line start, first non-blank, last non-blank (soft-wrapped rows are one line) |
+| `H` `M` `L` | Top, middle, bottom of the view |
+| `gg` `G` | Oldest line of the history, the terminal cursor's line |
+| Ctrl-U Ctrl-D, Ctrl-B Ctrl-F, Page Up/Down | Half a page, a page (the view scrolls along) |
+| Ctrl-Y Ctrl-E | Scroll a row, the cursor stays in view |
+| `[` `]` | Previous, next shell prompt (OSC 133) |
+| `/` `?`, `n` `N` | `ShowFind { pane }` for the find bar; then its matches, older and newer |
+| `v`, `V`, Ctrl-V | Select characters, lines, a block (again: stop selecting); `o` goes to the other end |
+| `y`, Enter | Copy the selection (`CopyToClipboard`, on Linux also the primary selection) and end; Enter without one ends |
+| Escape | Drop the selection, or end; `q` and Ctrl-C end |
+
+Other keys are swallowed. Pasting ends copy mode, as does the program switching between the
+normal and the alternate screen. `Session::copy_mode()` tells whether it is on (also the
+`checked` state of the action); `Vt::copy_mode_cursor()` gives its position.
 
 ## Rendering on another thread
 
@@ -665,7 +701,8 @@ off until the next one.
 |---|---|
 | `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images) (and the background image's pixels). `badge`, `flash` (the visual bell, fading over 200 ms; frames keep reporting a change and `needs_render()` stays set until it is back at 0), `background_image` and the `CursorGuide` overlay (`[terminal] cursor_guide`) are filled from the session's settings below; text under translucent fills keeps its minimum contrast against what the fill leaves (`Rgb::over`). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
-| `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling and broadcast input). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
+| `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
+| `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |
@@ -865,8 +902,12 @@ its own thread. `master.foreground_process(&child)` names the program in front
 `hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with
 `posix_spawn` (`POSIX_SPAWN_SETSID`, signal dispositions and mask reset, only the PTY
-inherited on macOS), opening the slave as its stdin so the PTY becomes its controlling
-terminal. Not `fork`: forking the multithreaded app process can kill the child on macOS
+inherited on macOS), opening the slave as its stdin. On Linux that makes the PTY its
+controlling terminal; macOS runs the file actions before `SETSID`, so the child there is a
+tiny exec helper (`helper/ctty_exec.c`) that does `TIOCSCTTY` and execs the program. The
+helper is embedded and written once to a private `$TMPDIR/kukka-<uid>/`; an app bundle
+calls `kukka_pty::set_ctty_helper(path)` once before the first spawn to use its own signed
+copy (`Kukka.app/Contents/Helpers/kukka-ctty-exec`) and never write one. Not `fork`: forking the multithreaded app process can kill the child on macOS
 (libSystem's atfork handlers abort when another thread is initialising a library). The
 default command is the login shell (`$SHELL`, else the password database, started with a
 leading dash); the environment gets
@@ -878,12 +919,10 @@ the process group) can never signal a recycled pid. Windows: ConPTY from a sidel
 `conpty-static.h`); otherwise kernel32's pseudo console with no flags. Default shell:
 `pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`.
 
-## Known gaps (M0)
+## Known gaps
 
-- Inline images (OSC 1337 File, kitty graphics, sixel) are M3; OSC 1337 payloads over
-  64 KiB are dropped by the event sniffer until then.
 - macOS starts the login shell directly, not through `login(1)` (no utmp entry or
   "Last login" line).
-- ConPTY is compile- and link-checked from macOS; runtime tests need real Windows (Wine
-  does not give ConPTY clients their console handles, and lacks directory change
-  notifications for the config watcher).
+- ConPTY runtime behaviour is tested only in Windows CI (`.github/workflows/windows.yml`):
+  Wine does not give ConPTY clients their console handles, and lacks directory change
+  notifications for the config watcher.

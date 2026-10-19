@@ -1,12 +1,10 @@
 //! `KukkaApp`: the core `Workspace` (windows, tabs, panes, sessions, config, actions).
 
 use std::ffi::{c_char, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kukka_core::{
-    Action, Appearance, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace,
-};
+use kukka_core::{Action, Appearance, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace};
 
 use crate::{log_err, owned_string, read_bytes, read_str};
 
@@ -69,8 +67,13 @@ pub unsafe extern "C" fn kukka_app_new(
             unsafe { notify(userdata.get(), pane) };
         }
     });
+    let mut helper_warning = install_ctty_helper();
     let (ws, startup_warnings) = Workspace::load(path, notifier);
-    let startup_warnings = startup_warnings.iter().map(ToString::to_string).collect();
+    let startup_warnings = helper_warning
+        .take()
+        .into_iter()
+        .chain(startup_warnings.iter().map(ToString::to_string))
+        .collect();
     Box::into_raw(Box::new(KukkaApp {
         ws,
         startup_warnings,
@@ -81,6 +84,32 @@ pub unsafe extern "C" fn kukka_app_new(
     }))
 }
 
+/// Inside `Kukka.app`, every program starts through the bundled, signed exec helper
+/// (`Contents/Helpers/kukka-ctty-exec`) that gives it its terminal as controlling terminal;
+/// kukka-pty never writes its own copy to the temporary directory then. Outside a bundle
+/// (`swift run`, tests) kukka-pty's copy is used. Done once per process; a problem comes back
+/// as a startup warning.
+fn install_ctty_helper() -> Option<String> {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    let mut warning = None;
+    INSTALLED.call_once(|| {
+        let exe = std::env::current_exe().ok();
+        let contents = exe.as_deref().and_then(Path::parent).and_then(Path::parent);
+        let Some(contents) = contents.filter(|c| c.file_name().is_some_and(|n| n == "Contents"))
+        else {
+            return;
+        };
+        let helper = contents.join("Helpers/kukka-ctty-exec");
+        if let Err(err) = kukka_pty::set_ctty_helper(&helper) {
+            warning = Some(format!(
+                "{}: {err}. Ctrl-C and job control may not reach programs; reinstall Kukka.",
+                helper.display()
+            ));
+        }
+    });
+    warning
+}
+
 /// Starts the scripting server for the `kukka` CLI (docs/scripting.md) at `socket_path`,
 /// or the default location (`~/.local/state/kukka/ipc.sock`, `KUKKA_SOCKET`) when NULL.
 /// Sessions started afterwards get `KUKKA_SOCKET`. Requests run in `kukka_app_poll_events`.
@@ -89,7 +118,10 @@ pub unsafe extern "C" fn kukka_app_new(
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `socket_path` is NULL or a valid string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_start_ipc(app: *mut KukkaApp, socket_path: *const c_char) -> bool {
+pub unsafe extern "C" fn kukka_app_start_ipc(
+    app: *mut KukkaApp,
+    socket_path: *const c_char,
+) -> bool {
     let app = unsafe { self::app(app) };
     let path = unsafe { read_str(socket_path) }.map(PathBuf::from);
     let server = match path {
@@ -146,7 +178,9 @@ pub unsafe extern "C" fn kukka_app_open_window(app: *mut KukkaApp) -> u64 {
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_close_window(app: *mut KukkaApp, window: u64) {
-    unsafe { self::app(app) }.ws.close_window(WindowId::from_raw(window));
+    unsafe { self::app(app) }
+        .ws
+        .close_window(WindowId::from_raw(window));
 }
 
 /// # Safety
@@ -162,7 +196,10 @@ pub unsafe extern "C" fn kukka_app_close_pane(app: *mut KukkaApp, pane: u64) {
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_of(app: *mut KukkaApp, pane: u64) -> u64 {
-    unsafe { self::app(app) }.ws.window_of(self::pane(pane)).map_or(0, WindowId::get)
+    unsafe { self::app(app) }
+        .ws
+        .window_of(self::pane(pane))
+        .map_or(0, WindowId::get)
 }
 
 /// The focused pane of a window's active tab, or 0.
@@ -171,7 +208,10 @@ pub unsafe extern "C" fn kukka_app_window_of(app: *mut KukkaApp, pane: u64) -> u
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_focused_pane(app: *mut KukkaApp, window: u64) -> u64 {
-    unsafe { self::app(app) }.ws.focused_pane(WindowId::from_raw(window)).map_or(0, PaneId::get)
+    unsafe { self::app(app) }
+        .ws
+        .focused_pane(WindowId::from_raw(window))
+        .map_or(0, PaneId::get)
 }
 
 /// Native window focus (focus reports, hollow cursor).
@@ -179,8 +219,14 @@ pub unsafe extern "C" fn kukka_app_focused_pane(app: *mut KukkaApp, window: u64)
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_set_window_focused(app: *mut KukkaApp, window: u64, focused: bool) {
-    unsafe { self::app(app) }.ws.set_window_focused(WindowId::from_raw(window), focused);
+pub unsafe extern "C" fn kukka_app_set_window_focused(
+    app: *mut KukkaApp,
+    window: u64,
+    focused: bool,
+) {
+    unsafe { self::app(app) }
+        .ws
+        .set_window_focused(WindowId::from_raw(window), focused);
 }
 
 /// Focus a pane, selecting its tab. Returns whether the layout changed.
@@ -198,7 +244,9 @@ pub unsafe extern "C" fn kukka_app_focus_pane(app: *mut KukkaApp, pane: u64) -> 
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_select_tab(app: *mut KukkaApp, window: u64, tab: u64) -> bool {
-    unsafe { self::app(app) }.ws.select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
+    unsafe { self::app(app) }
+        .ws
+        .select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
 }
 
 /// Moves a tab (native tab drag, "Move Tab to New Window", "Merge All Windows") to
@@ -210,7 +258,12 @@ pub unsafe extern "C" fn kukka_app_select_tab(app: *mut KukkaApp, window: u64, t
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_move_tab(app: *mut KukkaApp, tab: u64, window: u64, index: usize) -> u64 {
+pub unsafe extern "C" fn kukka_app_move_tab(
+    app: *mut KukkaApp,
+    tab: u64,
+    window: u64,
+    index: usize,
+) -> u64 {
     let window = (window != 0).then(|| WindowId::from_raw(window));
     unsafe { self::app(app) }
         .ws
@@ -223,8 +276,14 @@ pub unsafe extern "C" fn kukka_app_move_tab(app: *mut KukkaApp, tab: u64, window
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_set_split_ratio(app: *mut KukkaApp, split: u64, ratio: f32) -> bool {
-    unsafe { self::app(app) }.ws.set_split_ratio(SplitId::from_raw(split), ratio)
+pub unsafe extern "C" fn kukka_app_set_split_ratio(
+    app: *mut KukkaApp,
+    split: u64,
+    ratio: f32,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .set_split_ratio(SplitId::from_raw(split), ratio)
 }
 
 /// Follow the system appearance (`[light_theme]` when light).
@@ -233,7 +292,11 @@ pub unsafe extern "C" fn kukka_app_set_split_ratio(app: *mut KukkaApp, split: u6
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_set_appearance(app: *mut KukkaApp, dark: bool) {
-    let appearance = if dark { Appearance::Dark } else { Appearance::Light };
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
     unsafe { self::app(app) }.ws.set_appearance(appearance);
 }
 
@@ -253,7 +316,12 @@ pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_opacity(app: *mut KukkaApp) -> f32 {
-    unsafe { self::app(app) }.ws.config().window.opacity.clamp(0.0, 1.0)
+    unsafe { self::app(app) }
+        .ws
+        .config()
+        .window
+        .opacity
+        .clamp(0.0, 1.0)
 }
 
 /// `[window] blur`: blur what is behind translucent windows.
@@ -282,7 +350,8 @@ pub struct KukkaActionInfo {
     pub checked: bool,
 }
 
-pub type KukkaActionCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaActionInfo)>;
+pub type KukkaActionCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaActionInfo)>;
 
 /// Calls `callback` for every action, with its state for `pane` (0: no pane, everything
 /// pane-related disabled). Used to build menus.
@@ -330,13 +399,21 @@ pub struct KukkaActionState {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `id` is a valid string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_action_state(app: *mut KukkaApp, id: *const c_char, pane: u64) -> KukkaActionState {
+pub unsafe extern "C" fn kukka_app_action_state(
+    app: *mut KukkaApp,
+    id: *const c_char,
+    pane: u64,
+) -> KukkaActionState {
     let app = unsafe { self::app(app) };
     let Some(action) = unsafe { read_str(id) }.and_then(|id| id.parse::<Action>().ok()) else {
         return KukkaActionState::default();
     };
     let info = app.ws.action_info(action, self::pane(pane));
-    KukkaActionState { known: true, enabled: info.enabled, checked: info.checked }
+    KukkaActionState {
+        known: true,
+        enabled: info.enabled,
+        checked: info.checked,
+    }
 }
 
 /// Performs an action by id with `pane` as the target. Returns whether it did anything;
@@ -345,9 +422,15 @@ pub unsafe extern "C" fn kukka_app_action_state(app: *mut KukkaApp, id: *const c
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `id` is a valid string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_perform(app: *mut KukkaApp, id: *const c_char, pane: u64) -> bool {
+pub unsafe extern "C" fn kukka_app_perform(
+    app: *mut KukkaApp,
+    id: *const c_char,
+    pane: u64,
+) -> bool {
     let app = unsafe { self::app(app) };
-    let Some(id) = (unsafe { read_str(id) }) else { return false };
+    let Some(id) = (unsafe { read_str(id) }) else {
+        return false;
+    };
     log_err(id, app.ws.perform_id(id, self::pane(pane))).unwrap_or(false)
 }
 
@@ -366,7 +449,12 @@ pub enum KukkaPasteOutcome {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_paste(app: *mut KukkaApp, pane: u64, text: *const c_char, len: usize) -> KukkaPasteOutcome {
+pub unsafe extern "C" fn kukka_app_paste(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+) -> KukkaPasteOutcome {
     let app = unsafe { self::app(app) };
     let text = unsafe { read_bytes(text, len) };
     match log_err("paste", app.ws.paste(self::pane(pane), &text)) {
@@ -380,7 +468,12 @@ pub unsafe extern "C" fn kukka_app_paste(app: *mut KukkaApp, pane: u64, text: *c
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_paste_unchecked(app: *mut KukkaApp, pane: u64, text: *const c_char, len: usize) {
+pub unsafe extern "C" fn kukka_app_paste_unchecked(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+) {
     let app = unsafe { self::app(app) };
     let text = unsafe { read_bytes(text, len) };
     log_err("paste", app.ws.paste_unchecked(self::pane(pane), &text));
@@ -390,7 +483,10 @@ pub unsafe extern "C" fn kukka_app_paste_unchecked(app: *mut KukkaApp, pane: u64
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_has_selection(app: *mut KukkaApp, pane: u64) -> bool {
-    unsafe { self::app(app) }.ws.session(self::pane(pane)).is_some_and(|s| s.has_selection())
+    unsafe { self::app(app) }
+        .ws
+        .session(self::pane(pane))
+        .is_some_and(|s| s.has_selection())
 }
 
 /// The selected text (owned, free with `kukka_string_free`), or NULL without a selection.
@@ -413,7 +509,10 @@ pub unsafe extern "C" fn kukka_app_selection_text(app: *mut KukkaApp, pane: u64)
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_cursor_blinking(app: *mut KukkaApp, pane: u64) -> bool {
-    unsafe { self::app(app) }.ws.session(self::pane(pane)).is_some_and(|s| s.cursor_blinking())
+    unsafe { self::app(app) }
+        .ws
+        .session(self::pane(pane))
+        .is_some_and(|s| s.cursor_blinking())
 }
 
 /// Blink timer tick: show (`on`) or hide the cursor.

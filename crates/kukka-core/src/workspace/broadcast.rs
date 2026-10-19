@@ -90,8 +90,22 @@ impl Workspace {
         if w.broadcast == before {
             return false;
         }
+        self.sync_broadcast(window);
         self.push(WorkspaceEvent::LayoutChanged(window));
         true
+    }
+
+    /// Tell the window's sessions whether they are in its group, for the indicator frames
+    /// draw ([`kukka_frame::Frame::broadcast`]).
+    pub(super) fn sync_broadcast(&self, window: WindowId) {
+        let Some(w) = self.window(window) else {
+            return;
+        };
+        for pane in w.layout.tabs().iter().flat_map(Tab::panes) {
+            if let Some(session) = self.session(pane) {
+                session.set_broadcasting(w.in_broadcast(pane));
+            }
+        }
     }
 
     /// Whether `pane` is in its window's broadcast group, for an indicator: what is typed

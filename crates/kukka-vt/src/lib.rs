@@ -14,10 +14,12 @@
 //! thread and the UI thread.
 
 mod accessibility;
+mod copy_mode;
 mod event;
 mod images;
 mod input;
 mod keycode;
+mod line_times;
 mod osc;
 mod render;
 mod search;
@@ -42,6 +44,7 @@ use libghostty_vt::terminal::{
 use libghostty_vt::{Terminal, focus, key, mouse, paste, style};
 
 pub use accessibility::AccessibilityText;
+pub use copy_mode::CopyModeKey;
 pub use event::{ClipboardTarget, Progress, SemanticMark, VtEvent};
 pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage, decode_picture};
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
@@ -302,6 +305,10 @@ pub struct Vt {
     last_output: Option<TrackedGridRef>,
     /// Where the current prompt's right prompt starts (OSC 133 `P;k=r`).
     right_prompt: Option<TrackedGridRef>,
+    /// Keyboard selection ([`Vt::enter_copy_mode`]).
+    copy_mode: Option<copy_mode::CopyMode>,
+    /// When rows were last written ([`Vt::row_times`]).
+    line_times: line_times::LineTimes,
     images: InlineImages,
     /// Output lines handed to triggers, and the highlights they left.
     triggers: triggers::TriggerState,
@@ -394,6 +401,8 @@ impl Vt {
             command_start: None,
             last_output: None,
             right_prompt: None,
+            copy_mode: None,
+            line_times: line_times::LineTimes::default(),
             images: InlineImages::new(0),
             triggers: triggers::TriggerState::default(),
             term,
@@ -431,6 +440,39 @@ impl Vt {
     /// Process output from the child up to the next point that needs the caller (see
     /// [`Stop`]). Returns how many bytes were used and why it stopped early, if it did.
     pub fn feed_until(&mut self, bytes: &[u8]) -> (usize, Option<Stop>) {
+        let fed = self.feed_sequences(bytes);
+        self.record_line_times();
+        fed
+    }
+
+    /// Note when the rows the output went over were written. Not on the alternate screen,
+    /// whose contents are a program's display rather than output.
+    fn record_line_times(&mut self) {
+        if self.alt_screen() {
+            return;
+        }
+        let Some(row) = self.term.scrollback_rows().ok().and_then(|scrollback| {
+            let scrollback = u64::try_from(scrollback).ok()?;
+            Some(scrollback + u64::from(self.term.cursor_y().ok()?))
+        }) else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+        self.line_times.record(&mut self.term, row, now);
+    }
+
+    /// When the viewport's rows were last written, for timestamps (unix seconds): (viewport
+    /// row, time) for the rows output went over. None on the alternate screen.
+    pub fn row_times(&self) -> Vec<(u16, i64)> {
+        if self.alt_screen() {
+            return Vec::new();
+        }
+        self.line_times.visible(self.viewport_top(), self.size.rows)
+    }
+
+    fn feed_sequences(&mut self, bytes: &[u8]) -> (usize, Option<Stop>) {
         images::install_png_decoder();
         self.touch();
         let mut used = 0;
@@ -700,13 +742,22 @@ impl Vt {
         at_prompt
     }
 
-    /// The logical lines of the last `rows` rows up to the cursor's line, oldest first, for
-    /// placing trigger matches seen in the output stream. Valid under this lock only.
-    pub fn trigger_screen_lines(&self, rows: u64) -> Vec<ScreenLine> {
+    /// The screen row of the cursor, unless the alternate screen is shown: where trigger
+    /// matches seen in the output stream are placed from.
+    pub fn trigger_cursor_row(&self) -> Option<u64> {
+        if self.alt_screen() {
+            return None;
+        }
+        triggers::cursor_row(&self.term)
+    }
+
+    /// The logical lines in screen rows `rows` up to the cursor's line, oldest
+    /// first, for placing trigger matches. Valid under this lock only.
+    pub fn trigger_screen_lines(&self, rows: Range<u64>) -> Vec<ScreenLine> {
         if self.alt_screen() {
             return Vec::new();
         }
-        triggers::recent_lines(&self.term, rows)
+        triggers::lines_in(&self.term, rows)
     }
 
     /// Highlight bytes `bytes` of `line` (from [`Vt::trigger_screen_lines`] under the same
@@ -729,7 +780,8 @@ impl Vt {
 
     /// Put a mark (like a prompt mark, without an exit status) on the first row of `line`.
     pub fn add_trigger_mark(&mut self, line: &ScreenLine) -> bool {
-        let Some(at) = triggers::first_row(line)
+        let Some(at) = line
+            .first_row()
             .and_then(|row| text::point(&self.term, 0, row))
             .and_then(|at| self.term.track_grid_ref(at).ok())
         else {
@@ -1413,11 +1465,19 @@ impl Vt {
             }
             None => (Vec::new(), None),
         };
+        let copy_cursor = self.copy_mode_cursor().and_then(|at| {
+            Some(CellPoint {
+                col: at.col,
+                row: to_viewport(u32::try_from(at.row).ok()?)?,
+            })
+        });
         render::Overlays {
             scrollbar,
             prompts,
             matches,
             active_match,
+            copy_mode: self.copy_mode(),
+            copy_cursor,
             triggers: self.triggers.visible(scrollbar.offset, rows),
         }
     }

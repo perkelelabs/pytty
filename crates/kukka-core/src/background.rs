@@ -127,7 +127,9 @@ mod tests {
         assert_eq!((first.width, first.height), (6, 4));
         assert_eq!(&first.rgba[..4], &[10, 20, 30, 255]);
         let (tx, rx) = mpsc::channel();
-        load(&dir.join("missing.png"), move |image| tx.send(image).unwrap());
+        load(&dir.join("missing.png"), move |image| {
+            tx.send(image).unwrap()
+        });
         assert!(rx.recv().unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }

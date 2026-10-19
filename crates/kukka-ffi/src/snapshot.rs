@@ -73,7 +73,10 @@ struct Owned {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_snapshot(app: *mut KukkaApp, window: u64) -> *mut KukkaWindowSnapshot {
+pub unsafe extern "C" fn kukka_app_snapshot(
+    app: *mut KukkaApp,
+    window: u64,
+) -> *mut KukkaWindowSnapshot {
     let app = unsafe { self::app(app) };
     let Some(snapshot) = app.ws.snapshot(WindowId::from_raw(window)) else {
         return std::ptr::null_mut();
@@ -96,7 +99,13 @@ pub unsafe extern "C" fn kukka_app_snapshot(app: *mut KukkaApp, window: u64) -> 
                     };
                     match node.kind {
                         LayoutNodeKind::Pane(pane) => c.pane = pane.get(),
-                        LayoutNodeKind::Split { id, axis, ratio, first, second } => {
+                        LayoutNodeKind::Split {
+                            id,
+                            axis,
+                            ratio,
+                            first,
+                            second,
+                        } => {
                             c.split = id.get();
                             c.axis = match axis {
                                 Axis::Horizontal => KukkaAxis::Horizontal,

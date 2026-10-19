@@ -1077,11 +1077,11 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 }
 
 /// Runs the app and returns its exit code; the error is a user-facing message.
-pub fn run() -> std::result::Result<i32, String> {
-    run_app().map_err(|err| err.message())
+pub fn run(launch: crate::launch::Launch) -> std::result::Result<i32, String> {
+    run_app(launch).map_err(|err| err.message())
 }
 
-fn run_app() -> Result<i32> {
+fn run_app(launch: crate::launch::Launch) -> Result<i32> {
     // SAFETY: process/thread initialisation before any window exists.
     unsafe {
         // Normally already set by the manifest (then this fails harmlessly).
@@ -1093,7 +1093,11 @@ fn run_app() -> Result<i32> {
         .ok()
         .and_then(|v| v.parse::<u32>().ok());
     // Test runs (smoke exit or a debug script) keep going without a GPU and log instead.
-    let testing = smoke_exit_ms.is_some() || std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some();
+    let scripted = std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some();
+    if scripted {
+        super::util::capture_logs();
+    }
+    let testing = smoke_exit_ms.is_some() || scripted;
     let app = App::new(testing)?;
     if testing {
         let _ = app.gpu();
@@ -1105,9 +1109,18 @@ fn run_app() -> Result<i32> {
         // SAFETY: timer on our own message window.
         unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
     }
-    // Reopen the last session's windows (`[restore]`), else one new window.
-    let restored = app.restore_session();
-    let opened = if restored {
+    // A hotkey window, or a window in the directory asked for ("Open kukka here"), else the
+    // last session's windows (`[restore]`), else one new window.
+    let opened = if launch.hotkey_window {
+        app.toggle_dropdown();
+        Ok(())
+    } else if let Some(cwd) = launch.cwd {
+        let options = kukka_core::workspace::SpawnOptions {
+            cwd: Some(cwd),
+            ..Default::default()
+        };
+        app.ws().open_window_with(None, &options).map(drop)
+    } else if app.restore_session() {
         Ok(())
     } else {
         app.ws().open_window(None).map(drop)

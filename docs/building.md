@@ -92,12 +92,15 @@ invalidate the host build cache.
 | Platform-independent tests (any host) | `cargo test -p kukka-windows` |
 | Scripted self-test on Windows (see [windows.md](windows.md#scripted-self-test-and-ci)) | `` $env:KUKKA_DEBUG_SCRIPT = "type echo ('ku' + 'kka')\n`nexpect kukka`nshot kukka.png`nquit"; target\windows\x86_64-pc-windows-msvc\debug\kukka.exe `` (typed text must not contain the expected output) |
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
+| Zip and per-user MSI (on Windows, after a release build and `fetch-conpty.sh <triple> release`; needs `dotnet tool install --global wix --version 7.0.0`, see [windows.md](windows.md#packaging)) | `$env:WIX_EULA = 'wix7'; apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
+| Install, self-test and uninstall an MSI (on Windows) | `apps/windows/packaging/test-install.ps1 -Msi dist\kukka-<version>-x64.msi -Out install-test` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `KUKKA_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/kukka.exe` |
 
-Output: `target/windows/<target>/<profile>/kukka.exe`. Icon, version info and the application
+Output: `target/windows/<target>/<profile>/kukka.exe` (and `kukka-console.exe`, the console CLI
+packaged as `bin\kukka.exe`). Icon, version info and the application
 manifest are embedded by the build script without `rc.exe`/`llvm-rc`. On non-Windows hosts the
 crate builds as a stub binary so `cargo build --workspace` keeps working. Logs go to
-`OutputDebugString` (DebugView) and, in debug builds, stderr. Design notes: [windows.md](windows.md).
+`OutputDebugString` (DebugView) and, in debug builds or while a `KUKKA_DEBUG_SCRIPT` runs, stderr. Design notes: [windows.md](windows.md).
 
 ## macOS app
 

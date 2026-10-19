@@ -258,6 +258,10 @@ impl Renderer {
         let metrics = *self.fonts.metrics();
         let [left, top, ..] = self.padding_px();
         let surface = [-left, -top, self.size.0 as i32, self.size.1 as i32];
+        self.under.clear();
+        self.over.clear();
+        // Timestamps first: the cursor and prompt marks go over them.
+        self.grid.timestamp_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
         overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
         self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
         self.over.extend(overlays::flash_quad(frame, surface));

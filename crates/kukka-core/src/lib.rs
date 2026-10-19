@@ -5,19 +5,19 @@
 //! See `docs/core-api.md` for how a frontend drives it.
 
 pub mod action;
-pub mod config;
-pub mod import;
 mod background;
 mod badge;
+pub mod config;
 mod frame;
+pub mod import;
 pub mod layout;
 pub mod links;
 pub mod palette;
 pub mod session;
 pub mod shell_integration;
 pub mod status;
-mod tmux;
 pub mod theme;
+mod tmux;
 pub mod triggers;
 pub mod workspace;
 
@@ -30,10 +30,10 @@ pub use kukka_frame as frame_types;
 pub use kukka_frame::Frame;
 pub use kukka_pty::{ExitStatus, ProcessInfo};
 pub use kukka_vt::{
-    AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction,
-    KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, ProgramState, Progress, ScreenPoint, Scroll, Scrollbar, SearchCase, SearchQuery,
-    SearchStatus, SemanticMark, TermColors,
+    AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize,
+    KeyAction, KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent,
+    MouseShape, OptionAsAlt, ProgramState, Progress, ScreenPoint, Scroll, Scrollbar, SearchCase,
+    SearchQuery, SearchStatus, SemanticMark, TermColors,
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
@@ -49,7 +49,6 @@ pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
     ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, Notifier, Notify, PaneMatches,
-    PaneScope,
-    SavedSession, SpawnOptions, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
+    PaneScope, SavedSession, SpawnOptions, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
     default_state_dir,
 };

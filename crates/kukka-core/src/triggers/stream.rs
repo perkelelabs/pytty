@@ -159,7 +159,11 @@ impl LineStream {
                 },
                 State::TextEscape => {
                     // `ESC \` is ST; any other escape ends the string and starts anew.
-                    self.state = if b == b'\\' { State::Ground } else { State::Escape };
+                    self.state = if b == b'\\' {
+                        State::Ground
+                    } else {
+                        State::Escape
+                    };
                     if b != b'\\' {
                         continue;
                     }
@@ -220,19 +224,31 @@ mod tests {
             b"\x1bP+q4d\x1b\\dcs gone\n",
             b"\x1b(Bcharset\nprompt$ ",
         ]);
-        assert_eq!(out, ["error: disk", "plain", "link text", "dcs gone", "charset"]);
+        assert_eq!(
+            out,
+            ["error: disk", "plain", "link text", "dcs gone", "charset"]
+        );
         assert_eq!(partial.as_deref(), Some("prompt$ "));
     }
 
     #[test]
     fn handles_carriage_returns_backspace_and_split_chunks() {
-        let (out, _) = lines(&[b"progress 10%\rprogress 100%\r\n", b"ab\x08c\n", b"\xc3", b"\xa4 split \x1b[3", b"1mutf8\n"]);
+        let (out, _) = lines(&[
+            b"progress 10%\rprogress 100%\r\n",
+            b"ab\x08c\n",
+            b"\xc3",
+            b"\xa4 split \x1b[3",
+            b"1mutf8\n",
+        ]);
         assert_eq!(out, ["progress 100%", "ac", "\u{e4} split utf8"]);
     }
 
     #[test]
     fn skips_the_alternate_screen() {
-        let (out, partial) = lines(&[b"before\n\x1b[?1049hvim screen\nstuff", b"\x1b[?1049lafter\n"]);
+        let (out, partial) = lines(&[
+            b"before\n\x1b[?1049hvim screen\nstuff",
+            b"\x1b[?1049lafter\n",
+        ]);
         assert_eq!(out, ["before", "after"]);
         assert_eq!(partial, None);
     }

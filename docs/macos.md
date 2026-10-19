@@ -280,7 +280,10 @@ config. The Swift side mirrors it and does platform work only:
   controlling terminal (`TIOCSCTTY`) and then execs it (Ctrl-C and job control depend on
   it). `bundle.sh` builds `crates/kukka-pty/helper/ctty_exec.c` into
   `Kukka.app/Contents/Helpers/kukka-ctty-exec` (universal in release) and signs it before
-  the app; `scripts/checks.sh` checks that Ctrl-C interrupts `sleep`.
+  the app. Inside the bundle `kukka_app_new` hands it to `kukka_pty::set_ctty_helper`
+  before anything spawns, so the app never writes kukka-pty's fallback copy to
+  `$TMPDIR/kukka-<uid>/`; a missing helper is a startup warning. `scripts/checks.sh`
+  checks that Ctrl-C interrupts `sleep`.
 - **Licenses.** `bundle.sh` copies `docs/licenses.md` to `Kukka.app/Contents/Resources`;
   "Acknowledgements" in the Help menu opens it.
 

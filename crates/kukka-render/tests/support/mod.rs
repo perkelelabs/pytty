@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use kukka_frame::{
     Attrs, BackgroundImage, Badge, BadgePosition, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame,
-    ImageData, ImageFit, ImagePlacement, Overlay, OverlayKind, Preedit, Rgb, Row, Style, Underline, Z_BELOW_BACKGROUNDS,
+    ImageData, ImageFit, ImagePlacement, Overlay, OverlayKind, Preedit, Rgb, Row, RowTimestamp, Style, Timestamps,
+    Underline, Z_BELOW_BACKGROUNDS,
 };
 use kukka_render::{FontConfig, Image};
 use unicode_segmentation::UnicodeSegmentation;
@@ -320,6 +321,23 @@ pub fn broadcast_scene() -> Frame {
     b.cursor(2, 2, CursorShape::Block);
     b.frame.overlays.push(Overlay { kind: OverlayKind::SearchMatch, rect: CellRect { col: 2, row: 0, cols: 4, rows: 1 }, color: YELLOW });
     b.frame.broadcast = true;
+    b.finish()
+}
+
+/// Row timestamps over the right end of their rows. Row 2 has row 1's time and shows none;
+/// row 5 has row 3's but after a gap, so it shows its own.
+pub fn timestamps_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(32, 6);
+    b.put_fg(0, 0, "$ make", FG);
+    b.put_fg(1, 0, "compiling kukka-render v0.1.0 (debug)", FG);
+    b.put_fg(2, 0, "compiling kukka-text v0.1.0", FG);
+    b.put_fg(3, 0, "finished in 4.2 s", FG);
+    b.put_fg(5, 0, "$ ", FG);
+    b.cursor(2, 5, CursorShape::Block);
+    let stamp = |row, text: &str| RowTimestamp { row, text: text.into() };
+    let rows = vec![stamp(0, "14:03:55"), stamp(1, "14:03:56"), stamp(2, "14:03:56"), stamp(3, "14:03:59"), stamp(5, "14:03:59")];
+    b.frame.timestamps = Some(Timestamps { color: COMMENT, rows });
     b.finish()
 }
 

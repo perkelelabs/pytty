@@ -320,12 +320,14 @@ enum DebugAutomation {
         for ch in text {
             let isReturn = ch == "\n"
             let s = isReturn ? "\r" : String(ch)
+            // Return and Delete (DEL) as their keys; anything else as text.
+            let keyCode: UInt16 = isReturn ? 0x24 : ch == "\u{7f}" ? 0x33 : 0xFFFF
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 guard let event = NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, characters: s,
                     charactersIgnoringModifiers: s, isARepeat: false,
-                    keyCode: isReturn ? 0x24 : 0xFFFF) else { continue }
+                    keyCode: keyCode) else { continue }
                 window.sendEvent(event)
             }
         }

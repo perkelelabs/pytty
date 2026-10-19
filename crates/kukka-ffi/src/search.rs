@@ -89,11 +89,18 @@ pub unsafe extern "C" fn kukka_app_search(
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_search_status(app: *mut KukkaApp, pane: u64) -> KukkaSearchStatus {
+pub unsafe extern "C" fn kukka_app_search_status(
+    app: *mut KukkaApp,
+    pane: u64,
+) -> KukkaSearchStatus {
     unsafe { self::app(app) }
         .ws
         .session(self::pane(pane))
         .and_then(|s| s.search_status().ok())
         .map(Into::into)
-        .unwrap_or(KukkaSearchStatus { total_matches: 0, selected: -1, truncated: false })
+        .unwrap_or(KukkaSearchStatus {
+            total_matches: 0,
+            selected: -1,
+            truncated: false,
+        })
 }

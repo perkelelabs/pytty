@@ -38,6 +38,9 @@ mod tests {
             "on build [prod]!"
         );
         assert_eq!(interpolate("plain\nlines", value), "plain\nlines");
-        assert_eq!(interpolate("open \\(session.hostname", value), "open \\(session.hostname");
+        assert_eq!(
+            interpolate("open \\(session.hostname", value),
+            "open \\(session.hostname"
+        );
     }
 }

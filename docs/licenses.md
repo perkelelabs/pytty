@@ -38,6 +38,13 @@ when drawing.
 **Reserved Font Names.** The font is distributed as Nerd Fonts names it, Symbols Nerd Font;
 the Reserved Font Names "Font Awesome" and "Pomicons" are not used.
 
+## ConPTY (Windows packages)
+
+`conpty.dll` and `OpenConsole.exe` next to `kukka.exe` in the Windows zip and installer come
+unmodified from Microsoft's `Microsoft.Windows.Console.ConPTY` NuGet package (built from
+https://github.com/microsoft/terminal; version pinned in `apps/windows/scripts/fetch-conpty.sh`).
+MIT License, Copyright (c) Microsoft Corporation.
+
 ## Not shipped
 
 JetBrains Mono (`crates/kukka-text/testdata/fonts`, SIL OFL 1.1, Copyright 2020 The JetBrains

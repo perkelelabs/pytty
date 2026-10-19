@@ -116,7 +116,7 @@ instant = true
     let highlight = frame
         .overlays
         .iter()
-        .find(|o| o.kind == OverlayKind::TriggerHighlight)
+        .find(|o| matches!(o.kind, OverlayKind::TriggerHighlight))
         .expect("a highlight");
     assert_eq!(highlight.rect.row, 1);
     assert_eq!(
@@ -153,8 +153,29 @@ instant = true
     );
 }
 
+fn row_text(frame: &Frame, row: u16) -> String {
+    frame.rows[usize::from(row)]
+        .cells
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
+
+/// The text of the rows with trigger highlights.
+fn highlighted(frame: &Frame) -> Vec<String> {
+    frame
+        .overlays
+        .iter()
+        .filter(|o| matches!(o.kind, OverlayKind::TriggerHighlight))
+        .map(|o| row_text(frame, o.rect.row))
+        .collect()
+}
+
 #[test]
-fn every_line_of_a_flood_is_matched() {
+fn every_line_of_a_flood_is_matched_and_placed() {
+    // Highlights all through the flood: placed where they scrolled to, not only near the end.
     let triggers = r##"
 [[triggers]]
 regex = '^(\d+)$'
@@ -162,21 +183,34 @@ action = "set_user_var"
 var = "n"
 text = "$1"
 [[triggers]]
-regex = '^199990$'
+regex = '^19\d{3}5$|^199990$'
 action = "highlight"
 color = "#00ff00"
 "##;
     let (session, woken) = session("seq 1 200000; sleep 5", triggers);
-    wait(&session, &woken, "the last line matched", |frame, _| {
+    let (frame, _) = wait(&session, &woken, "the last line matched", |frame, _| {
         session.user_var("n").as_deref() == Some("200000")
-            && frame
-                .overlays
-                .iter()
-                .any(|o| matches!(o.kind, OverlayKind::TriggerHighlight))
+            && highlighted(frame).iter().any(|t| t == "199990")
     });
+    let mut at_end = highlighted(&frame);
+    at_end.sort();
+    assert_eq!(at_end, ["199985", "199990", "199995"]);
+    // Thousands of rows up, the highlights are on the lines that matched.
+    session.scroll(kukka_core::Scroll::Lines(-5000));
+    let mut frame = Frame::default();
+    session.fill_frame(&mut frame).unwrap();
+    let up = highlighted(&frame);
+    assert!(up.len() >= 2, "{up:?}");
+    assert!(
+        up.iter()
+            .all(|t| t.len() == 6 && t.starts_with("19") && t.ends_with('5')),
+        "{up:?}"
+    );
     let stats = session.trigger_stats();
     let load = |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(load(&stats.lines), 200_000);
     assert_eq!(load(&stats.lost_bytes), 0);
-    assert!(load(&stats.fired) > 200_000, "{}", load(&stats.fired));
+    // 200000 user variables, 1000 highlights in the flood and the one at its end.
+    assert_eq!(load(&stats.fired), 201_001);
+    assert_eq!(load(&stats.unplaced), 0);
 }

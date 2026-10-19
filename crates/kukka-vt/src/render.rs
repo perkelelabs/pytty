@@ -58,6 +58,10 @@ pub(crate) struct Overlays {
     pub(crate) prompts: Vec<(u16, Option<i32>)>,
     pub(crate) matches: Vec<MatchSpan>,
     pub(crate) active_match: Option<MatchSpan>,
+    /// Copy mode is on: its cursor (in the viewport, `None` out of view) replaces the
+    /// terminal's.
+    pub(crate) copy_mode: bool,
+    pub(crate) copy_cursor: Option<CellPoint>,
     pub(crate) triggers: Vec<TriggerSpan>,
 }
 
@@ -265,6 +269,16 @@ impl RenderFrame<'_> {
     }
 
     pub fn cursor(&self) -> CursorState {
+        if self.parts.overlays.copy_mode {
+            return CursorState {
+                position: self.parts.overlays.copy_cursor,
+                visible: true,
+                blinking: false,
+                shape: CursorShape::Block,
+                on_wide_char: false,
+                password_input: false,
+            };
+        }
         let Ok(cursor) = self.snapshot.cursor() else {
             return CursorState {
                 position: None,

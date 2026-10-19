@@ -13,6 +13,8 @@ use std::path::PathBuf;
 mod unix;
 #[cfg(unix)]
 use unix as sys;
+#[cfg(target_os = "macos")]
+pub use unix::set_ctty_helper;
 
 #[cfg(windows)]
 mod conpty;

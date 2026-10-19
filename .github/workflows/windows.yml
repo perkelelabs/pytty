@@ -1,7 +1,8 @@
 # Windows: workspace tests (including PTY/ConPTY runtime tests), the kukka.exe build, and a
 # scripted self-test of the real app (spawns the shell through the sideloaded ConPTY, types a
-# command, waits for its output, captures the window) uploaded as artifacts.
-# Docs: docs/windows.md#ci
+# command, waits for its output, captures the window) uploaded as artifacts. In parallel, the
+# package job builds the zip and MSI and tests installing, running and uninstalling them.
+# Shared setup: .github/actions/windows-setup. Docs: docs/windows.md#ci
 name: windows
 
 on:
@@ -46,66 +47,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/windows-setup
+        id: setup
         with:
-          targets: ${{ matrix.target }}
-
-      - uses: mlugg/setup-zig@v2
-        if: matrix.zig == 'native'
-        with:
-          version: ${{ env.ZIG_VERSION }}
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.zig }}
           cache-key: ${{ matrix.target }}
-
-      # The native aarch64-windows Zig 0.16.0 crashes (0xc0000005) on windows-11-arm, and
-      # there is no 0.16.x fix release. Its x86_64 build runs under Windows on ARM's x64
-      # emulation and still targets aarch64-windows-msvc (libghostty-vt-sys always passes
-      # -Dtarget for msvc targets). Pinned by SHA-256 and kept in the tool cache.
-      - name: Zig (x86_64 build under emulation)
-        if: matrix.zig == 'x64-emulated'
-        id: zig-x64
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/zig-x86_64-windows-${{ env.ZIG_VERSION }}
-          key: zig-x86_64-windows-${{ env.ZIG_VERSION }}
-
-      - name: Install Zig (x86_64 build)
-        if: matrix.zig == 'x64-emulated'
-        env:
-          ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION"
-          if ("${{ steps.zig-x64.outputs.cache-hit }}" -ne "true") {
-            $zip = Join-Path $env:RUNNER_TEMP "zig.zip"
-            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
-            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:ZIG_SHA256) { throw "Zig download checksum mismatch" }
-            Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          }
-          $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          & (Join-Path $dir "zig.exe") version
-
-      # Zig's global cache (package downloads, compiled build runner); setup-zig does this
-      # for the native job. Saved explicitly after "Build tests": actions/cache only saves
-      # when the whole job passes, so a failing test would make every run re-fetch Ghostty's
-      # dependencies (and hit their servers' hiccups).
-      - name: Restore Zig global cache
-        if: matrix.zig == 'x64-emulated'
-        id: zig-global
-        uses: actions/cache/restore@v6
-        with:
-          path: ~\AppData\Local\zig
-          key: zig-global-${{ matrix.target }}-${{ env.ZIG_VERSION }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
-          restore-keys: zig-global-${{ matrix.target }}-${{ env.ZIG_VERSION }}-
-
-      # The libghostty-vt build (git fetch of the pinned Ghostty commit, Zig's local
-      # .zig-cache passed as --cache-dir) lives in the vendored path crate's OUT_DIR, so
-      # workspace crates must be cached too: that is what makes later runs skip the
-      # 6-10 minute engine build. Saved on failure too, for the same reason as the Zig cache.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          cache-workspace-crates: "true"
-          cache-on-failure: "true"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # kukka-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
       # The shell-integration tests skip shells that are missing: make sure pwsh (preinstalled
@@ -118,12 +65,15 @@ jobs:
       - name: Build tests
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --no-run
 
+      # Saved right after the first build: actions/cache only saves when the whole job passes,
+      # so a failing test would make every run re-fetch Ghostty's dependencies (and hit their
+      # servers' hiccups).
       - name: Save Zig global cache
-        if: always() && matrix.zig == 'x64-emulated' && steps.zig-global.outputs.cache-hit != 'true'
+        if: always() && matrix.zig == 'x64-emulated' && steps.setup.outputs.zig-cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~\AppData\Local\zig
-          key: ${{ steps.zig-global.outputs.cache-primary-key }}
+          key: ${{ steps.setup.outputs.zig-cache-key }}
 
       # Render goldens get their own step (and artifact) below.
       - name: Test (workspace except render goldens)
@@ -145,61 +95,15 @@ jobs:
         shell: bash
         run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} debug
 
-      # The debug build is a console app: its log goes to stdout/stderr. The script drives the
-      # real window (see apps/windows/src/win/window/debug.rs) and exits non-zero on failure.
+      # The script drives the real window (apps/windows/src/win/window/debug.rs) through
+      # apps/windows/scripts/self-test.ps1 and fails on any step; the debug build is a console
+      # app, so it is also the CLI.
       - name: Self-test
         if: success() || failure()
         timeout-minutes: 5
         run: |
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          $shots = (Resolve-Path artifacts).Path
-          # Single-quoted: pwsh must not expand the $ and ` the typed commands contain.
-          # The image step prints the app icon (written to %LOCALAPPDATA%\kukka at start)
-          # inline with OSC 1337 File, to see whether it survives ConPTY. The default shell is
-          # pwsh with automatic shell integration: prompt marks (OSC 133) must arrive, and a
-          # command exiting 3 must be reported as CommandFinished(3). In the split, the CLI
-          # (the same kukka.exe, finding its pane via KUKKA_PANE) sets a badge over IPC, and
-          # bells ring for 1.5 s (the visual bell fades in 200 ms) while one shot catches both.
-          $script = @'
-          type echo ('hel' + 'lo')\n
-          expect hello
-          settle
-          shot SHOTS/kukka.png
-          type $p = Join-Path $env:LOCALAPPDATA 'kukka/kukka.png'; $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); Write-Host -NoNewline ("`e]1337;File=inline=1;width=16;height=8:" + $b + "`a"); Write-Host ''; echo ('ima' + 'ge-done')\n
-          expect image-done
-          settle
-          shot SHOTS/kukka-image.png
-          expectlog mark PromptStart
-          type cd C:\\; pwsh -NoProfile -Command 'exit 3'\n
-          expectlog command finished: exit Some(3)
-          do split:right
-          type echo ('wor' + 'ld')\n
-          expect world
-          settle
-          shot SHOTS/kukka-split.png
-          type & $env:KUKKA_EXE set-badge CI; echo ('bad' + 'ge-set')\n
-          expect badge-set
-          type 1..30 | % { Write-Host -NoNewline ([char]7); Start-Sleep -Milliseconds 50 }; echo ('bel' + 'l-done')\n
-          expectlog rang the bell
-          shot SHOTS/kukka-badge-bell.png
-          expect bell-done
-          find world
-          settle
-          shot SHOTS/kukka-find.png
-          findclose
-          settings
-          settle
-          shotsettings SHOTS/kukka-settings.png
-          quit
-          '@
-          $env:KUKKA_DEBUG_SCRIPT = $script.Replace('SHOTS', $shots)
           $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"
-          $env:KUKKA_EXE = $exe
-          # Visual bell (the default is sound); nothing else differs from the defaults.
-          $env:KUKKA_CONFIG = Join-Path $env:RUNNER_TEMP "kukka-config.toml"
-          Set-Content $env:KUKKA_CONFIG "[notifications]`nbell = `"visual`""
-          & $exe 2>&1 | Tee-Object -FilePath artifacts\kukka.log
-          if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }
+          apps/windows/scripts/self-test.ps1 -Exe $exe -Cli $exe -Out artifacts
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -214,4 +118,83 @@ jobs:
           name: golden-diffs-${{ matrix.target }}
           # CARGO_TARGET_TMPDIR is per target triple when building with --target.
           path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/tmp/golden/windows/
+          if-no-files-found: ignore
+
+  # Release build, portable zip and per-user MSI (apps/windows/packaging), uploaded per arch,
+  # then installed, self-tested and uninstalled. In parallel with the tests: the release build
+  # (thin LTO, and its own libghostty-vt build) does not slow their feedback.
+  package:
+    name: package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            zig: native
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            zig: x64-emulated
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WIX_VERSION: 7.0.0
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/windows-setup
+        id: setup
+        with:
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.zig }}
+          cache-key: ${{ matrix.target }}-release
+
+      - name: Build release
+        run: cargo build --release -p kukka-windows --target ${{ matrix.target }}
+
+      - name: Save Zig global cache
+        if: always() && matrix.zig == 'x64-emulated' && steps.setup.outputs.zig-cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~\AppData\Local\zig
+          key: ${{ steps.setup.outputs.zig-cache-key }}
+
+      - name: Fetch ConPTY
+        shell: bash
+        run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
+
+      # The .NET SDK is on both images. WiX v7 binaries come under the Open Source
+      # Maintenance Fee EULA (docs/windows.md#packaging), accepted with WIX_EULA below.
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today) nothing is signed.
+      - name: Package
+        env:
+          WIX_EULA: wix7
+          KUKKA_SIGNTOOL_ARGS: ${{ secrets.WINDOWS_SIGNTOOL_ARGS }}
+        run: apps/windows/packaging/package.ps1 -Target ${{ matrix.target }} -OutDir dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kukka-windows-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.msi
+          if-no-files-found: error
+
+      - name: Install, self-test and uninstall
+        timeout-minutes: 10
+        run: apps/windows/packaging/test-install.ps1 -Msi (Get-Item dist/*.msi).FullName -Out install-test
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: install-test-${{ matrix.target }}
+          path: install-test/
           if-no-files-found: ignore

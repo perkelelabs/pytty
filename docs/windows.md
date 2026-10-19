@@ -274,7 +274,8 @@ the AppUserModelID `Kukka.Terminal` (`SetCurrentProcessExplicitAppUserModelID`, 
 groups its taskbar buttons) and registers it per user the way the Windows App SDK does for
 unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `DisplayName` and
 `IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
-shortcut is needed. Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
+shortcut is needed (the MSI writes the same key and a shortcut carrying the same id, see
+[Packaging](#packaging), so the zip works as well as an installed copy). Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
 with a `ToastGeneric` title/body, tagged per pane so a newer one replaces the older;
 `ToastNotification::Activated` posts `WM_APP+4` to the window.
 
@@ -288,6 +289,74 @@ the kernel32 pseudo console. `conpty.dll` looks for `OpenConsole.exe` in its own
 first (then `<arch>\OpenConsole.exe`), so both files sit flat next to the exe. Binaries are never
 committed.
 
+## Packaging
+
+`apps/windows/packaging/package.ps1 -Target <triple>` turns a release build (plus
+`fetch-conpty.sh <triple> release`) into `dist/kukka-<version>-<x64|arm64>.zip` and `.msi`, with
+the same layout in both:
+
+| File | What |
+|---|---|
+| `kukka.exe` | The app (release builds are GUI-subsystem) |
+| `bin\kukka.exe` | The console CLI, built from `src/console.rs` (`kukka-console`): CLI subcommands run there, anything else starts `..\kukka.exe` with the same arguments and returns, like `code .`. Only `bin\` goes on PATH, so shells wait for `kukka list` and see its output, which a GUI binary gets neither of |
+| `conpty.dll`, `OpenConsole.exe` | Sideloaded ConPTY |
+| `LICENSE.txt`, `licenses.md` | kukka's license and third-party notices |
+
+The app takes `--cwd <dir>` (first window's shell starts there; no session restore) and
+`--toggle-quick-terminal` (opens the hotkey window; the CLI forwards it when no kukka runs).
+Parsing: `src/launch.rs` (clap, tested); `kukka_cli::run` sees the arguments first.
+
+**MSI** (`kukka.wxs`, WiX v7 `wix build`): per user, no elevation, into
+`%LOCALAPPDATA%\Programs\kukka`. It adds a Start-menu shortcut `kukka.lnk` with
+`System.AppUserModel.ID = Kukka.Terminal` (what the process adopts, so taskbar pins group with
+it), the toast registration `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal`, `bin\` at
+the end of the user PATH, and "Open kukka here" on folder backgrounds, folders and drives
+(`HKCU\Software\Classes\{Directory\Background,Directory,Drive}\shell\kukka`, command
+`"<dir>\kukka.exe" --cwd "%V\."`: the `\.` stops a drive root's backslash from escaping the
+quote; `launch.rs` makes the path absolute, dropping it). `msiexec /i kukka.msi CONTEXTMENU=0`
+leaves the verbs out. Every component's key path is a value under `HKCU\Software\kukka` (the
+per-user rule), and uninstall deletes that key, the verbs, the toast key, the PATH entry, the
+shortcut and the install folder. Settings and state (`%APPDATA%\kukka`, `%LOCALAPPDATA%\kukka`)
+stay. Upgrades are major upgrades keyed by the package `Id`.
+
+Why WiX and an MSI: Windows Installer gives per-user installs without elevation, transactional
+rollback, tracked removal of every file and registry value, `msiexec /qn` for silent installs,
+and the installer type winget and Intune handle best. cargo-wix's last release (0.3.9) only
+drives WiX v3, so `package.ps1` calls `wix` directly. MSIX would need a trusted signature to
+install at all, a different app identity (package family name instead of the AUMID above), and
+a COM shell extension for the folder verb. Inno Setup (what VS Code's user installer uses) would
+work too, but needs scripted code for PATH editing that the MSI declares.
+
+**WiX licence.** WiX v7 binaries come under the Open Source Maintenance Fee EULA: organisations
+using it for revenue-generating work with US$10,000 or more annual revenue must sponsor the WiX
+project; others use it free. `wix` refuses to build until the EULA is accepted: CI passes
+`-acceptEula wix7` (`WIX_EULA` in `windows.yml`). Whoever ships kukka decides whether that fits.
+
+**Signing hook.** Nothing is signed today. Set the repository secret `WINDOWS_SIGNTOOL_ARGS`
+and `package.ps1` runs `signtool sign <those arguments>` on both `kukka.exe` files (before
+zipping and packing) and on the MSI (`conpty.dll` and `OpenConsole.exe` keep Microsoft's
+signatures). Arguments are split on spaces, so paths in them must not contain any. Publicly
+trusted code-signing keys must now live in hardware or a cloud HSM (no exportable PFX), so the
+arguments name a provider. With Azure Artifact Signing (formerly Trusted Signing), for example:
+`/fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib <Azure.CodeSigning.Dlib.dll>
+/dmdf <metadata.json>`, after an `azure/login` step and installing the signing client.
+Microsoft's `azure/artifact-signing-action` does not run on Windows on ARM runners, hence the
+signtool route.
+
+**winget.** `apps/windows/packaging/winget/` is a draft manifest set (schema 1.12.0, what
+winget-pkgs uses; validated against the schemas) for `Kukka.Kukka`: per-user MSI for x64 and
+arm64, `Commands: kukka`, minimum Windows 10 2004 (the sideloaded ConPTY's). The URLs assume
+GitHub release assets, which need a public repository, and the hashes are zeros until a release
+(`package.ps1` prints the SHA-256 lines). Not submitted: publishing is the owner's call.
+
+**CI** (`package` job in `windows.yml`, x64 and arm64, parallel to the tests): release build,
+ConPTY, `package.ps1`, the zip and MSI as the `kukka-windows-<target>` artifact, then
+`test-install.ps1`: `msiexec /i /qn`; checks the files, registry keys, shortcut target and
+AppUserModelID, verb command and user PATH; `kukka help` through PATH must reach `bin\`; the
+full self-test runs against the app the shortcut points to (badge through `kukka` on PATH); the
+verb's `--cwd "<dir>\."` must start the shell in that folder; `msiexec /x /qn`; everything
+checked before must be gone. msiexec logs and the self-test go to `install-test-<target>`.
+
 ## Not done yet
 
 - Tooltips on the find bar's buttons; a shortcut recorder and colour list editing in
@@ -300,6 +369,9 @@ committed.
 | File | Contents |
 |---|---|
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
+| `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start kukka with its log in a file and wait |
+| `packaging/` | `package.ps1` (zip, MSI, signing hook), `kukka.wxs`, `test-install.ps1`, `winget/` draft |
+| `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
 | `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
@@ -324,7 +396,8 @@ pane to show it, else the run fails), `expectlog <text>` (the same for a log lin
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
-failed. Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
+failed. While a script runs, release builds print their log to stderr too
+(`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
 cropped to the visible frame. With a script (or `KUKKA_SMOKE_EXIT_MS`) a missing GPU is logged
 instead of fatal.
 
@@ -337,13 +410,14 @@ the engine build and the dependency downloads. `cargo test --workspace` runs nat
 PTY tests use real ConPTY), the render goldens (compared with the committed ones in
 `crates/kukka-render/tests/golden/windows/`; failing and missing scenes are uploaded as
 `.actual.png` and `.diff.png` in the `golden-diffs-<target>` artifact), `kukka.exe`,
-`fetch-conpty.sh`, then a self-test that types
+`fetch-conpty.sh`, then a self-test (`apps/windows/scripts/self-test.ps1`, also run against the
+installed release app by the package job, see [Packaging](#packaging)) that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
 find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
 inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
 Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
 integration) and waits with `expectlog` for an OSC 133 prompt mark and `CommandFinished` with
-exit status 3. In the split, `kukka.exe set-badge CI` (the CLI, over IPC) sets a badge and
+exit status 3. In the split, `kukka set-badge CI` (the CLI, over IPC) sets a badge and
 pwsh rings the bell for 1.5 s with `bell = "visual"` (a `KUKKA_CONFIG` file); one shot
 (`kukka-badge-bell.png`) shows both. A "Check pwsh"
 step prints which `pwsh` is on PATH, so the core's skip-if-missing pwsh integration test runs.

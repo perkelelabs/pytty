@@ -71,7 +71,12 @@ pub struct KukkaGrid {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_initial_grid(app: *mut KukkaApp, pane: u64, font_points: f32, scale: f32) -> KukkaGrid {
+pub unsafe extern "C" fn kukka_app_initial_grid(
+    app: *mut KukkaApp,
+    pane: u64,
+    font_points: f32,
+    scale: f32,
+) -> KukkaGrid {
     let app = unsafe { self::app(app) };
     let Some(size) = app.ws.session(self::pane(pane)).map(|s| s.size()) else {
         return KukkaGrid::default();
@@ -109,7 +114,9 @@ pub unsafe extern "C" fn kukka_surface_new(
     scale: f32,
 ) -> *mut KukkaSurface {
     let app = unsafe { self::app(app) };
-    let (Some(layer), Some(session)) = (NonNull::new(layer), app.ws.session_handle(self::pane(pane))) else {
+    let (Some(layer), Some(session)) =
+        (NonNull::new(layer), app.ws.session_handle(self::pane(pane)))
+    else {
         return std::ptr::null_mut();
     };
     let inner = Inner {
@@ -128,7 +135,10 @@ pub unsafe extern "C" fn kukka_surface_new(
         cursor: (0, 0, false),
         latency: Default::default(),
     };
-    Box::into_raw(Box::new(KukkaSurface { session, inner: Mutex::new(inner) }))
+    Box::into_raw(Box::new(KukkaSurface {
+        session,
+        inner: Mutex::new(inner),
+    }))
 }
 
 /// Frees the surface and its renderer. The frontend's render thread must no longer use it.
@@ -156,7 +166,10 @@ impl Inner {
         if self.renderer.is_none() {
             // SAFETY: guaranteed by the caller of `kukka_surface_new`.
             let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(self.layer) });
-            let mut renderer = log_err("renderer", Renderer::new(target, self.size, self.scale, self.font.clone()))?;
+            let mut renderer = log_err(
+                "renderer",
+                Renderer::new(target, self.size, self.scale, self.font.clone()),
+            )?;
             renderer.set_padding(Padding::uniform(self.padding));
             self.renderer = Some(renderer);
             self.stale = true;
@@ -168,12 +181,22 @@ impl Inner {
             log_err("font", renderer.set_font(self.font.clone()));
         }
         if std::mem::take(&mut self.stale) {
-            log_err("resize", renderer.resize(self.size.0, self.size.1, self.scale));
+            log_err(
+                "resize",
+                renderer.resize(self.size.0, self.size.1, self.scale),
+            );
             let (cols, rows) = renderer.grid_size_for(self.size.0, self.size.1);
             let (cell_width, cell_height) = renderer.cell_size();
             self.cell = (cell_width, cell_height);
             let padding_px = (self.padding * self.scale).round() as u32;
-            let grid = GridSize { cols, rows, cell_width, cell_height, padding_x: padding_px, padding_y: padding_px };
+            let grid = GridSize {
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+                padding_x: padding_px,
+                padding_y: padding_px,
+            };
             if self.grid != Some(grid) {
                 self.grid = Some(grid);
                 log_err("resize", session.resize(grid));
@@ -190,7 +213,12 @@ impl Inner {
 /// # Safety
 /// `surface` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_surface_resize(surface: *mut KukkaSurface, width: u32, height: u32, scale: f32) {
+pub unsafe extern "C" fn kukka_surface_resize(
+    surface: *mut KukkaSurface,
+    width: u32,
+    height: u32,
+    scale: f32,
+) {
     let mut s = unsafe { &*surface }.lock();
     let size = (width.max(1), height.max(1));
     if size != s.size || scale != s.scale {
@@ -206,7 +234,11 @@ pub unsafe extern "C" fn kukka_surface_resize(surface: *mut KukkaSurface, width:
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `surface` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_surface_reload_font(surface: *mut KukkaSurface, app: *mut KukkaApp, pane: u64) {
+pub unsafe extern "C" fn kukka_surface_reload_font(
+    surface: *mut KukkaSurface,
+    app: *mut KukkaApp,
+    pane: u64,
+) {
     let app = unsafe { self::app(app) };
     let mut s = unsafe { &*surface }.lock();
     let font = app.ws.pane_font_config(self::pane(pane));
@@ -239,7 +271,8 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
         if let Some(c) = s.frame.cursor {
             s.cursor = (c.col, c.row, c.wide);
         }
-        if (changed || s.force) && s.frame.cols > 0
+        if (changed || s.force)
+            && s.frame.cols > 0
             && let Some(renderer) = s.renderer.as_mut()
         {
             s.force = false;
@@ -293,4 +326,3 @@ pub unsafe extern "C" fn kukka_surface_metrics(surface: *mut KukkaSurface) -> Ku
         },
     }
 }
-

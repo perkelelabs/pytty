@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use common::{script, without_pty};
 use kukka_core::{
-    Action, Broadcast, Config, Direction, KeyCode, KeyEvent, Mods, Notify, PaneId, PasteOutcome,
-    TabId, WindowId, Workspace, WorkspaceEvent,
+    Action, Broadcast, Config, Direction, Frame, KeyCode, KeyEvent, Mods, Notify, PaneId,
+    PasteOutcome, TabId, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -79,6 +79,16 @@ impl Harness {
         }
     }
 
+    fn frame(&self, pane: PaneId) -> Frame {
+        let mut frame = Frame::default();
+        self.ws
+            .session(pane)
+            .unwrap()
+            .fill_frame(&mut frame)
+            .unwrap();
+        frame
+    }
+
     fn checked(&self, action: Action, pane: PaneId) -> bool {
         self.ws.action_info(action, pane).checked
     }
@@ -100,6 +110,11 @@ fn broadcast_actions_toggle_groups() {
     assert!(h.ws.is_broadcasting(a) && h.ws.is_broadcasting(b) && !h.ws.is_broadcasting(c));
     assert!(h.checked(Action::BroadcastTab, b) && !h.checked(Action::BroadcastTab, c));
     assert!(h.ws.action_info(Action::BroadcastOff, c).enabled);
+    // Their frames carry the indicator.
+    assert_eq!(
+        [a, b, c].map(|pane| h.frame(pane).broadcast),
+        [true, true, false]
+    );
     assert!(h.ws.perform(Action::BroadcastTab, c).unwrap());
     assert_eq!(
         h.ws.broadcast(window),
@@ -116,8 +131,10 @@ fn broadcast_actions_toggle_groups() {
     // The whole window, toggled on and off.
     assert!(h.ws.perform(Action::BroadcastWindow, b).unwrap());
     assert!(h.ws.is_broadcasting(b) && h.checked(Action::BroadcastWindow, c));
+    assert!(h.frame(c).broadcast);
     assert!(h.ws.perform(Action::BroadcastWindow, b).unwrap());
     assert_eq!(h.ws.broadcast(window), None);
+    assert!(!h.frame(c).broadcast);
     assert!(!h.ws.perform(Action::BroadcastOff, b).unwrap());
 
     // Picked on a pane that is not focused (a context menu), the focused pane joins.

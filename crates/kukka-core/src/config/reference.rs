@@ -216,7 +216,10 @@ fn kind_text(kind: OptionKind) -> String {
 pub fn shortcuts_markdown() -> String {
     use crate::action::{Action, KeyBindings, Platform};
     let platforms = [Platform::MacOs, Platform::Windows, Platform::Linux];
-    let bindings: Vec<KeyBindings> = platforms.iter().map(|p| KeyBindings::defaults(*p)).collect();
+    let bindings: Vec<KeyBindings> = platforms
+        .iter()
+        .map(|p| KeyBindings::defaults(*p))
+        .collect();
     let rows: Vec<(String, [String; 3])> = Action::all()
         .into_iter()
         .map(|action| {
@@ -244,7 +247,13 @@ pub fn shortcuts_markdown() -> String {
         if same_pc {
             let _ = writeln!(out, "| {title} | {} | {} |", dash(mac), dash(win));
         } else {
-            let _ = writeln!(out, "| {title} | {} | {} | {} |", dash(mac), dash(win), dash(linux));
+            let _ = writeln!(
+                out,
+                "| {title} | {} | {} | {} |",
+                dash(mac),
+                dash(win),
+                dash(linux)
+            );
         }
     }
     out

@@ -332,7 +332,9 @@ fn user_guide_shortcuts_are_current() {
     const BEGIN: &str = "<!-- shortcuts:begin (generated, see config/reference.rs) -->\n";
     const END: &str = "<!-- shortcuts:end -->";
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user-guide.md");
-    let guide = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let guide = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
     let start = guide.find(BEGIN).expect("begin marker") + BEGIN.len();
     let end = guide.find(END).expect("end marker");
     let generated = reference::shortcuts_markdown();

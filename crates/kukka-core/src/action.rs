@@ -94,6 +94,8 @@ pub enum Action {
     BroadcastPane,
     /// Typing goes to one pane again.
     BroadcastOff,
+    /// Select with the keyboard, vim style (toggles).
+    CopyMode,
     Quit,
     /// Removes a default binding in the config file.
     Unbind,
@@ -121,6 +123,7 @@ impl Action {
         ("paste", Action::Paste, "Paste"),
         ("paste_selection", Action::PasteSelection, "Paste Selection"),
         ("select_all", Action::SelectAll, "Select All"),
+        ("copy_mode", Action::CopyMode, "Copy Mode"),
         ("find", Action::Find, "Find"),
         ("find_next", Action::FindNext, "Find Next"),
         ("find_previous", Action::FindPrevious, "Find Previous"),
@@ -196,7 +199,11 @@ impl Action {
             Action::BroadcastPane,
             "Broadcast Input to This Pane",
         ),
-        ("broadcast_off", Action::BroadcastOff, "Stop Broadcasting Input"),
+        (
+            "broadcast_off",
+            Action::BroadcastOff,
+            "Stop Broadcasting Input",
+        ),
         ("quit", Action::Quit, "Quit"),
         ("unbind", Action::Unbind, "Unbind"),
     ];
@@ -244,6 +251,7 @@ impl Action {
             Action::Paste,
             Action::PasteSelection,
             Action::SelectAll,
+            Action::CopyMode,
             Action::Find,
             Action::FindNext,
             Action::FindPrevious,
@@ -723,6 +731,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+c", Action::Copy),
     ("cmd+v", Action::Paste),
     ("cmd+a", Action::SelectAll),
+    ("cmd+shift+c", Action::CopyMode),
     ("cmd+f", Action::Find),
     ("cmd+g", Action::FindNext),
     ("cmd+shift+g", Action::FindPrevious),
@@ -793,6 +802,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+v", Action::Paste),
     ("shift+insert", Action::PasteSelection),
     ("ctrl+shift+a", Action::SelectAll),
+    ("ctrl+shift+space", Action::CopyMode),
     ("ctrl+shift+f", Action::Find),
     ("f3", Action::FindNext),
     ("shift+f3", Action::FindPrevious),

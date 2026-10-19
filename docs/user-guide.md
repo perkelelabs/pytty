@@ -77,6 +77,7 @@ The command palette lists every action with its shortcut and finds them by name.
 | Paste | `⌘V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` |
 | Select All | `⌘A` | `Ctrl+Shift+A` |
+| Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` |
 | Find | `⌘F` | `Ctrl+Shift+F` |
 | Find Next | `⌘G` | `F3` |
 | Find Previous | `⇧⌘G` | `Shift+F3` |
@@ -209,8 +210,10 @@ action = "highlight"
 color = "#5c1f1f"
 ```
 
-Triggers run on their own thread and never slow the output down: during a flood (a big
-`cat`, a build log scrolling by) kukka matches only the newest lines and skips the rest.
+Triggers run on their own thread and see every line, also during a flood (a big `cat`, a
+build log scrolling by), without slowing the output down. Highlights land on the matching
+text also after it scrolled into the scrollback. Lines on the alternate screen (vim, less)
+are not matched.
 Instant triggers (`instant = true`) also match a line that is still being written, such as a
 `Password:` prompt waiting for input. Mistakes in a trigger are reported with their line
 when the config loads.
@@ -226,6 +229,15 @@ use at most `images.memory_limit_mb` per screen (320 MiB by default, 0 turns the
 Run `tmux -CC` (also over ssh: `ssh host -t tmux -CC new -A -s main`) and tmux's windows
 open as native tabs and its panes as splits, each with its history. Press Esc in the pane
 that started it to detach.
+
+## Copy mode
+
+Select and copy with the keyboard: Copy Mode (`⇧⌘C`, elsewhere `Ctrl+Shift+Space`) puts a
+cursor where you type, and vim keys move it over the screen and the history: `h` `j` `k`
+`l`, words with `w` `b` `e`, `0` and `$` for the line, `gg` and `G` for the top and the
+bottom, Ctrl-U and Ctrl-D by half a page, `[` and `]` between prompts, `/` to find and `n`
+`N` for the matches. `v` selects text, `V` lines and Ctrl-V a block; `y` or Enter copies
+and leaves copy mode, Escape or `q` leaves without copying.
 
 ## Broadcast input
 

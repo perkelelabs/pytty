@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kukka_vt::{
-    CellPoint, ClipboardTarget, GridSize, KeyAction, KeyCode, KeyEvent, MatchPreview, Mods,
-    MouseAction, MouseButton, MouseEvent, Scroll, SearchQuery, SearchStatus,
+    CellPoint, ClipboardTarget, CopyModeKey, GridSize, KeyAction, KeyCode, KeyEvent, MatchPreview,
+    Mods, MouseAction, MouseButton, MouseEvent, Scroll, SearchQuery, SearchStatus,
 };
 use parking_lot::Mutex;
 
@@ -712,6 +712,8 @@ impl Workspace {
         if let Some(w) = self.window_mut(source) {
             w.prune_broadcast();
         }
+        self.sync_broadcast(source);
+        self.sync_broadcast(destination);
         if source != destination {
             if self.window(source).is_some_and(|w| w.layout.is_empty()) {
                 self.windows.retain(|w| w.id != source);
@@ -787,6 +789,14 @@ impl Workspace {
         let Some(session) = self.session(pane) else {
             return Ok(false);
         };
+        if let Some(outcome) = session.copy_mode_key(event) {
+            match outcome {
+                CopyModeKey::Copy(text) => self.copy_text(text),
+                CopyModeKey::Find => self.push(WorkspaceEvent::ShowFind { pane }),
+                CopyModeKey::Handled | CopyModeKey::Exit => {}
+            }
+            return Ok(true);
+        }
         let used = session.key(event)?;
         // Each encodes it for its own program; one that can't take it stops no other.
         for peer in self.broadcast_peers(pane) {
@@ -831,17 +841,36 @@ impl Workspace {
         Ok(outcome)
     }
 
+    /// Text copy mode copied: to the clipboard, and on Linux the primary selection too (as a
+    /// mouse selection).
+    fn copy_text(&mut self, text: String) {
+        if cfg!(target_os = "linux") {
+            self.push(WorkspaceEvent::CopyToClipboard {
+                text: text.clone(),
+                target: ClipboardTarget::Primary,
+            });
+        }
+        self.push(WorkspaceEvent::CopyToClipboard {
+            text,
+            target: ClipboardTarget::Standard,
+        });
+    }
+
     /// Paste clipboard text into a pane and the rest of its broadcast group. With
     /// `confirm_paste` on, text that could run commands in any of them returns
     /// [`PasteOutcome::NeedsConfirmation`] and goes nowhere; ask, then call
     /// [`Workspace::paste_unchecked`].
     pub fn paste(&mut self, pane: PaneId, text: &str) -> Result<PasteOutcome> {
         if !self.config.clipboard.confirm_paste {
-            return self.paste_unchecked(pane, text).map(|()| PasteOutcome::Pasted);
+            return self
+                .paste_unchecked(pane, text)
+                .map(|()| PasteOutcome::Pasted);
         }
         let Some(session) = self.session(pane) else {
             return Ok(PasteOutcome::Pasted);
         };
+        // Pasting goes to the program: copy mode is over.
+        session.exit_copy_mode();
         let peers = self.broadcast_peers(pane);
         if !peers.iter().all(|peer| peer.paste_is_safe(text)) {
             return Ok(PasteOutcome::NeedsConfirmation);
@@ -859,6 +888,7 @@ impl Workspace {
         let Some(session) = self.session(pane) else {
             return Ok(());
         };
+        session.exit_copy_mode();
         session.paste_unchecked(text)?;
         for peer in self.broadcast_peers(pane) {
             let _ = peer.paste_unchecked(text);
@@ -1009,7 +1039,10 @@ impl Workspace {
     /// they are. A `quit` that goes ahead emits [`WorkspaceEvent::Quit`], which needs no
     /// further confirmation. Returns whether the request was waiting.
     pub fn confirm_close(&mut self, id: CloseRequestId, proceed: bool) -> bool {
-        let Some(index) = self.close_requests.iter().position(|(pending, _)| *pending == id)
+        let Some(index) = self
+            .close_requests
+            .iter()
+            .position(|(pending, _)| *pending == id)
         else {
             return false;
         };
@@ -1157,6 +1190,7 @@ impl Workspace {
                 )
             }
             Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
+            Action::CopyMode => (session.is_some(), session.is_some_and(Session::copy_mode)),
             Action::BroadcastWindow
             | Action::BroadcastTab
             | Action::BroadcastPane
@@ -1285,6 +1319,13 @@ impl Workspace {
                 });
             }
             Action::SelectAll => session.select_all()?,
+            Action::CopyMode => {
+                if session.copy_mode() {
+                    session.exit_copy_mode();
+                } else if !session.enter_copy_mode() {
+                    return Ok(false);
+                }
+            }
             Action::OpenLink => {
                 if !session.open_link(None) {
                     return Ok(false);
@@ -1495,6 +1536,7 @@ impl Workspace {
             return false;
         }
         w.prune_broadcast();
+        self.sync_broadcast(window);
         self.sync_focus(&before, &[window]);
         self.push(WorkspaceEvent::LayoutChanged(window));
         true

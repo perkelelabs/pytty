@@ -67,12 +67,23 @@ enum MainMenu {
                 item("Use Selection for Find", #selector(TerminalView.useSelectionForFind(_:)), "e"),
             ])),
             .separator(),
+            submenuItem("Broadcast Input", menu("Broadcast Input", [
+                action("broadcast_window", title: "All Panes in Window"),
+                action("broadcast_tab", title: "All Panes in Tab"),
+                action("broadcast_pane", title: "This Pane"),
+                .separator(),
+                action("broadcast_off", title: "Off"),
+            ])),
+            .separator(),
             action("clear_scrollback"),
         ]))
 
         main.addItem(submenu("View", [
             item("Show Tab Bar", #selector(NSWindow.toggleTabBar(_:))),
             item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:))),
+            .separator(),
+            action("copy_mode"),
+            action("toggle_timestamps", title: "Show Timestamps"),
             .separator(),
             action("toggle_zoom"),
             action("equalize_panes"),
@@ -144,7 +155,10 @@ enum MainMenu {
         let native = Set(items.filter { $0.representedObject == nil && !$0.keyEquivalent.isEmpty }
             .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" })
         for item in items {
-            guard let id = item.representedObject as? String, let info = actions[id] else { continue }
+            guard let id = item.representedObject as? String else { continue }
+            // Actions this core does not have yet stay out of the menu.
+            item.isHidden = actions[id] == nil
+            guard let info = actions[id] else { continue }
             if !(item.keepsTitle) { item.title = info.title }
             let (key, mods) = keyEquivalent(info)
             let taken = native.contains("\(mods.rawValue):\(key)")

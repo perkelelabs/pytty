@@ -2,7 +2,9 @@
 
 use std::ffi::c_char;
 
-use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome};
+use kukka_core::{
+    KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome,
+};
 
 use crate::app::{KukkaApp, app, pane};
 use crate::{log_err, read_str};
@@ -58,7 +60,9 @@ unsafe fn key_event(e: &KukkaKeyEvent) -> KeyEvent {
         code: KeyCode::from_macos(e.keycode),
         mods: Mods::from_bits_truncate(e.mods),
         consumed_mods: Mods::from_bits_truncate(e.consumed_mods),
-        text: unsafe { read_str(e.text) }.filter(|t| !t.is_empty()).map(str::to_owned),
+        text: unsafe { read_str(e.text) }
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned),
         unshifted: char::from_u32(e.unshifted).filter(|c| *c != '\0'),
         composing: e.composing,
     }
@@ -70,7 +74,11 @@ unsafe fn key_event(e: &KukkaKeyEvent) -> KeyEvent {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `event` is valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_key(app: *mut KukkaApp, pane: u64, event: *const KukkaKeyEvent) -> bool {
+pub unsafe extern "C" fn kukka_app_key(
+    app: *mut KukkaApp,
+    pane: u64,
+    event: *const KukkaKeyEvent,
+) -> bool {
     let app = unsafe { self::app(app) };
     let event = unsafe { key_event(&*event) };
     log_err("key", app.ws.key(self::pane(pane), &event)).unwrap_or(false)
@@ -81,7 +89,10 @@ pub unsafe extern "C" fn kukka_app_key(app: *mut KukkaApp, pane: u64, event: *co
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `event` is valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_key_is_bound(app: *mut KukkaApp, event: *const KukkaKeyEvent) -> bool {
+pub unsafe extern "C" fn kukka_app_key_is_bound(
+    app: *mut KukkaApp,
+    event: *const KukkaKeyEvent,
+) -> bool {
     let app = unsafe { self::app(app) };
     let event = unsafe { key_event(&*event) };
     app.ws.lookup_key(&event).is_some()
@@ -138,7 +149,11 @@ pub enum KukkaMouseOutcome {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `event` is valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_mouse(app: *mut KukkaApp, pane: u64, event: *const KukkaMouseEvent) -> KukkaMouseOutcome {
+pub unsafe extern "C" fn kukka_app_mouse(
+    app: *mut KukkaApp,
+    pane: u64,
+    event: *const KukkaMouseEvent,
+) -> KukkaMouseOutcome {
     let app = unsafe { self::app(app) };
     let e = unsafe { &*event };
     let event = MouseEvent {
@@ -182,9 +197,16 @@ fn outcome(result: Option<MouseOutcome>) -> KukkaMouseOutcome {
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_scroll(app: *mut KukkaApp, pane: u64, delta_lines: f64) -> KukkaMouseOutcome {
+pub unsafe extern "C" fn kukka_app_scroll(
+    app: *mut KukkaApp,
+    pane: u64,
+    delta_lines: f64,
+) -> KukkaMouseOutcome {
     let app = unsafe { self::app(app) };
-    outcome(log_err("scroll", app.ws.scroll(self::pane(pane), delta_lines)))
+    outcome(log_err(
+        "scroll",
+        app.ws.scroll(self::pane(pane), delta_lines),
+    ))
 }
 
 #[cfg(test)]

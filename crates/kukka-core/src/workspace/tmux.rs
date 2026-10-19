@@ -142,8 +142,10 @@ impl Workspace {
                     self.list_tmux_windows(client, None);
                 }
             }
-            Message::Exit { .. } | Message::Output { .. } | Message::Reply { .. } | Message::End => {
-            }
+            Message::Exit { .. }
+            | Message::Output { .. }
+            | Message::Reply { .. }
+            | Message::End => {}
         }
     }
 
@@ -238,8 +240,14 @@ impl Workspace {
         let gateway_pane = self.tmux[client].gateway_pane;
         let gateway = self.tmux[client].gateway.clone();
         // The gateway's profile and cell metrics.
-        let profile = self.panes.get(&gateway_pane).and_then(|p| p.profile.clone());
-        let metrics = self.session(gateway_pane).map(Session::size).unwrap_or_default();
+        let profile = self
+            .panes
+            .get(&gateway_pane)
+            .and_then(|p| p.profile.clone());
+        let metrics = self
+            .session(gateway_pane)
+            .map(Session::size)
+            .unwrap_or_default();
         let size = GridSize {
             cols: cols.max(1),
             rows: rows.max(1),
@@ -353,7 +361,13 @@ impl Workspace {
         let gateway = self.tmux[client].gateway_pane;
         self.panes
             .iter()
-            .find(|(_, p)| p.tmux == Some(TmuxPane { gateway, pane: tmux_pane }))
+            .find(|(_, p)| {
+                p.tmux
+                    == Some(TmuxPane {
+                        gateway,
+                        pane: tmux_pane,
+                    })
+            })
             .map(|(&pane, _)| pane)
     }
 
@@ -364,7 +378,13 @@ impl Workspace {
     /// The tmux window shown by the tab holding `pane`.
     fn tmux_window_of(&self, pane: PaneId, client: &TmuxClient) -> Option<u32> {
         let window = self.window_of(pane)?;
-        let tab = self.window(window)?.layout.tabs().iter().find(|t| t.contains(pane))?.id();
+        let tab = self
+            .window(window)?
+            .layout
+            .tabs()
+            .iter()
+            .find(|t| t.contains(pane))?
+            .id();
         client
             .tabs
             .iter()
@@ -376,15 +396,11 @@ impl Workspace {
     /// window, from the sizes the frontend gave its panes plus tmux's borders. Off-by-one
     /// differences from rounding are left alone, so the two never chase each other.
     fn update_client_size(&mut self, client: usize) {
-        let Some(tab) = self.tmux[client]
-            .tabs
-            .values()
-            .find_map(|&tab| {
-                let window = self.window_of_tab(tab)?;
-                let w = self.window(window)?;
-                (w.layout.active_tab().id() == tab).then(|| w.layout.active_tab().clone())
-            })
-        else {
+        let Some(tab) = self.tmux[client].tabs.values().find_map(|&tab| {
+            let window = self.window_of_tab(tab)?;
+            let w = self.window(window)?;
+            (w.layout.active_tab().id() == tab).then(|| w.layout.active_tab().clone())
+        }) else {
             return;
         };
         let Some((cols, rows)) = self.view_area(tab.root()) else {

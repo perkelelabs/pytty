@@ -55,17 +55,22 @@ numbers can be added by hand with the same commands and the same data file.
 
 ## Triggers do not slow output
 
-iTerm2 turns off its fast output path when triggers are configured. kukka matches triggers
-on a separate thread that takes at most a few percent of the terminal lock, skipping lines
-during floods instead of holding the parser back.
-`cargo run --release -p kukka-core --example trigger_throughput -- 100 7` times `cat` of the
-100 MB benchmark file in a headless session with no triggers and with 20 typical ones,
-interleaved:
+iTerm2 turns off its fast output path when triggers are configured. kukka's reader only
+copies output into a buffer for the trigger worker, which strips escape sequences and
+matches every line on its own thread, without the terminal lock; highlights are placed in
+batches (core-api.md, Triggers). `cargo run --release -p kukka-core --example
+trigger_throughput -- 100 11` times `cat` of the 100 MB benchmark file (734,046 lines, one in
+500 matching a trigger) in a headless session with no triggers and with 20 typical ones,
+interleaved, and checks the worker matched every line:
 
-| 2026-10-20, Apple M5 Pro | median of 7 |
-|---|---|
-| no triggers | 0.80 s |
-| 20 triggers | 0.79 s |
+| 2026-10-20, Apple M5 Pro, median of 11 | time | lines matched | highlights placed |
+|---|---|---|---|
+| no triggers | 0.85 s | | |
+| 20 triggers | 0.86 s (+1.4 %) | 100 % | 4,404 of 4,404 |
+
+Waking the worker for every PTY read cost 25 %: it now polls every 4 ms while output flows.
+An earlier design that read lines from the terminal under its lock kept the time but saw
+only 1 % of the lines of a flood.
 
 ## One render thread per pane
 
