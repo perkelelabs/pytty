@@ -35,13 +35,13 @@ use libghostty_vt::selection::gesture::{DragEvent, Gesture, PressEvent, ReleaseE
 use libghostty_vt::selection::{FormatOptions, Selection};
 use libghostty_vt::terminal::{
     ClipboardLocation, ClipboardMime, ColorScheme as GhosttyColorScheme, CompressionActivity,
-    CompressionMode, CompressionResult, ConformanceLevel,
-    DeviceAttributeFeature, DeviceAttributes, DeviceType, Mode, Point, PointCoordinate, PointSpace,
-    PrimaryDeviceAttributes, ProgressState, ScrollViewport, SecondaryDeviceAttributes,
-    SizeReportSize, TertiaryDeviceAttributes,
+    CompressionMode, CompressionResult, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes,
+    DeviceType, Mode, Point, PointCoordinate, PointSpace, PrimaryDeviceAttributes, ProgressState,
+    ScrollViewport, SecondaryDeviceAttributes, SizeReportSize, TertiaryDeviceAttributes,
 };
 use libghostty_vt::{Terminal, focus, key, mouse, paste, style};
 
+pub use accessibility::AccessibilityText;
 pub use event::{ClipboardTarget, Progress, SemanticMark, VtEvent};
 pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage, decode_picture};
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
@@ -53,9 +53,8 @@ pub use render::{
 };
 pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
 pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
-pub use accessibility::AccessibilityText;
 pub use text::{LineText, ScreenPoint};
-pub use triggers::{OutputLine, TriggerLines};
+pub use triggers::ScreenLine;
 
 use images::{Geometry, InlineImages, Prepared};
 use osc::{OscSniffer, Sniffed};
@@ -547,7 +546,14 @@ impl Vt {
                 self.command_start = self.track_cursor();
             }
             VtEvent::Semantic(SemanticMark::CommandExecuted) => {
-                let command_line = self.command_line();
+                // As the shell reports it, else read off the screen. fish 4 reports it, and
+                // draws its right prompt without the mark that would keep it out.
+                let command_line = self
+                    .osc
+                    .take_command_line()
+                    .map(|line| line.trim().to_owned())
+                    .filter(|line| !line.is_empty())
+                    .or_else(|| self.command_line());
                 self.command_start = None;
                 self.right_prompt = None;
                 self.last_output = self.track_cursor();
@@ -585,9 +591,10 @@ impl Vt {
         };
         // A right prompt drawn after the input is not part of the command.
         let active = |r: &TrackedGridRef| r.point(PointSpace::Active).ok().flatten();
-        if let (Some(begin), Some(right)) =
-            (active(start_ref), self.right_prompt.as_ref().and_then(active))
-            && (begin.y, begin.x) < (right.y, right.x)
+        if let (Some(begin), Some(right)) = (
+            active(start_ref),
+            self.right_prompt.as_ref().and_then(active),
+        ) && (begin.y, begin.x) < (right.y, right.x)
             && (right.y, right.x) <= (end.y, end.x)
             && right.x > 0
         {
@@ -693,34 +700,27 @@ impl Vt {
         at_prompt
     }
 
-    /// Output lines completed since the last call, for triggers: at most about
-    /// `budget_rows` rows (older ones beyond are skipped and counted), then with `partial`
-    /// the cursor's unfinished line when it changed. The alternate screen is not scanned.
-    pub fn trigger_lines(&mut self, budget_rows: u64, partial: bool) -> TriggerLines {
-        let alt = self.alt_screen();
-        self.triggers.lines(&self.term, alt, budget_rows, partial)
+    /// The logical lines of the last `rows` rows up to the cursor's line, oldest first, for
+    /// placing trigger matches seen in the output stream. Valid under this lock only.
+    pub fn trigger_screen_lines(&self, rows: u64) -> Vec<ScreenLine> {
+        if self.alt_screen() {
+            return Vec::new();
+        }
+        triggers::recent_lines(&self.term, rows)
     }
 
-    /// Start trigger lines at the cursor's line: what the terminal shows now is not handed
-    /// out (triggers added to a terminal that already has output, restored contents).
-    pub fn skip_trigger_lines(&mut self) {
-        self.triggers.skip_existing(&self.term);
-    }
-
-    /// Highlight bytes `bytes` of `line` (from batch `batch`, the latest) in `color`, its
-    /// text in `text` if set. Returns whether the line is still there to highlight.
+    /// Highlight bytes `bytes` of `line` (from [`Vt::trigger_screen_lines`] under the same
+    /// lock) in `color`, its text in `text` if set.
     pub fn add_trigger_highlight(
         &mut self,
-        batch: u64,
-        line: &OutputLine,
+        line: &ScreenLine,
         bytes: Range<usize>,
         color: Rgb,
         text: Option<Rgb>,
     ) -> bool {
-        let Some(span) = self.triggers.locate(&self.term, batch, line, bytes) else {
-            return false;
-        };
-        let added = self.triggers.add_highlight(&self.term, span, color, text);
+        let added = self
+            .triggers
+            .add_highlight(&self.term, line, bytes, color, text);
         if added {
             self.touch();
         }
@@ -728,12 +728,9 @@ impl Vt {
     }
 
     /// Put a mark (like a prompt mark, without an exit status) on the first row of `line`.
-    pub fn add_trigger_mark(&mut self, batch: u64, line: &OutputLine) -> bool {
-        let first = line.text().chars().next().map_or(1, char::len_utf8);
-        let Some((start, _)) = self.triggers.locate(&self.term, batch, line, 0..first) else {
-            return false;
-        };
-        let Some(at) = text::point(&self.term, 0, start.row)
+    pub fn add_trigger_mark(&mut self, line: &ScreenLine) -> bool {
+        let Some(at) = triggers::first_row(line)
+            .and_then(|row| text::point(&self.term, 0, row))
             .and_then(|at| self.term.track_grid_ref(at).ok())
         else {
             return false;

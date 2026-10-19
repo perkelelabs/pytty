@@ -164,7 +164,24 @@ fn right_prompts_are_not_part_of_command_lines() {
             _ => None,
         })
         .collect();
-    assert_eq!(lines, ["prompt", "ls -la"], "one prompt, the command without the clock");
+    assert_eq!(
+        lines,
+        ["prompt", "ls -la"],
+        "one prompt, the command without the clock"
+    );
+
+    // fish 4 reports the command line, and its right prompt comes without a mark.
+    vt.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo \xc3\xa4\x1b[1;33H[12:00]\x1b[2;8H\r\n");
+    vt.feed(b"\x1b]133;C;cmdline_url=echo%20%C3%A4\x07");
+    let lines: Vec<_> = vt
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            VtEvent::CommandLine(line) => Some(line),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["echo \u{e4}"]);
 }
 
 #[test]
@@ -367,6 +384,25 @@ fn pastes_bracketed_and_refuses_unsafe_text() {
     vt.feed(b"\x1b[?2004h");
     vt.paste("a\nb", false).unwrap();
     assert_eq!(vt.take_replies(), b"\x1b[200~a\nb\x1b[201~");
+}
+
+#[test]
+fn paste_safety_is_the_engines() {
+    for bracketed in [false, true] {
+        let mut vt = Vt::new(80, 24).unwrap();
+        if bracketed {
+            vt.feed(b"\x1b[?2004h");
+        }
+        for text in ["ls", "ls\n", "a\nb", "a\rb", "a\x1b[201~b", "\x1b[200~", ""] {
+            let engine = vt.paste(text, false).is_ok();
+            vt.take_replies();
+            assert_eq!(
+                vt.paste_is_safe(text),
+                engine,
+                "{text:?}, bracketed: {bracketed}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -301,6 +301,8 @@ pub struct Frame {
     pub flash: f32,
     /// Image over the default background, under everything else.
     pub background_image: Option<BackgroundImage>,
+    /// The pane gets broadcast input (iTerm2's Broadcast Input): the renderer stripes it.
+    pub broadcast: bool,
 }
 
 /// A pane badge (iTerm2's): text in the terminal font's bold face, as large as fits half the

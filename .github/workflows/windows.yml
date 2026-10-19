@@ -212,5 +212,6 @@ jobs:
         if: always()
         with:
           name: golden-diffs-${{ matrix.target }}
-          path: ${{ env.CARGO_TARGET_DIR }}/tmp/golden/windows/
+          # CARGO_TARGET_TMPDIR is per target triple when building with --target.
+          path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/tmp/golden/windows/
           if-no-files-found: ignore

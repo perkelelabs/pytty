@@ -47,7 +47,9 @@ impl Pane {
         std::fs::write(nu.join("config.nu"), "").unwrap();
         std::fs::write(nu.join("env.nu"), "").unwrap();
         for (file, text) in files {
-            std::fs::write(home.join(file), text).unwrap();
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
         }
         let mut config = Config::default();
         config.terminal.command = vec![program.to_string_lossy().into_owned()];
@@ -90,6 +92,31 @@ impl Pane {
             if let Some(last) = found.and_then(|found| found.into_iter().max()) {
                 self.events.drain(..=last);
                 return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {what}; got {:?}",
+                self.events
+            );
+            let _ = self.woken.recv_timeout(Duration::from_millis(50));
+            for event in self.ws.poll_events() {
+                if let WorkspaceEvent::Pane { pane, event } = event
+                    && pane == self.pane
+                {
+                    self.events.push(event);
+                }
+            }
+        }
+    }
+
+    /// Wait for an event matching `matches` and return it (consuming those before it).
+    fn take(&mut self, what: &str, matches: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(i) = self.events.iter().position(&matches) {
+                let event = self.events.remove(i);
+                self.events.drain(..i);
+                return event;
             }
             assert!(
                 Instant::now() < deadline,
@@ -155,6 +182,51 @@ fn check_theme(name: &str, shell: &str, rc: &str, rc_text: &str) {
     pane.wait("themed prompt", &[&prompt, &input]);
     let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
     assert!(text.contains("kukka-theme>"), "prompt changed: {text:?}");
+}
+
+/// A right prompt is marked (OSC 133 `P;k=r`), so the command line a finished command
+/// reports does not include it.
+fn check_right_prompt(name: &str, shell: &str, files: &[(&str, &str)], fail: &str) {
+    let Some(mut pane) = Pane::start_with(name, shell, files) else {
+        eprintln!("skipped: {shell} is not installed");
+        return;
+    };
+    let prompt = |e: &Event| matches!(e, Event::Semantic(SemanticMark::PromptStart { .. }));
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    pane.wait("prompt", &[&prompt, &input]);
+    pane.run(fail);
+    let finished = |e: &Event| matches!(e, Event::CommandFinished { .. });
+    let Event::CommandFinished { command_line, .. } = pane.take("finished command", finished)
+    else {
+        unreachable!()
+    };
+    let line = command_line.unwrap_or_default();
+    assert!(line.contains(fail.trim_start_matches('^')), "{line:?}");
+    assert!(
+        !line.contains("rp-kukka"),
+        "{shell}: right prompt in the command line: {line:?}"
+    );
+}
+
+#[test]
+fn right_prompts() {
+    check_right_prompt(
+        "zsh-rprompt",
+        "zsh",
+        &[(".zshrc", "RPROMPT='rp-kukka'\n")],
+        "false",
+    );
+    // Not fish: fish 4 draws the right prompt itself and drops escape sequences from it,
+    // so it cannot be marked; its command lines include it.
+    check_right_prompt(
+        "nu-rprompt",
+        "nu",
+        &[(
+            ".config/nushell/config.nu",
+            "$env.PROMPT_COMMAND_RIGHT = {|| 'rp-kukka' }\n",
+        )],
+        "^false",
+    );
 }
 
 #[test]

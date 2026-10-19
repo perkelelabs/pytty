@@ -1,13 +1,15 @@
 //! Output throughput with and without triggers: `cat` of a 100 MB file of shell-like lines
 //! with 256-colour and truecolour SGR, timed until the session has parsed all of it (its
-//! exit is reported after the last output). Triggers must not slow this down: the reader
-//! never waits for them.
+//! exit is reported after the last output). Triggers must not slow this down (the reader
+//! never waits for them) and must still see every line: coverage is lines matched over
+//! lines written, once the trigger worker caught up.
 //!
 //! `cargo run --release -p kukka-core --example trigger_throughput [MB] [runs]`
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -94,24 +96,41 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let megabytes: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(100);
     let runs: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(3);
-    let data = data_file(megabytes);
+    let (data, produced) = data_file(megabytes);
     let none = Config::default();
     let twenty = Config::from_toml(TRIGGERS).expect("trigger config");
     assert_eq!(twenty.triggers().len(), 20);
     let (mut without, mut with) = (Vec::new(), Vec::new());
+    let mut worst_coverage = 1.0f64;
     // Interleaved, so background load hits both alike.
     for _ in 0..runs {
         without.push(time_cat(&none, &data).0);
-        let (time, session) = time_cat(&twenty, &data);
+        let (time, session, start) = time_cat(&twenty, &data);
         with.push(time);
         let stats = session.trigger_stats();
+        let load = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        // Let the worker finish the output already read.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut last = u64::MAX;
+        while load(&stats.lines) != last && Instant::now() < deadline {
+            last = load(&stats.lines);
+            if last >= produced {
+                break;
+            }
+            std::thread::park_timeout(Duration::from_millis(100));
+        }
+        let caught_up = start.elapsed();
+        let coverage = load(&stats.lines) as f64 / produced as f64;
+        worst_coverage = worst_coverage.min(coverage);
         eprintln!(
-            "  with triggers: {:.2} s, {} lines matched, {} rows skipped",
+            "  with triggers: {:.2} s (matched all by {:.2} s), {} of {produced} lines matched ({:.2} %), {} fired, {} bytes lost, {} unplaced",
             time.as_secs_f64(),
-            stats.lines.load(std::sync::atomic::Ordering::Relaxed),
-            stats
-                .skipped_rows
-                .load(std::sync::atomic::Ordering::Relaxed)
+            caught_up.as_secs_f64(),
+            load(&stats.lines),
+            coverage * 100.0,
+            load(&stats.fired),
+            load(&stats.lost_bytes),
+            load(&stats.unplaced),
         );
     }
     let median = |v: &mut Vec<Duration>| {
@@ -126,10 +145,11 @@ fn main() {
         b.as_secs_f64(),
         (b.as_secs_f64() / a.as_secs_f64() - 1.0) * 100.0
     );
+    println!("  coverage:     {:.2} % (worst run)", worst_coverage * 100.0);
 }
 
 /// Time `cat data` in a session until its exit is reported (after all output is parsed).
-fn time_cat(config: &Config, data: &std::path::Path) -> (Duration, Session) {
+fn time_cat(config: &Config, data: &std::path::Path) -> (Duration, Session, Instant) {
     let mut session_config = config.session_config(None, Appearance::Dark, GridSize::new(200, 60));
     session_config.command = vec!["/bin/cat".into(), data.to_string_lossy().into_owned()];
     let (wake, woken) = mpsc::channel();
@@ -148,16 +168,21 @@ fn time_cat(config: &Config, data: &std::path::Path) -> (Duration, Session) {
             .iter()
             .any(|e| matches!(e, Event::ChildExited(_)))
         {
-            return (start.elapsed(), session);
+            return (start.elapsed(), session, start);
         }
     }
 }
 
-/// A deterministic file of shell-like lines with colours, generated once.
-fn data_file(megabytes: usize) -> PathBuf {
+/// A deterministic file of shell-like lines with colours, generated once, and its line count.
+fn data_file(megabytes: usize) -> (PathBuf, u64) {
     let path = std::env::temp_dir().join(format!("kukka-throughput-{megabytes}mb.txt"));
+    let lines = |path: &PathBuf| {
+        let data = std::fs::read(path).expect("data file");
+        data.iter().filter(|&&b| b == b'\n').count() as u64
+    };
     if std::fs::metadata(&path).is_ok_and(|m| m.len() as usize >= megabytes << 20) {
-        return path;
+        let n = lines(&path);
+        return (path, n);
     }
     let mut out = std::io::BufWriter::new(std::fs::File::create(&path).expect("data file"));
     let mut written = 0usize;
@@ -178,5 +203,6 @@ fn data_file(megabytes: usize) -> PathBuf {
         written += line.len();
     }
     out.flush().expect("flush");
-    path
+    drop(out);
+    (path, n)
 }

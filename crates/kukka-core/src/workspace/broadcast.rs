@@ -163,8 +163,7 @@ impl Workspace {
                 toggle(&mut panes, pane);
                 // Picked from another pane (its context menu): the focused pane, where the
                 // typing happens, joins too.
-                if starting
-                    && let Some(focused) = self.focused_pane(window).filter(|&f| f != pane)
+                if starting && let Some(focused) = self.focused_pane(window).filter(|&f| f != pane)
                 {
                     panes.push(focused);
                 }

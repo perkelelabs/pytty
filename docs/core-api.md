@@ -108,10 +108,10 @@ with an estimate (the source pane's size, halved for splits).
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. Also typed into the rest of the pane's [broadcast group](#broadcast-input). |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
-| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. |
+| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
 | `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
 
@@ -181,6 +181,8 @@ tab for `select_tab:N`).
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
+| `broadcast_window` `broadcast_tab` `broadcast_pane` | Broadcast Input to All Panes in Window... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` / `cmd+alt+i` (window / tab) on macOS |
+| `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Bigger... | `FontSizeChanged { window, points }` (per window, 6..72) |
@@ -247,7 +249,9 @@ session_config)` right before each session starts; with `[shell_integration] ena
 | PowerShell | `-NoExit -Command ". '...'"` after the profile; wraps `prompt` and `PSConsoleHostReadLine` |
 
 The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
-themes such as powerlevel10k and starship build theirs), `133;C` when a command starts,
+themes such as powerlevel10k and starship build theirs), `133;P;k=r` before a right prompt
+(zsh `RPROMPT`, nushell `PROMPT_COMMAND_RIGHT`, fish before 4; fish 4 strips it), so command
+lines stop before it, `133;C` when a command starts,
 `133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
 `file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
 OSC 2 titles (the directory at the prompt, the command while it runs), each per
@@ -274,6 +278,32 @@ iTerm2's preferences, triggers, the default profile's smart selection rules and 
 window; see config.md "Importing from iTerm2". Existing kukka profiles with the same name
 are left alone, and the result is validated before anything is written. The CLI is
 `kukka import iterm2 [--dry-run]`.
+
+## Triggers
+
+`[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` goes into
+`SessionConfig::triggers`, and `Session::set_triggers` replaces them on reload or when a
+pane's profile changes (the workspace does both). A worker thread starts with the first
+trigger.
+
+- The reader thread only flags new output (a short lock and a condvar notify). The worker
+  asks the terminal for the lines completed since its last look (`Vt::trigger_lines`:
+  logical lines, soft wraps joined, tracked with engine references so scrollback trimming
+  cannot misplace them; the alternate screen is not scanned) and matches them with one
+  `RegexSet` over all triggers, then runs only the matching triggers' regexes for captures.
+- Pace: at most one look per 4 ms and 1000 rows; while output comes faster than that it
+  backs off to one look per 25 ms at the newest 200 rows. Skipped rows are counted:
+  `session.trigger_stats()` has `lines`, `fired` and `skipped_rows`. `cat` of 100 MB with 20
+  triggers takes as long as without (`cargo run --release -p kukka-core --example
+  trigger_throughput`; 0.79 s against 0.80 s on an M5 Pro).
+- Instant triggers also match the unfinished line once output pauses for 30 ms, and fire
+  once per line.
+- Actions: `highlight` adds a `TriggerHighlight` overlay (and recolours the text with
+  `text_color`), `mark` a prompt-style gutter mark, `notify` an `Event::Notification` with an
+  empty title, `send_text` writes to the program, `set_user_var` sets `session.user_var`.
+  `$0`, `$1`... and `${name}` expand to the match and its groups.
+- Triggers added by a reload do not fire on what the pane showed before, nor on restored
+  contents.
 
 ## Command palette
 
@@ -554,6 +584,37 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
 - Not yet: tmux's zoom and copy mode, per-window sizes, flow control (`%pause`), and
   reconnecting when the gateway's connection drops.
 
+## Broadcast input
+
+As iTerm2's Broadcast Input: what is typed or pasted in a pane of a window's broadcast
+group goes to every pane of the group, each encoding keys for its own program (cursor key
+modes, kitty keyboard protocol). A pane outside the group types only into itself.
+Shortcuts run once, on their own pane; mouse input and scripted text (`kukka send-text`)
+go only to the pane they address, and tmux gateways get no broadcast input.
+
+```rust
+ws.perform(Action::BroadcastTab, pane)?;     // the actions toggle
+ws.broadcast(window) -> Option<&Broadcast>   // Window | Tabs(Vec<TabId>) | Panes(Vec<PaneId>)
+ws.set_broadcast(window, Some(Broadcast::Panes(vec![a, b]))) -> bool
+ws.is_broadcasting(pane) -> bool             // in its window's group: show an indicator
+```
+
+- `broadcast_window`: every pane of the window, also tabs and splits opened later.
+- `broadcast_tab`: every pane of the pane's tab. Each tab toggled on is a group of its own:
+  typing in one tab reaches only that tab's panes.
+- `broadcast_pane`: the pane in or out of a group of chosen panes. A window or tab group
+  turns into its panes first, so "all but this one" is `broadcast_tab`, then
+  `broadcast_pane` on the one. Started on a pane that is not focused (a context menu), the
+  focused pane joins too.
+- `broadcast_off` ends it. A window has one kind of group at a time; another kind replaces
+  it.
+- Pastes ask (`NeedsConfirmation`) when the text could run commands in any pane of the
+  group, and go nowhere until `paste_unchecked`.
+- Changes emit `LayoutChanged(window)`: draw an indicator on panes where
+  `is_broadcasting(pane)` (iTerm2 stripes them in red) and check the menu items with
+  `action_info(action, pane).checked`. Closed or moved-away panes and tabs leave the group,
+  and a group with none left ends. Groups are not saved with sessions.
+
 ## Rendering on another thread
 
 Frames can be built on a display-link / vsync thread so rendering never waits for the UI
@@ -604,7 +665,7 @@ off until the next one.
 |---|---|
 | `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images) (and the background image's pixels). `badge`, `flash` (the visual bell, fading over 200 ms; frames keep reporting a change and `needs_render()` stays set until it is back at 0), `background_image` and the `CursorGuide` overlay (`[terminal] cursor_guide`) are filled from the session's settings below; text under translucent fills keeps its minimum contrast against what the fill leaves (`Rgb::over`). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
-| `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus and clipboard handling). |
+| `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling and broadcast input). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |

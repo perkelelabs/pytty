@@ -4,8 +4,11 @@
 use kukka_frame::{CursorShape, Frame, OverlayKind, Rgb, Z_BELOW_BACKGROUNDS};
 use kukka_text::CellMetrics;
 
-use crate::backend::{ImageDraw, ImageLayer, Quad};
+use crate::backend::{ImageDraw, ImageLayer, Quad, quad_kind};
 use crate::grid::{solid, unit_to_u8};
+
+/// Stripes over a pane getting broadcast input (iTerm2 stripes those red).
+const BROADCAST: (Rgb, u8) = (Rgb::new(0xff, 0x30, 0x30), 0x18);
 
 /// Peak opacity of the visual bell's flash. Fills blend in linear light, so this is about
 /// what a quarter of white blended in sRGB (Core Animation, GTK) looks like on a dark
@@ -17,6 +20,10 @@ const FLASH_ALPHA: f32 = 0.1;
 pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, surface: [i32; 4], under: &mut Vec<Quad>, over: &mut Vec<Quad>) {
     under.clear();
     over.clear();
+    if frame.broadcast {
+        let (color, alpha) = BROADCAST;
+        under.push(Quad { kind: quad_kind::STRIPES, ..solid(surface[0], surface[1], surface[2], surface[3], color, alpha) });
+    }
     let (cw, ch) = (m.cell_width as i32, m.cell_height as i32);
     let gutter = -surface[0];
     for overlay in &frame.overlays {

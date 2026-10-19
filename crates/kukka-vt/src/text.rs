@@ -55,6 +55,11 @@ impl LineText {
         self.rows.is_empty()
     }
 
+    /// The first and the last screen row of the line.
+    pub(crate) fn row_span(&self) -> Option<(u64, u64)> {
+        Some((self.rows.first()?.0, self.rows.last()?.0))
+    }
+
     /// Each row: its screen row and text.
     pub(crate) fn rows(&self) -> impl Iterator<Item = (u64, &str)> {
         self.rows.iter().enumerate().map(|(i, &(y, start))| {
@@ -111,6 +116,34 @@ impl LineText {
             self.locate(term, range.start, cells).0,
             self.locate(term, last, cells).1,
         )
+    }
+
+    /// The cell holding byte `byte` (for a wide character, its first column).
+    pub(crate) fn cell_of(
+        &self,
+        term: &Terminal<'static, 'static>,
+        byte: usize,
+        cells: &mut RowCells,
+    ) -> ScreenPoint {
+        self.locate(term, byte, cells).0
+    }
+
+    /// [`LineText::byte_at`], or past the end of the row's text the byte after it.
+    pub(crate) fn byte_at_or_end(
+        &self,
+        term: &Terminal<'static, 'static>,
+        y: u64,
+        col: u16,
+        cells: &mut RowCells,
+    ) -> Option<usize> {
+        self.byte_at(term, y, col, cells).or_else(|| {
+            let index = self.rows.iter().position(|&(row, _)| row == y)?;
+            Some(
+                self.rows
+                    .get(index + 1)
+                    .map_or(self.text.len(), |&(_, next)| next),
+            )
+        })
     }
 
     /// Byte offset of the text in the cell at column `col` of screen row `y`; `None` past
@@ -220,6 +253,29 @@ pub(crate) fn line_start(term: &Terminal<'static, 'static>, y: u64) -> u64 {
         start -= 1;
     }
     start
+}
+
+/// The last row of the logical line holding row `y`, looking at most
+/// [`MAX_LOOKBACK_ROWS`] down.
+pub(crate) fn line_end(term: &Terminal<'static, 'static>, y: u64) -> u64 {
+    let total = term
+        .total_rows()
+        .ok()
+        .and_then(|total| u64::try_from(total).ok())
+        .unwrap_or(0);
+    let mut end = y;
+    while end + 1 < total && end - y < MAX_LOOKBACK_ROWS && is_wrapped(term, end) {
+        end += 1;
+    }
+    end
+}
+
+/// Whether the cell at column `x` of row `y` is the right half of a wide character.
+pub(crate) fn is_wide_tail(term: &Terminal<'static, 'static>, x: u16, y: u64) -> bool {
+    point(term, x, y)
+        .and_then(|at| term.grid_ref(at).ok())
+        .and_then(|cell| cell.cell().ok())
+        .is_some_and(|cell| matches!(cell.wide(), Ok(CellWide::SpacerTail)))
 }
 
 pub(crate) fn is_wrapped(term: &Terminal<'static, 'static>, y: u64) -> bool {

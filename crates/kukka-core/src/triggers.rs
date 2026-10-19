@@ -1,38 +1,47 @@
-//! Triggers at run time. A worker thread per session (only once triggers are configured)
-//! matches the output lines the terminal completed against the configured regexes and acts
-//! on matches: highlights and marks go into the terminal, notifications, sent text and user
-//! variables to the session.
+//! Triggers at run time. The reader thread copies every piece of PTY output into a bounded
+//! buffer (a memcpy under a lock the worker only holds to swap buffers, so it never waits);
+//! a worker thread per session turns the bytes back into lines itself ([`stream`]) and
+//! matches every line with one `RegexSet` over all triggers, then only the matching
+//! triggers' regexes for their captures. So triggers see every line, also during floods,
+//! and the terminal lock is not involved at all.
 //!
-//! The reader thread only flags that output arrived (a short lock and a condvar notify),
-//! so parsing never waits for triggers. The worker looks at most once per [`PACE`] and at
-//! most [`BUDGET_ROWS`] rows each time; when output comes faster than that (a flood), it
-//! backs off to [`FLOOD_PACE`] and [`FLOOD_BUDGET_ROWS`], keeping its share of the terminal
-//! lock to a few percent. Lines it does not get to are skipped and counted in
-//! [`TriggerStats::skipped_rows`]. A `RegexSet` over every trigger finds which
-//! triggers match a line in one pass; only those run their own regex for the captures.
+//! Notifications, sent text and user variables act from the stream alone. Highlights and
+//! marks need a place on the screen: they are collected and placed together (at most once
+//! per [`PLACE_PACE`]) by finding the newest unclaimed match of the same trigger with the
+//! same text in the last [`PLACE_ROWS`] screen rows. A match that scrolled further away by
+//! then is counted in [`TriggerStats::unplaced`].
+//!
+//! If the worker falls more than [`BUFFER_BYTES`] behind, further output is not matched and
+//! counted in [`TriggerStats::lost_bytes`]; output itself is never held up.
+
+mod stream;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kukka_vt::{OutputLine, Vt};
+use kukka_vt::Vt;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use regex::RegexSet;
 
 use crate::config::{Trigger, TriggerAction};
+use stream::LineStream;
 
-/// At most one look at new output per this long while output streams.
-pub const PACE: Duration = Duration::from_millis(4);
+/// Output waiting for the worker, at most; more is not matched (and counted).
+pub const BUFFER_BYTES: usize = 32 << 20;
 
-/// Rows matched per look; older ones are skipped during floods.
-pub const BUDGET_ROWS: u64 = 1_000;
+/// Highlights and marks are placed on the screen at most once per this long.
+pub const PLACE_PACE: Duration = Duration::from_millis(20);
 
-/// While rows are being skipped: one look per this long, ...
-pub const FLOOD_PACE: Duration = Duration::from_millis(25);
+/// How far up the screen a match is looked for when it is placed.
+pub const PLACE_ROWS: u64 = 500;
 
-/// ... at the newest this many rows.
-pub const FLOOD_BUDGET_ROWS: u64 = 200;
+/// Matches waiting to be placed, at most; older ones are dropped (and counted).
+const MAX_PENDING_PLACEMENTS: usize = 1_000;
+
+/// While output flows, the worker takes what came every this long.
+const POLL: Duration = Duration::from_millis(4);
 
 /// After output pauses this long, the unfinished line (a prompt such as `Password:`) is
 /// matched by instant triggers.
@@ -45,21 +54,18 @@ pub struct TriggerStats {
     pub lines: AtomicU64,
     /// Trigger actions run.
     pub fired: AtomicU64,
-    /// Rows skipped because output came faster than triggers were matched.
-    pub skipped_rows: AtomicU64,
+    /// Output bytes not matched because the worker fell too far behind.
+    pub lost_bytes: AtomicU64,
+    /// Highlights and marks whose line had left the screen before they could be placed.
+    pub unplaced: AtomicU64,
 }
 
 /// A trigger's effect outside the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    Notify {
-        body: String,
-    },
+    Notify { body: String },
     Send(Vec<u8>),
-    UserVar {
-        name: String,
-        value: String,
-    },
+    UserVar { name: String, value: String },
     /// Highlights or marks changed: redraw.
     Redraw,
 }
@@ -94,30 +100,58 @@ impl Compiled {
     }
 }
 
+/// A highlight or mark to place on the screen.
+struct Placement {
+    trigger: usize,
+    /// The matched text, to find the same match on the screen.
+    text: String,
+}
+
 /// Per-session trigger state shared by the session, its reader and the worker.
-#[derive(Default)]
 pub(crate) struct Triggers {
     compiled: Mutex<Option<Arc<Compiled>>>,
-    /// Output arrived since the worker last looked.
-    pending: Mutex<bool>,
+    /// Output the worker has not taken yet.
+    buffer: Mutex<Vec<u8>>,
     wake: Condvar,
-    /// Triggers are configured: the reader flags output.
+    /// Output is collected: triggers are configured, or not decided yet (a new session's
+    /// first output arrives before its triggers are set).
     active: AtomicBool,
     started: AtomicBool,
-    /// [`Triggers::set`] ran before (the session's first configuration is not a reload).
-    configured: AtomicBool,
+    /// The worker waits to be woken (no output lately).
+    idle: AtomicBool,
     pub(crate) stats: TriggerStats,
 }
 
+impl Default for Triggers {
+    fn default() -> Self {
+        Self {
+            compiled: Mutex::new(None),
+            buffer: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+            active: AtomicBool::new(true),
+            started: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
+            stats: TriggerStats::default(),
+        }
+    }
+}
+
 impl Triggers {
-    /// Called by the reader after each piece of output: never waits for the worker.
-    pub(crate) fn output(&self) {
-        if !self.active.load(Ordering::Acquire) {
+    /// Called by the reader with every piece of output: a copy, never a wait.
+    pub(crate) fn output(&self, bytes: &[u8]) {
+        if bytes.is_empty() || !self.active.load(Ordering::Acquire) {
             return;
         }
-        let mut pending = self.pending.lock();
-        if !*pending {
-            *pending = true;
+        let mut buffer = self.buffer.lock();
+        if buffer.len() + bytes.len() > BUFFER_BYTES {
+            self.stats
+                .lost_bytes
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            return;
+        }
+        buffer.extend_from_slice(bytes);
+        drop(buffer);
+        if self.idle.swap(false, Ordering::AcqRel) {
             self.wake.notify_one();
         }
     }
@@ -131,19 +165,13 @@ impl Triggers {
     ) {
         let compiled = Compiled::new(triggers).map(Arc::new);
         let active = compiled.is_some();
-        // Triggers added to a session that already ran (a config reload) do not fire on the
-        // output it showed before; a new session's first output counts.
-        if active
-            && !self.active.load(Ordering::Acquire)
-            && self.configured.swap(true, Ordering::AcqRel)
-            && let Some(host) = host.upgrade()
-        {
-            host.vt().lock().skip_trigger_lines();
-        }
-        self.configured.store(true, Ordering::Release);
         *self.compiled.lock() = compiled;
         self.active.store(active, Ordering::Release);
-        if active && !self.started.swap(true, Ordering::AcqRel) {
+        if !active {
+            let mut buffer = self.buffer.lock();
+            buffer.clear();
+            buffer.shrink_to_fit();
+        } else if !self.started.swap(true, Ordering::AcqRel) {
             let state = self.clone();
             let input = input.clone();
             let spawned = std::thread::Builder::new()
@@ -158,203 +186,250 @@ impl Triggers {
     }
 
     fn run<H: Host>(&self, host: &Weak<H>, input: &Sender<Vec<u8>>) {
-        let mut last_look: Option<Instant> = None;
-        // Output came since the unfinished line was last looked at.
-        let mut instant_due = false;
-        let mut seen = SeenPartial::default();
-        // Rows were skipped last time: output comes faster than triggers are matched.
-        let mut flooding = false;
+        let mut worker = Worker::default();
+        let mut data = Vec::new();
+        // While output flows the worker looks for more every POLL instead of being woken
+        // for each read, which would cost the reader more than the copy.
+        let mut flowing = false;
+        let mut last_output = Instant::now();
         loop {
-            let woke = {
-                let mut pending = self.pending.lock();
-                if !*pending {
-                    let timeout = if instant_due {
-                        INSTANT_DELAY
+            {
+                let mut buffer = self.buffer.lock();
+                if buffer.is_empty() {
+                    if flowing {
+                        self.wake.wait_for(&mut buffer, POLL);
                     } else {
-                        Duration::from_secs(1)
-                    };
-                    self.wake.wait_for(&mut pending, timeout);
-                }
-                // Pace looks while output streams: the rest of it comes along next time.
-                if *pending && let Some(last) = last_look {
-                    let next = last + if flooding { FLOOD_PACE } else { PACE };
-                    while Instant::now() < next {
-                        self.wake.wait_until(&mut pending, next);
+                        let timeout = if worker.instant_due {
+                            INSTANT_DELAY.saturating_sub(last_output.elapsed())
+                        } else {
+                            Duration::from_secs(1)
+                        };
+                        self.idle.store(true, Ordering::Release);
+                        self.wake.wait_for(&mut buffer, timeout);
+                        self.idle.store(false, Ordering::Release);
                     }
                 }
-                std::mem::take(&mut *pending)
-            };
+                // Take the output, leaving the emptied buffer of last time for the reader.
+                data.clear();
+                std::mem::swap(&mut *buffer, &mut data);
+            }
             let Some(host) = host.upgrade() else { return };
             if host.closed() {
                 return;
             }
             let Some(compiled) = self.compiled.lock().clone() else {
-                instant_due = false;
+                worker = Worker::default();
                 continue;
             };
-            if woke {
-                last_look = Some(Instant::now());
-                instant_due = compiled.any_instant;
-                flooding = self.look(&*host, &compiled, false, flooding, &mut seen, input);
-            } else if instant_due {
-                instant_due = false;
-                self.look(&*host, &compiled, true, false, &mut seen, input);
+            let mut effects = Vec::new();
+            flowing = !data.is_empty();
+            if flowing {
+                last_output = Instant::now();
+                worker.feed(self, &compiled, &data, &mut effects);
+            } else if worker.instant_due && last_output.elapsed() >= INSTANT_DELAY {
+                worker.instant(self, &compiled, &mut effects);
+            }
+            if !worker.placements.is_empty()
+                && (!flowing || worker.last_place.elapsed() >= PLACE_PACE)
+            {
+                worker.place(self, &*host, &compiled, &mut effects);
+            }
+            effects.retain(|effect| match effect {
+                Effect::Send(bytes) => {
+                    let _ = input.send(bytes.clone());
+                    false
+                }
+                _ => true,
+            });
+            if !effects.is_empty() {
+                host.apply(effects);
             }
         }
     }
+}
 
-    /// Match the new lines (and the unfinished one with `partial`) and act on matches.
-    fn look<H: Host>(
-        &self,
-        host: &H,
-        compiled: &Compiled,
-        partial: bool,
-        flooding: bool,
-        seen: &mut SeenPartial,
-        input: &Sender<Vec<u8>>,
-    ) -> bool {
-        let batch = {
-            let mut vt = host.vt().lock();
-            let budget = if flooding {
-                FLOOD_BUDGET_ROWS
-            } else {
-                BUDGET_ROWS
-            };
-            let lines = vt.trigger_lines(budget, partial);
-            MutexGuard::unlock_fair(vt);
-            lines
+/// The worker's own state.
+struct Worker {
+    stream: LineStream,
+    placements: Vec<Placement>,
+    last_place: Instant,
+    /// Output came since the unfinished line was looked at.
+    instant_due: bool,
+    /// Instant triggers that fired on the unfinished line: not again when it completes.
+    instant_fired: Vec<usize>,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        Self {
+            stream: LineStream::default(),
+            placements: Vec::new(),
+            last_place: Instant::now(),
+            instant_due: false,
+            instant_fired: Vec::new(),
+        }
+    }
+}
+
+impl Worker {
+    fn feed(&mut self, triggers: &Triggers, compiled: &Compiled, data: &[u8], effects: &mut Vec<Effect>) {
+        let mut stream = std::mem::take(&mut self.stream);
+        stream.feed(data, |line| {
+            let skip = std::mem::take(&mut self.instant_fired);
+            self.on_line(triggers, compiled, line, &skip, false, effects);
+        });
+        self.stream = stream;
+        self.instant_due = compiled.any_instant;
+    }
+
+    /// Instant triggers on the unfinished line, once output paused.
+    fn instant(&mut self, triggers: &Triggers, compiled: &Compiled, effects: &mut Vec<Effect>) {
+        self.instant_due = false;
+        let Some(line) = self.stream.partial().map(|l| l.into_owned()) else {
+            return;
         };
-        self.stats
-            .skipped_rows
-            .fetch_add(batch.skipped_rows, Ordering::Relaxed);
-        let flooded = batch.skipped_rows > 0;
-        if batch.lines.is_empty() {
-            return flooded;
+        let skip = self.instant_fired.clone();
+        let fired = self.on_line(triggers, compiled, &line, &skip, true, effects);
+        self.instant_fired.extend(fired);
+    }
+
+    /// Match one line; returns the triggers that fired. `skip` already fired on it.
+    fn on_line(
+        &mut self,
+        triggers: &Triggers,
+        compiled: &Compiled,
+        line: &str,
+        skip: &[usize],
+        partial: bool,
+        effects: &mut Vec<Effect>,
+    ) -> Vec<usize> {
+        if !partial {
+            triggers.stats.lines.fetch_add(1, Ordering::Relaxed);
         }
-        let mut effects = Vec::new();
-        let mut marks: Vec<(
-            usize,
-            Option<(
-                std::ops::Range<usize>,
-                kukka_frame::Rgb,
-                Option<kukka_frame::Rgb>,
-            )>,
-        )> = Vec::new();
-        for (index, line) in batch.lines.iter().enumerate() {
-            let text = line.text();
-            self.stats.lines.fetch_add(1, Ordering::Relaxed);
-            let matching = compiled.set.matches(text);
-            if !matching.matched_any() {
-                if !line.partial {
-                    seen.clear();
-                }
+        let mut fired = Vec::new();
+        // Most lines match nothing, and telling that is quicker than which triggers match.
+        if !compiled.set.is_match(line) {
+            return fired;
+        }
+        let matching = compiled.set.matches(line);
+        for t in matching.iter() {
+            let trigger = &compiled.triggers[t];
+            if (partial && !trigger.instant) || skip.contains(&t) {
                 continue;
             }
-            for t in matching.iter() {
-                let trigger = &compiled.triggers[t];
-                if line.partial && !trigger.instant {
+            fired.push(t);
+            for captures in trigger.regex.captures_iter(line) {
+                let Some(whole) = captures.get(0).filter(|m| !m.is_empty()) else {
                     continue;
-                }
-                // An instant trigger fires once per line: not again when the line it fired
-                // on while unfinished completes.
-                if trigger.instant && seen.fired(t, text, line.partial) {
-                    continue;
-                }
-                for captures in trigger.regex.captures_iter(text) {
-                    let Some(whole) = captures.get(0).filter(|m| !m.is_empty()) else {
-                        continue;
-                    };
-                    self.stats.fired.fetch_add(1, Ordering::Relaxed);
-                    let expand = |template: &str| {
-                        let mut out = String::new();
-                        captures.expand(template, &mut out);
-                        out
-                    };
-                    match &trigger.action {
-                        TriggerAction::Highlight { color, text_color } => {
-                            marks.push((index, Some((whole.range(), *color, *text_color))));
-                        }
-                        TriggerAction::Mark => marks.push((index, None)),
-                        TriggerAction::Notify { body } => {
-                            effects.push(Effect::Notify { body: expand(body) })
-                        }
-                        TriggerAction::SendText(text) => {
-                            effects.push(Effect::Send(expand(text).into_bytes()))
-                        }
-                        TriggerAction::SetUserVar { name, value } => {
-                            effects.push(Effect::UserVar {
-                                name: name.clone(),
-                                value: expand(value),
-                            })
-                        }
-                    }
-                    // Marks and notifications once per line; highlights for every match.
-                    if !matches!(trigger.action, TriggerAction::Highlight { .. }) {
-                        break;
-                    }
-                }
-            }
-            if !line.partial {
-                seen.clear();
-            }
-        }
-        if !marks.is_empty() {
-            let mut vt = host.vt().lock();
-            let mut changed = false;
-            for (index, highlight) in marks {
-                let line: &OutputLine = &batch.lines[index];
-                changed |= match highlight {
-                    Some((range, color, text)) => {
-                        vt.add_trigger_highlight(batch.batch, line, range, color, text)
-                    }
-                    None => vt.add_trigger_mark(batch.batch, line),
                 };
-            }
-            drop(vt);
-            if changed {
-                effects.push(Effect::Redraw);
+                triggers.stats.fired.fetch_add(1, Ordering::Relaxed);
+                let expand = |template: &str| {
+                    let mut out = String::new();
+                    captures.expand(template, &mut out);
+                    out
+                };
+                match &trigger.action {
+                    TriggerAction::Highlight { .. } | TriggerAction::Mark => {
+                        if self.placements.len() >= MAX_PENDING_PLACEMENTS {
+                            self.placements.remove(0);
+                            triggers.stats.unplaced.fetch_add(1, Ordering::Relaxed);
+                        }
+                        self.placements.push(Placement {
+                            trigger: t,
+                            text: whole.as_str().to_owned(),
+                        });
+                    }
+                    TriggerAction::Notify { body } => effects.push(Effect::Notify { body: expand(body) }),
+                    TriggerAction::SendText(text) => effects.push(Effect::Send(expand(text).into_bytes())),
+                    TriggerAction::SetUserVar { name, value } => effects.push(Effect::UserVar {
+                        name: name.clone(),
+                        value: expand(value),
+                    }),
+                }
+                // Highlights for every match; the other actions once per line.
+                if !matches!(trigger.action, TriggerAction::Highlight { .. }) {
+                    break;
+                }
             }
         }
-        for effect in &mut effects {
-            if let Effect::Send(bytes) = effect {
-                let _ = input.send(std::mem::take(bytes));
-            }
+        fired
+    }
+
+    /// Put the pending highlights and marks on the screen: each at the newest unclaimed
+    /// match of its trigger with its text in the last [`PLACE_ROWS`] rows, newest first.
+    fn place<H: Host>(&mut self, triggers: &Triggers, host: &H, compiled: &Compiled, effects: &mut Vec<Effect>) {
+        self.last_place = Instant::now();
+        let placements = std::mem::take(&mut self.placements);
+        let mut vt = host.vt().lock();
+        let lines = vt.trigger_screen_lines(PLACE_ROWS);
+        let mut upto = lines.len();
+        let mut claimed: Vec<(usize, usize)> = Vec::new();
+        let mut marked: Vec<usize> = Vec::new();
+        let mut placed = false;
+        for placement in placements.iter().rev() {
+            let Some(trigger) = compiled.triggers.get(placement.trigger) else {
+                continue;
+            };
+            let found = (0..upto).rev().find_map(|index| {
+                trigger
+                    .regex
+                    .find_iter(lines[index].text())
+                    .find(|m| m.as_str() == placement.text && !claimed.contains(&(index, m.start())))
+                    .map(|m| (index, m.range()))
+            });
+            let Some((index, range)) = found else {
+                triggers.stats.unplaced.fetch_add(1, Ordering::Relaxed);
+                continue;
+            };
+            claimed.push((index, range.start));
+            upto = index + 1;
+            let line = &lines[index];
+            placed |= match &trigger.action {
+                TriggerAction::Highlight { color, text_color } => {
+                    vt.add_trigger_highlight(line, range, *color, *text_color)
+                }
+                _ if marked.contains(&index) => false,
+                _ => {
+                    marked.push(index);
+                    vt.add_trigger_mark(line)
+                }
+            };
         }
-        effects.retain(|e| !matches!(e, Effect::Send(_)));
-        if !effects.is_empty() {
-            host.apply(effects);
+        MutexGuard::unlock_fair(vt);
+        if placed {
+            effects.push(Effect::Redraw);
         }
-        flooded
     }
 }
 
-/// The unfinished line instant triggers fired on, so they do not fire again on it.
-#[derive(Default)]
-struct SeenPartial {
-    text: String,
-    fired: Vec<usize>,
-}
-
-impl SeenPartial {
-    /// Whether trigger `t` already fired on this line; records it otherwise.
-    fn fired(&mut self, t: usize, text: &str, partial: bool) -> bool {
-        let same_line = !self.text.is_empty() && text.starts_with(&self.text);
-        if !same_line {
-            self.text.clear();
-            self.fired.clear();
-        }
-        if same_line && self.fired.contains(&t) {
-            return true;
-        }
-        if partial {
-            self.text = text.to_owned();
-            self.fired.push(t);
-        }
-        false
-    }
-
-    fn clear(&mut self) {
-        self.text.clear();
-        self.fired.clear();
+#[cfg(test)]
+mod bench_tmp {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn bench() {
+        let toml = std::fs::read_to_string("examples/trigger_throughput.rs").unwrap();
+        let start = toml.find("r##\"").unwrap() + 4;
+        let end = toml[start..].find("\"##").unwrap() + start;
+        let config = crate::Config::from_toml(&toml[start..end]).unwrap();
+        let compiled = Compiled::new(Arc::from(config.triggers_for(None))).unwrap();
+        let data = std::fs::read(std::env::temp_dir().join("kukka-throughput-100mb.txt")).unwrap();
+        let t = Instant::now();
+        let mut stream = LineStream::default();
+        let mut n = 0;
+        for chunk in data.chunks(65536) { stream.feed(chunk, |l| n += l.len()); }
+        eprintln!("stream {:?} {n}", t.elapsed());
+        let mut lines = Vec::new();
+        stream.feed(&data, |l| lines.push(l.to_owned()));
+        let t = Instant::now();
+        let mut m = 0;
+        for l in &lines { if compiled.set.matches(l).matched_any() { m += 1; } }
+        eprintln!("set.matches {:?} {m}", t.elapsed());
+        let t = Instant::now();
+        for l in &lines { if compiled.set.is_match(l) { m += 1; } }
+        eprintln!("set.is_match {:?} {m}", t.elapsed());
+        let all = lines.join("\n");
+        let t = Instant::now();
+        eprintln!("whole is_match {:?} {:?}", compiled.set.is_match(&all), t.elapsed());
     }
 }

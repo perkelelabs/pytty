@@ -180,7 +180,9 @@ impl InlineImage {
         } else {
             // Larger: keep the pixels and let the placement stretch them over whole cells.
             let (cell_width, cell_height) = self.at.cell();
-            let cols = (f64::from(fit.size.0) / f64::from(cell_width)).round().max(1.0) as u32;
+            let cols = (f64::from(fit.size.0) / f64::from(cell_width))
+                .round()
+                .max(1.0) as u32;
             let rows = (f64::from(fit.size.1) / f64::from(cell_height))
                 .round()
                 .max(1.0) as u32;
@@ -190,7 +192,11 @@ impl InlineImage {
         transmit(&mut commands, self.id, &image, cells, INLINE_Z);
         let (cols, rows) = fit.cells;
         // iTerm2 leaves the cursor right of the image on its last row.
-        let col = self.at.col.saturating_add(cols).min(self.at.cols.saturating_sub(1));
+        let col = self
+            .at
+            .col
+            .saturating_add(cols)
+            .min(self.at.cols.saturating_sub(1));
         move_cursor(&mut commands, rows.saturating_sub(1), 0, col);
         Some(Prepared::Place {
             id: self.id,
@@ -309,7 +315,9 @@ impl Length {
         } else {
             number(value).map(Self::Cells)
         };
-        length.filter(|&l| l != Self::Cells(0)).unwrap_or(Self::Auto)
+        length
+            .filter(|&l| l != Self::Cells(0))
+            .unwrap_or(Self::Auto)
     }
 
     /// The length in pixels, on a grid `cells` long with `cell`-pixel cells.
@@ -424,7 +432,8 @@ fn scale_to(image: Rgba, (width, height): (u32, u32)) -> Option<Rgba> {
     if (width, height) == (image.width, image.height) {
         return Some(image);
     }
-    let source = Image::from_vec_u8(image.width, image.height, image.pixels, PixelType::U8x4).ok()?;
+    let source =
+        Image::from_vec_u8(image.width, image.height, image.pixels, PixelType::U8x4).ok()?;
     let mut scaled = Image::new(width, height, PixelType::U8x4);
     Resizer::new().resize(&source, &mut scaled, None).ok()?;
     Some(Rgba {
@@ -461,9 +470,7 @@ fn transmit(out: &mut Vec<u8>, id: u32, image: &Rgba, cells: Option<(u32, Option
         }
         let start = out.len();
         out.resize(start + chunk.len().div_ceil(3) * 4, 0);
-        let written = STANDARD
-            .encode_slice(chunk, &mut out[start..])
-            .unwrap_or(0);
+        let written = STANDARD.encode_slice(chunk, &mut out[start..]).unwrap_or(0);
         out.truncate(start + written);
         out.extend_from_slice(b"\x1b\\");
     }
@@ -791,7 +798,10 @@ mod tests {
         assert_eq!(args.height, Length::Percent(50));
         assert!(args.keep_aspect && args.inline);
         let args = FileArgs::parse("width=200px;height=auto;preserveAspectRatio=0");
-        assert_eq!((args.width, args.height), (Length::Pixels(200), Length::Auto));
+        assert_eq!(
+            (args.width, args.height),
+            (Length::Pixels(200), Length::Auto)
+        );
         assert!(!args.keep_aspect && !args.inline);
         assert_eq!(FileArgs::parse("width=0;height=x").width, Length::Auto);
     }
@@ -831,7 +841,9 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let chunks: Vec<&str> = text.split("\x1b\\").filter(|c| !c.is_empty()).collect();
         assert_eq!(chunks.len(), 2);
-        assert!(chunks[0].starts_with("\x1b_Ga=T,f=32,s=1024,v=1024,i=4026531840,C=1,q=2,z=-1,m=1;"));
+        assert!(
+            chunks[0].starts_with("\x1b_Ga=T,f=32,s=1024,v=1024,i=4026531840,C=1,q=2,z=-1,m=1;")
+        );
         assert!(chunks[1].starts_with("\x1b_Gq=2,m=0;"));
         let payload: String = chunks
             .iter()

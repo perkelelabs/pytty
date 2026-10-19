@@ -1,9 +1,12 @@
 //! Headless harness: real child processes on a real PTY (ConPTY on Windows), waiting on the
 //! session's wakeup callback (never sleeping) and asserting on the rendered frame.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::{script, without_pty};
 use kukka_core::frame_types::{Attrs, OverlayKind};
 use kukka_core::{
     CellPoint, Event, Frame, GridSize, KeyCode, KeyEvent, LinkTarget, Mods, MouseAction,
@@ -29,15 +32,6 @@ struct Harness {
     events: Vec<Event>,
 }
 
-/// `unix` run by `/bin/sh -c`, or `windows` by `cmd.exe /d /c` (`/d`: no AutoRun scripts).
-fn script<'a>(unix: &'a str, windows: &'a str) -> Vec<&'a str> {
-    if cfg!(windows) {
-        vec!["cmd.exe", "/d", "/c", windows]
-    } else {
-        vec!["/bin/sh", "-c", unix]
-    }
-}
-
 /// Prints `row 0` to `row 59`, then waits for input behind a `$ ` prompt. Wait for the
 /// prompt: ConPTY scrolls for the line after `row 59` only once something is printed there.
 fn sixty_rows() -> Vec<&'static str> {
@@ -45,27 +39,6 @@ fn sixty_rows() -> Vec<&'static str> {
         "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; printf '$ '; read x",
         "(for /l %i in (0,1,59) do @echo row %i)& set /p \"x=$ \"",
     )
-}
-
-/// Wine runs ConPTY, but its clients get no console handles and print nothing.
-#[cfg(windows)]
-fn without_pty() -> bool {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::core::{s, w};
-    // SAFETY: both names are static NUL-terminated strings; ntdll is always loaded.
-    let wine = unsafe {
-        GetModuleHandleW(w!("ntdll.dll"))
-            .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
-    };
-    if wine {
-        eprintln!("skipped: Wine's ConPTY gives programs no console");
-    }
-    wine
-}
-
-#[cfg(not(windows))]
-fn without_pty() -> bool {
-    false
 }
 
 impl Harness {
@@ -925,16 +898,22 @@ fn shows_a_background_image() {
     image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]))
         .save(&path)
         .unwrap();
-    h.session.set_background(Some(kukka_core::config::BackgroundImage {
-        path,
-        opacity: 0.4,
-        fit: kukka_core::frame_types::ImageFit::Cover,
-    }));
+    h.session
+        .set_background(Some(kukka_core::config::BackgroundImage {
+            path,
+            opacity: 0.4,
+            fit: kukka_core::frame_types::ImageFit::Cover,
+        }));
     let mut uploaded = Vec::new();
-    h.wait_for("the background image", |h| h.frame.background_image.is_some());
+    h.wait_for("the background image", |h| {
+        h.frame.background_image.is_some()
+    });
     uploaded.extend(h.frame.new_images.iter().map(|i| i.id));
     let shown = h.frame.background_image.unwrap();
-    assert!(uploaded.contains(&shown.image_id), "sent with its first frame");
+    assert!(
+        uploaded.contains(&shown.image_id),
+        "sent with its first frame"
+    );
     assert_eq!(shown.fit, kukka_core::frame_types::ImageFit::Cover);
     h.session.fill_frame(&mut h.frame).unwrap();
     assert!(h.frame.new_images.is_empty());

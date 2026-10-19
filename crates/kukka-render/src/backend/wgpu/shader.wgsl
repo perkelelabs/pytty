@@ -118,7 +118,7 @@ fn fs_cell_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
 }
 
 // Quads: glyphs, sprites, cursor and overlays. `kind`: 0 solid colour, 1 alpha atlas
-// coverage, 2 colour atlas texel (see `quad_kind` in backend/mod.rs).
+// coverage, 2 colour atlas texel, 3 stripes (see `quad_kind` in backend/mod.rs).
 
 struct QuadIn {
     @location(0) pos: vec2<i32>,
@@ -186,6 +186,11 @@ fn correct_coverage(a: f32, fg: vec3<f32>, bg: vec3<f32>) -> f32 {
 @fragment
 fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(floor(in.uv));
+    // Diagonal stripes, each half a cell high and one per cell height, anti-aliased
+    // (computed for every quad: derivatives need uniform control flow).
+    let band = abs(fract((in.position.x + in.position.y) / u.cell_size.y) - 0.5) * 2.0;
+    let edge = fwidth(band);
+    let stripe = smoothstep(0.5 - edge, 0.5 + edge, band);
     switch in.kind {
         case 1u: {
             let coverage = platform_alpha(textureLoad(alpha_atlas, texel, 0).r, in.contrast.x, in.contrast.y);
@@ -195,6 +200,10 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
         case 2u: {
             let c = textureLoad(color_atlas, texel, 0);
             return vec4<f32>(c.rgb * c.a, c.a);
+        }
+        case 3u: {
+            let a = in.color.a * stripe;
+            return vec4<f32>(in.color.rgb * a, a);
         }
         default: {
             return vec4<f32>(in.color.rgb * in.color.a, in.color.a);

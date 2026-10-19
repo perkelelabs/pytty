@@ -28,6 +28,8 @@ pub(crate) mod quad_kind {
     pub const ALPHA: u32 = 1;
     /// The colour atlas texel.
     pub const COLOR: u32 = 2;
+    /// `color` in diagonal stripes (panes getting broadcast input).
+    pub const STRIPES: u32 = 3;
 }
 
 /// One instanced rectangle: a glyph, sprite, cursor part or overlay.

@@ -42,6 +42,10 @@ _kukka_precmd() {
         # The end of the prompt is where the command starts. Themes that rebuild PS1 on
         # every prompt (powerlevel10k, starship) did so in earlier hooks.
         [[ $PS1 == *$'\e]133;B\a'* ]] || PS1=$PS1$'%{\e]133;B\a%}'
+        # A right prompt is marked so it is not read as part of the command line.
+        if [[ -n $RPROMPT && $RPROMPT != *$'\e]133;P;k=r\a'* ]]; then
+            RPROMPT=$'%{\e]133;P;k=r\a%}'$RPROMPT
+        fi
     fi
 }
 

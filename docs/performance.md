@@ -53,6 +53,20 @@ Comparison with iTerm2 and Ghostty is not part of the script: iTerm2 was the use
 terminal and Ghostty is not installed, and running them would take keyboard focus. Their
 numbers can be added by hand with the same commands and the same data file.
 
+## Triggers do not slow output
+
+iTerm2 turns off its fast output path when triggers are configured. kukka matches triggers
+on a separate thread that takes at most a few percent of the terminal lock, skipping lines
+during floods instead of holding the parser back.
+`cargo run --release -p kukka-core --example trigger_throughput -- 100 7` times `cat` of the
+100 MB benchmark file in a headless session with no triggers and with 20 typical ones,
+interleaved:
+
+| 2026-10-20, Apple M5 Pro | median of 7 |
+|---|---|
+| no triggers | 0.80 s |
+| 20 triggers | 0.79 s |
+
 ## One render thread per pane
 
 All panes used to share one render thread, so panes with heavy output could wait for each

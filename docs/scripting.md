@@ -85,7 +85,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |
-| `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing) | `null` |
+| `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing); only into that pane, also while it broadcasts input | `null` |
 | `focus` | `pane?` | `null`; selects the tab and raises the window |
 | `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null` |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |

@@ -209,8 +209,11 @@ action = "highlight"
 color = "#5c1f1f"
 ```
 
-kukka checks triggers when the config loads and reports mistakes with their line. Running
-them on output is part of the next milestone.
+Triggers run on their own thread and never slow the output down: during a flood (a big
+`cat`, a build log scrolling by) kukka matches only the newest lines and skips the rest.
+Instant triggers (`instant = true`) also match a line that is still being written, such as a
+`Password:` prompt waiting for input. Mistakes in a trigger are reported with their line
+when the config loads.
 
 ## Inline images
 
@@ -223,6 +226,15 @@ use at most `images.memory_limit_mb` per screen (320 MiB by default, 0 turns the
 Run `tmux -CC` (also over ssh: `ssh host -t tmux -CC new -A -s main`) and tmux's windows
 open as native tabs and its panes as splits, each with its history. Press Esc in the pane
 that started it to detach.
+
+## Broadcast input
+
+Type into many panes at once, as with iTerm2's Broadcast Input: Broadcast Input to All
+Panes in Window (`⇧⌘I`) or in Tab (`⌥⌘I`), or Broadcast Input to This Pane to choose panes
+one by one (from the command palette elsewhere). Typing and pasting in any pane of the
+group then reaches all of it; the same action again, or Stop Broadcasting Input, ends it.
+Pastes that could run commands ask once for the whole group. `kukka send-text` still types
+only into the pane it names.
 
 ## Scripting
 

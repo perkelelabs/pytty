@@ -309,6 +309,20 @@ pub fn badge_scene() -> Frame {
     b.finish()
 }
 
+/// A pane getting broadcast input: stripes under the text, a search match and the block
+/// cursor over them.
+pub fn broadcast_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(24, 4);
+    b.put_fg(0, 0, "$ make deploy", FG);
+    b.put_fg(1, 0, "deploying to all hosts", COMMENT);
+    b.put_fg(2, 0, "$ ", FG);
+    b.cursor(2, 2, CursorShape::Block);
+    b.frame.overlays.push(Overlay { kind: OverlayKind::SearchMatch, rect: CellRect { col: 2, row: 0, cols: 4, rows: 1 }, color: YELLOW });
+    b.frame.broadcast = true;
+    b.finish()
+}
+
 /// The visual bell at its brightest over the text scene.
 pub fn flash_scene() -> Frame {
     let mut frame = text_scene();

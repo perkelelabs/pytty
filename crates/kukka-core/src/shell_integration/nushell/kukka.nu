@@ -7,6 +7,15 @@ $env.KUKKA_SHELL_INTEGRATION = "nu"
 if "marks" in $kukka_features { $env.config.shell_integration.osc133 = true }
 if "cwd" in $kukka_features { $env.config.shell_integration.osc7 = true }
 if "title" in $kukka_features { $env.config.shell_integration.osc2 = true }
+# A right prompt is marked so it is not read as part of the command line.
+if "marks" in $kukka_features and ($env.PROMPT_COMMAND_RIGHT? | is-not-empty) {
+    let kukka_right = $env.PROMPT_COMMAND_RIGHT
+    $env.PROMPT_COMMAND_RIGHT = if ($kukka_right | describe) == "closure" {
+        {|| $"\e]133;P;k=r\u{7}(do $kukka_right)" }
+    } else {
+        {|| $"\e]133;P;k=r\u{7}($kukka_right)" }
+    }
+}
 if "host" in $kukka_features {
     let kukka_host = (try { sys host | get hostname } catch { "" })
     let kukka_user = ($env.USER? | default ($env.USERNAME? | default ""))

@@ -2029,22 +2029,22 @@ fn process_output(
     let total = output.len();
     let mut prepared = None;
     loop {
-        let (reply, events, held, stop) = {
+        let (used, reply, events, held, stop) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
             }
             let (used, stop) = vt.feed_until(output);
-            output = &output[used..];
-            (vt.take_replies(), vt.take_events(), vt.render_held(), stop)
+            (used, vt.take_replies(), vt.take_events(), vt.render_held(), stop)
         };
+        shared.triggers.output(&output[..used]);
+        output = &output[used..];
         if let Some(replies) = replies
             && !reply.is_empty()
         {
             let _ = replies.send(reply);
         }
         shared.vt_events(events);
-        shared.triggers.output();
         if shared.update_hold(held) {
             shared.mark_dirty();
         }
@@ -2070,12 +2070,9 @@ fn grid_size(config: &SessionConfig) -> GridSize {
 /// A terminal set up as `config` says, with the contents of `snapshot` if it decodes.
 fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> {
     let size = grid_size(config);
+    // Restored contents are not output: triggers only see what comes after.
     let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
-        Some(mut vt) => {
-            // Restored contents are old output: triggers do not fire on them again.
-            vt.skip_trigger_lines();
-            vt
-        }
+        Some(vt) => vt,
         None => Vt::new(size.cols, size.rows)?,
     };
     vt.resize(size)?;

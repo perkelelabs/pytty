@@ -46,7 +46,27 @@ fn wait(
         if done(&frame, &events) {
             return (frame, events);
         }
-        assert!(Instant::now() < deadline, "no {what}; events {events:?}");
+        if Instant::now() >= deadline {
+            let screen: Vec<String> = frame
+                .rows
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|c| c.text.as_str())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .filter(|row| !row.is_empty())
+                .collect();
+            let stats = session.trigger_stats();
+            panic!(
+                "no {what}; events {events:?}; screen {screen:?}; lines {}, fired {}",
+                stats.lines.load(std::sync::atomic::Ordering::Relaxed),
+                stats.fired.load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
         let _ = woken.recv_timeout(Duration::from_millis(20));
     }
 }
@@ -134,23 +154,29 @@ instant = true
 }
 
 #[test]
-fn floods_are_skipped_not_waited_for() {
-    let triggers = "[[triggers]]\nregex = 'never-matches-kukka'\naction = \"mark\"\n";
-    let (session, woken) = session("seq 1 200000; echo finished-kukka; sleep 5", triggers);
-    wait(&session, &woken, "end of output", |frame, _| {
-        frame.rows.iter().any(|row| {
-            row.cells
+fn every_line_of_a_flood_is_matched() {
+    let triggers = r##"
+[[triggers]]
+regex = '^(\d+)$'
+action = "set_user_var"
+var = "n"
+text = "$1"
+[[triggers]]
+regex = '^199990$'
+action = "highlight"
+color = "#00ff00"
+"##;
+    let (session, woken) = session("seq 1 200000; sleep 5", triggers);
+    wait(&session, &woken, "the last line matched", |frame, _| {
+        session.user_var("n").as_deref() == Some("200000")
+            && frame
+                .overlays
                 .iter()
-                .map(|c| c.text.as_str())
-                .collect::<String>()
-                .contains("finished-kukka")
-        })
+                .any(|o| matches!(o.kind, OverlayKind::TriggerHighlight))
     });
     let stats = session.trigger_stats();
-    let lines = stats.lines.load(std::sync::atomic::Ordering::Relaxed);
-    let skipped = stats
-        .skipped_rows
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert!(lines + skipped > 0, "the worker saw the output");
-    assert!(lines <= 200_001, "{lines}");
+    let load = |n: &std::sync::atomic::AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(load(&stats.lines), 200_000);
+    assert_eq!(load(&stats.lost_bytes), 0);
+    assert!(load(&stats.fired) > 200_000, "{}", load(&stats.fired));
 }

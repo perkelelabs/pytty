@@ -50,6 +50,15 @@ if status is-interactive; and not set -q _kukka_features
                 printf '\e]133;B\a'
             end
         end
+        # A right prompt is marked so it is not read as part of the command line. (fish 4
+        # draws the right prompt itself and drops escape sequences from it.)
+        if set -q _kukka_marks; and _kukka_has marks; and functions -q fish_right_prompt
+            functions -c fish_right_prompt _kukka_user_right_prompt
+            function fish_right_prompt
+                printf '\e]133;P;k=r\a'
+                _kukka_user_right_prompt
+            end
+        end
     end
 
     function _kukka_preexec --on-event fish_preexec

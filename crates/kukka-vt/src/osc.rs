@@ -51,7 +51,10 @@ pub(crate) enum Sniffed {
     /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`), which the engine does not answer: the item
     /// (1 colour registers, 2 sixel geometry, 3 ReGIS geometry) and the action (1 read,
     /// 2 reset, 3 set, 4 read the maximum).
-    GraphicsQuery { item: u16, action: u16 },
+    GraphicsQuery {
+        item: u16,
+        action: u16,
+    },
     /// `DCS 1000 p`: tmux started control mode (`tmux -CC`). Everything after it is tmux's
     /// control protocol until the ST that ends the DCS.
     TmuxControl,
@@ -77,6 +80,8 @@ pub(crate) struct OscSniffer {
     params: Vec<u8>,
     /// An iTerm2 `MultipartFile` being received: its arguments and the data so far.
     multipart: Option<(String, Vec<u8>)>,
+    /// The command line the last OSC 133 `C` reported (`cmdline_url=`, as fish 4 sends).
+    command_line: Option<String>,
 }
 
 impl Default for OscSniffer {
@@ -91,6 +96,7 @@ impl Default for OscSniffer {
             sixel: false,
             params: Vec::new(),
             multipart: None,
+            command_line: None,
         }
     }
 }
@@ -219,9 +225,10 @@ impl OscSniffer {
                 }
                 (State::CsiPrivate, b'S') => {
                     self.state = State::Ground;
-                    let mut values = self.params.split(|&b| b == b';').map(|value| {
-                        std::str::from_utf8(value).ok()?.parse::<u16>().ok()
-                    });
+                    let mut values = self
+                        .params
+                        .split(|&b| b == b';')
+                        .map(|value| std::str::from_utf8(value).ok()?.parse::<u16>().ok());
                     if let (Some(Some(item)), Some(Some(action))) = (values.next(), values.next()) {
                         return (i, Some(Sniffed::GraphicsQuery { item, action }));
                     }
@@ -238,6 +245,11 @@ impl OscSniffer {
     /// An answer the last sequence asked for.
     pub(crate) fn take_reply(&mut self) -> Option<&'static [u8]> {
         self.reply.take()
+    }
+
+    /// The command line the shell reported with the last command it ran, if it did.
+    pub(crate) fn take_command_line(&mut self) -> Option<String> {
+        self.command_line.take()
     }
 
     fn start_osc(&mut self) {
@@ -274,9 +286,13 @@ impl OscSniffer {
         self.payload.extend_from_slice(&run[..head]);
         run = &run[head..];
         let len = self.payload.len() + run.len();
-        let file = self.payload.starts_with(b"1337;File=")
-            || self.payload.starts_with(b"1337;FilePart=");
-        let limit = if file { self.image_limit.max(MAX_PAYLOAD) } else { MAX_PAYLOAD };
+        let file =
+            self.payload.starts_with(b"1337;File=") || self.payload.starts_with(b"1337;FilePart=");
+        let limit = if file {
+            self.image_limit.max(MAX_PAYLOAD)
+        } else {
+            MAX_PAYLOAD
+        };
         if len > limit {
             self.drop_payload();
             return;
@@ -326,6 +342,16 @@ impl OscSniffer {
         }
         let payload = String::from_utf8_lossy(&self.payload);
         if let Some(rest) = payload.strip_prefix("133;") {
+            if rest.starts_with('C') {
+                self.command_line = rest
+                    .split(';')
+                    .find_map(|field| field.strip_prefix("cmdline_url="))
+                    .map(|url| {
+                        percent_encoding::percent_decode_str(url)
+                            .decode_utf8_lossy()
+                            .into_owned()
+                    });
+            }
             // `P` with a kind: `k=r` a right prompt, `k=s` a continuation line, else a
             // prompt.
             if let Some(kind) = rest
@@ -516,7 +542,10 @@ mod tests {
         big.resize(MAX_PAYLOAD * 2, b'A');
         big.push(BEL);
         let got = images(&[&big]);
-        assert_eq!(file(&got[0]).1.len(), MAX_PAYLOAD * 2 - b"\x1b]1337;File=inline=1:".len());
+        assert_eq!(
+            file(&got[0]).1.len(),
+            MAX_PAYLOAD * 2 - b"\x1b]1337;File=inline=1:".len()
+        );
     }
 
     #[test]
@@ -528,7 +557,10 @@ mod tests {
         assert_eq!(&stream[..used], b"a\x1bP0;1;0q#0;2;100;0;0#0~~");
         match found {
             Some(Sniffed::Image(Capture::Sixel { params, data })) => {
-                assert_eq!((&params[..], &data[..]), (&b"0;1;0"[..], &b"#0;2;100;0;0#0~~"[..]));
+                assert_eq!(
+                    (&params[..], &data[..]),
+                    (&b"0;1;0"[..], &b"#0;2;100;0;0#0~~"[..])
+                );
             }
             other => panic!("expected a sixel image, got {other:?}"),
         }
@@ -545,7 +577,13 @@ mod tests {
         // Cancelled.
         assert!(images(&[b"\x1bPq#0~~\x18\x1b]1337;File=inline=1:QQ==\x1a"]).is_empty());
         let mut off = OscSniffer::default();
-        assert!(sniff(&mut off, &[b"\x1bPq#0~\x1b\\\x1b]1337;File=inline=1:QQ==\x07"]).is_empty());
+        assert!(
+            sniff(
+                &mut off,
+                &[b"\x1bPq#0~\x1b\\\x1b]1337;File=inline=1:QQ==\x07"]
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -556,7 +594,13 @@ mod tests {
         assert_eq!(&stream[..used], b"$ tmux -CC\r\n\x1bP1000p");
         assert!(matches!(found, Some(Sniffed::TmuxControl)));
         // Other DCS ending in `p` are not it.
-        assert!(sniff(&mut OscSniffer::default(), &[b"\x1bP100p\x1b\\\x1bP$p\x1b\\"]).is_empty());
+        assert!(
+            sniff(
+                &mut OscSniffer::default(),
+                &[b"\x1bP100p\x1b\\\x1bP$p\x1b\\"]
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -564,7 +608,10 @@ mod tests {
         let mut sniffer = OscSniffer::default();
         let found = sniff(
             &mut sniffer,
-            &[b"\x1b[?25h\x1b[31m\x1b[?1;1;0S\x1b[", b"?2;4S\x1b[?2S\x1b[1;2S"],
+            &[
+                b"\x1b[?25h\x1b[31m\x1b[?1;1;0S\x1b[",
+                b"?2;4S\x1b[?2S\x1b[1;2S",
+            ],
         );
         let queries: Vec<(u16, u16)> = found
             .into_iter()

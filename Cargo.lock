@@ -1711,6 +1711,7 @@ dependencies = [
  "kukka-frame",
  "libghostty-vt",
  "memchr",
+ "percent-encoding",
  "regex",
  "thiserror",
 ]
