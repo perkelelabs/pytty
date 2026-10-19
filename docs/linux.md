@@ -309,6 +309,25 @@ not say hello within 3 s, terminals run inside the sandbox. Finish args: `--devi
 core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak). `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
+Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
+library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
+bump it with the extension) as the agent's sysroot; the app itself builds with the plain
+extension.
+
+### Before publishing
+
+Open items for a Flathub (or other public) release; `flatpak-builder-lint` reports all of
+them, everything else lints clean. Deferred while the repository is private.
+
+- **App id domain**: `dev.kukka.Kukka` implies `kukka.dev`, which must be reachable and
+  verifiable by Flathub; otherwise the id becomes `io.github.matti.kukka` (and the macOS
+  bundle id, desktop file, D-Bus names and icons follow).
+- **Flathub exceptions**: `--talk-name=org.freedesktop.Flatpak` (shells on the host; Ptyxis
+  and Ghostty have the same exception) and `--filesystem=xdg-config/kukka:create` (the host's
+  config file).
+- **Screenshots**: the AppStream metainfo needs `<screenshots>` with publicly hosted images.
+- **Release metadata**: maintainer contact for the deb (left out on purpose so far).
+
 ## Verification
 
 ```

@@ -293,8 +293,11 @@ fn action_category(id: &str) -> &'static str {
         "new_window" | "close_window" | "toggle_fullscreen" => "Window",
         "increase_font_size" | "decrease_font_size" | "reset_font_size" => "View",
         "copy" | "paste" | "paste_selection" | "select_all" | "open_link" => "Edit",
-        "find" | "find_next" | "find_previous" => "Find",
-        "open_config" | "reload_config" => "Configuration",
+        "find" | "find_next" | "find_previous" | "find_globally" => "Find",
+        "open_config" | "reload_config" | "preferences" => "Configuration",
+        "broadcast_window" | "broadcast_tab" | "broadcast_pane" | "broadcast_all"
+        | "broadcast_off" => "Input",
+        "command_palette" | "shortcuts" => "View",
         "quit" => "Application",
         _ => "Terminal",
     }
@@ -405,11 +408,12 @@ mod tests {
         for noise in ["Focus Pane Left", "Kukka Light", "Catppuccin Latte"] {
             assert!(!titles.contains(&noise), "{noise} in {titles:?}");
         }
+        // The splits rank first; looser subsequence matches may follow.
         assert!(
-            split
+            split[..4]
                 .iter()
-                .filter(|i| i.kind == PaletteKind::Action)
-                .all(|i| i.subtitle == "Pane")
+                .all(|i| i.id.starts_with("action:split:") && i.subtitle == "Pane"),
+            "{titles:?}"
         );
         assert!(
             split.iter().all(|i| !i.subtitle.contains(':')),

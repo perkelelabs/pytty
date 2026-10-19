@@ -23,7 +23,9 @@ case "${COMPOSITOR:-weston}" in
         ;;
     sway)
         export WAYLAND_DISPLAY=wayland-1
-        printf 'output HEADLESS-1 resolution 1280x820\ndefault_border none\n' > "$XDG_RUNTIME_DIR/sway.conf"
+        # KUKKA_SCALE: output scale (1.25, 1.5, 2...), for HiDPI and fractional scaling checks.
+        printf 'output HEADLESS-1 resolution 1600x1000 scale %s\ndefault_border none\n' "${KUKKA_SCALE:-1}" \
+            > "$XDG_RUNTIME_DIR/sway.conf"
         # Fedora's sway has file capabilities (cap_sys_nice) a container cannot grant; a copy
         # of the binary has none.
         cp /usr/sbin/sway "$XDG_RUNTIME_DIR/sway"

@@ -188,6 +188,7 @@ impl Workspace {
                     font_size: self.config.font.size,
                     focused: false,
                     frame: None,
+                    broadcast: None,
                 });
                 self.push(WorkspaceEvent::WindowOpened(window));
                 self.push(WorkspaceEvent::LayoutChanged(window));
@@ -420,6 +421,11 @@ impl Workspace {
                 })
             }
         }
+    }
+
+    /// Whether `pane` runs `tmux -CC` for a client.
+    pub(super) fn is_tmux_gateway(&self, pane: PaneId) -> bool {
+        self.tmux.iter().any(|client| client.gateway_pane == pane)
     }
 
     /// An action on a pane showing tmux, done by tmux. Returns whether it was one.

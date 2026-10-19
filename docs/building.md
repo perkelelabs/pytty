@@ -163,7 +163,7 @@ argument it makes the `.rpm` and the `.deb`:
 |---|---|---|---|
 | `rpm` | `kukka-linux:dev` (Fedora 44) | `cargo-generate-rpm` 0.21; requires found by `find-requires` | clean `fedora:44`: `dnf install`, run `/usr/bin/kukka` headless, `build/linux/package-rpm.png` |
 | `deb` | `kukka-linux-deb:dev` (`docker/linux-deb.Dockerfile`, Ubuntu 26.04, own target volume) | `cargo-deb` 3.8; depends from `dpkg-shlibdeps` | clean `ubuntu:26.04`: `apt install`, `build/linux/package-deb.png` |
-| `flatpak` | `kukka-linux:dev`, privileged (bubblewrap), runtimes in volume `kukka-flatpak` | `flatpak-builder` with the GNOME 51 runtime from Flathub, `flatpak-builder-lint` | none yet (`build/linux/packages/kukka.flatpak`) |
+| `flatpak` | `kukka-linux:dev`, privileged (bubblewrap); runtimes and build state in volumes `kukka-flatpak-system`, `kukka-flatpak` | `flatpak-builder` (GNOME 51 runtime, Flathub `rust-stable`, offline sources refreshed first), `flatpak-builder-lint` | install the bundle, run it headless: the shell must run on the host (`package-flatpak-host-shell.png`) and quitting must name the host's `sleep` (`package-flatpak.png`) |
 
 Every package installs `/usr/bin/kukka`, `dev.kukka.Kukka.desktop` (D-Bus activatable, with
 New Window and Toggle Quick Terminal actions), the D-Bus service

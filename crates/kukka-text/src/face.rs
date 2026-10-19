@@ -41,6 +41,11 @@ const COLOR_TABLES: [Tag; 3] = [Tag::new(b"COLR"), Tag::new(b"CBDT"), Tag::new(b
 
 pub(crate) const WGHT: Tag = Tag::new(b"wght");
 
+/// A name from a font's `name` table, English if it has one.
+pub(crate) fn font_name(font: &FontRef<'_>, id: skrifa::string::StringId) -> Option<String> {
+    Some(font.localized_strings(id).english_or_first()?.chars().collect())
+}
+
 /// Whether a font has colour glyph tables.
 pub(crate) fn has_color_tables(font: &FontRef<'_>) -> bool {
     COLOR_TABLES.iter().any(|&tag| font.table_data(tag).is_some())

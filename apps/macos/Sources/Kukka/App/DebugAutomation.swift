@@ -41,6 +41,10 @@ import KukkaCore
 ///                       without making any window key
 ///   mark:<path>         create the file (lets an outside script time things)
 ///   mem:<path>          append "<label> footprint_mb resident_mb" (label after a space)
+///   latency:<n>:<path> input latency on the focused pane (scripts/latency.sh): n times type
+///                       "x" after a random 40-140 ms, wait for the frame showing its echo to
+///                       reach the display, erase it with DEL; appends "built_ms shown_ms"
+///                       lines (key event to frame built, to frame on screen) to the file
 ///   stats:<path>        append and reset the render thread's per-tick draw cost
 ///   menu:<path>         the menu bar (titles, shortcuts, enabled state) as text
 ///   import:iterm2       the Import from iTerm2 window (snapshots capture it; reads
@@ -62,6 +66,17 @@ enum DebugAutomation {
     private static func run(_ steps: ArraySlice<String>, after delay: Double, deadline: Date? = nil) {
         guard let step = steps.first else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            if step.hasPrefix("latency:") {
+                // Runs on its own timers; the script continues when it is done.
+                let parts = step.dropFirst("latency:".count).split(separator: ":", maxSplits: 1)
+                guard parts.count == 2, let count = Int(parts[0]), let view = focusedView else {
+                    NSLog("kukka debug: bad step \(step)")
+                    run(steps.dropFirst(), after: 0)
+                    return
+                }
+                measureLatency(view, remaining: count, path: String(parts[1])) { run(steps.dropFirst(), after: 0) }
+                return
+            }
             if step.hasPrefix("waitfile:") {
                 // Re-check every 50 ms without advancing until the file exists.
                 let path = String(step.dropFirst("waitfile:".count))
@@ -316,6 +331,26 @@ enum DebugAutomation {
         }
     }
 
+    /// One latency sample per call: after a random pause (so samples do not lock to vsync)
+    /// types "x" with the probe armed just before the key event, then erases it.
+    private static func measureLatency(_ view: TerminalView, remaining: Int, path: String, done: @escaping () -> Void) {
+        guard remaining > 0, let surface = view.surface else {
+            if let surface = view.surface, let raw = kukka_surface_debug_latency_take(surface) {
+                append(String(cString: raw).trimmingCharacters(in: .newlines), to: path)
+                kukka_string_free(raw)
+            }
+            return done()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int.random(in: 40...140))) {
+            kukka_surface_debug_latency_arm(surface, UInt32(("x" as Unicode.Scalar).value), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+            type("x")
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {
+                type("\u{7f}")
+                measureLatency(view, remaining: remaining - 1, path: path, done: done)
+            }
+        }
+    }
+
     /// Control plus a letter, with the letter's US-layout keycode as a keyboard sends it.
     private static func ctrl(_ letter: String) {
         let codes: [Character: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8,
@@ -365,6 +400,7 @@ enum DebugAutomation {
 
     private static func snapshot(to path: String) {
         guard let window = snapshotOverride ?? targetWindow else { return }
+        if ProcessInfo.processInfo.environment["KUKKA_TRACE_EVENTS"] != nil { NSLog("kukka debug: snapshot \(path)") }
         let id = CGWindowID(window.windowNumber)
         guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution])
         else {

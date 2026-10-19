@@ -441,8 +441,7 @@ impl KukkaApplication {
             // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
             WorkspaceEvent::Quit => self.quit(),
             WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
-            // TODO(linux): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
-            // Profile switch (font, badge) of one pane.
+            // Profile switch of one pane: its font (the badge comes through `Frame::badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
                 if let Some(term) = self.terminal(pane) {
                     term.appearance_changed();
@@ -534,13 +533,11 @@ impl KukkaApplication {
             }
             Event::Bell => {
                 let (style, attention) = with_ws(|ws| (ws.config().notifications.bell, ws.config().notifications.bell_attention));
-                if let Some(term) = self.terminal(pane) {
-                    if matches!(style, BellStyle::Sound | BellStyle::Both) {
-                        term.error_bell();
-                    }
-                    if matches!(style, BellStyle::Visual | BellStyle::Both) {
-                        term.flash();
-                    }
+                // The visual part (`Frame::flash`) is the core's and the renderer's.
+                if matches!(style, BellStyle::Sound | BellStyle::Both)
+                    && let Some(term) = self.terminal(pane)
+                {
+                    term.error_bell();
                 }
                 // GTK 4 has no urgency hint; a notification is how a background window asks.
                 if attention && !self.pane_in_view(pane) {

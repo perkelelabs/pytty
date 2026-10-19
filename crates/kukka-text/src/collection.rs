@@ -130,9 +130,7 @@ impl<R: Rasterizer> FaceSet<R> {
             set.ascii[style as usize] = (0u8..128).filter(|&c| face.covers(c as char)).fold(0, |m, c| m | 1 << c);
             if style == FontStyle::Regular {
                 set.family = set.collection.family(family).map(|f| f.name().to_owned()).unwrap_or_default();
-                let axes: Vec<Tag> = FontRef::from_index(face.data.as_ref(), face.index)
-                    .map(|font| font.axes().iter().map(|axis| axis.tag()).collect())
-                    .unwrap_or_default();
+                let axes: Vec<Tag> = face.font_ref().axes().iter().map(|axis| axis.tag()).collect();
                 for (tag, _) in set.variations.iter().filter(|(tag, _)| !axes.contains(tag)) {
                     log::warn!("font variation {tag}: {} has no such axis", set.family);
                 }

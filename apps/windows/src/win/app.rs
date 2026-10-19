@@ -609,6 +609,9 @@ impl App {
                 }
             }
             Event::Bell => {
+                if super::util::capturing_logs() {
+                    log!("pane {} rang the bell", pane.get());
+                }
                 if let Some(window) = window {
                     let cfg = self.ws().config().notifications.clone();
                     window.bell(cfg.bell, cfg.bell_attention);

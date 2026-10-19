@@ -9,6 +9,7 @@
 //! on the UI thread (then call [`Workspace::poll_events`] and redraw), never call back into
 //! the workspace directly.
 
+mod broadcast;
 mod restore;
 mod tmux;
 
@@ -127,6 +128,7 @@ pub struct SpawnOptions {
     pub profile: Option<String>,
 }
 
+pub use broadcast::Broadcast;
 pub use restore::{SavedNode, SavedSession, SavedTab, SavedWindow, default_state_dir};
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
@@ -231,6 +233,8 @@ struct Window {
     focused: bool,
     /// Where the frontend last put it, for restoring.
     frame: Option<WindowFrame>,
+    /// Panes that type together ([`Workspace::set_broadcast`]).
+    broadcast: Option<Broadcast>,
 }
 
 /// A window's position and size in the frontend's units (points), saved with the session.
@@ -512,6 +516,7 @@ impl Workspace {
             font_size: self.config.font.size,
             focused: true,
             frame: None,
+            broadcast: None,
         });
         self.push(WorkspaceEvent::WindowOpened(window));
         self.push(WorkspaceEvent::LayoutChanged(window));
@@ -693,6 +698,7 @@ impl Workspace {
                     font_size,
                     focused: true,
                     frame: None,
+                    broadcast: None,
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
                 id
@@ -702,6 +708,9 @@ impl Workspace {
             if let Some(p) = self.panes.get_mut(&pane) {
                 p.window = destination;
             }
+        }
+        if let Some(w) = self.window_mut(source) {
+            w.prune_broadcast();
         }
         if source != destination {
             if self.window(source).is_some_and(|w| w.layout.is_empty()) {
@@ -764,7 +773,8 @@ impl Workspace {
     }
 
     /// Handle a key for `pane`: a shortcut runs its action, anything else goes to the
-    /// terminal. Returns whether the key was used.
+    /// terminal, and to the rest of the pane's broadcast group. Returns whether the key was
+    /// used.
     pub fn key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
         if event.action == KeyAction::Release && self.consumed_keys.remove(&event.code) {
             return Ok(true);
@@ -774,10 +784,15 @@ impl Workspace {
             self.perform(action, pane)?;
             return Ok(true);
         }
-        match self.session(pane) {
-            Some(session) => session.key(event),
-            None => Ok(false),
+        let Some(session) = self.session(pane) else {
+            return Ok(false);
+        };
+        let used = session.key(event)?;
+        // Each encodes it for its own program; one that can't take it stops no other.
+        for peer in self.broadcast_peers(pane) {
+            let _ = peer.key(event);
         }
+        Ok(used)
     }
 
     /// Handle a mouse event for `pane`: reporting, selection (with copy-on-select and the
@@ -816,25 +831,39 @@ impl Workspace {
         Ok(outcome)
     }
 
-    /// Paste clipboard text into a pane. With `confirm_paste` on, text that could run
-    /// commands returns [`PasteOutcome::NeedsConfirmation`]; ask, then call
+    /// Paste clipboard text into a pane and the rest of its broadcast group. With
+    /// `confirm_paste` on, text that could run commands in any of them returns
+    /// [`PasteOutcome::NeedsConfirmation`] and goes nowhere; ask, then call
     /// [`Workspace::paste_unchecked`].
     pub fn paste(&mut self, pane: PaneId, text: &str) -> Result<PasteOutcome> {
+        if !self.config.clipboard.confirm_paste {
+            return self.paste_unchecked(pane, text).map(|()| PasteOutcome::Pasted);
+        }
         let Some(session) = self.session(pane) else {
             return Ok(PasteOutcome::Pasted);
         };
-        if self.config.clipboard.confirm_paste {
-            session.paste(text)
-        } else {
-            session.paste_unchecked(text).map(|()| PasteOutcome::Pasted)
+        let peers = self.broadcast_peers(pane);
+        if !peers.iter().all(|peer| peer.paste_is_safe(text)) {
+            return Ok(PasteOutcome::NeedsConfirmation);
         }
+        let outcome = session.paste(text)?;
+        if outcome == PasteOutcome::Pasted {
+            for peer in peers {
+                let _ = peer.paste(text);
+            }
+        }
+        Ok(outcome)
     }
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
-        match self.session(pane) {
-            Some(session) => session.paste_unchecked(text),
-            None => Ok(()),
+        let Some(session) = self.session(pane) else {
+            return Ok(());
+        };
+        session.paste_unchecked(text)?;
+        for peer in self.broadcast_peers(pane) {
+            let _ = peer.paste_unchecked(text);
         }
+        Ok(())
     }
 
     /// Precise (trackpad) scrolling in lines; negative scrolls up into history. Fractions
@@ -1128,6 +1157,10 @@ impl Workspace {
                 )
             }
             Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
+            Action::BroadcastWindow
+            | Action::BroadcastTab
+            | Action::BroadcastPane
+            | Action::BroadcastOff => self.broadcast_action_state(action, target),
             Action::Unbind => (false, false),
             _ => (session.is_some(), false),
         }
@@ -1335,6 +1368,10 @@ impl Workspace {
                 window,
                 ui: AppUi::ToggleHotkeyWindow,
             }),
+            Action::BroadcastWindow
+            | Action::BroadcastTab
+            | Action::BroadcastPane
+            | Action::BroadcastOff => return Ok(self.perform_broadcast(action, target)),
             Action::Unbind => return Ok(false),
         }
         Ok(true)
@@ -1457,6 +1494,7 @@ impl Workspace {
         if !f(&mut w.layout) {
             return false;
         }
+        w.prune_broadcast();
         self.sync_focus(&before, &[window]);
         self.push(WorkspaceEvent::LayoutChanged(window));
         true
@@ -1607,8 +1645,12 @@ impl Workspace {
             .config
             .theme(self.appearance, self.pane_profile(pane))
             .0;
+        let triggers: Arc<[crate::config::Trigger]> =
+            Arc::from(self.config.triggers_for(self.pane_profile(pane)));
         self.with_session(pane, |s| {
             let _ = s.set_theme(theme);
+            // Profile-scoped triggers follow the profile.
+            s.set_triggers(triggers);
         });
         self.refresh_badge(pane);
         self.refresh_background(pane);
@@ -1643,7 +1685,11 @@ impl Workspace {
                     self.refresh_badge(*pane);
                     self.refresh_background(*pane);
                 }
-                for state in self.panes.values() {
+                for (&pane, state) in &self.panes {
+                    let profile = self.pane_profile(pane);
+                    state
+                        .session
+                        .set_triggers(Arc::from(self.config.triggers_for(profile)));
                     state.session.set_downloads(downloads);
                     state.session.set_visual_bell(visual_bell);
                     state.session.set_clipboard_read(clipboard_read);

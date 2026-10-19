@@ -18,10 +18,10 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, REC
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-    EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetStockObject, HBRUSH, HDC, HFONT, InvalidateRect,
-    NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    DEFAULT_CHARSET, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetDC,
+    GetStockObject, HBRUSH, HDC, HFONT, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX};
 use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
@@ -50,6 +50,7 @@ const NAV_WIDTH: f32 = 260.0;
 const NAV_ITEM: f32 = 36.0;
 const PAD: f32 = 24.0;
 const TITLE_H: f32 = 56.0;
+/// Card height with a one-line help text; longer help wraps and makes its card taller.
 const CARD_H: f32 = 64.0;
 const CARD_GAP: f32 = 4.0;
 const CONTROL_W: f32 = 260.0;
@@ -168,6 +169,8 @@ pub struct Settings {
     sections: RefCell<Vec<Section>>,
     current: Cell<usize>,
     rows: RefCell<Vec<Row>>,
+    /// Each row's card as (top, height) in page pixels before scrolling, from `layout_rows`.
+    cards: RefCell<Vec<(i32, i32)>>,
     scroll: Cell<i32>,
     status_is_error: Cell<bool>,
 }
@@ -218,6 +221,7 @@ impl Settings {
             sections: RefCell::new(Vec::new()),
             current: Cell::new(0),
             rows: RefCell::new(Vec::new()),
+            cards: RefCell::new(Vec::new()),
             scroll: Cell::new(0),
             status_is_error: Cell::new(false),
         });
@@ -617,12 +621,14 @@ impl Settings {
         unsafe {
             let _ = GetClientRect(page, &mut rect);
         }
-        let (pad, card_h, gap) = (self.px(PAD), self.px(CARD_H), self.px(CARD_GAP));
+        let (pad, gap) = (self.px(PAD), self.px(CARD_GAP));
         let card_w = rect.right - 2 * pad;
         let scroll = self.scroll.get();
+        let small = self.gdi.borrow().small;
         let rows = self.rows.borrow();
-        for (i, row) in rows.iter().enumerate() {
-            let y = i as i32 * (card_h + gap) - scroll;
+        let mut cards = Vec::with_capacity(rows.len());
+        let mut top = 0;
+        for row in rows.iter() {
             let (x, inner) = (pad + self.px(16.0), self.px(16.0));
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
@@ -630,6 +636,12 @@ impl Settings {
             };
             let control_x = pad + card_w - inner - control_w;
             let text_w = control_x - x - self.px(12.0);
+            // Help wraps (as in Windows Settings) instead of being cut off.
+            let help_h = text_height(row.help, small, &row.option.help, text_w).max(self.px(18.0));
+            let card_h = (self.px(34.0) + help_h + self.px(12.0)).max(self.px(CARD_H));
+            let y = top - scroll;
+            cards.push((top, card_h));
+            top += card_h + gap;
             let ch = self.px(CONTROL_H);
             let cy = y + (card_h - ch) / 2;
             // SAFETY: positioning our own controls.
@@ -644,15 +656,7 @@ impl Settings {
                     self.px(20.0),
                     flags,
                 );
-                let _ = SetWindowPos(
-                    row.help,
-                    None,
-                    x,
-                    y + self.px(34.0),
-                    text_w,
-                    self.px(18.0),
-                    flags,
-                );
+                let _ = SetWindowPos(row.help, None, x, y + self.px(34.0), text_w, help_h, flags);
                 let (w, extra_w) = match (&row.option.kind, row.extra) {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
                     _ => (control_w, 0),
@@ -687,7 +691,9 @@ impl Settings {
                 }
             }
         }
-        let content = rows.len() as i32 * (card_h + gap) + pad;
+        drop(rows);
+        *self.cards.borrow_mut() = cards;
+        let content = self.content_height();
         let info = SCROLLINFO {
             cbSize: size_of::<SCROLLINFO>() as u32,
             fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
@@ -711,8 +717,7 @@ impl Settings {
         unsafe {
             let _ = GetClientRect(page, &mut rect);
         }
-        let content =
-            self.rows.borrow().len() as i32 * (self.px(CARD_H) + self.px(CARD_GAP)) + self.px(PAD);
+        let content = self.content_height();
         let pos = pos.clamp(0, (content - rect.bottom).max(0));
         if pos != self.scroll.get() {
             self.scroll.set(pos);
@@ -894,6 +899,16 @@ impl Settings {
         }
     }
 
+    /// The cards' total height, with the gap after the last one and the bottom padding.
+    fn content_height(&self) -> i32 {
+        let end = self
+            .cards
+            .borrow()
+            .last()
+            .map_or(0, |&(top, h)| top + h + self.px(CARD_GAP));
+        end + self.px(PAD)
+    }
+
     // ---- painting ----------------------------------------------------------------------------
 
     fn paint_page(&self, hdc: HDC) {
@@ -904,16 +919,11 @@ impl Settings {
         unsafe {
             let _ = GetClientRect(page, &mut rect);
             FillRect(hdc, &rect, gdi.bg);
-            let (pad, card_h, gap, radius) = (
-                self.px(PAD),
-                self.px(CARD_H),
-                self.px(CARD_GAP),
-                self.px(8.0),
-            );
+            let (pad, radius) = (self.px(PAD), self.px(8.0));
             let old_brush = SelectObject(hdc, gdi.card.into());
             let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
-            for i in 0..self.rows.borrow().len() as i32 {
-                let y = i * (card_h + gap) - self.scroll.get();
+            for &(top, card_h) in self.cards.borrow().iter() {
+                let y = top - self.scroll.get();
                 let _ = RoundRect(
                     hdc,
                     pad,
@@ -1297,10 +1307,11 @@ fn make_row(
             WINDOW_EX_STYLE(0),
             id,
         )?;
+        // Help wraps: `layout_rows` sizes it (and its card) to the text.
         let help = create(
             w!("STATIC"),
             &option.help,
-            label_style,
+            SS_LEFT.0 | SS_NOPREFIX.0,
             WINDOW_EX_STYLE(0),
             id + 1,
         )?;
@@ -1515,6 +1526,29 @@ fn set_control_value(row: &Row) {
             }
         }
     }
+}
+
+/// Height of `text` wrapped to `width` in `font`, as a static label draws it.
+fn text_height(hwnd: HWND, font: HFONT, text: &str, width: i32) -> i32 {
+    let mut buf: Vec<u16> = text.encode_utf16().collect();
+    let mut rect = RECT {
+        right: width.max(1),
+        ..Default::default()
+    };
+    // SAFETY: measuring on our own window's DC, restored and released before returning.
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        let old = SelectObject(hdc, font.into());
+        DrawTextW(
+            hdc,
+            &mut buf,
+            &mut rect,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_LEFT,
+        );
+        SelectObject(hdc, old);
+        ReleaseDC(Some(hwnd), hdc);
+    }
+    rect.bottom
 }
 
 fn class_name(hwnd: HWND) -> String {

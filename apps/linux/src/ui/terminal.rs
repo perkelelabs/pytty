@@ -28,7 +28,6 @@ use crate::shell;
 const A11Y_THROTTLE_MS: u64 = 250;
 
 const BLINK_INTERVAL_MS: u64 = 600;
-const FLASH_MS: u64 = 120;
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 mod imp {
@@ -57,10 +56,6 @@ mod imp {
         pub blink_on: Cell<bool>,
         /// Renderer panics so far (see `recover_renderer`).
         pub renderer_failures: Cell<u32>,
-        /// Visual bell in progress.
-        pub flash: Cell<bool>,
-        /// Badge text (profile or OSC 1337 SetBadgeFormat), drawn large in the top-right.
-        pub badge: RefCell<Option<String>>,
         /// `window.dim_inactive_panes`: veil opacity over inactive panes (0 is off).
         pub dim: Cell<f32>,
         pub im: RefCell<Option<gtk::IMMulticontext>>,
@@ -177,11 +172,6 @@ mod imp {
                 Some(texture) => snapshot.append_texture(texture, &bounds),
                 None => snapshot.append_color(&background, &bounds),
             }
-            if self.flash.get() {
-                let cursor = self.frame.borrow().cursor.map_or(gdk::RGBA::WHITE, |c| rgba(c.color, 1.0));
-                snapshot.append_color(&gdk::RGBA::new(cursor.red(), cursor.green(), cursor.blue(), 0.25), &bounds);
-            }
-            obj.snapshot_badge(snapshot);
             if !self.active.get() && self.dim.get() > 0.0 {
                 snapshot.append_color(&gdk::RGBA::new(background.red(), background.green(), background.blue(), self.dim.get()), &bounds);
             }
@@ -287,7 +277,7 @@ impl TerminalWidget {
             app.register_terminal(pane, &term);
         }
         term.create_renderer();
-        term.refresh_decorations();
+        term.refresh_dimming();
         term
     }
 
@@ -389,26 +379,22 @@ impl TerminalWidget {
         self.queue_frame();
     }
 
-    /// Config reloaded: fonts, padding, dimming, badge and the context menu's shortcuts.
+    /// Config reloaded: fonts, padding, dimming and the context menu's shortcuts.
     pub fn config_changed(&self) {
         self.rebuild_context_menu();
         self.appearance_changed();
     }
 
-    /// The pane's profile-dependent look changed (font, badge) or the config was reloaded.
+    /// The pane's profile-dependent font changed or the config was reloaded.
     pub fn appearance_changed(&self) {
-        self.refresh_decorations();
+        self.refresh_dimming();
         self.reload_font();
     }
 
-    /// Badge and dimming from the workspace (cheap; no font reload).
-    fn refresh_decorations(&self) {
-        let pane = self.pane();
-        let (dim, badge) = with_ws(|ws| {
-            (ws.config().window.dim_inactive_panes, pane.and_then(|p| ws.pane_badge(p)).map(str::to_owned))
-        });
+    /// Dimming from the config (cheap; no font reload).
+    fn refresh_dimming(&self) {
+        let dim = with_ws(|ws| ws.config().window.dim_inactive_panes);
         self.imp().dim.set(dim);
-        self.imp().badge.replace(badge.filter(|b| !b.is_empty()));
         self.queue_draw();
     }
 
@@ -470,44 +456,6 @@ impl TerminalWidget {
             Some(pane) => ws.pane_font_config(pane),
             None => ws.config().font_config(ws.config().font.size),
         })
-    }
-
-    /// The badge: large, translucent, top-right, like iTerm2's.
-    fn snapshot_badge(&self, snapshot: &gtk::Snapshot) {
-        let imp = self.imp();
-        let badge = imp.badge.borrow();
-        let Some(text) = badge.as_deref() else { return };
-        let layout = self.create_pango_layout(Some(text));
-        let mut font = pango::FontDescription::from_string("Sans Bold");
-        font.set_absolute_size(self.cell_size_logical().1 * 2.5 * f64::from(pango::SCALE));
-        layout.set_font_description(Some(&font));
-        layout.set_alignment(pango::Alignment::Right);
-        let (width, _) = layout.pixel_size();
-        let margin = self.padding_logical() + self.cell_size_logical().0;
-        let x = (f64::from(self.width()) - f64::from(width) - margin).max(0.0);
-        let color = self.imp().frame.borrow().cursor.map_or(gdk::RGBA::WHITE, |c| rgba(c.color, 1.0));
-        snapshot.save();
-        snapshot.translate(&graphene::Point::new(x as f32, margin as f32));
-        snapshot.append_layout(&layout, &gdk::RGBA::new(color.red(), color.green(), color.blue(), 0.2));
-        snapshot.restore();
-    }
-
-    /// Visual bell: a short flash over the pane.
-    pub fn flash(&self) {
-        let imp = self.imp();
-        imp.flash.set(true);
-        self.queue_draw();
-        glib::timeout_add_local_once(
-            std::time::Duration::from_millis(FLASH_MS),
-            glib::clone!(
-                #[weak(rename_to = term)]
-                self,
-                move || {
-                    term.imp().flash.set(false);
-                    term.queue_draw();
-                }
-            ),
-        );
     }
 
     fn padding_logical(&self) -> f64 {

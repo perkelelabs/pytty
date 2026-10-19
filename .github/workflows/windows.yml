@@ -157,7 +157,9 @@ jobs:
           # The image step prints the app icon (written to %LOCALAPPDATA%\kukka at start)
           # inline with OSC 1337 File, to see whether it survives ConPTY. The default shell is
           # pwsh with automatic shell integration: prompt marks (OSC 133) must arrive, and a
-          # command exiting 3 must be reported as CommandFinished(3).
+          # command exiting 3 must be reported as CommandFinished(3). In the split, the CLI
+          # (the same kukka.exe, finding its pane via KUKKA_PANE) sets a badge over IPC, and
+          # bells ring for 1.5 s (the visual bell fades in 200 ms) while one shot catches both.
           $script = @'
           type echo ('hel' + 'lo')\n
           expect hello
@@ -175,6 +177,12 @@ jobs:
           expect world
           settle
           shot SHOTS/kukka-split.png
+          type & $env:KUKKA_EXE set-badge CI; echo ('bad' + 'ge-set')\n
+          expect badge-set
+          type 1..30 | % { Write-Host -NoNewline ([char]7); Start-Sleep -Milliseconds 50 }; echo ('bel' + 'l-done')\n
+          expectlog rang the bell
+          shot SHOTS/kukka-badge-bell.png
+          expect bell-done
           find world
           settle
           shot SHOTS/kukka-find.png
@@ -186,6 +194,10 @@ jobs:
           '@
           $env:KUKKA_DEBUG_SCRIPT = $script.Replace('SHOTS', $shots)
           $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"
+          $env:KUKKA_EXE = $exe
+          # Visual bell (the default is sound); nothing else differs from the defaults.
+          $env:KUKKA_CONFIG = Join-Path $env:RUNNER_TEMP "kukka-config.toml"
+          Set-Content $env:KUKKA_CONFIG "[notifications]`nbell = `"visual`""
           & $exe 2>&1 | Tee-Object -FilePath artifacts\kukka.log
           if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }
 

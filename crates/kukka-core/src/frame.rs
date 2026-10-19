@@ -94,11 +94,21 @@ pub(crate) fn fill(
         row.dirty = full;
     }
     let colors = render.colors();
-    let overlays = overlays(render, theme);
-    // Minimum contrast holds against what fills leave under the text, so rows whose fills
-    // changed are resolved again.
+    let triggers = render.trigger_highlights();
+    let overlays = overlays(render, theme, &triggers);
+    // Trigger highlights can recolour text: (row, first column, last column, colour).
+    let trigger_text: Vec<(u16, u16, u16, Rgb)> = triggers
+        .iter()
+        .filter_map(|h| Some((h.row, h.start, h.end, h.text?)))
+        .collect();
+    // Minimum contrast holds against what fills leave under the text, and highlights may
+    // recolour it, so rows whose fills changed are resolved again.
     let contrast = theme.minimum_contrast > 1.0;
-    let refills: Vec<u16> = if contrast && !full {
+    let highlighted = overlays
+        .iter()
+        .chain(&frame.overlays)
+        .any(|o| o.kind == OverlayKind::TriggerHighlight);
+    let refills: Vec<u16> = if (contrast || highlighted) && !full {
         (0..rows)
             .filter(|&y| fills(&overlays, y).ne(fills(&frame.overlays, y)))
             .collect()
@@ -133,7 +143,15 @@ pub(crate) fn fill(
                         .rev()
                         .find(|(start, end, ..)| (*start..*end).contains(&x))
                         .map(|&(_, _, color, alpha)| (color, alpha));
-                    resolve_cell(cell, selected, fill, &colors, theme)
+                    let mut cell = resolve_cell(cell, selected, fill, &colors, theme);
+                    if let Some(&(.., text)) = trigger_text
+                        .iter()
+                        .rev()
+                        .find(|&&(row, start, end, _)| row == view.y && (start..=end).contains(&x))
+                    {
+                        cell.style.fg = text;
+                    }
+                    cell
                 }));
             row.cells.resize(usize::from(cols), blank_cell(&colors));
         })?;
@@ -160,12 +178,15 @@ pub(crate) fn fill(
             color: guide,
         });
     }
-    let badge = inputs.badge.filter(|text| !text.is_empty()).map(|text| Badge {
-        text: text.to_owned(),
-        color: theme.badge_color.unwrap_or(colors.foreground),
-        alpha: theme.badge_alpha,
-        position: theme.badge_position,
-    });
+    let badge = inputs
+        .badge
+        .filter(|text| !text.is_empty())
+        .map(|text| Badge {
+            text: text.to_owned(),
+            color: theme.badge_color.unwrap_or(colors.foreground),
+            alpha: theme.badge_alpha,
+            position: theme.badge_position,
+        });
     // The composition sits at the cursor, also while the program hides it.
     let preedit = inputs.preedit.and_then(|(text, caret)| {
         let at = render.cursor().position?;
@@ -208,7 +229,14 @@ fn fills(overlays: &[Overlay], y: u16) -> impl Iterator<Item = (u16, u16, Rgb, u
         let rect = overlay.rect;
         (rect.row..rect.row.saturating_add(rect.rows))
             .contains(&y)
-            .then(|| (rect.col, rect.col.saturating_add(rect.cols), overlay.color, alpha))
+            .then(|| {
+                (
+                    rect.col,
+                    rect.col.saturating_add(rect.cols),
+                    overlay.color,
+                    alpha,
+                )
+            })
     })
 }
 
@@ -348,7 +376,11 @@ fn cursor(
     })
 }
 
-fn overlays(render: &RenderFrame<'_>, theme: &Theme) -> Vec<Overlay> {
+fn overlays(
+    render: &RenderFrame<'_>,
+    theme: &Theme,
+    triggers: &[kukka_vt::TriggerHighlight],
+) -> Vec<Overlay> {
     let marks = render.prompt_marks().iter().map(|&(row, exit_code)| {
         let success = exit_code.map(|code| code == 0);
         Overlay {
@@ -384,7 +416,18 @@ fn overlays(render: &RenderFrame<'_>, theme: &Theme) -> Vec<Overlay> {
             theme.search_match
         },
     });
-    marks.chain(matches).collect()
+    // Trigger highlights under search matches, so a found match stays visible.
+    let highlights = triggers.iter().map(|h| Overlay {
+        kind: OverlayKind::TriggerHighlight,
+        rect: CellRect {
+            col: h.start,
+            row: h.row,
+            cols: h.end.saturating_sub(h.start) + 1,
+            rows: 1,
+        },
+        color: h.color,
+    });
+    marks.chain(highlights).chain(matches).collect()
 }
 
 #[cfg(test)]
@@ -494,8 +537,15 @@ mod tests {
         let fill = (Rgb::new(0xff, 0xff, 0x00), 0xA0);
         let c = resolve_cell(&plain, false, Some(fill), &colors, &theme);
         let under = fill.0.over(colors.background, fill.1);
-        assert!(c.style.fg.contrast(under) >= 4.5, "{:?} on {under:?}", c.style.fg);
-        assert_eq!(c.style.bg, colors.background, "the cell keeps its own background");
+        assert!(
+            c.style.fg.contrast(under) >= 4.5,
+            "{:?} on {under:?}",
+            c.style.fg
+        );
+        assert_eq!(
+            c.style.bg, colors.background,
+            "the cell keeps its own background"
+        );
     }
 
     #[test]

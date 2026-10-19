@@ -1358,6 +1358,26 @@ KukkaMouseOutcome kukka_app_mouse(KukkaApp *app, uint64_t pane, const KukkaMouse
 KukkaMouseOutcome kukka_app_scroll(KukkaApp *app, uint64_t pane, double delta_lines);
 
 /**
+ * Arms a latency probe on `surface`: the next frame whose cell just left of the cursor holds
+ * `codepoint` (the key's echo) is traced to the display. `t0_ns` is when the key event was
+ * sent, from `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`. Replaces a probe that has not fired.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void kukka_surface_debug_latency_arm(KukkaSurface *surface, uint32_t codepoint, uint64_t t0_ns);
+
+/**
+ * The latency samples recorded since the last call, one line each: milliseconds from the
+ * key event to the frame with its echo being built, then to that frame reaching the
+ * display. Owned (`kukka_string_free`); NULL without samples.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+char *kukka_surface_debug_latency_take(KukkaSurface *surface);
+
+/**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
  * empty pattern closes the search. Call it on every edit of the find field. An invalid
  * regex returns false and, when `error` is not NULL, an owned message there

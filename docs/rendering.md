@@ -15,7 +15,6 @@ let mut renderer = Renderer::new(target, (width_px, height_px), scale_factor, Fo
 renderer.set_padding(Padding::uniform(8.0));                     // logical px
 let (cols, rows) = renderer.grid_size_for(width_px, height_px); // tell the core
 renderer.render(&frame)?;                                        // on vsync, only when dirty
-let shown = renderer.try_render(&frame)?;                        // never waits for a drawable
 renderer.resize(width_px, height_px, scale_factor)?;             // live resize, DPI change
 renderer.set_font(new_font_config)?;                             // config reload, zoom
 let (cell_w, cell_h) = renderer.cell_size();                     // device px
@@ -29,16 +28,16 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `set_padding(Padding)`, `grid_size_for(w, h)` | Padding in logical px. The grid starts at the top-left padding; leftover pixels right and below take the padding colour. |
 | `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
 | `render(&Frame)` | Rebuilds and uploads only changed rows. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second). |
-| `try_render(&Frame) -> bool` | Like `render` but never waits: `false` when no drawable is free right now (macOS) or the window is occluded. The frame's changes are taken in anyway; the next call shows them even with nothing dirty. Other targets always return `true`. |
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
+| `trace_next_present(f)` (macOS) | Calls `f` with the host time (seconds, `CACurrentMediaTime`'s clock) at which the next frame this renderer presents reached the display: Metal's `presentedTime`, 0 for a layer outside any window. For input latency measurements (keypress to photon). |
 | `adapter_info() -> AdapterInfo` | The GPU a renderer in a window would use (Metal, Direct3D 12, Vulkan; else the offscreen fallback), without creating a device or surface: name, API, whether it is a software rasterizer, driver. Displays as "Apple M5 Pro (Metal)" or "llvmpipe (LLVM 22.1.8, 128 bits) (Vulkan, software)". For `kukka doctor`. |
 
 Use one `Renderer` per terminal surface (pane); they share one GPU device per process.
 
-**GPU errors.** wgpu panics on errors nobody captures, so every frame (`render`,
-`try_render`) and `read_pixels` collects its GPU errors (validation, out of memory,
+**GPU errors.** wgpu panics on errors nobody captures, so every `render` and `read_pixels`
+collects its GPU errors (validation, out of memory,
 internal) in error scopes, and the shared device logs any other error instead of panicking.
 A frame that hits one returns `RenderError::Gpu`; a lost device (driver reset, GPU
 removed) makes the next frame return `RenderError::DeviceLost`. Either way the renderer
@@ -61,9 +60,8 @@ created, every frame fails with `DeviceLost` and the next one tries again.
   thread renders. (wgpu's `Surface::configure`, used on Windows, waits for the whole device to
   go idle and panics if another thread submits meanwhile; this is why configuring is deferred
   and serialized.)
-- Rendering several panes from one thread: use `try_render`, and keep the display link
-  running while any pane returned `false`. With one render thread per pane, `render` is
-  simpler and its rare waits delay only that pane.
+- Give each pane its own render thread, as the frontends do: `render` may wait for that
+  pane's drawable (rarely, as drawables are fetched ahead), and only that pane waits.
 - The GPU may lag at most three frames behind a renderer; a fourth waits for the oldest. Only
   offscreen rendering, which nothing else paces, gets there.
 
@@ -117,7 +115,7 @@ let target = SurfaceTarget::MetalLayer(unsafe { kukka_render::MetalLayer::new(ca
 - Drawables are fetched ahead on a helper thread per renderer. `nextDrawable` blocks until
   Core Animation frees a drawable, which with wgpu's surface kept a render thread serving four
   busy panes waiting through nearly the whole refresh interval (below); now the render thread
-  finds a drawable ready, or `try_render` skips the frame. Metal's presented handlers cannot
+  usually finds a drawable ready. Metal's presented handlers cannot
   tell when a drawable is free: Core Animation frees it 6 to 16 ms before the handler of the
   frame replacing it runs.
 - Display sync off (`displaySyncEnabled = false`, wgpu's `Immediate`): a frame goes to the
@@ -141,7 +139,7 @@ a 120 Hz ProMotion display, 800x500 pt window at 2x (ranges over several runs):
 | Measurement | Result |
 |---|---|
 | `render()` of a typing frame (one dirty row) including drawable acquire, submit and present | 0.26 ms (p95 0.29 ms); 0.33-0.38 ms through wgpu's surface |
-| Four panes rendered from one thread at 120 Hz, every row changing every frame, time per tick | wgpu's surface (`Fifo`): p50 8.3 ms, max 17-21 ms, the thread waiting in `nextDrawable` nearly the whole refresh. Drawables fetched ahead: `render` p50 0.7-0.9 ms, p95 2.4-7.9 ms; `try_render` p50 0.7-0.9 ms, p95 0.8-1.1 ms, 111-119 frames per pane per second shown, 1-7 % of pane frames skipped (more for larger panes) |
+| Four panes rendered from one thread at 120 Hz, every row changing every frame, time per tick | wgpu's surface (`Fifo`): p50 8.3 ms, max 17-21 ms, the thread waiting in `nextDrawable` nearly the whole refresh. Drawables fetched ahead: p50 0.7-0.9 ms, p95 2.4-7.9 ms |
 | Commit to on screen for a lone frame (keystroke pace), from Metal's presented time | median: `Immediate` 9-12 ms, `Fifo` 20-21 ms, `presentsWithTransaction` 22-24 ms; p95 21-25 ms in all three |
 | Back-to-back full redraws | `Fifo` 8.3 ms apart, `Immediate` about 7 ms, drawables fetched ahead about 6 ms |
 | Window grows; its frame follows on the next display refresh (a render thread driven by a display link) | a strip without content is visible in 8 to 17 of 20 steps; with the backdrop above it shows the terminal background instead |
@@ -167,15 +165,13 @@ during live resize (the renderer reads the layer's flag at every present):
 
 ```rust
 let target = SurfaceTarget::Windows(unsafe { WindowsTarget::composition_visual(visual) });
-// or unsafe { WindowsTarget::hwnd(hwnd) } for a plain, opaque window
 ```
 
-- **Composition visual (recommended)**: an `IDCompositionVisual*` per pane. wgpu (DX12)
+- **Composition visual**: an `IDCompositionVisual*` per pane. wgpu (DX12)
   creates a composition swap chain and calls `SetContent` but does **not** commit: call
   `IDCompositionDevice::Commit()` once after `Renderer::new`. Visuals keep a fixed
   premultiplied alpha mode, so the swap chain is never recreated and needs no further commits
   (resizes use `ResizeBuffers`). Transparent pixels show Mica.
-- **HWND**: flip-model swap chains on a window are opaque only.
 - Present mode `Mailbox` (flip-discard, sync interval 0 without tearing: the newest frame shows
   at the next vblank) with a frame latency of 1.
 
@@ -344,7 +340,7 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
 | `kukka-frame` unit tests | WCAG contrast, raising text to a minimum contrast, sRGB mixing and linear-light blending of fills. |
 | `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
-| `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, `try_render`, opaque switching, resize. |
+| `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, presentation traces, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |
 | `kukka-render` `tests/threads.rs` | Pane A rendering on one thread while pane B resizes and renders on another, offscreen everywhere and with real `CAMetalLayer` surfaces on macOS (the case that used to panic in `Surface::configure`). |
 | `kukka-render` unit tests | Atlas growth to the limit, LRU eviction, clearing; image premultiplication; a forced validation error failing the frame with `RenderError::Gpu` (no panic) and a destroyed device, each followed by a frame identical to the one before (the renderer started over, on a new device after the loss). |

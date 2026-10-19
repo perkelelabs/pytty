@@ -7,7 +7,7 @@ pub(crate) mod wgpu;
 use std::sync::LazyLock;
 
 use bytemuck::{Pod, Zeroable};
-use kukka_frame::ImageData;
+use kukka_frame::{ImageData, linear_to_srgb, srgb_to_linear};
 
 use crate::{Image, RenderError};
 
@@ -267,12 +267,10 @@ pub(crate) fn premultiply_linear(rgba: &[u8]) -> Option<Vec<u8>> {
     }
     // [alpha][channel] -> premultiplied channel.
     static TABLE: LazyLock<Box<[[u8; 256]; 256]>> = LazyLock::new(|| {
-        let decode = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-        let encode = |l: f32| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
         let mut table = Box::new([[0; 256]; 256]);
         for (a, row) in table.iter_mut().enumerate() {
-            for (c, out) in row.iter_mut().enumerate() {
-                *out = (encode(decode(c as f32 / 255.0) * a as f32 / 255.0) * 255.0).round() as u8;
+            for (c, out) in (0..=u8::MAX).zip(row.iter_mut()) {
+                *out = linear_to_srgb(srgb_to_linear(c) * a as f32 / 255.0);
             }
         }
         table

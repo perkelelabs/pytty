@@ -86,6 +86,14 @@ pub enum Action {
     FindGlobally,
     /// Show or hide the hotkey window.
     ToggleHotkeyWindow,
+    /// Typing in a pane of the window goes to every pane of the window (toggles).
+    BroadcastWindow,
+    /// Typing in a pane of the tab goes to every pane of the tab (toggles).
+    BroadcastTab,
+    /// Add the pane to (or take it out of) the panes typing goes to together.
+    BroadcastPane,
+    /// Typing goes to one pane again.
+    BroadcastOff,
     Quit,
     /// Removes a default binding in the config file.
     Unbind,
@@ -173,6 +181,22 @@ impl Action {
             Action::ReloadConfig,
             "Reload Configuration",
         ),
+        (
+            "broadcast_window",
+            Action::BroadcastWindow,
+            "Broadcast Input to All Panes in Window",
+        ),
+        (
+            "broadcast_tab",
+            Action::BroadcastTab,
+            "Broadcast Input to All Panes in Tab",
+        ),
+        (
+            "broadcast_pane",
+            Action::BroadcastPane,
+            "Broadcast Input to This Pane",
+        ),
+        ("broadcast_off", Action::BroadcastOff, "Stop Broadcasting Input"),
         ("quit", Action::Quit, "Quit"),
         ("unbind", Action::Unbind, "Unbind"),
     ];
@@ -212,6 +236,10 @@ impl Action {
             Action::ResizePane(Down),
             Action::EqualizePanes,
             Action::ToggleZoom,
+            Action::BroadcastWindow,
+            Action::BroadcastTab,
+            Action::BroadcastPane,
+            Action::BroadcastOff,
             Action::Copy,
             Action::Paste,
             Action::PasteSelection,
@@ -709,6 +737,8 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+up", Action::ScrollToPrompt(-1)),
     ("cmd+shift+down", Action::ScrollToPrompt(1)),
     ("cmd+shift+a", Action::SelectLastOutput),
+    ("cmd+shift+i", Action::BroadcastWindow),
+    ("cmd+alt+i", Action::BroadcastTab),
     ("cmd+k", Action::ClearScrollback),
     ("cmd+=", Action::IncreaseFontSize),
     ("cmd+shift+=", Action::IncreaseFontSize),

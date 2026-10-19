@@ -5,8 +5,10 @@
 //!
 //! The reader thread only flags that output arrived (a short lock and a condvar notify),
 //! so parsing never waits for triggers. The worker looks at most once per [`PACE`] and at
-//! most [`BUDGET_ROWS`] rows each time; lines beyond that during a flood are skipped and
-//! counted in [`TriggerStats::skipped_rows`]. A `RegexSet` over every trigger finds which
+//! most [`BUDGET_ROWS`] rows each time; when output comes faster than that (a flood), it
+//! backs off to [`FLOOD_PACE`] and [`FLOOD_BUDGET_ROWS`], keeping its share of the terminal
+//! lock to a few percent. Lines it does not get to are skipped and counted in
+//! [`TriggerStats::skipped_rows`]. A `RegexSet` over every trigger finds which
 //! triggers match a line in one pass; only those run their own regex for the captures.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +28,12 @@ pub const PACE: Duration = Duration::from_millis(4);
 /// Rows matched per look; older ones are skipped during floods.
 pub const BUDGET_ROWS: u64 = 1_000;
 
+/// While rows are being skipped: one look per this long, ...
+pub const FLOOD_PACE: Duration = Duration::from_millis(25);
+
+/// ... at the newest this many rows.
+pub const FLOOD_BUDGET_ROWS: u64 = 200;
+
 /// After output pauses this long, the unfinished line (a prompt such as `Password:`) is
 /// matched by instant triggers.
 pub const INSTANT_DELAY: Duration = Duration::from_millis(30);
@@ -44,9 +52,14 @@ pub struct TriggerStats {
 /// A trigger's effect outside the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    Notify { body: String },
+    Notify {
+        body: String,
+    },
     Send(Vec<u8>),
-    UserVar { name: String, value: String },
+    UserVar {
+        name: String,
+        value: String,
+    },
     /// Highlights or marks changed: redraw.
     Redraw,
 }
@@ -91,6 +104,8 @@ pub(crate) struct Triggers {
     /// Triggers are configured: the reader flags output.
     active: AtomicBool,
     started: AtomicBool,
+    /// [`Triggers::set`] ran before (the session's first configuration is not a reload).
+    configured: AtomicBool,
     pub(crate) stats: TriggerStats,
 }
 
@@ -108,9 +123,24 @@ impl Triggers {
     }
 
     /// Replace the triggers; starts the worker the first time there are some.
-    pub(crate) fn set<H: Host>(self: &Arc<Self>, triggers: Arc<[Trigger]>, host: Weak<H>, input: &Sender<Vec<u8>>) {
+    pub(crate) fn set<H: Host>(
+        self: &Arc<Self>,
+        triggers: Arc<[Trigger]>,
+        host: Weak<H>,
+        input: &Sender<Vec<u8>>,
+    ) {
         let compiled = Compiled::new(triggers).map(Arc::new);
         let active = compiled.is_some();
+        // Triggers added to a session that already ran (a config reload) do not fire on the
+        // output it showed before; a new session's first output counts.
+        if active
+            && !self.active.load(Ordering::Acquire)
+            && self.configured.swap(true, Ordering::AcqRel)
+            && let Some(host) = host.upgrade()
+        {
+            host.vt().lock().skip_trigger_lines();
+        }
+        self.configured.store(true, Ordering::Release);
         *self.compiled.lock() = compiled;
         self.active.store(active, Ordering::Release);
         if active && !self.started.swap(true, Ordering::AcqRel) {
@@ -132,18 +162,22 @@ impl Triggers {
         // Output came since the unfinished line was last looked at.
         let mut instant_due = false;
         let mut seen = SeenPartial::default();
+        // Rows were skipped last time: output comes faster than triggers are matched.
+        let mut flooding = false;
         loop {
             let woke = {
                 let mut pending = self.pending.lock();
                 if !*pending {
-                    let timeout = if instant_due { INSTANT_DELAY } else { Duration::from_secs(1) };
+                    let timeout = if instant_due {
+                        INSTANT_DELAY
+                    } else {
+                        Duration::from_secs(1)
+                    };
                     self.wake.wait_for(&mut pending, timeout);
                 }
                 // Pace looks while output streams: the rest of it comes along next time.
-                if *pending
-                    && let Some(last) = last_look
-                {
-                    let next = last + PACE;
+                if *pending && let Some(last) = last_look {
+                    let next = last + if flooding { FLOOD_PACE } else { PACE };
                     while Instant::now() < next {
                         self.wake.wait_until(&mut pending, next);
                     }
@@ -161,28 +195,51 @@ impl Triggers {
             if woke {
                 last_look = Some(Instant::now());
                 instant_due = compiled.any_instant;
-                self.look(&*host, &compiled, false, &mut seen, input);
+                flooding = self.look(&*host, &compiled, false, flooding, &mut seen, input);
             } else if instant_due {
                 instant_due = false;
-                self.look(&*host, &compiled, true, &mut seen, input);
+                self.look(&*host, &compiled, true, false, &mut seen, input);
             }
         }
     }
 
     /// Match the new lines (and the unfinished one with `partial`) and act on matches.
-    fn look<H: Host>(&self, host: &H, compiled: &Compiled, partial: bool, seen: &mut SeenPartial, input: &Sender<Vec<u8>>) {
+    fn look<H: Host>(
+        &self,
+        host: &H,
+        compiled: &Compiled,
+        partial: bool,
+        flooding: bool,
+        seen: &mut SeenPartial,
+        input: &Sender<Vec<u8>>,
+    ) -> bool {
         let batch = {
             let mut vt = host.vt().lock();
-            let lines = vt.trigger_lines(BUDGET_ROWS, partial);
+            let budget = if flooding {
+                FLOOD_BUDGET_ROWS
+            } else {
+                BUDGET_ROWS
+            };
+            let lines = vt.trigger_lines(budget, partial);
             MutexGuard::unlock_fair(vt);
             lines
         };
-        self.stats.skipped_rows.fetch_add(batch.skipped_rows, Ordering::Relaxed);
+        self.stats
+            .skipped_rows
+            .fetch_add(batch.skipped_rows, Ordering::Relaxed);
+        let flooded = batch.skipped_rows > 0;
         if batch.lines.is_empty() {
-            return;
+            return flooded;
         }
         let mut effects = Vec::new();
-        let mut marks: Vec<(usize, Option<(std::ops::Range<usize>, kukka_frame::Rgb, Option<kukka_frame::Rgb>)>)> = Vec::new();
+        let mut marks: Vec<(
+            usize,
+            Option<(
+                std::ops::Range<usize>,
+                kukka_frame::Rgb,
+                Option<kukka_frame::Rgb>,
+            )>,
+        )> = Vec::new();
         for (index, line) in batch.lines.iter().enumerate() {
             let text = line.text();
             self.stats.lines.fetch_add(1, Ordering::Relaxed);
@@ -218,12 +275,18 @@ impl Triggers {
                             marks.push((index, Some((whole.range(), *color, *text_color))));
                         }
                         TriggerAction::Mark => marks.push((index, None)),
-                        TriggerAction::Notify { body } => effects.push(Effect::Notify { body: expand(body) }),
-                        TriggerAction::SendText(text) => effects.push(Effect::Send(expand(text).into_bytes())),
-                        TriggerAction::SetUserVar { name, value } => effects.push(Effect::UserVar {
-                            name: name.clone(),
-                            value: expand(value),
-                        }),
+                        TriggerAction::Notify { body } => {
+                            effects.push(Effect::Notify { body: expand(body) })
+                        }
+                        TriggerAction::SendText(text) => {
+                            effects.push(Effect::Send(expand(text).into_bytes()))
+                        }
+                        TriggerAction::SetUserVar { name, value } => {
+                            effects.push(Effect::UserVar {
+                                name: name.clone(),
+                                value: expand(value),
+                            })
+                        }
                     }
                     // Marks and notifications once per line; highlights for every match.
                     if !matches!(trigger.action, TriggerAction::Highlight { .. }) {
@@ -241,7 +304,9 @@ impl Triggers {
             for (index, highlight) in marks {
                 let line: &OutputLine = &batch.lines[index];
                 changed |= match highlight {
-                    Some((range, color, text)) => vt.add_trigger_highlight(batch.batch, line, range, color, text),
+                    Some((range, color, text)) => {
+                        vt.add_trigger_highlight(batch.batch, line, range, color, text)
+                    }
                     None => vt.add_trigger_mark(batch.batch, line),
                 };
             }
@@ -259,6 +324,7 @@ impl Triggers {
         if !effects.is_empty() {
             host.apply(effects);
         }
+        flooded
     }
 }
 

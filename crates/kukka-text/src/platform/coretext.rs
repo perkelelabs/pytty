@@ -20,10 +20,11 @@ use objc2_core_text::{
 use rustc_hash::FxHashMap;
 use skrifa::raw::FileRef;
 use skrifa::string::StringId;
-use skrifa::{FontRef, MetadataProvider};
+use skrifa::FontRef;
 
 use super::{FallbackBase, FontLocation, Presentation, SystemFallback};
 use crate::collection::{HIDDEN_FAMILIES, is_ignorable};
+use crate::face::font_name;
 use crate::raster::{
     BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW, synthetic_bold_width,
     unpremultiply,
@@ -291,6 +292,5 @@ fn collection_index(path: &Path, postscript_name: &str) -> Option<u32> {
 }
 
 fn postscript_name(font: &FontRef<'_>) -> Option<String> {
-    let name = font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first()?;
-    Some(name.chars().collect())
+    font_name(font, StringId::POSTSCRIPT_NAME)
 }

@@ -1052,6 +1052,7 @@ impl Config {
             image_memory: self.image_memory(),
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
+            triggers: Arc::from(self.triggers_for(profile)),
         }
     }
 

@@ -109,11 +109,6 @@ impl Fonts {
         &self.config
     }
 
-    /// Font size in device pixels.
-    pub fn size(&self) -> f32 {
-        self.size
-    }
-
     pub fn metrics(&self) -> &CellMetrics {
         &self.metrics
     }
@@ -200,12 +195,10 @@ impl Fonts {
 
     /// Family name of a face, as its font names it (typographic family, else family).
     pub fn face_family(&self, face: FaceId) -> Option<String> {
-        let face = self.faces.faces.get(face.index())?;
-        let font = skrifa::FontRef::from_index(face.data.as_ref(), face.index).ok()?;
+        let font = self.faces.faces.get(face.index())?.font_ref();
         [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME]
             .into_iter()
-            .find_map(|id| skrifa::MetadataProvider::localized_strings(&font, id).english_or_first())
-            .map(|name| name.chars().collect())
+            .find_map(|id| face::font_name(&font, id))
     }
 
     /// Whether `c` is drawn as a sprite with this configuration.

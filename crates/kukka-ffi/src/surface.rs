@@ -24,7 +24,7 @@ pub struct KukkaSurface {
     inner: Mutex<Inner>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     /// Created on the first draw.
     renderer: Option<Renderer>,
     layer: NonNull<c_void>,
@@ -43,6 +43,8 @@ struct Inner {
     force: bool,
     /// Last visible cursor cell, for the IME candidate window while the cursor blinks.
     cursor: (u16, u16, bool),
+    /// Input latency measurements (benchmarks).
+    pub(crate) latency: crate::latency::LatencyProbe,
 }
 
 // SAFETY: `layer` is a CAMetalLayer the frontend keeps alive for the surface's lifetime;
@@ -124,6 +126,7 @@ pub unsafe extern "C" fn kukka_surface_new(
         cell: (0, 0),
         force: true,
         cursor: (0, 0, false),
+        latency: Default::default(),
     };
     Box::into_raw(Box::new(KukkaSurface { session, inner: Mutex::new(inner) }))
 }
@@ -140,7 +143,7 @@ pub unsafe extern "C" fn kukka_surface_free(surface: *mut KukkaSurface) {
 }
 
 impl KukkaSurface {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
         // A panic while rendering aborts the process, so the lock cannot be poisoned.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -240,6 +243,7 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
             && let Some(renderer) = s.renderer.as_mut()
         {
             s.force = false;
+            s.latency.check(&s.frame, s.cursor, renderer);
             log_err("render", renderer.render(&s.frame));
         }
     }

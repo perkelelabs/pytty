@@ -46,13 +46,13 @@ pub fn capturing_logs() -> bool {
         .is_some()
 }
 
-/// Whether a captured log line contains `text`.
-pub fn logged(text: &str) -> bool {
+/// Whether a captured log line matches.
+pub fn logged(matches: impl Fn(&str) -> bool) -> bool {
     CAPTURED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|lines| lines.iter().any(|l| l.contains(text)))
+        .is_some_and(|lines| lines.iter().any(|l| matches(l)))
 }
 
 /// Debug output to the debugger (DebugView, VS, `WINEDEBUG=+debugstr`) and stderr.

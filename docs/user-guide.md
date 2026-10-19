@@ -71,6 +71,8 @@ The command palette lists every action with its shortcut and finds them by name.
 | Move Divider Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` |
 | Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` |
 | Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` |
+| Broadcast Input to All Panes in Window | `⇧⌘I` | - |
+| Broadcast Input to All Panes in Tab | `⌥⌘I` | - |
 | Copy | `⌘C` | `Ctrl+Shift+C` |
 | Paste | `⌘V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` |

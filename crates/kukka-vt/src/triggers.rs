@@ -66,6 +66,9 @@ pub(crate) struct TriggerSpan {
 pub(crate) struct TriggerState {
     /// The first row not handed out yet (column 0).
     next: Option<TrackedGridRef>,
+    /// Lines were handed out (or skipped) before: without `next`, start at the cursor's
+    /// line rather than the top.
+    started: bool,
     screen: Option<Screen>,
     cols: u16,
     batch: u64,
@@ -112,9 +115,12 @@ impl TriggerState {
                 // Trimmed away with the scrollback: everything since is gone too.
                 _ => current,
             },
-            // Start from the line being written; older output is not looked at.
+            // A new terminal: everything it showed so far. Otherwise (the screen or width
+            // changed) from the line being written.
+            None if !self.started => 0,
             None => current,
         };
+        self.started = true;
         let mut from = start.min(current);
         if current - from > budget {
             out.skipped_rows = current - budget - from;
@@ -146,6 +152,16 @@ impl TriggerState {
             }
         }
         out
+    }
+
+    /// Hand out nothing written so far: the next lines start at the cursor's line (triggers
+    /// configured for a terminal that already has output).
+    pub(crate) fn skip_existing(&mut self, term: &Terminal<'static, 'static>) {
+        self.started = true;
+        self.next = cursor_row(term)
+            .map(|cursor| line_start(term, cursor))
+            .and_then(|row| point(term, 0, row))
+            .and_then(|at| term.track_grid_ref(at).ok());
     }
 
     /// How many rows the current batch moved up since it was taken (scrollback trimmed);

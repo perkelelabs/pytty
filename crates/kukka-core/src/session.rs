@@ -87,6 +87,8 @@ pub struct SessionConfig {
     pub downloads: DownloadPolicy,
     /// Flash the pane on a bell ([`kukka_frame::Frame::flash`]).
     pub visual_bell: bool,
+    /// Regexes matched against output, with actions ([`crate::triggers`]).
+    pub triggers: Arc<[crate::config::Trigger]>,
 }
 
 impl Default for SessionConfig {
@@ -111,6 +113,7 @@ impl Default for SessionConfig {
             image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
             downloads: DownloadPolicy::Ask,
             visual_bell: false,
+            triggers: Arc::from(Vec::new()),
         }
     }
 }
@@ -377,6 +380,8 @@ struct Shared {
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
     user_vars: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Triggers matched against the output on their own thread.
+    triggers: Arc<crate::triggers::Triggers>,
     /// The configured background image, and its pixels once decoded.
     background: Mutex<Option<(BackgroundImageConfig, Option<Arc<ImageData>>)>>,
 }
@@ -432,6 +437,7 @@ impl Shared {
             visual_bell: AtomicBool::new(false),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
+            triggers: Arc::default(),
             background: Mutex::new(None),
         }
     }
@@ -831,6 +837,9 @@ impl Session {
         input: Sender<Vec<u8>>,
         program: Program,
     ) -> Result<Self> {
+        shared
+            .triggers
+            .set(config.triggers.clone(), Arc::downgrade(&shared), &input);
         Ok(Self {
             render: Mutex::new(RenderSide {
                 view: RenderView::new()?,
@@ -934,6 +943,11 @@ impl Session {
     /// otherwise, unsafe control bytes stripped. Text that could run commands is not sent.
     pub fn paste(&self, text: &str) -> Result<PasteOutcome> {
         self.paste_inner(text, false)
+    }
+
+    /// Whether [`Session::paste`] would take `text` without asking.
+    pub fn paste_is_safe(&self, text: &str) -> bool {
+        self.shared.vt.lock().paste_is_safe(text)
     }
 
     /// Paste after the user confirmed a [`PasteOutcome::NeedsConfirmation`].
@@ -1276,6 +1290,18 @@ impl Session {
         }
         frame.background_image = shown;
         changed
+    }
+
+    /// Replace the triggers (config reload, profile change).
+    pub fn set_triggers(&self, triggers: Arc<[crate::config::Trigger]>) {
+        self.shared
+            .triggers
+            .set(triggers, Arc::downgrade(&self.shared), &self.input);
+    }
+
+    /// What the triggers did: lines matched, actions run, rows skipped during floods.
+    pub fn trigger_stats(&self) -> &crate::triggers::TriggerStats {
+        &self.shared.triggers.stats
     }
 
     /// A variable the program set with OSC 1337 SetUserVar.
@@ -1868,6 +1894,38 @@ fn search_news(vt: &mut Vt) -> (Option<SearchStatus>, bool) {
     (vt.take_search_update(), vt.search_pending())
 }
 
+impl crate::triggers::Host for Shared {
+    fn vt(&self) -> &Mutex<Vt> {
+        &self.vt
+    }
+
+    fn apply(&self, effects: Vec<crate::triggers::Effect>) {
+        use crate::triggers::Effect;
+        let mut events = Vec::new();
+        for effect in effects {
+            match effect {
+                Effect::Notify { body } => events.push(Event::Notification {
+                    title: String::new(),
+                    body,
+                }),
+                Effect::UserVar { name, value } => {
+                    self.user_vars.lock().insert(name, value);
+                }
+                Effect::Redraw => self.mark_dirty(),
+                // The worker writes these itself.
+                Effect::Send(_) => {}
+            }
+        }
+        if !events.is_empty() {
+            self.push_events(events);
+        }
+    }
+
+    fn closed(&self) -> bool {
+        Shared::closed(self)
+    }
+}
+
 /// Search the history on a worker thread, one bounded step per lock (handed fairly to the
 /// reader and renderer in between), until done. At most one worker per session.
 fn start_search_worker(shared: &Arc<Shared>) {
@@ -1986,6 +2044,7 @@ fn process_output(
             let _ = replies.send(reply);
         }
         shared.vt_events(events);
+        shared.triggers.output();
         if shared.update_hold(held) {
             shared.mark_dirty();
         }
@@ -2012,7 +2071,11 @@ fn grid_size(config: &SessionConfig) -> GridSize {
 fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> {
     let size = grid_size(config);
     let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
-        Some(vt) => vt,
+        Some(mut vt) => {
+            // Restored contents are old output: triggers do not fire on them again.
+            vt.skip_trigger_lines();
+            vt
+        }
         None => Vt::new(size.cols, size.rows)?,
     };
     vt.resize(size)?;

@@ -130,7 +130,10 @@ impl Window {
                 }
             }
             Waiting::ExpectLog { text, since } => {
-                if super::super::util::logged(text) {
+                // Not the script's own lines: they echo every step, `expectlog` included.
+                if super::super::util::logged(|l| {
+                    !l.starts_with("debug script") && l.contains(text.as_str())
+                }) {
                     script.waiting = Waiting::None;
                 } else if since.elapsed() > EXPECT_TIMEOUT {
                     log!("debug script: no log line contains {text:?}");

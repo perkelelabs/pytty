@@ -260,12 +260,12 @@ fn execute(
         }
         Command::SendText { pane, text, paste } => {
             let target = target(ws, pane)?;
+            // Only to the pane addressed, also while it broadcasts input.
+            let session = ws.session(target).ok_or("no such pane")?;
             if paste {
-                ws.paste_unchecked(target, &text).map_err(err)?;
+                session.paste_unchecked(&text).map_err(err)?;
             } else {
-                ws.session(target)
-                    .ok_or("no such pane")?
-                    .write(text.as_bytes());
+                session.write(text.as_bytes());
             }
             Ok(Value::Null)
         }

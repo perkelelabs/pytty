@@ -18,6 +18,7 @@ pub mod shell_integration;
 pub mod status;
 mod tmux;
 pub mod theme;
+pub mod triggers;
 pub mod workspace;
 
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
@@ -47,7 +48,8 @@ pub use session::{
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, AppUi, CloseRequest, CloseRequestId, Notifier, Notify, PaneMatches, PaneScope,
+    ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, Notifier, Notify, PaneMatches,
+    PaneScope,
     SavedSession, SpawnOptions, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
     default_state_dir,
 };

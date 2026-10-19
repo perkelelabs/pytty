@@ -176,9 +176,10 @@ config. The Swift side mirrors it and does platform work only:
 - **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
   notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
   default only for panes not being looked at (`only_when_unfocused`; looked at = app
-  active, window key, pane focused). The bell follows `bell` (`sound`, `visual` flashes the
-  pane, `both`, `none`) and bounces the Dock icon of a background app with
-  `bell_attention`. Permission is requested on the first post, not at launch. While the app
+  active, window key, pane focused). The bell follows `bell`: the frontend plays the sound
+  for `sound` and `both`; the flash for `visual` and `both` is in the core's frames
+  (`Frame::flash`, drawn by the renderer). A bell also bounces the Dock icon of a
+  background app with `bell_attention`. Permission is requested on the first post, not at launch. While the app
   is inactive each notification bumps the Dock badge (cleared on activation) and bounces
   the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
   the window front. Long-command notifications come from the core as ordinary notifications.
@@ -217,8 +218,8 @@ config. The Swift side mirrors it and does platform work only:
   `dark` or `light` also forces the window chrome (`NSApp.appearance`).
 - **Per-pane fonts.** Each pane's renderer uses `pane_font_config` (its profile's font at
   the window's size); `PANE_APPEARANCE_CHANGED` (automatic profile switching) reloads it.
-  The pane's badge (`kukka set-badge`, a profile's badge; `kukka_app_pane_badge`) is drawn
-  as large translucent text at the top right of the pane and follows the same event.
+  The pane's badge (`kukka set-badge`, a profile's badge, with iTerm2's `\(session.*)`
+  interpolation) is in the core's frames (`Frame::badge`) and drawn by the renderer.
   `ACTIVATE_WINDOW` (jump to a search match in another window) brings that window front.
 - **Dim inactive panes** (`window.dim_inactive_panes`, the frontend's job by design): a
   veil layer of the pane's own background colour (`KukkaSurfaceMetrics.background`) at that
@@ -305,8 +306,6 @@ config. The Swift side mirrors it and does platform work only:
 
 - "New Kukka Window/Tab Here" Services and opening folders need a working-directory
   parameter for new windows and tabs; removed from Info.plist until then.
-- The renderer's `try_render` (skip the frame when no drawable is free) is not used:
-  per-pane render threads already keep a slow pane from delaying the others.
 
 ## Verifying (debug builds)
 

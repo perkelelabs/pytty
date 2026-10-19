@@ -231,6 +231,7 @@ impl Workspace {
                 font_size: window.font_size,
                 focused: false,
                 frame: window.frame,
+                broadcast: None,
             });
             self.push(WorkspaceEvent::WindowOpened(id));
             self.push(WorkspaceEvent::LayoutChanged(id));

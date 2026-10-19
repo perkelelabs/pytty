@@ -59,7 +59,7 @@ root visual (IDCompositionTarget for the HWND)
 ├── content      terminal background (config opacity) + split dividers (D2D surface)
 │   └── panes    container
 │       └── pane visual per pane: kukka-render's composition swap chain
-│           └── overlay  inactive-pane dimming and the badge (D2D surface)
+│           └── overlay  inactive-pane dimming (D2D surface)
 └── chrome       tab strip + caption buttons (D2D surface; selected tab uses the pane background)
 ```
 
@@ -111,7 +111,7 @@ tab.
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
-| `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` lights the tab strip for 120 ms, `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
+| `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
 | `ClipboardReadRequest` (OSC 52 read) | With `confirm` a Yes/No box asks first; then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
@@ -121,7 +121,7 @@ tab.
 | `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
 | `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
-| `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) and `pane_badge(pane)` |
+| `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) |
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
@@ -182,10 +182,9 @@ code; revisit only if users hit gaps.
 
 Each pane visual has one child visual drawn with Direct2D above the renderer's swap chain
 (DComp draws children over a visual's content): in split tabs every pane but the focused one is
-covered with its terminal background at `window.dim_inactive_panes` (0.3 by default; 0 is off),
-and a pane with a badge (`pane_badge`: scripted, else its profile's) shows it top right in large
-bold translucent text (pane height / 8, 24 to 96 DIP), as iTerm2 does. Without either the
-overlay's surface is released.
+covered with its terminal background at `window.dim_inactive_panes` (0.3 by default; 0 is off).
+Otherwise the overlay's surface is released. Badges and the visual bell are not drawn here:
+the core puts them in the frame (`Frame::badge`, `Frame::flash`) and kukka-render draws them.
 
 ## Find bar
 
@@ -218,7 +217,7 @@ in `src/settings_model.rs`, unit-tested), so a new option shows up without front
 Windows 11 Settings layout with classic Win32 controls: a navigation list of sections (owner-drawn
 list box with rounded selection and the accent pill; top-level options are "General") and an
 "Open config file" link (SysLink) on the left; the section title and option cards (rounded,
-title, one line of help, control on the right) in a scrolling page on the right; a status line
+title, help wrapped to as many lines as it needs with the card growing to fit, control on the right) in a scrolling page on the right; a status line
 for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
 schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
 list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
@@ -321,7 +320,8 @@ committed.
 Every build accepts `KUKKA_DEBUG_SCRIPT` (one step per line, `src/win/window/debug.rs`), the
 Windows counterpart of the macOS and Linux hooks: `do <action id>`, `type <text>` (`\n` Enter,
 `\t` Tab, `\e` Escape, `\\` a backslash), `expect <text>` (waits up to 20 s for the focused
-pane to show it, else the run fails), `expectlog <text>` (the same for a log line), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
+pane to show it, else the run fails), `expectlog <text>` (the same for a log line, not counting the script's own lines; scripts
+log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
@@ -343,7 +343,9 @@ find bar, opens Settings, and uploads the captures and the log. One step prints 
 inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
 Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
 integration) and waits with `expectlog` for an OSC 133 prompt mark and `CommandFinished` with
-exit status 3 (scripts log shell-integration marks and finished commands). A "Check pwsh"
+exit status 3. In the split, `kukka.exe set-badge CI` (the CLI, over IPC) sets a badge and
+pwsh rings the bell for 1.5 s with `bell = "visual"` (a `KUKKA_CONFIG` file); one shot
+(`kukka-badge-bell.png`) shows both. A "Check pwsh"
 step prints which `pwsh` is on PATH, so the core's skip-if-missing pwsh integration test runs.
 The app-level steps run even when the test step failed.
 

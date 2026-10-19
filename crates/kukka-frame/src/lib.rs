@@ -50,7 +50,7 @@ impl Rgb {
     pub fn over(self, under: Rgb, alpha: u8) -> Rgb {
         let a = f32::from(alpha) / 255.0;
         let (top, bottom) = (self.linear(), under.linear());
-        let channel = |i: usize| encode(top[i] * a + bottom[i] * (1.0 - a));
+        let channel = |i: usize| linear_to_srgb(top[i] * a + bottom[i] * (1.0 - a));
         Rgb::new(channel(0), channel(1), channel(2))
     }
 
@@ -80,18 +80,18 @@ impl Rgb {
 
     /// Channels in linear light, 0.0 to 1.0.
     fn linear(self) -> [f32; 3] {
-        [decode(self.r), decode(self.g), decode(self.b)]
+        [srgb_to_linear(self.r), srgb_to_linear(self.g), srgb_to_linear(self.b)]
     }
 }
 
-/// sRGB channel to linear light.
-fn decode(v: u8) -> f32 {
+/// An 8-bit sRGB channel in linear light, 0.0 to 1.0.
+pub fn srgb_to_linear(v: u8) -> f32 {
     let v = f32::from(v) / 255.0;
     if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Linear light to an sRGB channel.
-fn encode(v: f32) -> u8 {
+/// Linear light (0.0 to 1.0) as an 8-bit sRGB channel, rounded.
+pub fn linear_to_srgb(v: f32) -> u8 {
     let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
     // In 0..=255 after clamping, so the cast is exact.
     (v * 255.0).round().clamp(0.0, 255.0) as u8

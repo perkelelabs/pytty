@@ -701,6 +701,12 @@ impl Vt {
         self.triggers.lines(&self.term, alt, budget_rows, partial)
     }
 
+    /// Start trigger lines at the cursor's line: what the terminal shows now is not handed
+    /// out (triggers added to a terminal that already has output, restored contents).
+    pub fn skip_trigger_lines(&mut self) {
+        self.triggers.skip_existing(&self.term);
+    }
+
     /// Highlight bytes `bytes` of `line` (from batch `batch`, the latest) in `color`, its
     /// text in `text` if set. Returns whether the line is still there to highlight.
     pub fn add_trigger_highlight(
@@ -1017,6 +1023,13 @@ impl Vt {
             Err(libghostty_vt::Error::Rejected) => Err(Error::UnsafePaste),
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Whether [`Vt::paste`] takes `text` without `allow_unsafe`. Text is unsafe when a
+    /// newline in it could run a command (unless bracketed paste is on), or when it holds the
+    /// bracket terminator.
+    pub fn paste_is_safe(&self, text: &str) -> bool {
+        !text.contains("\x1b[201~") && (self.bracketed_paste() || !text.contains('\n'))
     }
 
     /// Start a selection gesture with the left button at `at`. `pos` is the pointer in
