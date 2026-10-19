@@ -24,7 +24,8 @@
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
 # option_as_alt = "none"      # macOS: none, left, right, both
-# copy_on_select = false      # true by default on Linux
+# copy_on_select = false      # Linux always fills the primary selection too
+# close_on_exit = true        # close a pane when its program exits
 # confirm_paste = true        # ask before pasting text that could run commands
 # bold_is_bright = false
 # minimum_contrast = 1.0      # WCAG ratio, e.g. 4.5; 1.0 is off

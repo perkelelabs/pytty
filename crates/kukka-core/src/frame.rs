@@ -32,6 +32,10 @@ pub(crate) fn fill(
     let dirty = render.dirty();
     let full = inputs.force_full || geometry_changed || dirty == Dirty::Full;
 
+    // Inline images arrive in M3; until then there are none to place, upload or free.
+    frame.images.clear();
+    frame.new_images.clear();
+    frame.dropped_images.clear();
     frame.cols = cols;
     frame.rows.resize_with(usize::from(rows), Row::default);
     frame.full_redraw = full;

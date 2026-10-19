@@ -1,24 +1,34 @@
-//! The terminal window: tabs, panes, chrome state and the window procedure.
+//! A native window mirroring one `kukka_core` window: the tab strip shows the core's tabs,
+//! panes are positioned from `Workspace::layout_rects`, and every pane has a composition
+//! visual with its own `kukka_render::Renderer`.
 //!
-//! Re-entrancy rule: `DefWindowProc`, `SetWindowPos`, `ShowWindow`, `DestroyWindow` and friends
-//! send messages synchronously back into `wndproc`. Never hold the `state` borrow across such
-//! calls: compute under the borrow, drop it, then call Win32.
+//! Re-entrancy rule: `DefWindowProc`, `SetWindowPos`, `ShowWindow`, `DestroyWindow`,
+//! `MessageBox` and friends send messages synchronously back into `wndproc`. Never hold the
+//! `state` borrow or the workspace borrow across such calls.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 
+use kukka_core::frame_types::Rgb;
+use kukka_core::{
+    DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
+    Session, TabId, WindowId, WindowSnapshot,
+};
+use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
-    ValidateRect,
+    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    ScreenToClient, ValidateRect,
 };
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
 };
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
 
@@ -27,21 +37,22 @@ use super::compositor::{Gpu, Layer, WindowTree};
 use super::dragdrop::{DropTarget, Dropped, paths_as_text};
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
-use super::paint::{self, ChromeView, Fonts, PaneView};
-use super::theme::Theme;
+use super::paint::{self, ChromeView, Fonts, PreeditView};
+use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
+use super::theme::{Color, Theme};
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
-use crate::keys::{self, Action, KeyEvent};
-use crate::layout::{Axis, PaneId, SplitTree};
 
 pub const CLASS_NAME: PCWSTR = windows::core::w!("KukkaWindow");
 const DEFAULT_SIZE_DIP: (f32, f32) = (1024.0, 640.0);
 const MIN_SIZE_DIP: (f32, f32) = (480.0, 300.0);
 const PANE_GAP_DIP: f32 = 2.0;
+/// Dividers are thin; grab them within this distance.
+const DIVIDER_GRAB_DIP: f32 = 4.0;
 const QUAKE_HEIGHT_FRACTION: f32 = 0.4;
-const PLACEHOLDER_LINES: usize = 14;
+const TIMER_BLINK: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -51,9 +62,13 @@ pub enum WindowKind {
     Quake,
 }
 
-struct Tab {
-    tree: SplitTree,
-    title: String,
+/// A pressed tab; past the system drag threshold it reorders (inside the strip) or moves to
+/// another window / a new window (released outside this one).
+#[derive(Clone, Copy)]
+struct TabDrag {
+    tab: TabId,
+    start: (f32, f32),
+    dragging: bool,
 }
 
 struct Fullscreen {
@@ -61,12 +76,20 @@ struct Fullscreen {
     placement: WINDOWPLACEMENT,
 }
 
-/// GPU-side objects for this window; rebuilt after device loss.
+/// One pane's native side: its visual plus the renderer, frame and session handle it shares
+/// with the render thread.
+struct PaneView {
+    shared: SharedPane,
+    layer: Option<Layer>,
+    /// Content-area pixels.
+    rect: Rect,
+    attached: bool,
+}
+
+/// D2D/DComp objects for this window; rebuilt after device loss.
 struct Gfx {
     gpu: Rc<Gpu>,
     tree: WindowTree,
-    panes: HashMap<PaneId, Layer>,
-    attached: HashSet<PaneId>,
     fonts: Fonts,
 }
 
@@ -76,20 +99,34 @@ struct State {
     maximized: bool,
     fullscreen: Option<Fullscreen>,
     active: bool,
+    focused: bool,
     theme: Theme,
-    tabs: Vec<Tab>,
-    selected: usize,
+    snapshot: Option<WindowSnapshot>,
     chrome: ChromeLayout,
     hover: ChromeHit,
     pressed: ChromeHit,
     tracking_client: bool,
     tracking_nc: bool,
     gfx: Option<Gfx>,
-    /// Placeholder pane contents until the core is wired (phase 2).
-    notes: HashMap<PaneId, Vec<String>>,
+    panes: HashMap<PaneId, PaneView>,
+    dividers: Vec<DividerRect>,
+    /// Font size (points) the renderers were built with.
+    font_points: f32,
+    /// Background of the focused pane: the selected tab and gaps use it.
+    terminal_bg: Option<Rgb>,
     preedit: Preedit,
     chars: CharAssembler,
     wheel: WheelAccumulator,
+    /// Keys whose press reached the core; only their releases are forwarded.
+    pressed_keys: HashSet<KeyCode>,
+    /// Pane receiving the current mouse drag.
+    mouse_pane: Option<PaneId>,
+    divider_drag: Option<DividerRect>,
+    tab_drag: Option<TabDrag>,
+    blink_timer: bool,
+    blink_on: bool,
+    /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
+    fit_pending: bool,
 }
 
 impl State {
@@ -97,12 +134,8 @@ impl State {
         Scale::from_dpi(self.dpi)
     }
 
-    fn tab(&self) -> &Tab {
-        &self.tabs[self.selected]
-    }
-
-    fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.selected]
+    fn gap(&self) -> f32 {
+        self.scale().px(PANE_GAP_DIP)
     }
 
     fn content_rect(&self) -> Rect {
@@ -110,68 +143,77 @@ impl State {
         Rect::new(0.0, 0.0, self.size.0 as f32, (self.size.1 as f32 - top).max(0.0))
     }
 
-    fn gap(&self) -> f32 {
-        self.scale().px(PANE_GAP_DIP)
+    fn focused_pane(&self) -> Option<PaneId> {
+        let snap = self.snapshot.as_ref()?;
+        snap.tabs.get(snap.active_tab).map(|t| t.focused)
     }
 
-    fn relayout(&mut self, kind: WindowKind) {
+    fn relayout_chrome(&mut self, kind: WindowKind) {
+        let (count, selected) = self.snapshot.as_ref().map_or((0, 0), |s| (s.tabs.len(), s.active_tab));
         self.chrome = ChromeLayout::compute(&ChromeParams {
             width: self.size.0 as f32,
             scale: self.scale(),
-            tab_count: self.tabs.len(),
-            selected: self.selected,
+            tab_count: count,
+            selected,
             caption_buttons: kind == WindowKind::Normal,
             visible: self.fullscreen.is_none(),
         });
     }
 
-    /// Pane under a client-area point.
-    fn pane_at(&self, x: f32, y: f32) -> Option<PaneId> {
+    /// Pane under a client-area point, with the point in that pane's surface pixels.
+    fn pane_at(&self, x: f32, y: f32) -> Option<(PaneId, f32, f32)> {
+        let cy = y - self.chrome.height();
+        self.panes
+            .iter()
+            .find(|(_, v)| v.attached && v.rect.contains(x, cy))
+            .map(|(id, v)| (*id, x - v.rect.x, cy - v.rect.y))
+    }
+
+    /// Point relative to a given pane (may lie outside it while dragging).
+    fn pane_point(&self, pane: PaneId, x: f32, y: f32) -> Option<(f32, f32)> {
+        let v = self.panes.get(&pane)?;
+        Some((x - v.rect.x, y - self.chrome.height() - v.rect.y))
+    }
+
+    fn divider_at(&self, x: f32, y: f32) -> Option<DividerRect> {
+        let cy = y - self.chrome.height();
+        let grab = self.scale().px(DIVIDER_GRAB_DIP);
+        self.dividers.iter().copied().find(|d| {
+            let r = Rect::from(d.rect);
+            Rect::new(r.x - grab, r.y - grab, r.w + 2.0 * grab, r.h + 2.0 * grab).contains(x, cy)
+        })
+    }
+
+    /// Client-pixel rect of the focused pane's text cursor.
+    fn cursor_rect(&self) -> Option<RECT> {
+        let pane = self.panes.get(&self.focused_pane()?)?;
+        let c = render::lock(&pane.shared).cursor?;
         let top = self.chrome.height();
-        let placement = self.tab().tree.place(self.content_rect(), self.gap());
-        placement.panes.iter().find(|(_, r)| r.contains(x, y - top)).map(|(id, _)| *id)
-    }
-
-    fn note(&mut self, pane: PaneId, line: String) {
-        let lines = self.notes.entry(pane).or_default();
-        lines.push(line);
-        let excess = lines.len().saturating_sub(PLACEHOLDER_LINES);
-        lines.drain(..excess);
-    }
-
-    fn note_focused(&mut self, line: String) {
-        let pane = self.tab().tree.focused();
-        self.note(pane, line);
-    }
-
-    /// Client-pixel rect of the focused pane's text cursor (placeholder: below its heading).
-    fn cursor_rect(&self) -> RECT {
-        let s = self.scale();
-        let focused = self.tab().tree.focused();
-        let placement = self.tab().tree.place(self.content_rect(), self.gap());
-        let pane = placement.panes.iter().find(|(id, _)| *id == focused).map_or(Rect::default(), |(_, r)| *r);
-        let x = pane.x + s.px(16.0);
-        let y = pane.y + self.chrome.height() + s.px(56.0);
-        RECT { left: x as i32, top: y as i32, right: (x + s.px(9.0)) as i32, bottom: (y + s.px(20.0)) as i32 }
+        Some(RECT {
+            left: (pane.rect.x + c.x) as i32,
+            top: (top + pane.rect.y + c.y) as i32,
+            right: (pane.rect.x + c.right()) as i32,
+            bottom: (top + pane.rect.y + c.bottom()) as i32,
+        })
     }
 }
 
 pub struct Window {
     app: Rc<App>,
     kind: WindowKind,
+    core: WindowId,
     hwnd: Cell<HWND>,
     state: RefCell<State>,
     drop_target: RefCell<Option<IDropTarget>>,
+    destroying: Cell<bool>,
 }
 
 impl Window {
-    pub fn create(app: &Rc<App>, kind: WindowKind) -> Result<Rc<Self>> {
-        let first_pane = app.next_pane_id();
-        let mut notes = HashMap::new();
-        notes.insert(first_pane, welcome_lines());
+    pub fn create(app: &Rc<App>, kind: WindowKind, core: WindowId) -> Result<Rc<Self>> {
         let window = Rc::new(Self {
             app: app.clone(),
             kind,
+            core,
             hwnd: Cell::new(HWND::default()),
             state: RefCell::new(State {
                 dpi: 96,
@@ -179,21 +221,32 @@ impl Window {
                 maximized: false,
                 fullscreen: None,
                 active: true,
+                focused: false,
                 theme: Theme::system(),
-                tabs: vec![Tab { tree: SplitTree::new(first_pane), title: "Terminal".into() }],
-                selected: 0,
+                snapshot: None,
                 chrome: ChromeLayout::default(),
                 hover: ChromeHit::None,
                 pressed: ChromeHit::None,
                 tracking_client: false,
                 tracking_nc: false,
                 gfx: None,
-                notes,
+                panes: HashMap::new(),
+                dividers: Vec::new(),
+                font_points: 0.0,
+                terminal_bg: None,
                 preedit: Preedit::default(),
                 chars: CharAssembler::default(),
                 wheel: WheelAccumulator::default(),
+                pressed_keys: HashSet::new(),
+                mouse_pane: None,
+                divider_drag: None,
+                tab_drag: None,
+                blink_timer: false,
+                blink_on: true,
+                fit_pending: kind == WindowKind::Normal,
             }),
             drop_target: RefCell::new(None),
+            destroying: Cell::new(false),
         });
 
         let (style, ex_style) = match kind {
@@ -224,19 +277,21 @@ impl Window {
         let hwnd = match hwnd {
             Ok(hwnd) => hwnd,
             Err(err) => {
-                // WM_NCCREATE never ran (or failed) if we get here without a window.
                 if window.hwnd.get().is_invalid() {
-                    // SAFETY: reclaim the reference handed to CreateWindowExW.
+                    // SAFETY: WM_NCCREATE never ran; reclaim the reference.
                     drop(unsafe { Rc::from_raw(raw) });
                 }
                 return Err(err);
             }
         };
 
-        let dpi = window.state.borrow().dpi;
-        let dark = window.state.borrow().theme.dark;
+        let (dpi, dark) = {
+            let st = window.state.borrow();
+            (st.dpi, st.theme.dark)
+        };
         frame::apply_dwm(hwnd, dark, kind == WindowKind::Normal);
         window.register_drop_target();
+        window.layout_changed();
 
         if kind == WindowKind::Normal {
             let s = Scale::from_dpi(dpi);
@@ -245,19 +300,24 @@ impl Window {
                 // Keep the taskbar visible: a captionless window can otherwise be treated as
                 // "rude" fullscreen (https://devblogs.microsoft.com/oldnewthing/20250522-00/?p=111211).
                 let _ = SetPropW(hwnd, windows::core::w!("NonRudeHWND"), Some(windows::Win32::Foundation::HANDLE(1 as _)));
+                // A tab dragged out of another window: put the new window's first tab under
+                // the pointer.
+                let (x, y, keep_pos) = match app.take_next_window_position() {
+                    Some(at) => (at.x - s.px(48.0) as i32, at.y - s.px(20.0) as i32, SWP_NOZORDER),
+                    None => (0, 0, SWP_NOMOVE | SWP_NOZORDER),
+                };
                 let _ = SetWindowPos(
                     hwnd,
                     None,
-                    0,
-                    0,
+                    x,
+                    y,
                     s.px(DEFAULT_SIZE_DIP.0) as i32,
                     s.px(DEFAULT_SIZE_DIP.1) as i32,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    keep_pos | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
             }
         }
-        window.update_title();
         log!("{kind:?} window created: dpi {dpi}, Windows build {}", frame::os_build());
         Ok(window)
     }
@@ -268,6 +328,18 @@ impl Window {
 
     pub fn kind(&self) -> WindowKind {
         self.kind
+    }
+
+    pub fn core_id(&self) -> WindowId {
+        self.core
+    }
+
+    /// Destroy the native window (the core already closed it, or the app is quitting).
+    pub fn destroy(&self) {
+        if !self.destroying.replace(true) {
+            // SAFETY: destroying our own window on the UI thread; no borrows held.
+            let _ = unsafe { DestroyWindow(self.hwnd()) };
+        }
     }
 
     fn register_drop_target(self: &Rc<Self>) {
@@ -295,24 +367,411 @@ impl Window {
     fn update_title(&self) {
         let title = {
             let st = self.state.borrow();
-            st.tabs.get(st.selected).map_or_else(|| "kukka".to_owned(), |t| t.title.clone())
+            st.snapshot
+                .as_ref()
+                .and_then(|s| s.tabs.get(s.active_tab))
+                .map_or_else(|| "kukka".to_owned(), |t| t.title.clone())
         };
+        let title = if title.is_empty() { "kukka".to_owned() } else { title };
         let w = wide(&title);
-        // SAFETY: our own window; may send WM_SETTEXT re-entrantly (no borrow held).
+        // SAFETY: our own window; sends WM_SETTEXT re-entrantly (no borrow held).
         let _ = unsafe { SetWindowTextW(self.hwnd(), pcwstr(&w)) };
+    }
+
+    fn focused_pane(&self) -> Option<PaneId> {
+        self.state.borrow().focused_pane()
+    }
+
+    // ---- mirroring the core ----------------------------------------------------------------
+
+    /// Tabs, splits, focus or titles changed: re-read the snapshot and re-place panes.
+    pub fn layout_changed(&self) {
+        let snapshot = self.app.ws().snapshot(self.core);
+        let Some(snapshot) = snapshot else { return };
+        let focus_moved = {
+            let mut st = self.state.borrow_mut();
+            let before = st.focused_pane();
+            st.snapshot = Some(snapshot);
+            st.relayout_chrome(self.kind);
+            before != st.focused_pane()
+        };
+        if focus_moved && !self.state.borrow().preedit.text.is_empty() {
+            self.state.borrow_mut().preedit = Preedit::default();
+            ime::cancel(self.hwnd());
+        }
+        self.sync_panes();
+        self.update_title();
+        self.invalidate();
+    }
+
+    /// Font size or font config changed: rebuild every renderer's fonts and re-grid.
+    pub fn font_changed(&self) {
+        self.state.borrow_mut().font_points = 0.0;
+        self.sync_panes();
+        self.invalidate();
+    }
+
+    fn font_config(&self, points: f32) -> FontConfig {
+        let ws = self.app.ws();
+        let cfg = &ws.config().font;
+        let mut font = FontConfig::default();
+        if let Some(family) = &cfg.family {
+            font.families = vec![family.clone()];
+        }
+        font.size = points;
+        font.line_height = cfg.line_height;
+        if !cfg.ligatures {
+            font.features = vec!["-calt".into(), "-liga".into()];
+        }
+        font
+    }
+
+    /// Make the native pane views match the core's active tab: create, attach, detach and
+    /// drop visuals, then resize renderers and sessions whose rectangles changed.
+    fn sync_panes(&self) {
+        let (tab, area, gap) = {
+            let st = self.state.borrow();
+            if st.size.0 == 0 || st.size.1 == 0 {
+                return;
+            }
+            let Some(snap) = st.snapshot.as_ref() else { return };
+            let Some(tab) = snap.tabs.get(snap.active_tab) else { return };
+            (tab.id, st.content_rect(), st.gap())
+        };
+        let (rects, live, points, padding) = {
+            let ws = self.app.ws();
+            let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else { return };
+            let snap = ws.snapshot(self.core);
+            let live: HashMap<PaneId, Arc<Session>> = snap
+                .iter()
+                .flat_map(|s| s.tabs.iter())
+                .flat_map(|t| t.nodes.iter())
+                .filter_map(|n| match n.kind {
+                    kukka_core::LayoutNodeKind::Pane(p) => ws.session_handle(p).map(|s| (p, s)),
+                    _ => None,
+                })
+                .collect();
+            let points = snap.map_or(ws.config().font.size, |s| s.font_size);
+            (rects, live, points, f32::from(ws.config().window.padding))
+        };
+        let gpu = self.ensure_gfx();
+
+        let font_changed = {
+            let mut st = self.state.borrow_mut();
+            let changed = st.font_points != points;
+            st.font_points = points;
+            changed
+        };
+        let font = font_changed.then(|| self.font_config(points));
+
+        let mut resized: Vec<(PaneId, GridSize)> = Vec::new();
+        let mut fit: Option<(u32, u32, u32)> = None;
+        {
+            let mut guard = self.state.borrow_mut();
+            let st = &mut *guard;
+            st.dividers = rects.dividers.clone();
+            let scale = st.scale();
+
+            // Drop views of panes that left this window (closed, or their tab moved away).
+            let dead: Vec<PaneId> = st.panes.keys().filter(|id| !live.contains_key(id)).copied().collect();
+            for id in dead {
+                if let Some(view) = st.panes.remove(&id) {
+                    self.app.renderer().remove(&view.shared);
+                    if view.attached
+                        && let (Some(gfx), Some(layer)) = (st.gfx.as_ref(), view.layer.as_ref())
+                    {
+                        gfx.tree.remove_pane(layer);
+                    }
+                }
+            }
+            // Detach panes of other tabs (their renderers and swap chains stay alive).
+            let visible: HashSet<PaneId> = rects.panes.iter().map(|p| p.pane).collect();
+            for (id, view) in st.panes.iter_mut() {
+                if view.attached && !visible.contains(id) {
+                    view.attached = false;
+                    render::lock(&view.shared).visible = false;
+                    if let (Some(gfx), Some(layer)) = (st.gfx.as_ref(), view.layer.as_ref()) {
+                        gfx.tree.remove_pane(layer);
+                    }
+                }
+            }
+
+            for placed in &rects.panes {
+                let Some(session) = live.get(&placed.pane) else { continue };
+                let rect = Rect::from(placed.rect).snapped();
+                let view = st.panes.entry(placed.pane).or_insert_with(|| {
+                    let shared = Arc::new(Mutex::new(PaneRender {
+                        pane: placed.pane,
+                        session: session.clone(),
+                        renderer: None,
+                        frame: Frame::default(),
+                        visible: false,
+                        force: true,
+                        cursor: None,
+                        background: None,
+                        window: self.hwnd().0 as isize,
+                    }));
+                    self.app.renderer().add(shared.clone());
+                    PaneView { shared, layer: None, rect: Rect::default(), attached: false }
+                });
+                if let (Some(gpu), Some(gfx)) = (gpu.as_ref(), st.gfx.as_ref()) {
+                    if view.layer.is_none() {
+                        match Layer::new(gpu) {
+                            Ok(layer) => view.layer = Some(layer),
+                            Err(err) => log!("pane visual failed: {err}"),
+                        }
+                    }
+                    if let Some(layer) = view.layer.as_ref() {
+                        if !view.attached {
+                            if let Err(err) = gfx.tree.add_pane(layer) {
+                                log!("attach pane failed: {err}");
+                            }
+                            view.attached = true;
+                        }
+                        let _ = layer.set_bounds(rect);
+                    }
+                } else {
+                    view.attached = true;
+                }
+
+                let size_changed = view.rect != rect;
+                view.rect = rect;
+                let (w, h) = (rect.w.max(1.0) as u32, rect.h.max(1.0) as u32);
+                let mut shared = render::lock(&view.shared);
+                shared.visible = view.attached;
+                shared.force = true;
+                if shared.renderer.is_none()
+                    && let Some(layer) = view.layer.as_ref()
+                {
+                    // SAFETY: wgpu keeps its own reference to the visual, which lives in
+                    // `view.layer` until the pane view is dropped.
+                    let target = SurfaceTarget::Windows(unsafe { WindowsTarget::composition_visual(layer.visual_ptr()) });
+                    let font = font.clone().unwrap_or_else(|| self.font_config(points));
+                    match Renderer::new(target, (w, h), scale.0, font) {
+                        Ok(mut renderer) => {
+                            renderer.set_padding(Padding::uniform(padding));
+                            shared.renderer = Some(renderer);
+                            if let Some(gpu) = gpu.as_ref() {
+                                // wgpu set the swap chain as the visual's content but does not commit.
+                                gpu.commit();
+                            }
+                        }
+                        Err(err) => log!("renderer for pane {} failed: {err}", placed.pane.get()),
+                    }
+                } else if let (Some(renderer), Some(font)) = (shared.renderer.as_mut(), font.clone()) {
+                    if let Err(err) = renderer.set_font(font) {
+                        log!("font change failed: {err}");
+                    }
+                    renderer.set_padding(Padding::uniform(padding));
+                } else if size_changed
+                    && let Some(renderer) = shared.renderer.as_mut()
+                    && let Err(err) = renderer.resize(w, h, scale.0)
+                {
+                    log!("renderer resize failed: {err}");
+                }
+                if let Some(renderer) = shared.renderer.as_ref() {
+                    let (cols, rows) = renderer.grid_size_for(w, h);
+                    let (cw, ch) = renderer.cell_size();
+                    let pad = (padding * scale.0).round() as u32;
+                    resized.push((
+                        placed.pane,
+                        GridSize { cols, rows, cell_width: cw, cell_height: ch, padding_x: pad, padding_y: pad },
+                    ));
+                    if st.fit_pending {
+                        st.fit_pending = false;
+                        fit = Some((cw, ch, pad));
+                    }
+                }
+            }
+        }
+
+        for (pane, grid) in resized {
+            if let Some(session) = live.get(&pane)
+                && session.size() != grid
+                && let Err(err) = session.resize(grid)
+            {
+                log!("resize pane {} failed: {err}", pane.get());
+            }
+        }
+        if let Some(gpu) = gpu.as_ref() {
+            gpu.commit();
+        }
+        if let Some((cw, ch, pad)) = fit {
+            self.fit_to_grid(cw, ch, pad);
+        }
+        self.app.wake_renderer();
+    }
+
+    /// First renderer of a new window: size it to the configured columns and rows.
+    fn fit_to_grid(&self, cell_w: u32, cell_h: u32, pad: u32) {
+        let (cols, rows, strip, splits) = {
+            let ws = self.app.ws();
+            let cfg = &ws.config().window;
+            let st = self.state.borrow();
+            let single = st.dividers.is_empty();
+            (u32::from(cfg.columns), u32::from(cfg.rows), st.chrome.height() as i32, !single)
+        };
+        if splits || self.state.borrow().maximized {
+            return;
+        }
+        let client_w = (cols * cell_w + 2 * pad) as i32;
+        let client_h = (rows * cell_h + 2 * pad) as i32 + strip;
+        let hwnd = self.hwnd();
+        // SAFETY: geometry queries and a resize of our own window; no borrows held.
+        unsafe {
+            let (mut window, mut client) = (RECT::default(), RECT::default());
+            if GetWindowRect(hwnd, &mut window).is_err() || GetClientRect(hwnd, &mut client).is_err() {
+                return;
+            }
+            let extra_w = (window.right - window.left) - (client.right - client.left);
+            let extra_h = (window.bottom - window.top) - (client.bottom - client.top);
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let (max_w, max_h) = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                (info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top)
+            } else {
+                (i32::MAX, i32::MAX)
+            };
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                (client_w + extra_w).min(max_w),
+                (client_h + extra_h).min(max_h),
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
 
     // ---- rendering -------------------------------------------------------------------------
 
-    fn render(&self) {
-        let gpu = match self.app.gpu() {
-            Ok(gpu) => gpu,
-            Err(err) => {
-                log!("no GPU device: {err}");
-                return;
+    /// Draw every visible pane now, on the UI thread (live resize must not show stale frames).
+    fn render_now(&self) {
+        let st = self.state.borrow();
+        for view in st.panes.values().filter(|v| v.attached) {
+            let mut shared = render::lock(&view.shared);
+            shared.force = true;
+            shared.draw();
+        }
+    }
+
+    /// The render thread saw a pane's cursor cell or background change.
+    fn pane_state_changed(&self, pane: PaneId) {
+        let (focused, background) = {
+            let st = self.state.borrow();
+            let focused = st.focused_pane() == Some(pane);
+            (focused, st.panes.get(&pane).and_then(|v| render::lock(&v.shared).background))
+        };
+        if !focused {
+            return;
+        }
+        let (bg_changed, composing) = {
+            let mut st = self.state.borrow_mut();
+            let changed = st.terminal_bg != background;
+            st.terminal_bg = background;
+            (changed, !st.preedit.text.is_empty())
+        };
+        if composing {
+            self.update_ime_position();
+        }
+        if bg_changed || composing {
+            self.invalidate();
+        }
+        self.update_blink_timer();
+    }
+
+    /// Run the caret blink timer only while the focused pane's cursor blinks.
+    fn update_blink_timer(&self) {
+        let blinking = {
+            let ws = self.app.ws();
+            let st = self.state.borrow();
+            st.focused
+                && st.focused_pane().and_then(|p| ws.session(p)).is_some_and(|s| s.cursor_blinking())
+        };
+        let mut st = self.state.borrow_mut();
+        if blinking == st.blink_timer {
+            return;
+        }
+        st.blink_timer = blinking;
+        st.blink_on = true;
+        drop(st);
+        // SAFETY: timers on our own window.
+        unsafe {
+            if blinking {
+                SetTimer(Some(self.hwnd()), TIMER_BLINK, GetCaretBlinkTime(), None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_BLINK);
+            }
+        }
+        if !blinking {
+            self.set_blink(true);
+        }
+    }
+
+    fn set_blink(&self, on: bool) {
+        self.state.borrow_mut().blink_on = on;
+        if let Some(pane) = self.focused_pane() {
+            if let Some(session) = self.app.ws().session(pane) {
+                session.set_cursor_blink_on(on);
+            }
+            self.app.wake_renderer();
+        }
+    }
+
+    /// Typing restarts the blink cycle with the cursor visible.
+    fn restart_blink(&self) {
+        let timer = self.state.borrow().blink_timer;
+        if timer {
+            // SAFETY: re-arming our own timer.
+            unsafe { SetTimer(Some(self.hwnd()), TIMER_BLINK, GetCaretBlinkTime(), None) };
+            self.set_blink(true);
+        }
+    }
+
+    /// The window's own D2D/DComp objects, created on demand. `None` without a GPU.
+    fn ensure_gfx(&self) -> Option<Rc<Gpu>> {
+        let gpu = self.app.gpu().ok()?;
+        let mut st = self.state.borrow_mut();
+        let stale = st.gfx.as_ref().is_none_or(|g| !Rc::ptr_eq(&g.gpu, &gpu));
+        if stale {
+            // Visuals of the old device are gone: renderers must be rebuilt on new ones.
+            st.gfx = None;
+            for view in st.panes.values_mut() {
+                drop_renderer(view);
+            }
+            let tree = WindowTree::new(&gpu, self.hwnd());
+            let fonts = Fonts::new(&gpu.dwrite, st.scale());
+            match (tree, fonts) {
+                (Ok(tree), Ok(fonts)) => st.gfx = Some(Gfx { gpu: gpu.clone(), tree, fonts }),
+                (Err(err), _) | (_, Err(err)) => {
+                    log!("window graphics failed: {err}");
+                    return None;
+                }
+            }
+        }
+        Some(gpu)
+    }
+
+    /// Chrome, terminal-area background and the IME overlay (Direct2D).
+    fn render_chrome(&self) {
+        let had_gfx = self.state.borrow().gfx.is_some();
+        let Some(gpu) = self.ensure_gfx() else { return };
+        if !had_gfx {
+            // New visual tree: panes need new visuals and renderers.
+            self.sync_panes();
+        }
+        let preedit_format = {
+            let st = self.state.borrow();
+            if st.preedit.text.is_empty() {
+                None
+            } else {
+                let family = self.app.ws().config().font.family.clone();
+                let px = st.font_points * 96.0 / 72.0 * st.scale().0;
+                paint::terminal_format(&gpu.dwrite, family.as_deref(), px).ok()
             }
         };
-        if let Err(err) = self.render_with(&gpu) {
+        if let Err(err) = self.render_chrome_with(&gpu, preedit_format.as_ref()) {
             log!("render failed: {err}");
             if gpu.is_lost() {
                 self.app.device_lost();
@@ -320,39 +779,40 @@ impl Window {
         }
     }
 
-    fn render_with(&self, gpu: &Rc<Gpu>) -> Result<()> {
+    fn render_chrome_with(
+        &self,
+        gpu: &Rc<Gpu>,
+        preedit_format: Option<&windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
+    ) -> Result<()> {
+        let opacity = self.app.ws().config().window.opacity.clamp(0.0, 1.0);
         let mut guard = self.state.borrow_mut();
         let st = &mut *guard;
         if st.size.0 == 0 || st.size.1 == 0 {
             return Ok(());
         }
         let scale = st.scale();
-        let rebuild = st.gfx.as_ref().is_none_or(|g| !Rc::ptr_eq(&g.gpu, gpu));
-        if rebuild {
-            st.gfx = None;
-            st.gfx = Some(Gfx {
-                gpu: gpu.clone(),
-                tree: WindowTree::new(gpu, self.hwnd())?,
-                panes: HashMap::new(),
-                attached: HashSet::new(),
-                fonts: Fonts::new(&gpu.dwrite, scale)?,
-            });
-        }
-        let gfx = st.gfx.as_mut().expect("gfx just ensured");
+        let cursor = st.cursor_rect();
+        let Some(gfx) = st.gfx.as_mut() else { return Ok(()) };
         if gfx.fonts.scale != scale {
             gfx.fonts = Fonts::new(&gpu.dwrite, scale)?;
         }
 
-        let palette = st.theme.palette();
+        let mut palette = st.theme.palette();
+        if let Some(bg) = st.terminal_bg {
+            palette.terminal_bg = Color::from_rgb(bg, opacity);
+            palette.tab_selected = palette.terminal_bg;
+        }
         let (w, h) = st.size;
         let strip_h = st.chrome.height();
-        let titles: Vec<String> = st.tabs.iter().map(|t| t.title.clone()).collect();
+        let titles: Vec<String> =
+            st.snapshot.as_ref().map(|s| s.tabs.iter().map(|t| t.title.clone()).collect()).unwrap_or_default();
+        let selected = st.snapshot.as_ref().map_or(0, |s| s.active_tab);
 
         if strip_h > 0.0 {
             let view = ChromeView {
                 layout: &st.chrome,
                 titles: &titles,
-                selected: st.selected,
+                selected,
                 hover: st.hover,
                 pressed: st.pressed,
                 active: st.active,
@@ -365,56 +825,28 @@ impl Window {
         }
 
         let content = Rect::new(0.0, strip_h, w as f32, (h as f32 - strip_h).max(0.0));
-        let gap = scale.px(PANE_GAP_DIP);
-        let placement = st.tabs[st.selected].tree.place(Rect::new(0.0, 0.0, content.w, content.h), gap);
+        let dividers: Vec<Rect> = st.dividers.iter().map(|d| Rect::from(d.rect).snapped()).collect();
         gfx.tree.content.set_bounds(content)?;
         gfx.tree.content.draw(gpu, content.w as u32, content.h as u32, |dc| {
-            paint::content(dc, (content.w, content.h), &placement.dividers, &palette)
+            paint::content(dc, (content.w, content.h), &dividers, palette.terminal_bg, palette.divider)
         })?;
 
-        // Keep a layer for every live pane (phase 2: each owns a renderer surface that must
-        // survive tab switches); attach only the selected tab's panes.
-        let live: HashSet<PaneId> = st.tabs.iter().flat_map(|t| t.tree.panes()).collect();
-        let visible: HashSet<PaneId> = placement.panes.iter().map(|(id, _)| *id).collect();
-        let dead: Vec<PaneId> = gfx.panes.keys().filter(|id| !live.contains(id)).copied().collect();
-        for id in dead {
-            if let Some(layer) = gfx.panes.remove(&id)
-                && gfx.attached.remove(&id)
-            {
-                gfx.tree.remove_pane(&layer);
+        match (preedit_format, cursor) {
+            (Some(format), Some(cursor)) if !st.preedit.text.is_empty() => {
+                let text_w = st.preedit.text.chars().count().max(1) as f32 * (cursor.right - cursor.left) as f32;
+                let size = (text_w.min(content.w), (cursor.bottom - cursor.top) as f32);
+                gfx.tree.overlay.set_bounds(Rect::new(cursor.left as f32, cursor.top as f32 - strip_h, 0.0, 0.0))?;
+                let view = PreeditView {
+                    text: &st.preedit.text,
+                    caret: st.preedit.cursor,
+                    size,
+                    format,
+                    fg: palette.terminal_fg,
+                    bg: palette.terminal_bg.with_alpha(1.0),
+                };
+                gfx.tree.overlay.draw(gpu, size.0 as u32, size.1.max(1.0) as u32, |dc| paint::preedit(dc, &view))?;
             }
-        }
-        let hidden: Vec<PaneId> = gfx.attached.iter().filter(|id| !visible.contains(id)).copied().collect();
-        for id in hidden {
-            gfx.attached.remove(&id);
-            if let Some(layer) = gfx.panes.get(&id) {
-                gfx.tree.remove_pane(layer);
-            }
-        }
-
-        let focused = st.tabs[st.selected].tree.focused();
-        for (id, rect) in &placement.panes {
-            if !gfx.panes.contains_key(id) {
-                gfx.panes.insert(*id, Layer::new(gpu)?);
-            }
-            let layer = gfx.panes.get_mut(id).expect("inserted above");
-            if gfx.attached.insert(*id) {
-                gfx.tree.add_pane(layer)?;
-            }
-            layer.set_bounds(*rect)?;
-            let mut lines = st.notes.get(id).cloned().unwrap_or_default();
-            if *id == focused && !st.preedit.text.is_empty() {
-                lines.push(format!("IME composing: {}", st.preedit.text));
-            }
-            let view = PaneView {
-                size: (rect.w, rect.h),
-                focused: *id == focused && placement.panes.len() > 1,
-                title: &format!("Pane {id}"),
-                lines: &lines,
-                palette: &palette,
-            };
-            let fonts = &gfx.fonts;
-            layer.draw(gpu, rect.w as u32, rect.h as u32, |dc| paint::pane_placeholder(dc, fonts, &view))?;
+            _ => gfx.tree.overlay.clear()?,
         }
         drop(guard);
         gpu.commit();
@@ -423,137 +855,18 @@ impl Window {
 
     /// The system theme changed (or the device was lost): drop GPU state and repaint.
     pub fn reset_graphics(&self) {
-        self.state.borrow_mut().gfx = None;
+        let mut st = self.state.borrow_mut();
+        st.gfx = None;
+        for view in st.panes.values_mut() {
+            drop_renderer(view);
+        }
+        drop(st);
         self.invalidate();
     }
 
-    // ---- actions ---------------------------------------------------------------------------
+    // ---- window actions ----------------------------------------------------------------------
 
-    /// Selected tab and its focused pane; IME composition belongs to this target.
-    fn focus_target(&self) -> (usize, PaneId) {
-        let st = self.state.borrow();
-        (st.selected, st.tabs.get(st.selected).map_or(0, |t| t.tree.focused()))
-    }
-
-    /// Abandon an in-progress IME composition when keyboard focus moved to another pane.
-    fn focus_changed_from(&self, before: (usize, PaneId)) {
-        if self.focus_target() == before {
-            return;
-        }
-        let composing = !std::mem::take(&mut self.state.borrow_mut().preedit).text.is_empty();
-        if composing {
-            ime::cancel(self.hwnd());
-        }
-    }
-
-    fn perform(&self, action: Action) {
-        let before = self.focus_target();
-        self.perform_inner(action);
-        self.focus_changed_from(before);
-    }
-
-    fn perform_inner(&self, action: Action) {
-        let mut close_window = false;
-        let mut title_changed = false;
-        {
-            let mut guard = self.state.borrow_mut();
-            let st = &mut *guard;
-            match action {
-                Action::NewTab => {
-                    let pane = self.app.next_pane_id();
-                    st.notes.insert(pane, welcome_lines());
-                    st.tabs.push(Tab { tree: SplitTree::new(pane), title: "Terminal".into() });
-                    st.selected = st.tabs.len() - 1;
-                    title_changed = true;
-                }
-                Action::NewWindow => {
-                    drop(guard);
-                    if let Err(err) = self.app.open_window() {
-                        log!("failed to open window: {err}");
-                    }
-                    return;
-                }
-                Action::ClosePane => {
-                    let pane = st.tab().tree.focused();
-                    st.notes.remove(&pane);
-                    if !st.tab_mut().tree.remove(pane) {
-                        close_window = close_tab(st, st.selected);
-                        title_changed = true;
-                    }
-                }
-                Action::NextTab => {
-                    st.selected = (st.selected + 1) % st.tabs.len();
-                    title_changed = true;
-                }
-                Action::PrevTab => {
-                    st.selected = (st.selected + st.tabs.len() - 1) % st.tabs.len();
-                    title_changed = true;
-                }
-                Action::SelectTab(i) => {
-                    if i < st.tabs.len() {
-                        st.selected = i;
-                        title_changed = true;
-                    }
-                }
-                Action::Split(axis) => split(st, axis, self.app.next_pane_id()),
-                Action::SplitAuto => {
-                    let focused = st.tab().tree.focused();
-                    let placement = st.tab().tree.place(st.content_rect(), st.gap());
-                    let rect = placement.panes.iter().find(|(id, _)| *id == focused).map(|(_, r)| *r);
-                    let axis = match rect {
-                        Some(r) if r.h > r.w => Axis::Column,
-                        _ => Axis::Row,
-                    };
-                    split(st, axis, self.app.next_pane_id());
-                }
-                Action::FocusPane(dir) => {
-                    let (area, gap) = (st.content_rect(), st.gap());
-                    if let Some(next) = st.tab().tree.neighbor(dir, area, gap) {
-                        st.tab_mut().tree.set_focused(next);
-                    }
-                }
-                Action::Copy => {
-                    let text = st.notes.get(&st.tab().tree.focused()).map(|l| l.join("\r\n")).unwrap_or_default();
-                    drop(guard);
-                    if let Err(err) = clipboard::set_text(self.hwnd(), &text) {
-                        log!("copy failed: {err}");
-                    }
-                    self.invalidate();
-                    return;
-                }
-                Action::Paste => {
-                    drop(guard);
-                    let text = clipboard::get_text(self.hwnd());
-                    let mut st = self.state.borrow_mut();
-                    let line = match text {
-                        Some(t) => format!("paste: {} chars: {}", t.chars().count(), first_line(&t)),
-                        None => "paste: clipboard has no text".into(),
-                    };
-                    st.note_focused(line);
-                    drop(st);
-                    self.invalidate();
-                    return;
-                }
-                Action::ToggleFullscreen => {
-                    drop(guard);
-                    self.toggle_fullscreen();
-                    return;
-                }
-            }
-            st.relayout(self.kind);
-        }
-        if close_window {
-            // SAFETY: asynchronous close of our own window.
-            let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-            return;
-        }
-        if title_changed {
-            self.update_title();
-        }
-        self.invalidate();
-    }
-
-    fn toggle_fullscreen(&self) {
+    pub fn toggle_fullscreen(&self) {
         if self.kind == WindowKind::Quake {
             return;
         }
@@ -599,9 +912,8 @@ impl Window {
                 }
             }
         }
-        let mut st = self.state.borrow_mut();
-        st.relayout(self.kind);
-        drop(st);
+        self.state.borrow_mut().relayout_chrome(self.kind);
+        self.sync_panes();
         self.invalidate();
     }
 
@@ -636,25 +948,44 @@ impl Window {
         }
     }
 
-    // ---- input -----------------------------------------------------------------------------
-
-    fn on_key(&self, ev: KeyEvent) {
-        if let Some(action) = keys::default_binding(&ev) {
-            self.perform(action);
-            return;
-        }
-        // Phase 2: hand to the focused pane's Session (key encoder in kukka-core).
-        let mut st = self.state.borrow_mut();
-        st.note_focused(format!("key {} text={:?}{}", keys::describe(&ev), ev.text, if ev.repeat { " (repeat)" } else { "" }));
-        drop(st);
-        self.invalidate();
+    /// Bell (and notifications until toasts exist): flash the taskbar button when unfocused.
+    pub fn bell(&self) {
+        let info = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd(),
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 3,
+            dwTimeout: 0,
+        };
+        // SAFETY: valid struct for our own window.
+        let _ = unsafe { FlashWindowEx(&info) };
     }
 
-    fn on_text(&self, text: &str) {
-        let mut st = self.state.borrow_mut();
-        st.note_focused(format!("text {text:?}"));
-        drop(st);
-        self.invalidate();
+    fn perform(&self, id: &str, pane: Option<PaneId>) {
+        let Some(pane) = pane.or_else(|| self.focused_pane()) else { return };
+        let result = self.app.ws().perform_id(id, pane);
+        if let Err(err) = result {
+            log!("action {id} failed: {err}");
+        }
+        self.app.pump();
+    }
+
+    // ---- input -----------------------------------------------------------------------------
+
+    fn send_key(&self, ev: &KeyEvent) {
+        let Some(pane) = self.focused_pane() else { return };
+        let result = self.app.ws().key(pane, ev);
+        if let Err(err) = result {
+            log!("key failed: {err}");
+        }
+        self.restart_blink();
+        self.app.wake_renderer();
+        self.app.pump();
+    }
+
+    /// Text without a key (IME commit, emoji panel, injected unicode).
+    fn send_text(&self, text: &str) {
+        self.send_key(&KeyEvent::text(KeyCode::Unidentified, Mods::empty(), text));
     }
 
     fn on_drop(&self, dropped: Dropped) {
@@ -662,10 +993,10 @@ impl Window {
             Dropped::Paths(paths) => paths_as_text(&paths),
             Dropped::Text(text) => text,
         };
-        let mut st = self.state.borrow_mut();
-        st.note_focused(format!("drop: {}", first_line(&text)));
-        drop(st);
-        self.invalidate();
+        if let Some(pane) = self.focused_pane() {
+            self.app.paste(pane, &text);
+            self.app.wake_renderer();
+        }
     }
 
     fn set_hover(&self, hover: ChromeHit) {
@@ -700,75 +1031,281 @@ impl Window {
         (x as f32, y as f32)
     }
 
-    fn on_lbutton_down(&self, lp: LPARAM) {
-        let before = self.focus_target();
-        let (x, y) = Self::client_point(lp);
-        let mut st = self.state.borrow_mut();
-        let hit = st.chrome.hit(x, y);
-        match hit {
-            ChromeHit::Tab(i) => {
-                // WinUI selects on press, not release.
-                st.selected = i;
-                st.pressed = hit;
-                st.relayout(self.kind);
-            }
-            ChromeHit::TabClose(_) | ChromeHit::NewTab => st.pressed = hit,
-            ChromeHit::None => {
-                if let Some(pane) = st.pane_at(x, y) {
-                    st.tab_mut().tree.set_focused(pane);
+    fn mouse_to_pane(&self, pane: PaneId, action: MouseAction, button: Option<MouseButton>, x: f32, y: f32) -> MouseOutcome {
+        let ev = MouseEvent { action, button, mods: input::mouse_mods(), x, y };
+        let outcome = self.app.ws().mouse(pane, &ev);
+        match outcome {
+            Ok(outcome) => {
+                if outcome != MouseOutcome::Ignored {
+                    self.app.wake_renderer();
                 }
+                outcome
             }
-            ChromeHit::Caption | ChromeHit::Button(_) => {}
+            Err(err) => {
+                log!("mouse failed: {err}");
+                MouseOutcome::Ignored
+            }
         }
-        drop(st);
-        // SAFETY: capture for our own window so the release is seen even off-window.
-        unsafe { SetCapture(self.hwnd()) };
-        self.focus_changed_from(before);
-        self.update_title();
-        self.invalidate();
     }
 
-    fn on_lbutton_up(&self, lp: LPARAM) {
+    fn on_button_down(&self, button: MouseButton, lp: LPARAM) {
+        let (x, y) = Self::client_point(lp);
+        let hit = self.state.borrow().chrome.hit(x, y);
+        if button == MouseButton::Left {
+            match hit {
+                ChromeHit::Tab(i) => {
+                    let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(i).map(|t| t.id));
+                    self.state.borrow_mut().pressed = hit;
+                    if let Some(tab) = tab {
+                        self.state.borrow_mut().tab_drag = Some(TabDrag { tab, start: (x, y), dragging: false });
+                        // SAFETY: capture for our own window so a drag-out reports its release.
+                        unsafe { SetCapture(self.hwnd()) };
+                        // WinUI selects on press, not release.
+                        self.app.ws().select_tab(self.core, tab);
+                        self.app.pump();
+                    }
+                    return;
+                }
+                ChromeHit::TabClose(_) | ChromeHit::NewTab => {
+                    self.state.borrow_mut().pressed = hit;
+                    self.invalidate();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if hit != ChromeHit::None {
+            return;
+        }
+        if button == MouseButton::Left
+            && let Some(divider) = self.state.borrow().divider_at(x, y)
+        {
+            self.state.borrow_mut().divider_drag = Some(divider);
+            // SAFETY: capture for our own window.
+            unsafe { SetCapture(self.hwnd()) };
+            return;
+        }
+        let Some((pane, px, py)) = self.state.borrow().pane_at(x, y) else { return };
+        self.state.borrow_mut().mouse_pane = Some(pane);
+        // SAFETY: capture for our own window so drags keep reporting outside it.
+        unsafe { SetCapture(self.hwnd()) };
+        let outcome = self.mouse_to_pane(pane, MouseAction::Press, Some(button), px, py);
+        self.app.pump();
+        if outcome == MouseOutcome::Ignored {
+            match button {
+                // Windows console convention: right-click copies a selection, else pastes.
+                MouseButton::Right => {
+                    let selection = self.app.ws().session(pane).and_then(|s| s.selected_text()).filter(|t| !t.is_empty());
+                    match selection {
+                        Some(text) => {
+                            if let Err(err) = clipboard::set_text(self.hwnd(), &text) {
+                                log!("copy failed: {err}");
+                            }
+                            if let Some(session) = self.app.ws().session(pane) {
+                                let _ = session.clear_selection();
+                            }
+                            self.app.wake_renderer();
+                        }
+                        None => self.perform("paste", Some(pane)),
+                    }
+                }
+                MouseButton::Middle => self.perform("paste", Some(pane)),
+                _ => {}
+            }
+        }
+    }
+
+    fn on_button_up(&self, button: MouseButton, lp: LPARAM) {
         // SAFETY: releasing our own capture.
         let _ = unsafe { ReleaseCapture() };
         let (x, y) = Self::client_point(lp);
-        let (pressed, hit) = {
-            let mut st = self.state.borrow_mut();
-            let pressed = std::mem::take(&mut st.pressed);
-            (pressed, st.chrome.hit(x, y))
-        };
-        match (pressed, hit) {
-            (ChromeHit::TabClose(a), ChromeHit::TabClose(b)) if a == b => self.close_tab(a),
-            (ChromeHit::NewTab, ChromeHit::NewTab) => self.perform(Action::NewTab),
-            _ => self.invalidate(),
+        if self.state.borrow_mut().divider_drag.take().is_some() {
+            return;
         }
+        let tab_drag = self.state.borrow_mut().tab_drag.take();
+        if let Some(drag) = tab_drag
+            && button == MouseButton::Left
+        {
+            self.state.borrow_mut().pressed = ChromeHit::None;
+            if drag.dragging {
+                self.finish_tab_drag(drag.tab, lp);
+            }
+            self.invalidate();
+            return;
+        }
+        if button == MouseButton::Left {
+            let (pressed, hit) = {
+                let mut st = self.state.borrow_mut();
+                (std::mem::take(&mut st.pressed), st.chrome.hit(x, y))
+            };
+            match (pressed, hit) {
+                (ChromeHit::TabClose(a), ChromeHit::TabClose(b)) if a == b => return self.close_tab(a),
+                (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::None, _) => {}
+                _ => return self.invalidate(),
+            }
+        }
+        let pane = self.state.borrow_mut().mouse_pane.take();
+        if let Some(pane) = pane
+            && let Some((px, py)) = self.state.borrow().pane_point(pane, x, y)
+        {
+            self.mouse_to_pane(pane, MouseAction::Release, Some(button), px, py);
+            self.app.pump();
+        }
+    }
+
+    fn on_mouse_move(&self, wp: WPARAM, lp: LPARAM) {
+        self.track_mouse(false);
+        let (x, y) = Self::client_point(lp);
+        let divider = self.state.borrow().divider_drag;
+        if let Some(divider) = divider {
+            let top = self.state.borrow().chrome.height();
+            let ratio = divider.ratio_at(x, y - top);
+            self.app.ws().set_split_ratio(divider.split, ratio);
+            self.app.pump();
+            return;
+        }
+        if self.drag_tab(x, y) {
+            return;
+        }
+        let hit = self.state.borrow().chrome.hit(x, y);
+        self.set_hover(match hit {
+            ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
+            _ => ChromeHit::None,
+        });
+        if hit != ChromeHit::None {
+            return;
+        }
+        let keys = wp.0 as u32;
+        let held = if keys & MK_LBUTTON.0 != 0 {
+            Some(MouseButton::Left)
+        } else if keys & MK_RBUTTON.0 != 0 {
+            Some(MouseButton::Right)
+        } else if keys & MK_MBUTTON.0 != 0 {
+            Some(MouseButton::Middle)
+        } else {
+            None
+        };
+        let target = {
+            let st = self.state.borrow();
+            match st.mouse_pane {
+                Some(pane) => st.pane_point(pane, x, y).map(|(px, py)| (pane, px, py)),
+                None => st.pane_at(x, y),
+            }
+        };
+        if let Some((pane, px, py)) = target {
+            self.mouse_to_pane(pane, MouseAction::Motion, held, px, py);
+        }
+    }
+
+    /// Tab drag in progress: reorder live while the pointer stays near the strip.
+    /// Returns whether a tab drag owns the pointer.
+    fn drag_tab(&self, x: f32, y: f32) -> bool {
+        let Some(mut drag) = self.state.borrow().tab_drag else { return false };
+        if !drag.dragging {
+            // SAFETY: plain metric queries.
+            let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+            if (x - drag.start.0).abs() < dx as f32 && (y - drag.start.1).abs() < dy as f32 {
+                return true;
+            }
+            drag.dragging = true;
+            self.state.borrow_mut().tab_drag = Some(drag);
+        }
+        let (target, current) = {
+            let st = self.state.borrow();
+            let strip = st.chrome.height();
+            let near_strip = y >= -strip && y < 2.0 * strip;
+            let current = st.snapshot.as_ref().and_then(|s| s.tabs.iter().position(|t| t.id == drag.tab));
+            (near_strip.then(|| st.chrome.tab_slot_at(x)).flatten(), current)
+        };
+        if let (Some(target), Some(current)) = (target, current)
+            && target != current
+        {
+            self.app.ws().move_tab_to(drag.tab, Some(self.core), target);
+            self.app.pump();
+        }
+        true
+    }
+
+    /// Released a dragged tab: outside every kukka window it gets a window of its own;
+    /// over another kukka window it joins that window's tabs.
+    fn finish_tab_drag(&self, tab: TabId, lp: LPARAM) {
+        let (cx, cy) = lparam_point(lp);
+        let mut pt = POINT { x: cx, y: cy };
+        // SAFETY: coordinate conversion and hit testing on the desktop.
+        let target = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut pt);
+            GetAncestor(WindowFromPoint(pt), GA_ROOT)
+        };
+        if target == self.hwnd() {
+            return;
+        }
+        let destination = match self.app.window_by_hwnd(target) {
+            Some(other) => Some((other.core_id(), other.drop_index(pt))),
+            None => {
+                let tabs = self.state.borrow().snapshot.as_ref().map_or(0, |s| s.tabs.len());
+                if tabs < 2 {
+                    // Dragging the only tab out would just move this window.
+                    return;
+                }
+                self.app.set_next_window_position(pt);
+                None
+            }
+        };
+        let (window, index) = destination.map_or((None, 0), |(w, i)| (Some(w), i));
+        self.app.ws().move_tab_to(tab, window, index);
+        self.app.pump();
+    }
+
+    /// Where a tab dropped at screen point `pt` lands in this window's strip.
+    pub fn drop_index(&self, pt: POINT) -> usize {
+        let mut client = pt;
+        // SAFETY: our own window.
+        let _ = unsafe { ScreenToClient(self.hwnd(), &mut client) };
+        let st = self.state.borrow();
+        let count = st.snapshot.as_ref().map_or(0, |s| s.tabs.len());
+        if !st.chrome.strip.contains(client.x as f32, client.y as f32) {
+            return count;
+        }
+        let x = client.x as f32;
+        // Insert before the tab whose centre is right of the pointer.
+        st.chrome.tabs.iter().position(|t| x < t.rect.x + t.rect.w / 2.0).unwrap_or(count)
     }
 
     fn close_tab(&self, index: usize) {
-        let close_window = {
-            let mut st = self.state.borrow_mut();
-            let close = close_tab(&mut st, index);
-            st.relayout(self.kind);
-            close
-        };
-        if close_window {
-            // SAFETY: asynchronous close of our own window.
-            let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        } else {
-            self.update_title();
-            self.invalidate();
+        let pane = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| t.focused));
+        if pane.is_some() {
+            self.perform("close_tab", pane);
         }
     }
 
-    fn on_wheel(&self, wp: WPARAM, horizontal: bool) {
+    fn on_wheel(&self, wp: WPARAM, lp: LPARAM, horizontal: bool) {
         let delta = wparam_hiword_signed(wp);
-        let mut st = self.state.borrow_mut();
-        let amount = if horizontal { st.wheel.horizontal(delta) } else { st.wheel.vertical(delta) };
-        if amount != 0 {
-            // Phase 2: Session scrollback / mouse reporting.
-            st.note_focused(format!("{} {amount:+}", if horizontal { "hscroll" } else { "scroll" }));
-            drop(st);
-            self.invalidate();
+        // Wheel messages carry screen coordinates.
+        let (sx, sy) = lparam_point(lp);
+        let mut pt = POINT { x: sx, y: sy };
+        // SAFETY: our own window.
+        let _ = unsafe { ScreenToClient(self.hwnd(), &mut pt) };
+        let target = self.state.borrow().pane_at(pt.x as f32, pt.y as f32);
+        let Some((pane, px, py)) = target else { return };
+        if !horizontal {
+            // Precise scrolling: touchpads send fractions of a notch; the core accumulates
+            // them per pane and routes them (scrollback, mouse reporting, alternate screen).
+            let rows = self.app.ws().session(pane).map_or(24, |s| s.size().rows);
+            let lines = -f64::from(delta) / 120.0 * input::wheel_lines_per_notch(rows);
+            let result = self.app.ws().scroll(pane, lines);
+            match result {
+                Ok(outcome) if outcome != MouseOutcome::Ignored => self.app.wake_renderer(),
+                Ok(_) => {}
+                Err(err) => log!("scroll failed: {err}"),
+            }
+            return;
+        }
+        // Horizontal scrolling only matters to programs with mouse reporting: whole notches.
+        let notches = self.state.borrow_mut().wheel.horizontal(delta);
+        let button = if notches > 0 { MouseButton::WheelRight } else { MouseButton::WheelLeft };
+        for _ in 0..notches.unsigned_abs() {
+            self.mouse_to_pane(pane, MouseAction::Press, Some(button), px, py);
         }
     }
 
@@ -782,7 +1319,16 @@ impl Window {
         };
         if changed {
             frame::apply_dwm(self.hwnd(), theme.dark, self.kind == WindowKind::Normal);
+            self.app.ws().set_appearance(theme.appearance());
+            self.app.wake_renderer();
             self.invalidate();
+        }
+    }
+
+    fn update_ime_position(&self) {
+        let rect = self.state.borrow().cursor_rect();
+        if let Some(rect) = rect {
+            ime::set_cursor_rect(self.hwnd(), rect);
         }
     }
 
@@ -809,18 +1355,18 @@ impl Window {
                 Some(unsafe { frame::nc_calc_size(hwnd, wp, lp, maximized, dpi) })
             }
             WM_NCHITTEST => {
-                let st = self.state.borrow();
+                // Cloned so no borrow is held across DefWindowProc.
+                let (chrome, maximized, fullscreen, dpi) = {
+                    let st = self.state.borrow();
+                    (st.chrome.clone(), st.maximized, st.fullscreen.is_some(), st.dpi)
+                };
                 let params = frame::HitParams {
-                    chrome: &st.chrome,
-                    maximized: st.maximized,
-                    fullscreen: st.fullscreen.is_some(),
-                    dpi: st.dpi,
+                    chrome: &chrome,
+                    maximized,
+                    fullscreen,
+                    dpi,
                     docked: self.kind == WindowKind::Quake,
                 };
-                // Cloned so the borrow is not held across DefWindowProc.
-                let chrome = params.chrome.clone();
-                let params = frame::HitParams { chrome: &chrome, ..params };
-                drop(st);
                 Some(frame::nc_hit_test(hwnd, wp, lp, params))
             }
             WM_NCMOUSEMOVE => {
@@ -894,14 +1440,7 @@ impl Window {
                 None
             }
             WM_MOUSEMOVE => {
-                self.track_mouse(false);
-                let (x, y) = Self::client_point(lp);
-                let hit = self.state.borrow().chrome.hit(x, y);
-                let hover = match hit {
-                    ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
-                    _ => ChromeHit::None,
-                };
-                self.set_hover(hover);
+                self.on_mouse_move(wp, lp);
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
@@ -911,29 +1450,28 @@ impl Window {
                 }
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDOWN => {
-                self.on_lbutton_down(lp);
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                self.on_button_down(mouse_button(msg), lp);
                 Some(LRESULT(0))
             }
-            WM_LBUTTONUP => {
-                self.on_lbutton_up(lp);
-                Some(LRESULT(0))
-            }
-            WM_MBUTTONUP => {
-                // Middle click closes a tab, as in browsers and Windows Terminal.
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
                 let (x, y) = Self::client_point(lp);
-                let hit = self.state.borrow().chrome.hit(x, y);
-                if let ChromeHit::Tab(i) | ChromeHit::TabClose(i) = hit {
+                // Middle click on a tab closes it, as in browsers and Windows Terminal.
+                if msg == WM_MBUTTONUP
+                    && let ChromeHit::Tab(i) | ChromeHit::TabClose(i) = self.state.borrow().chrome.hit(x, y)
+                {
                     self.close_tab(i);
+                    return Some(LRESULT(0));
                 }
+                self.on_button_up(mouse_button(msg), lp);
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
-                self.on_wheel(wp, false);
+                self.on_wheel(wp, lp, false);
                 Some(LRESULT(0))
             }
             WM_MOUSEHWHEEL => {
-                self.on_wheel(wp, true);
+                self.on_wheel(wp, lp, true);
                 Some(LRESULT(0))
             }
             WM_SETCURSOR if loword(lp.0 as usize) as u32 == HTCLIENT => {
@@ -941,10 +1479,19 @@ impl Window {
                 // SAFETY: cursor queries for our own window.
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
-                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                    let _ = ScreenToClient(hwnd, &mut pt);
                 }
-                let on_chrome = self.state.borrow().chrome.hit(pt.x as f32, pt.y as f32) != ChromeHit::None;
-                let cursor = if on_chrome { IDC_ARROW } else { IDC_IBEAM };
+                let (x, y) = (pt.x as f32, pt.y as f32);
+                let cursor = {
+                    let st = self.state.borrow();
+                    let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
+                    match divider {
+                        Some(d) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
+                        Some(_) => IDC_SIZENS,
+                        None if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
+                        None => IDC_IBEAM,
+                    }
+                };
                 // SAFETY: loading a system cursor.
                 unsafe {
                     if let Ok(c) = LoadCursorW(None, cursor) {
@@ -954,30 +1501,38 @@ impl Window {
                 Some(LRESULT(1))
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let (mods, _) = input::mods_now();
+                let mods = input::mod_state().mods();
                 let vk = wp.0 as u16;
                 // Alt+F4 closes, Alt+Space opens the system menu: leave both to Windows.
-                if msg == WM_SYSKEYDOWN && mods.alt && (vk == VK_F4.0 || vk == VK_SPACE.0) {
+                if msg == WM_SYSKEYDOWN && mods.contains(Mods::ALT) && (vk == VK_F4.0 || vk == VK_SPACE.0) {
                     return None;
                 }
                 match input::key_down(hwnd, wp, lp) {
-                    KeyDown::Event(ev) => self.on_key(ev),
+                    KeyDown::Event(ev) => {
+                        self.state.borrow_mut().pressed_keys.insert(ev.code);
+                        self.send_key(&ev);
+                    }
                     KeyDown::Dead => {}
                     KeyDown::Ignore if msg == WM_SYSKEYDOWN => {}
                     KeyDown::Ignore => return None,
                 }
                 Some(LRESULT(0))
             }
-            // Swallowed so a lone Alt or F10 never enters menu mode (a terminal needs both).
-            WM_SYSKEYUP | WM_KEYUP => Some(LRESULT(0)),
+            // Releases also keep a lone Alt or F10 from entering menu mode.
+            WM_KEYUP | WM_SYSKEYUP => {
+                let ev = input::key_up(wp, lp);
+                if self.state.borrow_mut().pressed_keys.remove(&ev.code) {
+                    self.send_key(&ev);
+                }
+                Some(LRESULT(0))
+            }
             WM_CHAR | WM_SYSCHAR => {
-                let (mods, _) = input::mods_now();
-                if msg == WM_SYSCHAR && mods.alt && wp.0 == ' ' as usize {
+                if msg == WM_SYSCHAR && input::mod_state().mods().contains(Mods::ALT) && wp.0 == ' ' as usize {
                     return None;
                 }
                 let c = self.state.borrow_mut().chars.push(wp.0 as u16);
                 if let Some(c) = c {
-                    self.on_text(c.encode_utf8(&mut [0; 4]));
+                    self.send_text(c.encode_utf8(&mut [0; 4]));
                 }
                 Some(LRESULT(0))
             }
@@ -987,7 +1542,7 @@ impl Window {
                     return Some(LRESULT(1));
                 }
                 if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
-                    self.on_text(c.encode_utf8(&mut [0; 4]));
+                    self.send_text(c.encode_utf8(&mut [0; 4]));
                 }
                 Some(LRESULT(0))
             }
@@ -996,19 +1551,17 @@ impl Window {
                 Some(unsafe { DefWindowProcW(hwnd, msg, wp, ime::set_context_lparam(lp)) })
             }
             WM_IME_STARTCOMPOSITION => {
-                let rect = self.state.borrow().cursor_rect();
-                ime::set_cursor_rect(hwnd, rect);
+                self.update_ime_position();
                 Some(LRESULT(0))
             }
             WM_IME_COMPOSITION => {
                 for item in ime::composition(hwnd, lp) {
                     match item {
-                        Composition::Commit(text) => self.on_text(&text),
+                        Composition::Commit(text) => self.send_text(&text),
                         Composition::Preedit(p) => self.state.borrow_mut().preedit = p,
                     }
                 }
-                let rect = self.state.borrow().cursor_rect();
-                ime::set_cursor_rect(hwnd, rect);
+                self.update_ime_position();
                 self.invalidate();
                 Some(LRESULT(0))
             }
@@ -1023,11 +1576,13 @@ impl Window {
                     let mut st = self.state.borrow_mut();
                     st.size = (w, h);
                     st.maximized = wp.0 as u32 == SIZE_MAXIMIZED;
-                    st.relayout(self.kind);
+                    st.relayout_chrome(self.kind);
                 }
-                // Draw synchronously so live resizing never shows stale content.
-                if wp.0 as u32 != SIZE_MINIMIZED {
-                    self.render();
+                // Lay out and draw synchronously so live resizing never shows stale content.
+                if wp.0 as u32 != SIZE_MINIMIZED && w > 0 && h > 0 {
+                    self.sync_panes();
+                    self.render_now();
+                    self.render_chrome();
                 }
                 Some(LRESULT(0))
             }
@@ -1035,7 +1590,11 @@ impl Window {
                 {
                     let mut st = self.state.borrow_mut();
                     st.dpi = u32::from(hiword(wp.0));
-                    st.relayout(self.kind);
+                    st.relayout_chrome(self.kind);
+                    // Renderers reload fonts for the new scale on their next resize.
+                    for view in st.panes.values_mut() {
+                        view.rect = Rect::default();
+                    }
                 }
                 // SAFETY: lParam is the suggested RECT supplied by the system.
                 unsafe {
@@ -1050,6 +1609,7 @@ impl Window {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                self.sync_panes();
                 self.invalidate();
                 Some(LRESULT(0))
             }
@@ -1064,7 +1624,16 @@ impl Window {
             WM_PAINT => {
                 // SAFETY: validating our own window; there is no GDI surface to paint.
                 let _ = unsafe { ValidateRect(Some(hwnd), None) };
-                self.render();
+                self.render_chrome();
+                Some(LRESULT(0))
+            }
+            WM_APP_PANE_STATE => {
+                self.pane_state_changed(PaneId::from_raw(wp.0 as u64));
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_BLINK => {
+                let on = !self.state.borrow().blink_on;
+                self.set_blink(on);
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE => {
@@ -1078,21 +1647,45 @@ impl Window {
                 None
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
-                self.state.borrow_mut().wheel.reset();
+                let focused = msg == WM_SETFOCUS;
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.focused = focused;
+                    st.wheel.reset();
+                    // Releases of keys pressed elsewhere must not reach the terminal.
+                    st.pressed_keys.clear();
+                }
+                self.app.ws().set_window_focused(self.core, focused);
+                self.app.wake_renderer();
+                self.update_blink_timer();
                 self.invalidate();
                 None
             }
             WM_CLOSE if self.kind == WindowKind::Quake => {
-                // SAFETY: hide our own window; the dropdown lives as long as the app.
+                // SAFETY: hide our own window; the dropdown lives as long as its core window.
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
                 Some(LRESULT(0))
             }
+            WM_CLOSE => {
+                // The core closes its sessions and answers with WindowClosed -> destroy().
+                self.app.ws().close_window(self.core);
+                self.app.pump();
+                Some(LRESULT(0))
+            }
             WM_DESTROY => {
+                self.destroying.set(true);
                 if self.drop_target.borrow_mut().take().is_some() {
                     // SAFETY: revoking the registration made in `register_drop_target`.
                     let _ = unsafe { RevokeDragDrop(hwnd) };
                 }
-                self.state.borrow_mut().gfx = None;
+                {
+                    let mut st = self.state.borrow_mut();
+                    // Renderers before visuals before the device.
+                    for (_, view) in st.panes.drain() {
+                        self.app.renderer().remove(&view.shared);
+                    }
+                    st.gfx = None;
+                }
                 self.app.window_destroyed(self);
                 None
             }
@@ -1101,45 +1694,22 @@ impl Window {
     }
 }
 
-fn split(st: &mut State, axis: Axis, new_pane: PaneId) {
-    let focused = st.tab().tree.focused();
-    st.notes.insert(new_pane, welcome_lines());
-    st.tab_mut().tree.split(focused, axis, new_pane);
+/// Drop a pane's renderer and visual (device loss); both are rebuilt by `sync_panes`.
+fn drop_renderer(view: &mut PaneView) {
+    let mut shared = render::lock(&view.shared);
+    shared.renderer = None;
+    shared.visible = false;
+    drop(shared);
+    view.layer = None;
+    view.attached = false;
 }
 
-/// Returns true when that was the last tab (the window should close).
-fn close_tab(st: &mut State, index: usize) -> bool {
-    if index >= st.tabs.len() {
-        return false;
+fn mouse_button(msg: u32) -> MouseButton {
+    match msg {
+        WM_RBUTTONDOWN | WM_RBUTTONUP => MouseButton::Right,
+        WM_MBUTTONDOWN | WM_MBUTTONUP => MouseButton::Middle,
+        _ => MouseButton::Left,
     }
-    let tab = st.tabs.remove(index);
-    for pane in tab.tree.panes() {
-        st.notes.remove(&pane);
-    }
-    if st.tabs.is_empty() {
-        return true;
-    }
-    if st.selected >= index && st.selected > 0 {
-        st.selected -= 1;
-    }
-    false
-}
-
-fn welcome_lines() -> Vec<String> {
-    vec![
-        "Terminal core not wired yet (phase 2). Input events are echoed here.".into(),
-        "Ctrl+Shift+T tab, Ctrl+Shift+W close, Ctrl+Tab next, Alt+Shift+D split".into(),
-        "Alt+Arrows focus, Ctrl+Shift+C/V clipboard, F11 fullscreen, Win+Alt+` dropdown".into(),
-    ]
-}
-
-fn first_line(s: &str) -> String {
-    let line = s.lines().next().unwrap_or("");
-    let mut out: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 || s.lines().nth(1).is_some() {
-        out.push_str(" ...");
-    }
-    out
 }
 
 fn setting_name(lp: LPARAM) -> Option<String> {

@@ -1,0 +1,4 @@
+do new_tab
+do split:right
+do new_tab
+gaction win.tab-overview

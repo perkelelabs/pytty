@@ -18,13 +18,13 @@ mod input;
 mod keycode;
 mod osc;
 mod render;
+mod search;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use libghostty_vt::screen::TrackedGridRef;
-use libghostty_vt::search::{MatchBuffer, Search};
 use libghostty_vt::selection::FormatOptions;
 use libghostty_vt::selection::gesture::{DragEvent, Gesture, PressEvent, ReleaseEvent};
 use libghostty_vt::terminal::{
@@ -43,6 +43,7 @@ pub use render::{
     CellFlags, CursorState, Dirty, Highlight, PendingRender, RenderFrame, RenderView, RowPrompt,
     RowView, VtCell, VtColor,
 };
+pub use search::{SearchCase, SearchQuery};
 
 use osc::OscSniffer;
 
@@ -56,6 +57,9 @@ pub enum Error {
     /// bracketed-paste terminator). Confirm with the user, then paste with `allow_unsafe`.
     #[error("paste could run commands and needs confirmation")]
     UnsafePaste,
+    /// A search pattern that is not a valid regular expression.
+    #[error("invalid search pattern: {0}")]
+    InvalidPattern(String),
 }
 
 /// Grid size plus the pixel geometry of the surface it is drawn on. Pixel values may be
@@ -208,10 +212,12 @@ pub enum MouseShape {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SearchStatus {
     pub total_matches: usize,
-    /// Index of the selected match, newest first.
+    /// Index of the selected match, newest first (for "k of n").
     pub selected: Option<usize>,
     /// Caught up with the terminal as of now.
     pub complete: bool,
+    /// More matches exist than are kept; `total_matches` is the cap.
+    pub truncated: bool,
 }
 
 /// State shared with the engine's callbacks. All clones of the `Rc` live inside the `Vt`.
@@ -246,8 +252,9 @@ pub struct Vt {
     press: PressEvent<'static>,
     drag: DragEvent<'static>,
     release: ReleaseEvent<'static>,
-    search: Option<Search<'static, 'static>>,
-    matches: MatchBuffer,
+    search: Option<search::SearchState>,
+    /// Bumped whenever the screen contents may have changed, so searches know to catch up.
+    generation: u64,
     marks: Vec<PromptMark>,
     // Declared last so it is dropped after everything that refers into it.
     term: Terminal<'static, 'static>,
@@ -282,7 +289,7 @@ impl Vt {
             drag: DragEvent::new()?,
             release: ReleaseEvent::new()?,
             search: None,
-            matches: MatchBuffer::new(),
+            generation: 0,
             marks: Vec::new(),
             term,
         })
@@ -290,6 +297,7 @@ impl Vt {
 
     /// Process output from the child.
     pub fn feed(&mut self, mut bytes: &[u8]) {
+        self.touch();
         while !bytes.is_empty() {
             // Feed up to the end of each reported OSC before recording it, so events stay
             // in stream order and the terminal state (cursor) matches the sequence.
@@ -301,6 +309,11 @@ impl Vt {
                 self.effects.borrow_mut().events.push(event);
             }
         }
+    }
+
+    /// Note that the screen contents may have changed.
+    fn touch(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     fn on_sniffed(&mut self, event: &VtEvent) {
@@ -359,6 +372,7 @@ impl Vt {
         self.term
             .resize(size.cols, size.rows, size.cell_width, size.cell_height)?;
         self.size = size;
+        self.touch();
         Ok(())
     }
 
@@ -366,10 +380,28 @@ impl Vt {
         self.size
     }
 
+    /// Drop the scrollback. At a shell prompt (OSC 133 shell integration) the screen is
+    /// cleared too, and this returns `true` so the caller can ask the shell to redraw its
+    /// prompt (Ctrl+L). Does nothing while the output stream is mid-sequence.
+    pub fn clear_scrollback(&mut self) -> bool {
+        if !self.term.is_vt_ground().unwrap_or(false) {
+            return false;
+        }
+        self.touch();
+        let at_prompt = !self.alt_screen() && self.term.is_cursor_at_prompt().unwrap_or(false);
+        if at_prompt {
+            self.term.vt_write(b"\x1b[H\x1b[2J");
+        }
+        self.term.vt_write(b"\x1b[3J");
+        self.marks.retain(|mark| mark.at.has_value());
+        at_prompt
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.term.reset();
         self.marks.clear();
+        self.touch();
     }
 
     pub fn set_colors(&mut self, colors: &TermColors) -> Result<()> {
@@ -715,55 +747,55 @@ impl Vt {
         (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
     }
 
-    /// Start (or change) a search of the screen and scrollback. Matching is literal and
-    /// ASCII case-insensitive. An empty needle clears the search.
-    pub fn search(&mut self, needle: &str) -> Result<SearchStatus> {
-        if needle.is_empty() {
+    /// Start (or change) a search of the screen and scrollback: literal or regex, smart
+    /// case by default, matching across soft wraps. An empty pattern clears the search.
+    /// Later output is searched as it arrives.
+    pub fn search(&mut self, query: &SearchQuery) -> Result<SearchStatus> {
+        if query.pattern.is_empty() {
             self.search = None;
             return Ok(SearchStatus::default());
         }
-        let search = match &mut self.search {
-            Some(search) => search,
-            slot => slot.insert(Search::new(&mut self.term)?),
-        };
-        search.set_needle(&mut self.term, needle.as_bytes())?;
-        self.search_progress()
+        let state = search::SearchState::new(query)
+            .map_err(|err| Error::InvalidPattern(err.to_string()))?;
+        self.search = Some(state);
+        Ok(self.search_progress())
     }
 
-    /// Advance the search; call on output while a search is open. Searching a very large
-    /// scrollback completes over several calls.
-    pub fn search_progress(&mut self) -> Result<SearchStatus> {
+    pub fn search_active(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Catch the search up with output that arrived since the last call.
+    pub fn search_progress(&mut self) -> SearchStatus {
         let Some(search) = &mut self.search else {
-            return Ok(SearchStatus::default());
+            return SearchStatus::default();
         };
-        search.feed(&mut self.term)?;
-        let mut status = search.tick()?;
-        for _ in 0..64 {
-            match status {
-                libghostty_vt::search::Status::Running => status = search.tick()?,
-                libghostty_vt::search::Status::FeedRequired => {
-                    search.feed(&mut self.term)?;
-                    status = search.tick()?;
-                }
-                _ => break,
-            }
+        search.sync(&self.term, self.generation, self.size.cols);
+        SearchStatus {
+            total_matches: search.matches.len(),
+            selected: search.selected.map(|i| search.matches.len() - 1 - i),
+            complete: true,
+            truncated: search.truncated,
         }
-        Ok(SearchStatus {
-            total_matches: search.total_matches()?,
-            selected: search.selected_index()?,
-            complete: status == libghostty_vt::search::Status::Complete,
-        })
     }
 
     /// Select the next match towards older output (`older`) or newer output, scrolling it
     /// into view. Wraps around.
-    pub fn search_select(&mut self, older: bool) -> Result<SearchStatus> {
-        if let Some(search) = &mut self.search {
-            if older {
-                search.select_next(&mut self.term)?;
-            } else {
-                search.select_prev(&mut self.term)?;
-            }
+    pub fn search_select(&mut self, older: bool) -> SearchStatus {
+        let top = self.scrollbar().offset;
+        let rows = self.size.rows;
+        let status = self.search_progress();
+        let Some(found) = self
+            .search
+            .as_mut()
+            .and_then(|search| search.select(older, top, rows))
+        else {
+            return status;
+        };
+        if found.start.1 < top || found.end.1 >= top + u64::from(rows) {
+            let target = found.start.1.saturating_sub(u64::from(rows / 2));
+            self.term
+                .scroll_viewport(ScrollViewport::Row(usize::try_from(target).unwrap_or(0)));
         }
         self.search_progress()
     }
@@ -790,38 +822,21 @@ impl Vt {
                 Some((to_viewport(point.y)?, mark.exit_code))
             })
             .collect();
-        let mut matches = Vec::new();
-        let mut active = None;
-        if let Some(search) = &mut self.search
-            && let Ok(snapshot) = search.snapshot(&mut self.term)
-        {
-            let term = snapshot.terminal();
-            let span = |selection: &libghostty_vt::selection::Selection<'_>| {
-                let start = term
-                    .point_from_grid_ref(&selection.start(), PointSpace::Screen)
-                    .ok()??;
-                let end = term
-                    .point_from_grid_ref(&selection.end(), PointSpace::Screen)
-                    .ok()??;
-                Some(render::MatchSpan {
-                    start: (start.x, u64::from(start.y)),
-                    end: (end.x, u64::from(end.y)),
-                })
-            };
-            if let Ok(found) = snapshot.viewport_matches(&mut self.matches) {
-                matches.extend(found.filter_map(|m| span(&m)));
+        let (matches, active_match) = match &mut self.search {
+            Some(search) => {
+                search.sync(&self.term, self.generation, self.size.cols);
+                (
+                    search.visible(scrollbar.offset, rows).copied().collect(),
+                    search.selected_match(),
+                )
             }
-            active = snapshot
-                .selected_match()
-                .ok()
-                .flatten()
-                .and_then(|m| span(&m));
-        }
+            None => (Vec::new(), None),
+        };
         render::Overlays {
             scrollbar,
             prompts,
             matches,
-            active_match: active,
+            active_match,
         }
     }
 }

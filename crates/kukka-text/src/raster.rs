@@ -42,9 +42,11 @@ pub(crate) struct FaceSource<'a> {
     pub data: &'a Blob<u8>,
     /// The file `data` was mapped from, for platform APIs that prefer to open fonts
     /// themselves. `None` for fonts that only exist in memory.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code, reason = "swash reads the mapped data"))]
     pub path: Option<&'a Path>,
     pub index: u32,
-    /// Size in px the face is mostly rasterized at.
+    /// Size in px the face is mostly rasterized at (CoreText fonts carry a size).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only CoreText fonts carry a size"))]
     pub size: f32,
     /// User-space variation axis values.
     pub variations: &'a [(Tag, f32)],
@@ -57,6 +59,7 @@ pub(crate) struct RasterOptions {
     /// Use the colour path (COLR, sbix, CBDT); otherwise produce coverage.
     pub color: bool,
     /// Thicken strokes (macOS font smoothing, emboldening elsewhere).
+    #[cfg_attr(windows, allow(dead_code, reason = "DirectWrite has no stem darkening"))]
     pub thicken: bool,
 }
 
@@ -80,9 +83,11 @@ pub(crate) trait Rasterizer: Sized {
 }
 
 /// Synthetic italic shear (x offset per unit of height), about 12 degrees.
+#[cfg_attr(windows, allow(dead_code, reason = "DirectWrite simulates italic itself"))]
 pub(crate) const SYNTHETIC_ITALIC_SKEW: f32 = 0.21;
 
 /// Stroke width used for synthetic bold, in px for a font size in px.
+#[cfg_attr(windows, allow(dead_code, reason = "DirectWrite simulates bold itself"))]
 pub(crate) fn synthetic_bold_width(size: f32) -> f32 {
     (size / 28.0).max(0.5)
 }

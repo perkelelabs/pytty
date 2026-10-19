@@ -11,9 +11,13 @@ build = "build/main.rs"
 name = "kukka"
 path = "src/main.rs"
 
-# Platform-independent logic (chrome geometry, layout, key tables) builds and is unit-tested
+# Platform-independent logic (chrome geometry, modifier mapping) builds and is unit-tested
 # on every host; everything that touches Win32 lives in `src/win` and only builds on Windows.
+[dependencies]
+kukka-core = { version = "0.1.0", path = "../../crates/kukka-core" }
+
 [target.'cfg(windows)'.dependencies]
+kukka-render = { version = "0.1.0", path = "../../crates/kukka-render" }
 windows-numerics = "0.3.1"
 windows-core = "0.62.2"
 
@@ -31,6 +35,7 @@ features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_System_Performance",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",

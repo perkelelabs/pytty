@@ -1,279 +1,250 @@
-//! `TabContent`: the child of one `AdwTabPage`. Owns the tab's split layout and its panes and
-//! rebuilds a `GtkPaned` tree from the layout whenever it changes.
+//! `TabContent`: the child of one `AdwTabPage`, mirroring one core tab.
+//!
+//! Panes and dividers are placed at the rectangles `Workspace::layout_rects` computes, so the
+//! core is the only layout model (ratios, zoom, gaps). Dragging a divider sets the split ratio
+//! in the core and re-reads the rectangles. Panes are created and dropped as the tab's
+//! snapshot gains or loses them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::glib;
+use gtk::{glib, graphene};
+use kukka_core::{Axis, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot};
 
+use super::app::with_ws;
 use super::terminal::TerminalWidget;
-use crate::layout::{Axis, Direction, Layout, Node, PaneId, Removed};
 
-static NEXT_PANE: AtomicU64 = AtomicU64::new(1);
+/// Gap between panes (the divider line), logical pixels.
+const GAP: f32 = 1.0;
+/// Extra grab area on each side of a divider line.
+const GRIP: f32 = 3.0;
 
-/// A terminal plus the `GtkGraphicsOffload` that lets its texture bypass GTK compositing.
-#[derive(Clone)]
-pub struct Pane {
+struct Pane {
     offload: gtk::GraphicsOffload,
     terminal: TerminalWidget,
+}
+
+struct Divider {
+    split: SplitId,
+    line: gtk::Separator,
+    grip: gtk::Box,
 }
 
 mod imp {
     use super::*;
 
-    #[derive(Default, glib::Properties)]
-    #[properties(wrapper_type = super::TabContent)]
+    #[derive(Default)]
     pub struct TabContent {
-        /// Title of the focused pane; bound to the `AdwTabPage` title.
-        #[property(get, set)]
-        pub title: RefCell<String>,
-        pub layout: RefCell<Option<Layout>>,
+        pub tab: Cell<Option<TabId>>,
+        pub focused: Cell<Option<PaneId>>,
         pub panes: RefCell<HashMap<PaneId, Pane>>,
-        pub focused: Cell<PaneId>,
-        pub title_binding: RefCell<Option<glib::Binding>>,
+        pub dividers: RefCell<Vec<Divider>>,
+        /// Rectangles of the last allocation, for divider drags.
+        pub rects: RefCell<Option<LayoutRects>>,
+        /// Divider drag start in tab coordinates.
+        pub drag_start: Cell<(f64, f64)>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for TabContent {
         const NAME: &'static str = "KukkaTabContent";
         type Type = super::TabContent;
-        type ParentType = adw::Bin;
+        type ParentType = gtk::Widget;
     }
 
-    #[glib::derived_properties]
-    impl ObjectImpl for TabContent {}
-    impl WidgetImpl for TabContent {}
-    impl BinImpl for TabContent {}
+    impl ObjectImpl for TabContent {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for TabContent {
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            // A new window has one pane: its natural size (the configured grid) sizes the window.
+            self.panes.borrow().values().fold((0, 0, -1, -1), |(min, nat, ..), pane| {
+                let (m, n, ..) = pane.offload.measure(orientation, for_size);
+                (min.max(m), nat.max(n), -1, -1)
+            })
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            let Some(tab) = self.tab.get() else { return };
+            let area = Rect::new(0.0, 0.0, width as f32, height as f32);
+            let Some(rects) = with_ws(|ws| ws.layout_rects(tab, area, GAP)) else { return };
+            for (id, pane) in self.panes.borrow().iter() {
+                match rects.panes.iter().find(|r| r.pane == *id) {
+                    Some(r) => {
+                        pane.offload.set_child_visible(true);
+                        pane.offload.size_allocate(&allocation(r.rect, 0.0), -1);
+                    }
+                    None => pane.offload.set_child_visible(false),
+                }
+            }
+            for divider in self.dividers.borrow().iter() {
+                let visible = rects.dividers.iter().find(|d| d.split == divider.split);
+                divider.line.set_child_visible(visible.is_some());
+                divider.grip.set_child_visible(visible.is_some());
+                if let Some(d) = visible {
+                    divider.line.size_allocate(&allocation(d.rect, 0.0), -1);
+                    divider.grip.size_allocate(&allocation(d.rect, GRIP), -1);
+                }
+            }
+            self.rects.replace(Some(rects));
+        }
+    }
 }
 
 glib::wrapper! {
     pub struct TabContent(ObjectSubclass<imp::TabContent>)
-        @extends adw::Bin, gtk::Widget,
+        @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+fn allocation(rect: Rect, grow: f32) -> gtk::Allocation {
+    let x0 = (rect.x - grow).round() as i32;
+    let y0 = (rect.y - grow).round() as i32;
+    let x1 = (rect.x + rect.width + grow).round() as i32;
+    let y1 = (rect.y + rect.height + grow).round() as i32;
+    gtk::Allocation::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+}
+
 impl TabContent {
-    pub fn new() -> Self {
-        let tab: Self = glib::Object::new();
-        let first = tab.new_pane();
-        tab.imp().layout.replace(Some(Layout::new(first)));
-        tab.set_focused(first);
-        tab.rebuild();
-        tab
+    pub fn new(tab: TabId) -> Self {
+        let content: Self = glib::Object::new();
+        content.imp().tab.set(Some(tab));
+        content
     }
 
-    pub fn focused_terminal(&self) -> TerminalWidget {
-        self.pane(self.imp().focused.get()).terminal
+    pub fn tab(&self) -> Option<TabId> {
+        self.imp().tab.get()
+    }
+
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        self.imp().focused.get()
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.imp()
-            .panes
-            .borrow()
-            .values()
-            .map(|p| p.terminal.clone())
-            .collect()
+        self.imp().panes.borrow().values().map(|p| p.terminal.clone()).collect()
     }
 
+    pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
+        self.imp().panes.borrow().get(&pane).map(|p| p.terminal.clone())
+    }
+
+    /// Moves keyboard focus to the core's focused pane.
     pub fn focus_terminal(&self) {
-        self.focused_terminal().grab_focus();
-    }
-
-    /// Makes `id` the tab's active pane even while the window is inactive (GTK only tracks
-    /// `has-focus` in active windows), then moves keyboard focus to it.
-    fn focus_pane(&self, id: PaneId) {
-        self.set_focused(id);
-        self.focus_terminal();
-    }
-
-    pub fn split(&self, axis: Axis) {
-        let new = self.new_pane();
-        let target = self.imp().focused.get();
-        self.with_layout(|l| l.split(target, axis, new));
-        self.set_focused(new);
-        self.rebuild();
-    }
-
-    /// Closes the focused pane. Returns `true` when it was the last one (close the tab).
-    pub fn close_focused(&self) -> bool {
-        self.close_pane(self.imp().focused.get())
-    }
-
-    pub fn close_pane(&self, pane: PaneId) -> bool {
-        match self.with_layout(|l| l.remove(pane)) {
-            Removed::Empty => true,
-            Removed::NotFound => false,
-            Removed::Focus(next) => {
-                self.imp().panes.borrow_mut().remove(&pane);
-                self.set_focused(next);
-                self.rebuild();
-                false
-            }
-        }
-    }
-
-    pub fn focus_direction(&self, dir: Direction) {
-        let from = self.imp().focused.get();
-        if let Some(to) = self.with_layout(|l| l.neighbor(from, dir)) {
-            self.focus_pane(to);
-        }
-    }
-
-    pub fn toggle_zoom(&self) {
-        let focused = self.imp().focused.get();
-        self.with_layout(|l| l.toggle_zoom(focused));
-        self.rebuild();
-    }
-
-    fn with_layout<R>(&self, f: impl FnOnce(&mut Layout) -> R) -> R {
-        f(self
-            .imp()
-            .layout
-            .borrow_mut()
-            .as_mut()
-            .expect("created in new"))
-    }
-
-    fn pane(&self, id: PaneId) -> Pane {
-        self.imp().panes.borrow()[&id].clone()
-    }
-
-    fn new_pane(&self) -> PaneId {
-        let id = NEXT_PANE.fetch_add(1, Ordering::Relaxed);
-        let terminal = TerminalWidget::default();
-        terminal.set_hexpand(true);
-        terminal.set_vexpand(true);
-        if let Some(app) = super::app::KukkaApplication::get() {
-            app.bind_property("font", &terminal, "font")
-                .sync_create()
-                .build();
-            app.bind_property("dim-inactive", &terminal, "dim-inactive")
-                .sync_create()
-                .build();
-        }
-        terminal.connect_has_focus_notify(glib::clone!(
-            #[weak(rename_to = tab)]
-            self,
-            move |term| {
-                if term.has_focus() {
-                    tab.set_focused(id);
-                }
-            }
-        ));
-        let offload = gtk::GraphicsOffload::new(Some(&terminal));
-        offload.add_css_class("pane");
-        self.imp()
-            .panes
-            .borrow_mut()
-            .insert(id, Pane { offload, terminal });
-        id
-    }
-
-    fn set_focused(&self, id: PaneId) {
-        let imp = self.imp();
-        imp.focused.set(id);
-        for (pane_id, pane) in imp.panes.borrow().iter() {
-            pane.terminal.set_active(*pane_id == id);
-        }
-        if let Some(old) = imp.title_binding.take() {
-            old.unbind();
-        }
-        let binding = self
-            .pane(id)
-            .terminal
-            .bind_property("title", self, "title")
-            .sync_create()
-            .build();
-        imp.title_binding.replace(Some(binding));
-    }
-
-    /// Replaces the widget tree with one built from the layout, then restores focus.
-    fn rebuild(&self) {
-        if let Some(old) = self.child() {
-            detach(&old);
-        }
-        let (root, zoomed) = {
-            let layout = self.imp().layout.borrow();
-            let layout = layout.as_ref().expect("created in new");
-            (layout.root().clone(), layout.zoomed())
-        };
-        let widget = match zoomed {
-            Some(pane) => self.pane(pane).offload.upcast(),
-            None => self.build(&root, &mut Vec::new()),
-        };
-        self.set_child(Some(&widget));
-        // Focus once the new tree is mapped; read `focused` then, actions may have changed it.
-        glib::idle_add_local_once(glib::clone!(
-            #[weak(rename_to = tab)]
-            self,
-            move || tab.focus_terminal()
-        ));
-    }
-
-    fn build(&self, node: &Node, path: &mut Vec<bool>) -> gtk::Widget {
-        let Node::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } = node
-        else {
-            let Node::Leaf(id) = node else { unreachable!() };
-            return self.pane(*id).offload.upcast();
-        };
-        let paned = gtk::Paned::new(match axis {
-            Axis::Horizontal => gtk::Orientation::Horizontal,
-            Axis::Vertical => gtk::Orientation::Vertical,
-        });
-        paned.set_shrink_start_child(false);
-        paned.set_shrink_end_child(false);
-        path.push(false);
-        paned.set_start_child(Some(&self.build(first, path)));
-        path.pop();
-        path.push(true);
-        paned.set_end_child(Some(&self.build(second, path)));
-        path.pop();
-
-        // GtkPaned positions are pixels: apply the model ratio on first allocation, then feed
-        // user drags back into the model so rebuilds keep the user's sizes.
-        let ratio = *ratio;
-        let applied = Cell::new(false);
-        let path = path.clone();
-        paned.connect_max_position_notify(move |p| {
-            if !applied.get() && p.max_position() > 0 {
-                applied.set(true);
-                p.set_position((ratio * f64::from(p.max_position())).round() as i32);
-            }
-        });
-        paned.connect_position_notify(glib::clone!(
-            #[weak(rename_to = tab)]
-            self,
-            move |p| {
-                if p.is_position_set() && p.max_position() > 0 {
-                    let ratio = f64::from(p.position()) / f64::from(p.max_position());
-                    tab.with_layout(|l| l.set_ratio(&path, ratio));
-                }
-            }
-        ));
-        paned.upcast()
-    }
-}
-
-/// Unparents panes from an old `GtkPaned` tree so they can be placed in a new one.
-fn detach(widget: &gtk::Widget) {
-    if let Some(paned) = widget.downcast_ref::<gtk::Paned>() {
-        for child in [paned.start_child(), paned.end_child()]
-            .into_iter()
-            .flatten()
+        if let Some(term) = self.focused_pane().and_then(|p| self.terminal(p))
+            && !term.has_focus()
         {
-            detach(&child);
+            term.grab_focus();
         }
-        paned.set_start_child(None::<&gtk::Widget>);
-        paned.set_end_child(None::<&gtk::Widget>);
-    } else if let Some(parent) = widget.parent().and_downcast::<adw::Bin>() {
-        parent.set_child(None::<&gtk::Widget>);
+    }
+
+    /// Mirrors the tab's snapshot: creates and drops pane views and dividers.
+    pub fn sync(&self, tab: &TabSnapshot) {
+        let imp = self.imp();
+        let ids: Vec<PaneId> = tab
+            .nodes
+            .iter()
+            .filter_map(|n| match n.kind {
+                LayoutNodeKind::Pane(id) => Some(id),
+                LayoutNodeKind::Split { .. } => None,
+            })
+            .collect();
+        let splits: Vec<(SplitId, Axis)> = tab
+            .nodes
+            .iter()
+            .filter_map(|n| match n.kind {
+                LayoutNodeKind::Split { id, axis, .. } => Some((id, axis)),
+                LayoutNodeKind::Pane(_) => None,
+            })
+            .collect();
+
+        imp.panes.borrow_mut().retain(|id, pane| {
+            let keep = ids.contains(id);
+            if !keep {
+                pane.offload.unparent();
+            }
+            keep
+        });
+        for id in &ids {
+            if !imp.panes.borrow().contains_key(id) {
+                let terminal = TerminalWidget::new(*id);
+                let offload = gtk::GraphicsOffload::new(Some(&terminal));
+                // Panes go below the dividers.
+                offload.insert_after(self, None::<&gtk::Widget>);
+                imp.panes.borrow_mut().insert(*id, Pane { offload, terminal });
+            }
+        }
+
+        imp.dividers.borrow_mut().retain(|d| {
+            let keep = splits.iter().any(|(id, _)| *id == d.split);
+            if !keep {
+                d.line.unparent();
+                d.grip.unparent();
+            }
+            keep
+        });
+        for (split, axis) in splits {
+            if !imp.dividers.borrow().iter().any(|d| d.split == split) {
+                let divider = self.divider(split, axis);
+                imp.dividers.borrow_mut().push(divider);
+            }
+        }
+
+        imp.focused.set(Some(tab.focused));
+        let multi = ids.len() > 1 && !tab.zoomed;
+        for (id, pane) in imp.panes.borrow().iter() {
+            pane.terminal.set_active(!multi || *id == tab.focused);
+        }
+        self.queue_allocate();
+    }
+
+    fn divider(&self, split: SplitId, axis: Axis) -> Divider {
+        let (line_orientation, cursor) = match axis {
+            Axis::Horizontal => (gtk::Orientation::Vertical, "col-resize"),
+            Axis::Vertical => (gtk::Orientation::Horizontal, "row-resize"),
+        };
+        let line = gtk::Separator::new(line_orientation);
+        line.set_parent(self);
+        let grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        grip.set_cursor_from_name(Some(cursor));
+        grip.set_parent(self);
+
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = tab)]
+            self,
+            #[weak]
+            grip,
+            move |_, x, y| {
+                let start = grip.compute_point(&tab, &graphene::Point::new(x as f32, y as f32));
+                if let Some(p) = start {
+                    tab.imp().drag_start.set((f64::from(p.x()), f64::from(p.y())));
+                }
+            }
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak(rename_to = tab)]
+            self,
+            move |_, dx, dy| {
+                let (x, y) = tab.imp().drag_start.get();
+                let ratio = tab.imp().rects.borrow().as_ref().and_then(|r| {
+                    let divider = r.dividers.iter().find(|d| d.split == split)?;
+                    Some(divider.ratio_at((x + dx) as f32, (y + dy) as f32))
+                });
+                if let Some(ratio) = ratio
+                    && with_ws(|ws| ws.set_split_ratio(split, ratio))
+                {
+                    tab.queue_allocate();
+                }
+            }
+        ));
+        grip.add_controller(drag);
+        Divider { split, line, grip }
     }
 }

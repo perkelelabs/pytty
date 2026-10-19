@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kukka_core::frame_types::OverlayKind;
 use kukka_core::{
     Event, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, PasteOutcome, Scroll, Session, SessionConfig, Theme,
+    MouseOutcome, PasteOutcome, Scroll, SearchQuery, Session, SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -271,7 +271,10 @@ fn searches_and_scrolls_back() {
         "i=0; while [ $i -lt 60 ]; do echo \"line $i\"; i=$((i+1)); done; echo needle; read x",
     ]);
     h.wait_for_text("needle");
-    let status = h.session.search("NEEDLE").unwrap();
+    let status = h
+        .session
+        .search_query(&SearchQuery::regex("^nee.le$"))
+        .unwrap();
     assert_eq!(status.total_matches, 1);
     h.wait_for("the match highlight", |h| {
         h.frame.overlays.iter().any(|o| {
@@ -321,4 +324,57 @@ fn spawn_failure_is_an_error() {
         Arc::new(|| {}),
     );
     assert!(matches!(result, Err(kukka_core::Error::Spawn(_))));
+}
+
+#[test]
+fn precise_scrolling_accumulates_fractions() {
+    let mut h = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x",
+    ]);
+    h.wait_for_text("row 59");
+    assert_eq!(h.session.scroll_lines(-0.6).unwrap(), MouseOutcome::Ignored);
+    assert_eq!(
+        h.session.scroll_lines(-0.6).unwrap(),
+        MouseOutcome::Scrolled
+    );
+    h.wait_for("one line up", |h| h.lines()[0] == "row 36");
+    // -1.2 scrolled one line and left -0.2; +1.2 brings exactly one line back.
+    assert_eq!(h.session.scroll_lines(1.2).unwrap(), MouseOutcome::Scrolled);
+    h.wait_for("back at the bottom", |h| h.lines()[0] == "row 37");
+}
+
+#[test]
+fn precise_scrolling_reports_wheel_events() {
+    // cat -v makes the reports the terminal sends visible through the tty echo.
+    let mut h = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]);
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    // Motion is not reported in this mode, but it places the pointer.
+    h.click(MouseAction::Motion, 4, 2);
+    assert_eq!(h.session.scroll_lines(2.0).unwrap(), MouseOutcome::Reported);
+    h.wait_for_text("^[[<65;5;3M^[[<65;5;3M");
+}
+
+#[test]
+fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
+    let mut h = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1049h\\033[?1007h'; echo ready; cat -v",
+    ]);
+    h.wait_for("the alternate screen", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    assert_eq!(
+        h.session.scroll_lines(-1.0).unwrap(),
+        MouseOutcome::Reported
+    );
+    h.wait_for_text("^[[A");
 }

@@ -122,8 +122,11 @@ pub struct TerminalConfig {
     pub cursor_blink: bool,
     /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
     pub option_as_alt: OptionAsAltName,
-    /// Copy selected text to the clipboard as soon as it is selected.
+    /// Copy selected text to the clipboard as soon as it is selected. (On Linux the
+    /// selection always goes to the primary selection as well.)
     pub copy_on_select: bool,
+    /// Close a pane when its program exits.
+    pub close_on_exit: bool,
     /// Ask before pasting text that could run commands.
     pub confirm_paste: bool,
     /// Bold text in colours 0-7 uses the bright variants.
@@ -144,7 +147,8 @@ impl Default for TerminalConfig {
             cursor_style: CursorStyleName::Block,
             cursor_blink: false,
             option_as_alt: OptionAsAltName::None,
-            copy_on_select: cfg!(target_os = "linux"),
+            copy_on_select: false,
+            close_on_exit: true,
             confirm_paste: true,
             bold_is_bright: false,
             minimum_contrast: 1.0,
@@ -360,16 +364,11 @@ impl ThemeConfig {
         if let Some(c) = parse("search_match_active", &self.search_match_active) {
             theme.search_match_active = c;
         }
-        let entries = self
-            .palette
-            .iter()
-            .take(16)
-            .enumerate()
-            .chain(
-                self.palette_overrides
-                    .iter()
-                    .map(|(i, v)| (usize::from(*i), v)),
-            );
+        let entries = self.palette.iter().take(16).enumerate().chain(
+            self.palette_overrides
+                .iter()
+                .map(|(i, v)| (usize::from(*i), v)),
+        );
         for (index, value) in entries {
             if let Some(c) = parse(&format!("palette[{index}]"), &Some(value.clone())) {
                 theme.palette[index] = c;

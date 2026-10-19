@@ -1,8 +1,9 @@
 //! Face selection: the primary faces come from fontique, everything they do not cover from
 //! the platform's own per-codepoint fallback.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FontWeight, FontWidth, GenericFamily, QueryFamily, QueryStatus,
@@ -16,7 +17,7 @@ use unicode_properties::{EmojiStatus, UnicodeEmoji};
 
 use crate::config::{DEFAULT_FAMILIES, FontConfig};
 use crate::face::{Face, FaceId, WGHT, has_color_tables};
-use crate::platform::{FontLocation, PlatformFallback, SystemFallback};
+use crate::platform::{FontLocation, PlatformFallback, Presentation, SystemFallback};
 use crate::raster::{FaceSource, Rasterizer};
 use crate::{Error, FontStyle};
 
@@ -53,11 +54,7 @@ struct LoadKey {
 
 impl<R: Rasterizer> FaceSet<R> {
     pub fn new(config: &FontConfig, size: f32, rasterizer: &mut R) -> Result<Self, Error> {
-        let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
-        let mut source_cache = SourceCache::default();
-        if !config.font_files.is_empty() {
-            collection.load_fonts_from_paths(&config.font_files);
-        }
+        let (mut collection, mut source_cache) = shared_collection(&config.font_files);
         let families: Vec<&str> = if config.families.is_empty() {
             DEFAULT_FAMILIES.to_vec()
         } else {
@@ -68,10 +65,14 @@ impl<R: Rasterizer> FaceSet<R> {
                 log::warn!("font family {family:?} not found");
             }
         }
+        // Last resort when neither the configured nor a generic monospace family exists (bare
+        // containers, Wine): any installed family.
+        let any_family = collection.family_names().next().map(str::to_owned);
         let query_families: Vec<QueryFamily<'_>> = families
             .iter()
             .map(|&name| QueryFamily::Named(name))
             .chain([QueryFamily::Generic(GenericFamily::Monospace)])
+            .chain(any_family.as_deref().map(QueryFamily::Named))
             .collect();
 
         let weights = [config.weight, config.bold_weight];
@@ -160,26 +161,31 @@ impl<R: Rasterizer> FaceSet<R> {
     }
 
     fn resolve_uncached(&mut self, cluster: &str, style: FontStyle, rasterizer: &mut R) -> FaceId {
-        let emoji = wants_emoji(cluster);
+        let presentation = presentation(cluster);
         let covers = |face: &Face<R::Face>| cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| face.covers(c));
+        let fits = |face: &Face<R::Face>| match presentation {
+            Presentation::Default => true,
+            Presentation::Emoji => face.color,
+            Presentation::Text => !face.color,
+        };
         let primary = self.primary[style as usize];
-        if !emoji && covers(&self.faces[primary.index()]) {
+        if presentation != Presentation::Emoji && covers(&self.faces[primary.index()]) {
             return primary;
         }
         let known = self.fallbacks[style as usize]
             .iter()
             .copied()
-            .find(|&id| (!emoji || self.faces[id.index()].color) && covers(&self.faces[id.index()]));
+            .find(|&id| fits(&self.faces[id.index()]) && covers(&self.faces[id.index()]));
         if let Some(id) = known {
             return id;
         }
-        if let Some(location) = self.system.find(cluster, style, emoji, &self.family)
+        if let Some(location) = self.system.find(cluster, style, presentation, &self.family)
             && let Some(id) = self.load_fallback(&location, style, rasterizer)
             && covers(&self.faces[id.index()])
         {
             return id;
         }
-        // No emoji font: a text glyph beats a missing glyph.
+        // Nothing with the preferred presentation: any glyph beats a missing one.
         let any = [primary, self.primary[FontStyle::Regular as usize]]
             .into_iter()
             .chain(self.fallbacks[style as usize].iter().copied())
@@ -250,28 +256,48 @@ impl<R: Rasterizer> FaceSet<R> {
     }
 }
 
-/// Emoji presentation: explicit VS16, emoji sequences, or a default-emoji base character.
-fn wants_emoji(cluster: &str) -> bool {
+/// fontique's scan of the system fonts takes 40-110 ms, so every [`FaceSet`] in the process
+/// clones one shared collection (clones share the system fonts and registered font files).
+fn shared_collection(font_files: &[PathBuf]) -> (Collection, SourceCache) {
+    static SHARED: Mutex<Option<(Collection, SourceCache, HashSet<PathBuf>)>> = Mutex::new(None);
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (collection, cache, registered) = shared.get_or_insert_with(|| {
+        let options = CollectionOptions { shared: true, system_fonts: true };
+        (Collection::new(options), SourceCache::new_shared(), HashSet::new())
+    });
+    let new: Vec<&PathBuf> = font_files.iter().filter(|path| registered.insert((*path).clone())).collect();
+    if !new.is_empty() {
+        collection.load_fonts_from_paths(new);
+    }
+    (collection.clone(), cache.clone())
+}
+
+/// VS15 asks for text, VS16 and emoji sequences for emoji. Otherwise Unicode's default
+/// applies: `Emoji_Presentation` characters are emoji, other emoji characters (such as
+/// U+263A) are text.
+fn presentation(cluster: &str) -> Presentation {
     let Some(base) = cluster.chars().next() else {
-        return false;
+        return Presentation::Default;
     };
     if cluster.contains('\u{FE0E}') {
-        return false;
+        return Presentation::Text;
     }
-    if cluster.chars().any(|c| matches!(c, '\u{FE0F}' | '\u{200D}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}')) {
-        return true;
-    }
-    matches!(
-        base.emoji_status(),
+    let sequence = cluster.chars().any(|c| matches!(c, '\u{FE0F}' | '\u{200D}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}'));
+    match base.emoji_status() {
+        _ if sequence => Presentation::Emoji,
         EmojiStatus::EmojiPresentation
-            | EmojiStatus::EmojiPresentationAndModifierBase
-            | EmojiStatus::EmojiPresentationAndEmojiComponent
-            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
-    )
+        | EmojiStatus::EmojiPresentationAndModifierBase
+        | EmojiStatus::EmojiPresentationAndEmojiComponent
+        | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent => Presentation::Emoji,
+        EmojiStatus::EmojiModifierBase | EmojiStatus::EmojiOther | EmojiStatus::EmojiOtherAndEmojiComponent => {
+            Presentation::Text
+        }
+        _ => Presentation::Default,
+    }
 }
 
 /// Characters a face does not need to map itself: joiners, variation selectors and tags.
-fn is_ignorable(c: char) -> bool {
+pub(crate) fn is_ignorable(c: char) -> bool {
     matches!(
         c,
         '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0020}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}'

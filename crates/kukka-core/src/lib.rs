@@ -10,6 +10,7 @@ mod frame;
 pub mod layout;
 pub mod session;
 pub mod theme;
+pub mod workspace;
 
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
 pub use config::{Appearance, Config, ConfigError, ConfigWatcher};
@@ -19,10 +20,14 @@ pub use kukka_pty::ExitStatus;
 pub use kukka_vt::{
     CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode, KeyEvent, Mods,
     MouseAction, MouseButton, MouseEvent, MouseShape, OptionAsAlt, Progress, Scroll, Scrollbar,
-    SearchStatus, SemanticMark,
+    SearchCase, SearchQuery, SearchStatus, SemanticMark,
 };
-pub use layout::{Axis, Closed, Node, PaneId, Rect, Tab, WindowLayout};
+pub use layout::{
+    Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
+    Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
+};
 pub use session::{
     Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session, SessionConfig, Wakeup,
 };
 pub use theme::Theme;
+pub use workspace::{ActionInfo, Notifier, Notify, WindowSnapshot, Workspace, WorkspaceEvent};

@@ -3,8 +3,10 @@
 mod app;
 mod debug;
 mod hotkey;
-mod placeholder;
+mod keys;
+mod menus;
 mod preferences;
+mod render;
 mod tab;
 mod terminal;
 mod window;

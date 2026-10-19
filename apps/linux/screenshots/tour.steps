@@ -1,0 +1,25 @@
+# Phase 2 acceptance tour: real shell output (colour, CJK, emoji), splits, scrollback,
+# selection + copy + paste, IME pre-edit/commit, tabs and resize. One run, several PNGs.
+type PS1='$ '; clear\n
+type echo $((6*7))\n
+expect 42
+type printf '\\e[1;31mred\\e[0m 你好 🙂\\n'\n
+expect red 你好
+shot printf
+do split:right
+type seq 1 200\n
+expect 199
+do scroll_page_up
+do focus_pane:left
+select 0 3 10 3
+shot select
+do copy
+do paste
+preedit にほんご
+shot paste-ime
+commit 日本語
+do new_tab
+type ls /\n
+expect usr
+resize 760 440
+shot tabs-resize

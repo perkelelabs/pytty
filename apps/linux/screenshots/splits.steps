@@ -1,0 +1,4 @@
+do new_tab
+do split:right
+do split:down
+do focus_pane:left

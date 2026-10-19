@@ -1,5 +1,5 @@
-//! Direct2D/DirectWrite drawing of the chrome (tabs, caption buttons) and, until the renderer
-//! lands, the pane placeholders. Everything is in physical pixels.
+//! Direct2D/DirectWrite drawing of the chrome (tabs, caption buttons), the terminal-area
+//! background with split dividers, and the IME composition overlay. Physical pixels throughout.
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
 };
@@ -45,15 +45,12 @@ pub struct Fonts {
     caption_icons: IDWriteTextFormat,
     small_icons: IDWriteTextFormat,
     tab_icon: IDWriteTextFormat,
-    heading: IDWriteTextFormat,
-    body: IDWriteTextFormat,
 }
 
 impl Fonts {
     pub fn new(dwrite: &IDWriteFactory, scale: Scale) -> Result<Self> {
         let ui = pick_family(dwrite, &["Segoe UI Variable Text", "Segoe UI"]);
         let icons = pick_family(dwrite, &["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
-        let mono = pick_family(dwrite, &["Cascadia Mono", "Consolas"]);
         let f = |family: &str, dip: f32, weight, align| text_format(dwrite, family, scale.px(dip), weight, align);
         Ok(Self {
             scale,
@@ -61,8 +58,6 @@ impl Fonts {
             caption_icons: f(icons, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             small_icons: f(icons, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             tab_icon: f(icons, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-            heading: f(ui, 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            body: f(mono, 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
         })
     }
 }
@@ -315,45 +310,46 @@ fn fill_tab_shape(
 }
 
 /// Terminal-area background with split dividers, in content-layer coordinates.
-pub fn content(dc: &ID2D1DeviceContext, size: (f32, f32), dividers: &[Rect], pal: &Palette) -> Result<()> {
+pub fn content(dc: &ID2D1DeviceContext, size: (f32, f32), dividers: &[Rect], bg: Color, divider: Color) -> Result<()> {
     let p = Painter::new(dc)?;
-    p.fill(Rect::new(0.0, 0.0, size.0, size.1), pal.terminal_bg);
+    p.fill(Rect::new(0.0, 0.0, size.0, size.1), bg);
     for d in dividers {
-        p.fill(*d, pal.divider);
+        p.fill(*d, divider);
     }
     Ok(())
 }
 
-pub struct PaneView<'a> {
+/// IME composition text drawn over the cursor cell: terminal colours, underlined, with
+/// the IME caret.
+pub struct PreeditView<'a> {
+    pub text: &'a str,
+    /// Caret position in UTF-16 units.
+    pub caret: usize,
     pub size: (f32, f32),
-    pub focused: bool,
-    pub title: &'a str,
-    pub lines: &'a [String],
-    pub palette: &'a Palette,
+    pub format: &'a IDWriteTextFormat,
+    pub fg: Color,
+    pub bg: Color,
 }
 
-/// Placeholder until `kukka-render` draws the grid into this pane's visual.
-pub fn pane_placeholder(dc: &ID2D1DeviceContext, fonts: &Fonts, v: &PaneView<'_>) -> Result<()> {
+pub fn preedit(dc: &ID2D1DeviceContext, v: &PreeditView<'_>) -> Result<()> {
     let p = Painter::new(dc)?;
-    let s = fonts.scale;
-    let pal = v.palette;
     let full = Rect::new(0.0, 0.0, v.size.0, v.size.1);
-    p.fill(full, pal.terminal_bg);
-    if v.focused {
-        let t = s.px(2.0);
-        p.fill(Rect::new(0.0, 0.0, full.w, t), pal.focus);
-    }
-    let pad = s.px(16.0);
-    let line_h = s.px(20.0);
-    let mut y = pad;
-    p.text(v.title, &fonts.heading, Rect::new(pad, y, full.w - 2.0 * pad, s.px(32.0)), pal.terminal_fg);
-    y += s.px(40.0);
-    for line in v.lines {
-        if y + line_h > full.h {
-            break;
-        }
-        p.text(line, &fonts.body, Rect::new(pad, y, full.w - 2.0 * pad, line_h), pal.terminal_fg.with_alpha(0.8));
-        y += line_h;
-    }
+    p.fill(full, v.bg);
+    p.text(v.text, v.format, full, v.fg);
+    let line = (v.size.1 / 16.0).max(1.0).round();
+    p.fill(Rect::new(0.0, full.h - line, full.w, line), v.fg);
+    // Caret: proportional estimate inside the run (monospace terminal font).
+    let units = v.text.encode_utf16().count().max(1) as f32;
+    let x = (full.w * v.caret as f32 / units).min(full.w - line);
+    p.fill(Rect::new(x, 0.0, line, full.h), v.fg);
     Ok(())
+}
+
+/// Text format for the terminal font at `size_px`, for the IME overlay.
+pub fn terminal_format(dwrite: &IDWriteFactory, family: Option<&str>, size_px: f32) -> Result<IDWriteTextFormat> {
+    let family = match family {
+        Some(f) => f,
+        None => pick_family(dwrite, &["Cascadia Mono", "Consolas"]),
+    };
+    text_format(dwrite, family, size_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)
 }

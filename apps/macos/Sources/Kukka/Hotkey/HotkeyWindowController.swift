@@ -4,8 +4,10 @@ import AppKit
 /// the screen with the pointer, floats over full-screen apps and every Space, and slides
 /// away when it loses focus, handing focus back to the previous app.
 final class HotkeyWindowController {
-    private let terminal: TerminalWindowController
-    private var panel: NSWindow { terminal.window! }
+    private let windows: TerminalWindows
+    private let panel: NSWindow = HotkeyPanel()
+    /// The core window shown in the panel; reopened if its shell exited.
+    private var coreWindow: UInt64 = 0
     private var previousApp: NSRunningApplication?
     private var animating = false
     private var resignObserver: NSObjectProtocol?
@@ -13,8 +15,8 @@ final class HotkeyWindowController {
     /// Fraction of the screen height the window covers.
     var heightFraction: CGFloat = 0.4
 
-    init(factory: any SurfaceFactory) {
-        terminal = TerminalWindowController(window: HotkeyPanel(), factory: factory, config: SurfaceConfig())
+    init(windows: TerminalWindows) {
+        self.windows = windows
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
         ) { [weak self] _ in
@@ -37,6 +39,10 @@ final class HotkeyWindowController {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         guard let screen else { return }
         if !NSApp.isActive { previousApp = NSWorkspace.shared.frontmostApplication }
+        if windows.groups[coreWindow] == nil {
+            windows.pendingPanel = panel
+            coreWindow = windows.core.openWindow()
+        }
 
         let visible = screen.visibleFrame
         let height = (screen.frame.height * heightFraction).rounded()
@@ -47,7 +53,8 @@ final class HotkeyWindowController {
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate()
         animate(to: target) { [weak self] in
-            guard let self, let view = self.terminal.focusedView else { return }
+            guard let self, let group = self.windows.groups[self.coreWindow],
+                  let pane = group.focusedPane, let view = self.windows.view(for: pane) else { return }
             self.panel.makeFirstResponder(view)
         }
     }

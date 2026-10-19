@@ -12,6 +12,7 @@ use libghostty_vt::render::{
 use libghostty_vt::screen::{CellContentTag, CellWide, RowSemanticPrompt};
 use libghostty_vt::style::{self, StyleColor};
 
+use crate::search::MatchSpan;
 use crate::{CellPoint, Result, Scrollbar, TermColors, from_rgb};
 
 /// Render state for one [`crate::Vt`], reused across frames.
@@ -37,13 +38,6 @@ impl RenderView {
             text: String::new(),
         })
     }
-}
-
-/// A search match in screen coordinates (column, absolute row), both ends inclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MatchSpan {
-    pub(crate) start: (u16, u64),
-    pub(crate) end: (u16, u64),
 }
 
 /// Terminal-derived extras captured with the render state.

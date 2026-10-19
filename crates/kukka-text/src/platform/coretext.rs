@@ -22,7 +22,8 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
-use super::{FontLocation, SystemFallback};
+use super::{FontLocation, Presentation, SystemFallback};
+use crate::collection::is_ignorable;
 use crate::raster::{
     BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW, synthetic_bold_width,
     unpremultiply,
@@ -186,8 +187,8 @@ impl SystemFallback for CoreTextFallback {
         Self { bases: FxHashMap::default(), emoji: None }
     }
 
-    fn find(&mut self, text: &str, style: FontStyle, emoji: bool, family: &str) -> Option<FontLocation> {
-        if emoji && let Some(location) = self.emoji_location() {
+    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, family: &str) -> Option<FontLocation> {
+        if presentation == Presentation::Emoji && let Some(location) = self.emoji_location() {
             return Some(location);
         }
         let base = self.bases.entry((family.to_owned(), style)).or_insert_with(|| {
@@ -198,10 +199,37 @@ impl SystemFallback for CoreTextFallback {
             let mask = CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic;
             unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, mask) }.unwrap_or(font)
         });
+        if presentation == Presentation::Text && let Some(location) = monochrome_in_cascade(base, text) {
+            return Some(location);
+        }
         let string = CFString::from_str(text);
         let font = unsafe { base.for_string(&string, CFRange::new(0, string.length())) };
         location_of(&font)
     }
+}
+
+/// CoreText picks Apple Color Emoji even for VS15; walk the cascade list for the first
+/// monochrome font with every character instead.
+fn monochrome_in_cascade(base: &CTFont, text: &str) -> Option<FontLocation> {
+    let chars: String = text.chars().filter(|&c| !is_ignorable(c)).collect();
+    let mut utf16: Vec<u16> = chars.encode_utf16().collect();
+    let mut glyphs = vec![0 as CGGlyph; utf16.len()];
+    let list = unsafe { base.default_cascade_list_for_languages(None) }?;
+    // SAFETY: the cascade list holds CTFontDescriptors.
+    let list: CFRetained<CFArray<CTFontDescriptor>> = unsafe { CFRetained::cast_unchecked(list) };
+    list.iter().find_map(|descriptor| {
+        let font = unsafe { CTFont::with_font_descriptor(&descriptor, 12.0, ptr::null()) };
+        let color = unsafe { font.symbolic_traits() }.contains(CTFontSymbolicTraits::TraitColorGlyphs);
+        let covers = !utf16.is_empty()
+            && unsafe {
+                font.glyphs_for_characters(
+                    NonNull::from(&mut utf16[0]),
+                    NonNull::from(&mut glyphs[0]),
+                    utf16.len() as isize,
+                )
+            };
+        (!color && covers).then(|| location_of(&font)).flatten()
+    })
 }
 
 impl CoreTextFallback {

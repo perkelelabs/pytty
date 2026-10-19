@@ -1,0 +1,237 @@
+//! Draining `WorkspaceEvent`s into flat C structs.
+
+use std::ffi::{CString, c_char, c_void};
+
+use kukka_core::{ClipboardTarget, Event, PaneId, WindowId, WorkspaceEvent};
+
+use crate::app::{KukkaApp, app};
+use crate::c_string;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaEventKind {
+    /// Create the native window for `window`.
+    WindowOpened,
+    /// Close the native window for `window`.
+    WindowClosed,
+    /// Tabs, splits, ratios, zoom or focus of `window` changed: re-read its snapshot.
+    LayoutChanged,
+    /// `pane`'s title changed (`text`); the tab title may have too.
+    TitleChanged,
+    /// `pane`'s working directory (`text`, a path).
+    CwdChanged,
+    Bell,
+    /// Desktop notification: `title`, `text` = body.
+    Notification,
+    /// `pane`'s program exited with `code` (-1: killed by a signal).
+    ChildExited,
+    /// Put `text` on the clipboard (`primary`: the selection clipboard, ignored on macOS).
+    /// Also sent for OSC 52 writes from programs.
+    CopyToClipboard,
+    /// Read the clipboard and call `kukka_app_paste` for `pane`.
+    PasteRequested,
+    /// Show the find bar for `pane`.
+    ShowFind,
+    /// Search moved: `count` matches, `index` selected (-1: none).
+    SearchUpdated,
+    /// `window`'s font size is now `number` points: update its surfaces.
+    FontSizeChanged,
+    ToggleFullscreen,
+    /// Open the config file at `text` in the user's editor.
+    OpenConfig,
+    /// The config was reloaded; `text` is one warning (sent once per warning, or once
+    /// with NULL when there are none).
+    ConfigReloaded,
+    /// Startup config problem (`text`).
+    ConfigWarning,
+    /// The config failed to load (`text`); the old one stays in effect.
+    ConfigFailed,
+    Quit,
+}
+
+/// One event. Strings are valid only during the callback.
+#[repr(C)]
+pub struct KukkaEvent {
+    pub kind: KukkaEventKind,
+    pub window: u64,
+    pub pane: u64,
+    pub text: *const c_char,
+    /// Byte length of `text` (it may contain anything for clipboard writes).
+    pub text_len: usize,
+    pub title: *const c_char,
+    pub primary: bool,
+    pub number: f32,
+    pub count: u64,
+    pub index: i64,
+    pub code: i32,
+}
+
+pub type KukkaEventCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, event: *const KukkaEvent)>;
+
+/// Drains everything that happened (layout, session events, clipboard, config reloads) and
+/// calls `callback` for each. Call it on every notify with `pane` == 0 and after redrawing
+/// a pane (session events ride on pane notifications).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid. The callback must not
+/// free the app.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: KukkaEventCallback, userdata: *mut c_void) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let emit = |e: &Builder| {
+        let c = e.c();
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    };
+    for warning in std::mem::take(&mut app.startup_warnings) {
+        emit(&Builder::new(KukkaEventKind::ConfigWarning).text(&warning));
+    }
+    let events = app.ws.poll_events();
+    for event in events {
+        let window_of = |pane: PaneId| app.ws.window_of(pane).map_or(0, WindowId::get);
+        let builder = match event {
+            WorkspaceEvent::WindowOpened(w) => Builder::new(KukkaEventKind::WindowOpened).window(w),
+            WorkspaceEvent::WindowClosed(w) => Builder::new(KukkaEventKind::WindowClosed).window(w),
+            WorkspaceEvent::LayoutChanged(w) => Builder::new(KukkaEventKind::LayoutChanged).window(w),
+            WorkspaceEvent::Pane { pane, event } => {
+                let b = |kind| {
+                    let mut b = Builder::new(kind);
+                    b.pane = pane.get();
+                    b.window = window_of(pane);
+                    b
+                };
+                match event {
+                    Event::TitleChanged(title) => b(KukkaEventKind::TitleChanged).text(&title),
+                    Event::CwdChanged(cwd) => {
+                        b(KukkaEventKind::CwdChanged).text(&cwd.path.to_string_lossy())
+                    }
+                    Event::Bell => b(KukkaEventKind::Bell),
+                    Event::Notification { title, body } => {
+                        let mut e = b(KukkaEventKind::Notification).text(&body);
+                        e.title = Some(c_string(&title));
+                        e
+                    }
+                    Event::ClipboardWrite { target, text } => {
+                        let mut e = b(KukkaEventKind::CopyToClipboard).text(&text);
+                        e.primary = target == ClipboardTarget::Primary;
+                        e
+                    }
+                    Event::ChildExited(status) => {
+                        let mut e = b(KukkaEventKind::ChildExited);
+                        e.code = status.code.unwrap_or(-1);
+                        e
+                    }
+                    // Progress, shell-integration marks and OSC 1337 pass-through have no
+                    // macOS UI yet.
+                    _ => continue,
+                }
+            }
+            WorkspaceEvent::CopyToClipboard { text, target } => {
+                let mut e = Builder::new(KukkaEventKind::CopyToClipboard).text(&text);
+                e.primary = target == ClipboardTarget::Primary;
+                e
+            }
+            WorkspaceEvent::PasteRequested { pane, target } => {
+                let mut e = Builder::new(KukkaEventKind::PasteRequested);
+                e.pane = pane.get();
+                e.primary = target == ClipboardTarget::Primary;
+                e
+            }
+            WorkspaceEvent::ShowFind { pane } => {
+                let mut e = Builder::new(KukkaEventKind::ShowFind);
+                e.pane = pane.get();
+                e
+            }
+            WorkspaceEvent::SearchUpdated { pane, status } => {
+                let mut e = Builder::new(KukkaEventKind::SearchUpdated);
+                e.pane = pane.get();
+                e.count = status.total_matches as u64;
+                e.index = status.selected.map_or(-1, |i| i as i64);
+                e
+            }
+            WorkspaceEvent::FontSizeChanged { window, points } => {
+                let mut e = Builder::new(KukkaEventKind::FontSizeChanged).window(window);
+                e.number = points;
+                e
+            }
+            WorkspaceEvent::ToggleFullscreen(w) => Builder::new(KukkaEventKind::ToggleFullscreen).window(w),
+            WorkspaceEvent::OpenConfig(path) => {
+                Builder::new(KukkaEventKind::OpenConfig).text(&path.to_string_lossy())
+            }
+            WorkspaceEvent::ConfigReloaded { warnings } => {
+                if warnings.is_empty() {
+                    emit(&Builder::new(KukkaEventKind::ConfigReloaded));
+                }
+                for warning in warnings {
+                    emit(&Builder::new(KukkaEventKind::ConfigReloaded).text(&warning));
+                }
+                continue;
+            }
+            WorkspaceEvent::ConfigFailed(message) => Builder::new(KukkaEventKind::ConfigFailed).text(&message),
+            WorkspaceEvent::Quit => Builder::new(KukkaEventKind::Quit),
+        };
+        emit(&builder);
+    }
+}
+
+/// Owns the strings of one event while the callback runs.
+struct Builder {
+    kind: KukkaEventKind,
+    window: u64,
+    pane: u64,
+    text: Option<CString>,
+    text_len: usize,
+    title: Option<CString>,
+    primary: bool,
+    number: f32,
+    count: u64,
+    index: i64,
+    code: i32,
+}
+
+impl Builder {
+    fn new(kind: KukkaEventKind) -> Self {
+        Self {
+            kind,
+            window: 0,
+            pane: 0,
+            text: None,
+            text_len: 0,
+            title: None,
+            primary: false,
+            number: 0.0,
+            count: 0,
+            index: -1,
+            code: 0,
+        }
+    }
+
+    fn window(mut self, window: WindowId) -> Self {
+        self.window = window.get();
+        self
+    }
+
+    fn text(mut self, text: &str) -> Self {
+        let c = c_string(text);
+        self.text_len = c.as_bytes().len();
+        self.text = Some(c);
+        self
+    }
+
+    fn c(&self) -> KukkaEvent {
+        KukkaEvent {
+            kind: self.kind,
+            window: self.window,
+            pane: self.pane,
+            text: self.text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            text_len: self.text_len,
+            title: self.title.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            primary: self.primary,
+            number: self.number,
+            count: self.count,
+            index: self.index,
+            code: self.code,
+        }
+    }
+}

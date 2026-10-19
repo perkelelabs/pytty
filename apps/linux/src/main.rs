@@ -1,16 +1,14 @@
-//! kukka Linux frontend: GTK 4 + libadwaita.
+//! kukka Linux frontend: GTK 4 + libadwaita around `kukka-core` and `kukka-render`.
 //!
-//! `layout`, `bindings` and `shell` are plain Rust (unit-tested on any host); `ui` is GTK and Linux-only.
+//! `shell` is plain Rust (unit-tested on any host); `ui` is GTK and Linux-only.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-mod bindings;
-mod layout;
 mod shell;
 #[cfg(target_os = "linux")]
 mod ui;
 
-/// Reverse-DNS application id: D-Bus name, desktop file, icon and GSettings path.
+/// Reverse-DNS application id: D-Bus name, desktop file and icon (same as the macOS bundle id).
 pub const APP_ID: &str = "dev.kukka.Kukka";
 
 #[cfg(target_os = "linux")]

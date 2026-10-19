@@ -1,37 +1,50 @@
-//! Process-level state: window classes, the shared GPU device, the window list, the global
-//! hotkey, and the UI-thread message loop.
+//! Process-level state: the `kukka_core::Workspace`, window classes, the shared GPU device,
+//! the window list, frame pacing, the global hotkey and the UI-thread message loop.
 //!
-//! A message-only window (`HWND_MESSAGE`) owns the global hotkey and is where phase 2's core
-//! threads will post their coalesced "wakeup" notifications.
+//! A message-only window (`HWND_MESSAGE`) receives the core's notifications (posted from any
+//! thread by the notifier) and the global hotkey. Panes are drawn by the render thread
+//! (`render.rs`), which the notifier wakes directly.
+//! Workspace events are applied here and routed to the native windows, which mirror the
+//! core's windows, tabs and splits.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_NOREPEAT, MOD_WIN, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey,
 };
+use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MSG,
-    MessageBoxW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage, WM_TIMER, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_HOTKEY, WM_NCCREATE, WNDCLASSEXW,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, LoadCursorW, LoadIconW,
+    MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, Result, w};
 
 use super::compositor::Gpu;
+use super::theme::Theme;
 use super::util::{log, pcwstr, wide};
+use super::render::RenderThread;
 use super::window::{self, Window, WindowKind};
-use crate::layout::PaneId;
+use super::clipboard;
 
 const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
+/// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
+const WM_APP_NOTIFY: u32 = WM_APP + 1;
 const HOTKEY_DROPDOWN: i32 = 1;
 const TIMER_SMOKE_EXIT: usize = 1;
-/// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU and quit after that many milliseconds.
+/// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
+/// after that many milliseconds (Wine and CI smoke runs).
 const SMOKE_EXIT_ENV: &str = "KUKKA_SMOKE_EXIT_MS";
 /// Scan code of the key left of `1` (`~` on US, `§` on Finnish/Swedish): the conventional
 /// dropdown-terminal key, resolved per layout at startup.
@@ -41,39 +54,77 @@ const IDI_APP: u16 = 1;
 
 pub struct App {
     hinstance: HINSTANCE,
+    workspace: RefCell<Option<Workspace>>,
     gpu: RefCell<Option<Rc<Gpu>>>,
+    /// Smoke-test mode: a GPU failure is not fatal and not retried.
+    smoke: bool,
+    gpu_failed: Cell<bool>,
     windows: RefCell<Vec<Weak<Window>>>,
     dropdown: RefCell<Option<Weak<Window>>>,
-    next_pane: Cell<PaneId>,
+    /// The next `WindowOpened` belongs to the hotkey window.
+    dropdown_pending: Cell<bool>,
     message_hwnd: Cell<HWND>,
+    renderer: RenderThread,
+    /// Where the next new window goes (tab dragged out of a window), screen pixels.
+    next_window_at: Cell<Option<POINT>>,
+    taskbar: RefCell<Option<ITaskbarList3>>,
 }
 
 impl App {
-    fn new() -> Result<Rc<Self>> {
+    fn new(smoke: bool) -> Result<Rc<Self>> {
         // SAFETY: handle of our own executable.
         let hinstance: HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
         let app = Rc::new(Self {
             hinstance,
+            workspace: RefCell::new(None),
             gpu: RefCell::new(None),
+            smoke,
+            gpu_failed: Cell::new(false),
             windows: RefCell::new(Vec::new()),
             dropdown: RefCell::new(None),
-            next_pane: Cell::new(1),
+            dropdown_pending: Cell::new(false),
             message_hwnd: Cell::new(HWND::default()),
+            renderer: RenderThread::spawn(),
+            next_window_at: Cell::new(None),
+            taskbar: RefCell::new(None),
         });
         app.register_classes()?;
         app.create_message_window()?;
         app.register_hotkey();
+        app.load_workspace();
         Ok(app)
+    }
+
+    fn load_workspace(&self) {
+        let target = self.message_hwnd.get().0 as isize;
+        let render = self.renderer.signal();
+        let notifier: kukka_core::Notifier = Arc::new(move |what: Notify| {
+            let (wp, lp) = match what {
+                Notify::Workspace => (0, 0),
+                Notify::Pane(pane) => {
+                    // New output: the render thread picks it up via needs_render().
+                    render.wake();
+                    (1, pane.get() as isize)
+                }
+            };
+            // SAFETY: posting to the UI thread's message window from any thread.
+            let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_APP_NOTIFY, WPARAM(wp), LPARAM(lp)) };
+        });
+        let (mut workspace, diagnostics) = Workspace::load(None, notifier);
+        for line in diagnostics {
+            log!("config: {line}");
+        }
+        workspace.set_appearance(Theme::system().appearance());
+        *self.workspace.borrow_mut() = Some(workspace);
+    }
+
+    /// The workspace, borrowed briefly. Never hold it across Win32 calls that send messages.
+    pub fn ws(&self) -> RefMut<'_, Workspace> {
+        RefMut::map(self.workspace.borrow_mut(), |w| w.as_mut().expect("workspace loaded at startup"))
     }
 
     pub fn hinstance(&self) -> HINSTANCE {
         self.hinstance
-    }
-
-    pub fn next_pane_id(&self) -> PaneId {
-        let id = self.next_pane.get();
-        self.next_pane.set(id + 1);
-        id
     }
 
     /// The shared device, created on first use and after device loss.
@@ -81,9 +132,23 @@ impl App {
         if let Some(gpu) = self.gpu.borrow().as_ref() {
             return Ok(gpu.clone());
         }
-        let gpu = Rc::new(Gpu::new()?);
-        *self.gpu.borrow_mut() = Some(gpu.clone());
-        Ok(gpu)
+        if self.gpu_failed.get() {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_NOTIMPL));
+        }
+        match Gpu::new() {
+            Ok(gpu) => {
+                let gpu = Rc::new(gpu);
+                *self.gpu.borrow_mut() = Some(gpu.clone());
+                Ok(gpu)
+            }
+            Err(err) => {
+                if self.smoke {
+                    log!("smoke test: no GPU ({err}); continuing without rendering");
+                    self.gpu_failed.set(true);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Drop the device; every window rebuilds its visual tree on the next paint.
@@ -95,44 +160,263 @@ impl App {
         }
     }
 
+    pub fn renderer(&self) -> &RenderThread {
+        &self.renderer
+    }
+
+    /// Input or layout changed something visible: let the render thread look.
+    pub fn wake_renderer(&self) {
+        self.renderer.wake();
+    }
+
+    pub fn take_next_window_position(&self) -> Option<POINT> {
+        self.next_window_at.take()
+    }
+
+    pub fn set_next_window_position(&self, at: POINT) {
+        self.next_window_at.set(Some(at));
+    }
+
+    /// Our window whose top-level HWND is `hwnd`.
+    pub fn window_by_hwnd(&self, hwnd: HWND) -> Option<Rc<Window>> {
+        self.live_windows().into_iter().find(|w| w.hwnd() == hwnd)
+    }
+
     fn live_windows(&self) -> Vec<Rc<Window>> {
         self.windows.borrow().iter().filter_map(Weak::upgrade).collect()
     }
 
-    pub fn open_window(self: &Rc<Self>) -> Result<()> {
-        let window = Window::create(self, WindowKind::Normal)?;
-        self.windows.borrow_mut().push(Rc::downgrade(&window));
-        Ok(())
+    fn window(&self, id: WindowId) -> Option<Rc<Window>> {
+        self.live_windows().into_iter().find(|w| w.core_id() == id)
+    }
+
+    fn window_of_pane(&self, pane: PaneId) -> Option<Rc<Window>> {
+        let id = self.ws().window_of(pane)?;
+        self.window(id)
     }
 
     fn toggle_dropdown(self: &Rc<Self>) {
         let existing = self.dropdown.borrow().as_ref().and_then(Weak::upgrade);
-        let window = match existing {
-            Some(window) => window,
-            None => match Window::create(self, WindowKind::Quake) {
-                Ok(window) => {
-                    *self.dropdown.borrow_mut() = Some(Rc::downgrade(&window));
-                    self.windows.borrow_mut().push(Rc::downgrade(&window));
-                    window
-                }
-                Err(err) => {
-                    log!("failed to create dropdown window: {err}");
-                    return;
-                }
-            },
-        };
-        window.toggle_dropdown();
+        if let Some(window) = existing {
+            window.toggle_dropdown();
+            return;
+        }
+        if self.dropdown_pending.replace(true) {
+            return;
+        }
+        let opened = self.ws().open_window(None);
+        if let Err(err) = opened {
+            log!("failed to open dropdown window: {err}");
+            self.dropdown_pending.set(false);
+        }
+        self.pump();
     }
 
     pub fn window_destroyed(&self, window: &Window) {
         let hwnd = window.hwnd();
         self.windows.borrow_mut().retain(|w| w.upgrade().is_some_and(|w| w.hwnd() != hwnd));
+        // Closed natively (not through the core): tell the core so its sessions hang up.
+        let id = window.core_id();
+        let known = self.ws().windows().contains(&id);
+        if known {
+            self.ws().close_window(id);
+        }
         let normal_left = self.live_windows().iter().any(|w| w.kind() == WindowKind::Normal && w.hwnd() != hwnd);
         if window.kind() == WindowKind::Normal && !normal_left {
             // SAFETY: ends our own message loop.
             unsafe { PostQuitMessage(0) };
         }
     }
+
+    // ---- core notifications ------------------------------------------------------------
+
+    /// Pane notifications only matter here for their session events (title, bell...);
+    /// drawing happens on the render thread.
+    fn on_notify(self: &Rc<Self>) {
+        self.pump();
+    }
+
+    /// Apply everything the workspace queued.
+    pub fn pump(self: &Rc<Self>) {
+        let events = self.ws().poll_events();
+        for event in events {
+            self.apply(event);
+        }
+    }
+
+    fn apply(self: &Rc<Self>, event: WorkspaceEvent) {
+        match event {
+            WorkspaceEvent::WindowOpened(id) => self.open_native_window(id),
+            WorkspaceEvent::WindowClosed(id) => {
+                log!("window {} closed by the core", id.get());
+                if let Some(window) = self.window(id) {
+                    window.destroy();
+                }
+            }
+            WorkspaceEvent::LayoutChanged(id) => {
+                if let Some(window) = self.window(id) {
+                    window.layout_changed();
+                }
+            }
+            WorkspaceEvent::Pane { pane, event } => self.pane_event(pane, event),
+            WorkspaceEvent::CopyToClipboard { text, target: ClipboardTarget::Standard } => {
+                if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
+                    log!("copy failed: {err}");
+                }
+            }
+            WorkspaceEvent::PasteRequested { pane, target: ClipboardTarget::Standard } => {
+                if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
+                    self.paste(pane, &text);
+                }
+            }
+            // Windows has no primary selection.
+            WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
+            WorkspaceEvent::ShowFind { pane } => log!("find bar not implemented on Windows yet (pane {})", pane.get()),
+            WorkspaceEvent::SearchUpdated { .. } => {}
+            WorkspaceEvent::FontSizeChanged { window, .. } => {
+                if let Some(window) = self.window(window) {
+                    window.font_changed();
+                }
+            }
+            WorkspaceEvent::ToggleFullscreen(id) => {
+                if let Some(window) = self.window(id) {
+                    window.toggle_fullscreen();
+                }
+            }
+            WorkspaceEvent::OpenConfig(path) => open_file(&path),
+            WorkspaceEvent::ConfigReloaded { warnings } => {
+                for line in warnings {
+                    log!("config: {line}");
+                }
+                for window in self.live_windows() {
+                    window.font_changed();
+                }
+            }
+            WorkspaceEvent::ConfigFailed(message) => log!("config not reloaded: {message}"),
+            WorkspaceEvent::Quit => {
+                for window in self.live_windows() {
+                    window.destroy();
+                }
+                // SAFETY: ends our own message loop.
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+    }
+
+    fn open_native_window(self: &Rc<Self>, id: WindowId) {
+        if self.window(id).is_some() {
+            return;
+        }
+        let kind = if self.dropdown_pending.replace(false) { WindowKind::Quake } else { WindowKind::Normal };
+        match Window::create(self, kind, id) {
+            Ok(window) => {
+                self.windows.borrow_mut().push(Rc::downgrade(&window));
+                if kind == WindowKind::Quake {
+                    *self.dropdown.borrow_mut() = Some(Rc::downgrade(&window));
+                    window.toggle_dropdown();
+                }
+            }
+            Err(err) => {
+                log!("failed to create window: {err}");
+                self.ws().close_window(id);
+            }
+        }
+    }
+
+    fn pane_event(&self, pane: PaneId, event: Event) {
+        let window = self.window_of_pane(pane);
+        match event {
+            Event::TitleChanged(_) => {
+                if let Some(window) = window {
+                    window.layout_changed();
+                }
+            }
+            Event::Bell => {
+                if let Some(window) = window {
+                    window.bell();
+                }
+            }
+            Event::Notification { title, body } => {
+                // Toasts need an AppUserModelID from an installed shortcut; until packaging
+                // exists, draw attention through the taskbar.
+                log!("notification: {title}: {body}");
+                if let Some(window) = window {
+                    window.bell();
+                }
+            }
+            Event::Progress(progress) => {
+                if let Some(window) = window {
+                    self.set_progress(window.hwnd(), progress);
+                }
+            }
+            Event::ChildExited(status) => log!("pane {} exited: {status:?}", pane.get()),
+            Event::ClipboardWrite { target: ClipboardTarget::Standard, text } => {
+                if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
+                    log!("OSC 52 clipboard write failed: {err}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Paste with the core's safety check; risky text asks first.
+    pub fn paste(&self, pane: PaneId, text: &str) {
+        let outcome = self.ws().paste(pane, text);
+        match outcome {
+            Ok(PasteOutcome::Pasted) => {}
+            Ok(PasteOutcome::NeedsConfirmation) => {
+                let owner = self.window_of_pane(pane).map(|w| w.hwnd());
+                let message = wide(
+                    "The text you are pasting contains line breaks or control sequences and could run commands.\n\nPaste anyway?",
+                );
+                // SAFETY: modal message box; no borrows are held.
+                let answer = unsafe {
+                    MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2)
+                };
+                if answer == IDOK
+                    && let Err(err) = self.ws().paste_unchecked(pane, text)
+                {
+                    log!("paste failed: {err}");
+                }
+            }
+            Err(err) => log!("paste failed: {err}"),
+        }
+    }
+
+    /// OSC 9;4 progress on the taskbar button.
+    fn set_progress(&self, hwnd: HWND, progress: kukka_core::Progress) {
+        use kukka_core::Progress;
+        use windows::Win32::UI::Shell::{TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED};
+        if self.taskbar.borrow().is_none() {
+            // SAFETY: in-proc COM activation on the STA UI thread.
+            let created: Result<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) };
+            match created.and_then(|t| unsafe { t.HrInit() }.map(|()| t)) {
+                Ok(taskbar) => *self.taskbar.borrow_mut() = Some(taskbar),
+                Err(err) => {
+                    log!("taskbar progress unavailable: {err}");
+                    return;
+                }
+            }
+        }
+        let taskbar = self.taskbar.borrow();
+        let Some(taskbar) = taskbar.as_ref() else { return };
+        let (state, value) = match progress {
+            Progress::Remove => (TBPF_NOPROGRESS, None),
+            Progress::Set(v) => (TBPF_NORMAL, Some(v)),
+            Progress::Error(v) => (TBPF_ERROR, v.or(Some(100))),
+            Progress::Indeterminate => (TBPF_INDETERMINATE, None),
+            Progress::Paused(v) => (TBPF_PAUSED, v.or(Some(100))),
+        };
+        // SAFETY: calls on a live taskbar object for our own window.
+        unsafe {
+            let _ = taskbar.SetProgressState(hwnd, state);
+            if let Some(v) = value {
+                let _ = taskbar.SetProgressValue(hwnd, u64::from(v.min(100)), 100);
+            }
+        }
+    }
+
+    // ---- setup -------------------------------------------------------------------------
 
     fn register_classes(&self) -> Result<()> {
         // SAFETY: registering classes for this module with static class names and valid procs.
@@ -196,8 +480,33 @@ impl App {
         // SAFETY: layout query, then a hotkey on our message window.
         unsafe {
             let vk = MapVirtualKeyW(SCAN_BACKTICK, MAPVK_VSC_TO_VK_EX);
-            if let Err(err) = RegisterHotKey(Some(self.message_hwnd.get()), HOTKEY_DROPDOWN, MOD_WIN | MOD_ALT | MOD_NOREPEAT, vk) {
+            if let Err(err) =
+                RegisterHotKey(Some(self.message_hwnd.get()), HOTKEY_DROPDOWN, MOD_WIN | MOD_ALT | MOD_NOREPEAT, vk)
+            {
                 log!("global hotkey Win+Alt+` unavailable: {err}");
+            }
+        }
+    }
+
+    fn smoke_report(&self) {
+        let ws = self.ws();
+        for id in ws.windows() {
+            let Some(pane) = ws.focused_pane(id) else { continue };
+            let Some(session) = ws.session(pane) else { continue };
+            let mut frame = kukka_core::Frame::default();
+            match session.fill_frame(&mut frame) {
+                Ok(_) => {
+                    let lines: Vec<String> = frame
+                        .rows
+                        .iter()
+                        .map(|row| row.cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect::<String>())
+                        .map(|line| line.trim_end().to_owned())
+                        .filter(|line| !line.is_empty())
+                        .take(8)
+                        .collect();
+                    log!("smoke test: pane {} ({}x{}, pid {}): {:?}", pane.get(), frame.cols, frame.rows.len(), session.child_pid(), lines);
+                }
+                Err(err) => log!("smoke test: fill_frame failed: {err}"),
             }
         }
     }
@@ -206,14 +515,28 @@ impl App {
         // The dropdown window outlives the last normal window; destroy it so its drop target
         // is revoked before OLE shuts down.
         for window in self.live_windows() {
-            // SAFETY: destroying our own windows on the UI thread.
-            let _ = unsafe { DestroyWindow(window.hwnd()) };
+            window.destroy();
         }
         let hwnd = self.message_hwnd.get();
         // SAFETY: tearing down our own registrations before the App is dropped.
         unsafe {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_DROPDOWN);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        *self.taskbar.borrow_mut() = None;
+        // Dropping the workspace hangs up every session.
+        *self.workspace.borrow_mut() = None;
+    }
+}
+
+fn open_file(path: &std::path::Path) {
+    let file = wide(&path.display().to_string());
+    // SAFETY: shell activation with NUL-terminated strings. Values <= 32 are errors (no
+    // association for .toml): fall back to Notepad.
+    unsafe {
+        let result = ShellExecuteW(None, w!("open"), pcwstr(&file), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        if result.0 as usize <= 32 {
+            ShellExecuteW(None, w!("open"), w!("notepad.exe"), pcwstr(&file), PCWSTR::null(), SW_SHOWNORMAL);
         }
     }
 }
@@ -228,22 +551,31 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const App;
-        if msg == WM_TIMER && wp.0 == TIMER_SMOKE_EXIT {
-            log!("smoke test: exiting");
-            PostQuitMessage(0);
-            return LRESULT(0);
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        if msg == WM_HOTKEY && wp.0 as i32 == HOTKEY_DROPDOWN && !ptr.is_null() {
-            Rc::increment_strong_count(ptr);
-            let app = Rc::from_raw(ptr);
-            app.toggle_dropdown();
-            return LRESULT(0);
+        Rc::increment_strong_count(ptr);
+        let app = Rc::from_raw(ptr);
+        match msg {
+            WM_APP_NOTIFY => app.on_notify(),
+            WM_HOTKEY if wp.0 as i32 == HOTKEY_DROPDOWN => app.toggle_dropdown(),
+            WM_TIMER if wp.0 == TIMER_SMOKE_EXIT => {
+                app.smoke_report();
+                log!("smoke test: exiting");
+                PostQuitMessage(0);
+            }
+            _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
-        DefWindowProcW(hwnd, msg, wp, lp)
+        LRESULT(0)
     }
 }
 
-pub fn run() -> Result<()> {
+/// Runs the app; the error is a user-facing message.
+pub fn run() -> std::result::Result<(), String> {
+    run_app().map_err(|err| err.message())
+}
+
+fn run_app() -> Result<()> {
     // SAFETY: process/thread initialisation before any window exists.
     unsafe {
         // Normally already set by the manifest (then this fails harmlessly).
@@ -251,22 +583,26 @@ pub fn run() -> Result<()> {
         // STA + OLE: required for drag and drop, the clipboard helpers and WinRT UISettings.
         OleInitialize(None)?;
     }
-    let app = App::new()?;
     let smoke_exit_ms = std::env::var(SMOKE_EXIT_ENV).ok().and_then(|v| v.parse::<u32>().ok());
+    let app = App::new(smoke_exit_ms.is_some())?;
     match smoke_exit_ms {
-        // Smoke tests (Wine has no DirectComposition) continue without a GPU to exercise
-        // window creation and the frame code; render failures are only logged.
         Some(ms) => {
-            if let Err(err) = app.gpu() {
-                log!("smoke test: no GPU ({err}); continuing without rendering");
-            }
+            let _ = app.gpu();
             // SAFETY: timer on our own message window.
             unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
         }
         // Fail fast with a message box if Direct3D/DirectComposition are unavailable.
         None => drop(app.gpu()?),
     }
-    app.open_window()?;
+    let opened = app.ws().open_window(None);
+    if let Err(err) = opened {
+        // Not `Error::new`: it calls RoOriginateErrorW, which Wine does not implement.
+        log!("could not start a shell: {err}");
+        fatal(&format!("could not start a shell: {err}"));
+        app.shutdown();
+        return Ok(());
+    }
+    app.pump();
 
     let mut msg = MSG::default();
     // SAFETY: standard message loop on the UI thread.
@@ -283,9 +619,9 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-pub fn fatal(err: &windows::core::Error) {
-    log!("fatal: {err}");
-    let text = wide(&format!("kukka could not start:\n\n{err}"));
+pub fn fatal(message: &str) {
+    log!("fatal: {message}");
+    let text = wide(&format!("kukka could not start:\n\n{message}"));
     // SAFETY: modal message box with NUL-terminated strings.
     unsafe { MessageBoxW(None, pcwstr(&text), w!("kukka"), MB_OK | MB_ICONERROR) };
 }

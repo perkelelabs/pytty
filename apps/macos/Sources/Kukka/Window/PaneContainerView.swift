@@ -1,34 +1,62 @@
 import AppKit
 import KukkaModel
 
-/// Displays a `PaneNode` tree. Rebuilt from the model on every structural change; the
-/// terminal views themselves are reused so their layers and sessions survive.
+/// Displays a tab's split tree as the core describes it. Rebuilt only when the tree's
+/// shape changes; ratio-only changes just relayout. Terminal views are reused, so their
+/// layers and renderers survive.
 final class PaneContainerView: NSView {
-    /// Divider drags report back here; the owner writes the ratio into the model.
-    var onRatioChange: ((NodePath, Double) -> Void)?
+    /// Divider drags report back here; the owner sends the ratio to the core.
+    var onRatioChange: ((SplitID, Double) -> Void)?
+    private var shown: PaneNode?
 
     override var isFlipped: Bool { true }
 
     func show(_ root: PaneNode, views: [PaneID: NSView]) {
+        if let shown, shown.sameShape(as: root), let content = subviews.first {
+            Self.updateRatios(content, root)
+            self.shown = root
+            return
+        }
+        shown = root
         subviews.forEach { $0.removeFromSuperview() }
-        let content = build(root, path: [], views: views)
+        let content = build(root, views: views)
         content.frame = bounds
         content.autoresizingMask = [.width, .height]
         addSubview(content)
     }
 
-    private func build(_ node: PaneNode, path: NodePath, views: [PaneID: NSView]) -> NSView {
+    private func build(_ node: PaneNode, views: [PaneID: NSView]) -> NSView {
         switch node {
         case .leaf(let id):
             let view = views[id] ?? NSView()
             view.removeFromSuperview()
             return view
-        case .split(let axis, let ratio, let first, let second):
+        case .split(let id, let axis, let ratio, let first, let second):
             let split = PaneSplitView(axis: axis, ratio: ratio,
-                                      first: build(first, path: path + [.first], views: views),
-                                      second: build(second, path: path + [.second], views: views))
-            split.onRatioChange = { [weak self] ratio in self?.onRatioChange?(path, ratio) }
+                                      first: build(first, views: views),
+                                      second: build(second, views: views))
+            split.onRatioChange = { [weak self] ratio in self?.onRatioChange?(id, ratio) }
             return split
+        }
+    }
+
+    private static func updateRatios(_ view: NSView, _ node: PaneNode) {
+        guard case .split(_, _, let ratio, let first, let second) = node,
+              let split = view as? PaneSplitView else { return }
+        split.setRatioFromModel(ratio)
+        updateRatios(split.first, first)
+        updateRatios(split.second, second)
+    }
+}
+
+private extension PaneNode {
+    /// Same panes in the same arrangement; ratios may differ.
+    func sameShape(as other: PaneNode) -> Bool {
+        switch (self, other) {
+        case (.leaf(let a), .leaf(let b)): a == b
+        case (.split(let a, let axisA, _, let a1, let a2), .split(let b, let axisB, _, let b1, let b2)):
+            a == b && axisA == axisB && a1.sameShape(as: b1) && a2.sameShape(as: b2)
+        default: false
         }
     }
 }
@@ -38,8 +66,8 @@ final class PaneContainerView: NSView {
 final class PaneSplitView: NSView {
     let axis: SplitAxis
     private(set) var ratio: Double
-    private let first: NSView
-    private let second: NSView
+    let first: NSView
+    let second: NSView
     private let divider = DividerView()
     var onRatioChange: ((Double) -> Void)?
 
@@ -94,13 +122,20 @@ final class PaneSplitView: NSView {
     private func drag(to pointInWindow: NSPoint) {
         let p = convert(pointInWindow, from: nil)
         let r = axis == .horizontal ? p.x / max(1, bounds.width) : p.y / max(1, bounds.height)
-        setRatio(min(max(r, PaneTree.minRatio), 1 - PaneTree.minRatio))
+        // Same clamp as the core, so the divider never runs ahead of the model.
+        setRatio(min(max(r, 0.05), 0.95))
     }
 
     private func setRatio(_ r: Double) {
         ratio = r
         needsLayout = true
         onRatioChange?(r)
+    }
+
+    func setRatioFromModel(_ r: Double) {
+        guard r != ratio else { return }
+        ratio = r
+        needsLayout = true
     }
 }
 

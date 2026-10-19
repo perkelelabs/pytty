@@ -1,0 +1,379 @@
+//! `KukkaApp`: the core `Workspace` (windows, tabs, panes, sessions, config, actions).
+
+use std::ffi::{c_char, c_void};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use kukka_core::{
+    Action, Appearance, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace,
+};
+
+use crate::{log_err, owned_string, read_bytes, read_str};
+
+/// Called from any thread when there is work for the main thread: `pane` has new output
+/// to draw (non-zero), or the app has events to poll (`pane` == 0). Must not call back into
+/// the library; schedule `kukka_app_poll_events` / a redraw on the main thread instead.
+pub type KukkaNotifyCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, pane: u64)>;
+
+/// The app model. Opaque; main thread only.
+pub struct KukkaApp {
+    pub(crate) ws: Workspace,
+    /// Config problems found at startup, delivered with the first `kukka_app_poll_events`.
+    pub(crate) startup_warnings: Vec<String>,
+}
+
+/// `userdata` is the caller's; it is only handed back to the callback.
+struct SendPtr(*mut c_void);
+// SAFETY: never dereferenced here; the caller promises the callback accepts it from any
+// thread (documented on `KukkaNotifyCallback`).
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+impl SendPtr {
+    /// A method (not `.0`) so closures capture the whole `Send` wrapper.
+    fn get(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+/// Creates the app: loads the config file (`config_path`, or the platform default when
+/// NULL) and watches it for changes. Problems arrive as `KUKKA_EVENT_KIND_CONFIG_WARNING`
+/// events. Free with `kukka_app_free`.
+///
+/// # Safety
+/// `config_path` is NULL or a valid string; `notify` must be callable from any thread with
+/// `userdata` until `kukka_app_free` returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_new(
+    config_path: *const c_char,
+    notify: KukkaNotifyCallback,
+    userdata: *mut c_void,
+) -> *mut KukkaApp {
+    // SAFETY: guaranteed by the caller.
+    let path = unsafe { read_str(config_path) }.map(PathBuf::from);
+    let userdata = SendPtr(userdata);
+    let notifier = Arc::new(move |what: kukka_core::Notify| {
+        let pane = match what {
+            kukka_core::Notify::Pane(pane) => pane.get(),
+            kukka_core::Notify::Workspace => 0,
+        };
+        if let Some(notify) = notify {
+            // SAFETY: guaranteed by the caller of `kukka_app_new`.
+            unsafe { notify(userdata.get(), pane) };
+        }
+    });
+    let (ws, startup_warnings) = Workspace::load(path, notifier);
+    Box::into_raw(Box::new(KukkaApp { ws, startup_warnings }))
+}
+
+/// Closes every window and hangs up every session. No notify calls after it returns.
+///
+/// # Safety
+/// `app` comes from `kukka_app_new` and is not used afterwards. Free its surfaces first.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_free(app: *mut KukkaApp) {
+    if !app.is_null() {
+        // SAFETY: guaranteed by the caller.
+        drop(unsafe { Box::from_raw(app) });
+    }
+}
+
+/// Shorthand for the `&mut KukkaApp` every entry point needs.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` used only from the main thread.
+pub(crate) unsafe fn app<'a>(app: *mut KukkaApp) -> &'a mut KukkaApp {
+    // SAFETY: guaranteed by the caller.
+    unsafe { &mut *app }
+}
+
+pub(crate) fn pane(id: u64) -> PaneId {
+    PaneId::from_raw(id)
+}
+
+/// Opens a window with one tab running the default profile, sized from the config.
+/// Returns its id, or 0 when the shell could not start. `WINDOW_OPENED` and
+/// `LAYOUT_CHANGED` events follow.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_window(app: *mut KukkaApp) -> u64 {
+    let app = unsafe { self::app(app) };
+    log_err("open window", app.ws.open_window(None)).map_or(0, WindowId::get)
+}
+
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_close_window(app: *mut KukkaApp, window: u64) {
+    unsafe { self::app(app) }.ws.close_window(WindowId::from_raw(window));
+}
+
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_close_pane(app: *mut KukkaApp, pane: u64) {
+    unsafe { self::app(app) }.ws.close_pane(self::pane(pane));
+}
+
+/// The window holding `pane`, or 0.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_of(app: *mut KukkaApp, pane: u64) -> u64 {
+    unsafe { self::app(app) }.ws.window_of(self::pane(pane)).map_or(0, WindowId::get)
+}
+
+/// The focused pane of a window's active tab, or 0.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_focused_pane(app: *mut KukkaApp, window: u64) -> u64 {
+    unsafe { self::app(app) }.ws.focused_pane(WindowId::from_raw(window)).map_or(0, PaneId::get)
+}
+
+/// Native window focus (focus reports, hollow cursor).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_focused(app: *mut KukkaApp, window: u64, focused: bool) {
+    unsafe { self::app(app) }.ws.set_window_focused(WindowId::from_raw(window), focused);
+}
+
+/// Focus a pane, selecting its tab. Returns whether the layout changed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_focus_pane(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.focus_pane(self::pane(pane))
+}
+
+/// A tab was selected in the native tab bar.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_select_tab(app: *mut KukkaApp, window: u64, tab: u64) -> bool {
+    unsafe { self::app(app) }.ws.select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
+}
+
+/// Moves a tab (native tab drag, "Move Tab to New Window", "Merge All Windows") to
+/// `window` at `index` (clamped); `window` 0 creates a new window. The tab becomes the
+/// destination's active tab. Returns the destination window, or 0 for an unknown tab or
+/// window. `LAYOUT_CHANGED` follows for both windows, plus `WINDOW_OPENED` /
+/// `WINDOW_CLOSED` as needed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_tab(app: *mut KukkaApp, tab: u64, window: u64, index: usize) -> u64 {
+    let window = (window != 0).then(|| WindowId::from_raw(window));
+    unsafe { self::app(app) }
+        .ws
+        .move_tab_to(TabId::from_raw(tab), window, index)
+        .map_or(0, WindowId::get)
+}
+
+/// Divider drag: the first child's share of the split, clamped by the core.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_split_ratio(app: *mut KukkaApp, split: u64, ratio: f32) -> bool {
+    unsafe { self::app(app) }.ws.set_split_ratio(SplitId::from_raw(split), ratio)
+}
+
+/// Follow the system appearance (`[light_theme]` when light).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_appearance(app: *mut KukkaApp, dark: bool) {
+    let appearance = if dark { Appearance::Dark } else { Appearance::Light };
+    unsafe { self::app(app) }.ws.set_appearance(appearance);
+}
+
+/// Window padding in points from the config.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
+    f32::from(unsafe { self::app(app) }.ws.config().window.padding)
+}
+
+/// Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_confirm_close(app: *mut KukkaApp) -> bool {
+    unsafe { self::app(app) }.ws.config().window.confirm_close
+}
+
+// ---- actions ------------------------------------------------------------------------
+
+/// An action as a menu shows it. Strings are valid only during the callback.
+#[repr(C)]
+pub struct KukkaActionInfo {
+    /// Stable id, e.g. "split:right".
+    pub id: *const c_char,
+    pub title: *const c_char,
+    /// First bound shortcut: the character it types ("t", "]") or a W3C code name
+    /// ("ArrowLeft", "F11", "Enter"); NULL when unbound.
+    pub key: *const c_char,
+    /// `KukkaMods` bits of that shortcut.
+    pub mods: u16,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+pub type KukkaActionCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaActionInfo)>;
+
+/// Calls `callback` for every action, with its state for `pane` (0: no pane, everything
+/// pane-related disabled). Used to build menus.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_actions(
+    app: *mut KukkaApp,
+    pane: u64,
+    callback: KukkaActionCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    for info in app.ws.actions(self::pane(pane)) {
+        let id = crate::c_string(&info.id);
+        let title = crate::c_string(&info.title);
+        let chord = info.shortcuts.first();
+        let key = chord.map(|c| crate::c_string(&c.key_name()));
+        let c = KukkaActionInfo {
+            id: id.as_ptr(),
+            title: title.as_ptr(),
+            key: key.as_ref().map_or(std::ptr::null(), |k| k.as_ptr()),
+            mods: chord.map_or(0, |c| c.mods.bits()),
+            enabled: info.enabled,
+            checked: info.checked,
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct KukkaActionState {
+    /// False for an unknown id.
+    pub known: bool,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+/// Enabled / checked state of one action for `pane` (menu validation).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_action_state(app: *mut KukkaApp, id: *const c_char, pane: u64) -> KukkaActionState {
+    let app = unsafe { self::app(app) };
+    let Some(action) = unsafe { read_str(id) }.and_then(|id| id.parse::<Action>().ok()) else {
+        return KukkaActionState::default();
+    };
+    let info = app.ws.action_info(action, self::pane(pane));
+    KukkaActionState { known: true, enabled: info.enabled, checked: info.checked }
+}
+
+/// Performs an action by id with `pane` as the target. Returns whether it did anything;
+/// results that need platform UI arrive as events.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_perform(app: *mut KukkaApp, id: *const c_char, pane: u64) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(id) = (unsafe { read_str(id) }) else { return false };
+    log_err(id, app.ws.perform_id(id, self::pane(pane))).unwrap_or(false)
+}
+
+// ---- clipboard and selection -----------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaPasteOutcome {
+    Pasted,
+    /// The text could run commands: ask, then `kukka_app_paste_unchecked`.
+    NeedsConfirmation,
+}
+
+/// Pastes clipboard / dropped text (bracketed paste, unsafe control bytes stripped).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_paste(app: *mut KukkaApp, pane: u64, text: *const c_char, len: usize) -> KukkaPasteOutcome {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    match log_err("paste", app.ws.paste(self::pane(pane), &text)) {
+        Some(PasteOutcome::NeedsConfirmation) => KukkaPasteOutcome::NeedsConfirmation,
+        _ => KukkaPasteOutcome::Pasted,
+    }
+}
+
+/// Pastes without the safety check (after the user confirmed).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_paste_unchecked(app: *mut KukkaApp, pane: u64, text: *const c_char, len: usize) {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    log_err("paste", app.ws.paste_unchecked(self::pane(pane), &text));
+}
+
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_has_selection(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.session(self::pane(pane)).is_some_and(|s| s.has_selection())
+}
+
+/// The selected text (owned, free with `kukka_string_free`), or NULL without a selection.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_selection_text(app: *mut KukkaApp, pane: u64) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .session(self::pane(pane))
+        .and_then(|s| s.selected_text())
+        .filter(|t| !t.is_empty())
+        .map_or(std::ptr::null_mut(), |t| owned_string(&t))
+}
+
+/// Whether the pane's cursor blinks right now; run a blink timer only while true.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_cursor_blinking(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.session(self::pane(pane)).is_some_and(|s| s.cursor_blinking())
+}
+
+/// Blink timer tick: show (`on`) or hide the cursor.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_cursor_blink_on(app: *mut KukkaApp, pane: u64, on: bool) {
+    if let Some(s) = unsafe { self::app(app) }.ws.session(self::pane(pane)) {
+        s.set_cursor_blink_on(on);
+    }
+}

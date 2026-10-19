@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use kukka_vt::{
     CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, Progress,
-    RenderView, Rgb, Scroll, SemanticMark, Vt, VtCell, VtColor, VtEvent,
+    RenderView, Rgb, Scroll, SearchCase, SearchQuery, SemanticMark, Vt, VtCell, VtColor, VtEvent,
 };
 
 /// Render every row and return the text of each, trailing blanks trimmed.
@@ -227,22 +227,136 @@ fn selects_words_and_lines() {
     );
 }
 
+/// Search highlights in the current viewport as (row, first column, last column, active).
+fn highlights(vt: &mut Vt, view: &mut RenderView) -> Vec<(u16, u16, u16, bool)> {
+    let frame = vt.begin_render(view).unwrap().finish().unwrap();
+    let mut out: Vec<_> = frame
+        .search_highlights()
+        .iter()
+        .map(|h| (h.row, h.start, h.end, h.active))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 #[test]
-fn searches_scrollback() {
+fn searches_scrollback_with_smart_case() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    for i in 0..30 {
+        let word = if i % 2 == 0 { "needle" } else { "NEEDLE" };
+        vt.feed(format!("line {i} {word}\r\n").as_bytes());
+    }
+    // Lowercase: case-insensitive. An uppercase letter makes it exact.
+    let status = vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert_eq!((status.total_matches, status.complete), (30, true));
+    assert_eq!(
+        vt.search(&SearchQuery::literal("NEEDLE"))
+            .unwrap()
+            .total_matches,
+        15
+    );
+    let sensitive = SearchQuery {
+        case: SearchCase::Sensitive,
+        ..SearchQuery::literal("needle")
+    };
+    assert_eq!(vt.search(&sensitive).unwrap().total_matches, 15);
+    // Literal text is not a pattern.
+    assert_eq!(
+        vt.search(&SearchQuery::literal("l.ne"))
+            .unwrap()
+            .total_matches,
+        0
+    );
+    assert_eq!(
+        vt.search(&SearchQuery::literal("")).unwrap().total_matches,
+        0
+    );
+    assert!(!vt.search_active());
+}
+
+#[test]
+fn searches_with_regular_expressions() {
+    let mut vt = Vt::new(40, 5).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed(b"error 404 at /a\r\nok 200\r\nerror 500 at /b\r\n");
+    let status = vt.search(&SearchQuery::regex(r"error \d+")).unwrap();
+    assert_eq!(status.total_matches, 2);
+    // Every match is highlighted, not only the selected one.
+    assert_eq!(
+        highlights(&mut vt, &mut view),
+        vec![(0, 0, 8, false), (2, 0, 8, false)]
+    );
+    assert!(matches!(
+        vt.search(&SearchQuery::regex("error (")),
+        Err(kukka_vt::Error::InvalidPattern(_))
+    ));
+}
+
+#[test]
+fn matches_span_soft_wrapped_rows_and_wide_characters() {
+    let mut vt = Vt::new(10, 4).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed("0123456789abcdef\r\n\u{65e5}\u{672c}\u{8a9e} x\r\n".as_bytes());
+    assert_eq!(
+        vt.search(&SearchQuery::literal("89ab"))
+            .unwrap()
+            .total_matches,
+        1
+    );
+    assert_eq!(
+        highlights(&mut vt, &mut view),
+        vec![(0, 8, 9, false), (1, 0, 1, false)]
+    );
+    // Each wide character covers two columns.
+    vt.search(&SearchQuery::literal("\u{8a9e} x")).unwrap();
+    assert_eq!(highlights(&mut vt, &mut view), vec![(2, 4, 7, false)]);
+}
+
+#[test]
+fn follows_new_output_and_selects_matches() {
     let mut vt = Vt::new(20, 3).unwrap();
     let mut view = RenderView::new().unwrap();
-    for i in 0..30 {
-        vt.feed(format!("line {i} needle\r\n").as_bytes());
+    vt.feed(b"foo 1\r\n");
+    assert_eq!(
+        vt.search(&SearchQuery::literal("foo"))
+            .unwrap()
+            .total_matches,
+        1
+    );
+    for i in 2..=20 {
+        vt.feed(format!("filler\r\nfoo {i}\r\n").as_bytes());
     }
-    let status = vt.search("NEEDLE").unwrap();
-    assert!(status.complete);
-    assert_eq!(status.total_matches, 30);
-    vt.search_select(true).unwrap();
-    let frame = vt.begin_render(&mut view).unwrap().finish().unwrap();
-    let highlights = frame.search_highlights();
-    assert!(highlights.iter().any(|h| h.active && h.end - h.start == 5));
-    drop(frame);
-    assert_eq!(vt.search("").unwrap().total_matches, 0);
+    let status = vt.search_progress();
+    assert_eq!(status.total_matches, 20);
+
+    // Walking towards older output starts at the newest match.
+    let status = vt.search_select(true);
+    assert_eq!(status.selected, Some(0));
+    assert!(highlights(&mut vt, &mut view).iter().any(|h| h.3));
+    // Wrapping from the oldest match back to the newest one.
+    for _ in 0..19 {
+        vt.search_select(true);
+    }
+    assert_eq!(vt.search_progress().selected, Some(19));
+    vt.search_select(true);
+    assert_eq!(vt.search_progress().selected, Some(0));
+    // The oldest match scrolls into view when selected.
+    vt.search_select(false);
+    assert_eq!(vt.search_progress().selected, Some(19));
+    assert!(
+        vt.scrollbar().offset < 5,
+        "scrolled to the top: {:?}",
+        vt.scrollbar()
+    );
+    assert!(
+        highlights(&mut vt, &mut view)
+            .iter()
+            .any(|&(_, _, _, active)| active)
+    );
+
+    // A reset clears everything; the search starts over on the empty screen.
+    vt.reset();
+    assert_eq!(vt.search_progress().total_matches, 0);
 }
 
 #[test]

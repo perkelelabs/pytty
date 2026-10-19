@@ -1,32 +1,60 @@
 //! Tabs and split panes as plain data, with the operations every frontend shares: split,
-//! close, directional focus, resize, equalize and zoom. Frontends map [`PaneId`]s to
-//! sessions and views and lay views out from [`Tab::layout`].
+//! close, directional focus, resize, equalize, zoom and divider drags. [`crate::Workspace`]
+//! drives it; frontends read it through flat snapshots ([`TabSnapshot`]) and pixel
+//! layouts ([`LayoutRects`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::action::Direction;
 
-/// Identifies a pane for the lifetime of the process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PaneId(u64);
+macro_rules! define_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(u64);
 
-impl PaneId {
-    /// A new, process-wide unique id.
-    pub fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
-    }
+        impl $name {
+            /// A new id, unique within the process. Never zero.
+            pub fn new() -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                Self(NEXT.fetch_add(1, Ordering::Relaxed))
+            }
 
-    pub fn get(self) -> u64 {
-        self.0
-    }
+            /// The raw value, for FFI and logs.
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+
+            /// Rebuild an id from [`Self::get`].
+            pub const fn from_raw(raw: u64) -> Self {
+                Self(raw)
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+    };
 }
 
-impl Default for PaneId {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+define_id!(
+    /// Identifies a pane (one terminal session) for the lifetime of the process.
+    PaneId
+);
+define_id!(
+    /// Identifies a tab.
+    TabId
+);
+define_id!(
+    /// Identifies a split (one divider), for divider drags.
+    SplitId
+);
+define_id!(
+    /// Identifies a window.
+    WindowId
+);
 
 /// How a split arranges its two children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,6 +78,7 @@ impl Axis {
 pub enum Node {
     Pane(PaneId),
     Split {
+        id: SplitId,
         axis: Axis,
         /// Share of the space taken by `first`, 0..1.
         ratio: f32,
@@ -58,7 +87,7 @@ pub enum Node {
     },
 }
 
-/// A rectangle in whatever units the caller lays out in (pixels or cells).
+/// A rectangle in whatever units the caller lays out in (points, pixels or cells).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -85,8 +114,9 @@ impl Rect {
         self.y + self.height
     }
 
-    /// Split along `axis` into two parts with `gap` between them.
-    fn split(&self, axis: Axis, ratio: f32, gap: f32) -> (Rect, Rect) {
+    /// Split along `axis` into two parts with `gap` between them; returns the parts and
+    /// the gap.
+    fn split(&self, axis: Axis, ratio: f32, gap: f32) -> (Rect, Rect, Rect) {
         match axis {
             Axis::Horizontal => {
                 let first = ((self.width - gap) * ratio).max(0.0);
@@ -94,6 +124,7 @@ impl Rect {
                 (
                     Rect::new(self.x, self.y, first, self.height),
                     Rect::new(self.right() - second, self.y, second, self.height),
+                    Rect::new(self.x + first, self.y, gap, self.height),
                 )
             }
             Axis::Vertical => {
@@ -102,13 +133,99 @@ impl Rect {
                 (
                     Rect::new(self.x, self.y, self.width, first),
                     Rect::new(self.x, self.bottom() - second, self.width, second),
+                    Rect::new(self.x, self.y + first, self.width, gap),
                 )
             }
         }
     }
 }
 
+/// Ratios stay within this distance of the edges.
 const MIN_RATIO: f32 = 0.05;
+
+fn clamp_ratio(ratio: f32) -> f32 {
+    if ratio.is_nan() {
+        0.5
+    } else {
+        ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO)
+    }
+}
+
+/// Where panes and dividers go inside an area.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayoutRects {
+    pub panes: Vec<PaneRect>,
+    pub dividers: Vec<DividerRect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneRect {
+    pub pane: PaneId,
+    pub rect: Rect,
+}
+
+/// A divider between the two halves of a split.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DividerRect {
+    pub split: SplitId,
+    pub axis: Axis,
+    /// The gap itself, for hit testing and drawing.
+    pub rect: Rect,
+    /// The whole split, for turning a drag position into a ratio
+    /// ([`DividerRect::ratio_at`]).
+    pub split_rect: Rect,
+}
+
+impl DividerRect {
+    /// The split ratio that puts the divider at a pointer position.
+    pub fn ratio_at(&self, x: f32, y: f32) -> f32 {
+        let (pos, start, len) = match self.axis {
+            Axis::Horizontal => (x, self.split_rect.x, self.split_rect.width),
+            Axis::Vertical => (y, self.split_rect.y, self.split_rect.height),
+        };
+        let gap = match self.axis {
+            Axis::Horizontal => self.rect.width,
+            Axis::Vertical => self.rect.height,
+        };
+        let usable = len - gap;
+        if usable <= 0.0 {
+            return 0.5;
+        }
+        clamp_ratio((pos - start - gap / 2.0) / usable)
+    }
+}
+
+/// One node of a [`TabSnapshot`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutNode {
+    /// Index of the parent in [`TabSnapshot::nodes`]; `None` for the root.
+    pub parent: Option<u32>,
+    pub kind: LayoutNodeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayoutNodeKind {
+    Pane(PaneId),
+    Split {
+        id: SplitId,
+        axis: Axis,
+        ratio: f32,
+        /// Indices of the children in [`TabSnapshot::nodes`].
+        first: u32,
+        second: u32,
+    },
+}
+
+/// A tab as plain data: the split tree flattened in pre-order (`nodes[0]` is the root;
+/// each split is followed by its first subtree, then its second).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabSnapshot {
+    pub id: TabId,
+    pub title: String,
+    pub focused: PaneId,
+    pub zoomed: bool,
+    pub nodes: Vec<LayoutNode>,
+}
 
 impl Node {
     fn contains(&self, pane: PaneId) -> bool {
@@ -128,20 +245,62 @@ impl Node {
         }
     }
 
-    fn layout(&self, area: Rect, gap: f32, out: &mut Vec<(PaneId, Rect)>) {
+    fn rects(&self, area: Rect, gap: f32, out: &mut LayoutRects) {
         match self {
-            Node::Pane(id) => out.push((*id, area)),
+            Node::Pane(pane) => out.panes.push(PaneRect {
+                pane: *pane,
+                rect: area,
+            }),
             Node::Split {
+                id,
                 axis,
                 ratio,
                 first,
                 second,
             } => {
-                let (a, b) = area.split(*axis, *ratio, gap);
-                first.layout(a, gap, out);
-                second.layout(b, gap, out);
+                let (a, b, divider) = area.split(*axis, *ratio, gap);
+                out.dividers.push(DividerRect {
+                    split: *id,
+                    axis: *axis,
+                    rect: divider,
+                    split_rect: area,
+                });
+                first.rects(a, gap, out);
+                second.rects(b, gap, out);
             }
         }
+    }
+
+    fn flatten(&self, parent: Option<u32>, out: &mut Vec<LayoutNode>) -> u32 {
+        let index = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        match self {
+            Node::Pane(pane) => out.push(LayoutNode {
+                parent,
+                kind: LayoutNodeKind::Pane(*pane),
+            }),
+            Node::Split {
+                id,
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                out.push(LayoutNode {
+                    parent,
+                    kind: LayoutNodeKind::Pane(PaneId::from_raw(0)),
+                });
+                let first = first.flatten(Some(index), out);
+                let second = second.flatten(Some(index), out);
+                out[index as usize].kind = LayoutNodeKind::Split {
+                    id: *id,
+                    axis: *axis,
+                    ratio: *ratio,
+                    first,
+                    second,
+                };
+            }
+        }
+        index
     }
 
     /// Replace the leaf `target` with `make(leaf)`. Returns whether it was found.
@@ -166,12 +325,14 @@ impl Node {
             Node::Pane(id) if id == target => None,
             Node::Pane(_) => Some(self),
             Node::Split {
+                id,
                 axis,
                 ratio,
                 first,
                 second,
             } => match (first.remove_leaf(target), second.remove_leaf(target)) {
                 (Some(first), Some(second)) => Some(Node::Split {
+                    id,
                     axis,
                     ratio,
                     first: Box::new(first),
@@ -191,6 +352,7 @@ impl Node {
             ratio,
             first,
             second,
+            ..
         } = self
         else {
             return false;
@@ -206,10 +368,38 @@ impl Node {
             return true;
         }
         if *split_axis == axis {
-            *ratio = (*ratio + delta).clamp(MIN_RATIO, 1.0 - MIN_RATIO);
+            *ratio = clamp_ratio(*ratio + delta);
             return true;
         }
         false
+    }
+
+    fn set_ratio(&mut self, split: SplitId, value: f32) -> bool {
+        match self {
+            Node::Pane(_) => false,
+            Node::Split {
+                id,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                if *id == split {
+                    *ratio = clamp_ratio(value);
+                    return true;
+                }
+                first.set_ratio(split, value) || second.set_ratio(split, value)
+            }
+        }
+    }
+
+    fn has_split(&self, split: SplitId) -> bool {
+        match self {
+            Node::Pane(_) => false,
+            Node::Split {
+                id, first, second, ..
+            } => *id == split || first.has_split(split) || second.has_split(split),
+        }
     }
 
     /// Panes this node spans along `axis` when evenly divided.
@@ -232,6 +422,7 @@ impl Node {
             ratio,
             first,
             second,
+            ..
         } = self
         {
             let (a, b) = (first.weight(*axis), second.weight(*axis));
@@ -245,6 +436,7 @@ impl Node {
 /// One tab: a tree of split panes with one focused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
+    id: TabId,
     root: Node,
     focused: PaneId,
     zoomed: bool,
@@ -264,11 +456,16 @@ pub enum Closed {
 impl Tab {
     pub fn new(pane: PaneId) -> Self {
         Self {
+            id: TabId::new(),
             root: Node::Pane(pane),
             focused: pane,
             zoomed: false,
             title: None,
         }
+    }
+
+    pub fn id(&self) -> TabId {
+        self.id
     }
 
     pub fn root(&self) -> &Node {
@@ -283,8 +480,16 @@ impl Tab {
         self.zoomed
     }
 
+    pub fn is_split(&self) -> bool {
+        matches!(self.root, Node::Split { .. })
+    }
+
     pub fn contains(&self, pane: PaneId) -> bool {
         self.root.contains(pane)
+    }
+
+    pub fn has_split(&self, split: SplitId) -> bool {
+        self.root.has_split(split)
     }
 
     /// Panes in visual order (left to right, top to bottom within each split).
@@ -294,14 +499,31 @@ impl Tab {
         out
     }
 
-    /// Pane rectangles inside `area`, with `gap` units between neighbours (for dividers).
-    /// While zoomed only the focused pane is laid out, filling the area.
-    pub fn layout(&self, area: Rect, gap: f32) -> Vec<(PaneId, Rect)> {
-        if self.zoomed {
-            return vec![(self.focused, area)];
+    /// The flat form of this tab, with `title` as its display title.
+    pub fn snapshot(&self, title: String) -> TabSnapshot {
+        let mut nodes = Vec::new();
+        self.root.flatten(None, &mut nodes);
+        TabSnapshot {
+            id: self.id,
+            title,
+            focused: self.focused,
+            zoomed: self.zoomed,
+            nodes,
         }
-        let mut out = Vec::new();
-        self.root.layout(area, gap, &mut out);
+    }
+
+    /// Pane and divider rectangles inside `area`, with `gap` units between neighbours.
+    /// While zoomed only the focused pane is laid out, filling the area.
+    pub fn rects(&self, area: Rect, gap: f32) -> LayoutRects {
+        let mut out = LayoutRects::default();
+        if self.zoomed {
+            out.panes.push(PaneRect {
+                pane: self.focused,
+                rect: area,
+            });
+        } else {
+            self.root.rects(area, gap, &mut out);
+        }
         out
     }
 
@@ -316,6 +538,7 @@ impl Tab {
                 (leaf, Node::Pane(new))
             };
             Node::Split {
+                id: SplitId::new(),
                 axis,
                 ratio: 0.5,
                 first: Box::new(first),
@@ -362,22 +585,21 @@ impl Tab {
         true
     }
 
-    /// Focus the neighbour of the focused pane in `dir`: among panes on that side that
-    /// overlap it, the closest, then the one sharing the most edge.
-    pub fn focus_direction(&mut self, dir: Direction) -> Option<PaneId> {
-        let rects = {
-            let mut out = Vec::new();
-            self.root
-                .layout(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, &mut out);
-            out
-        };
-        let (_, from) = *rects.iter().find(|(id, _)| *id == self.focused)?;
+    /// The neighbour of the focused pane in `dir`: among panes on that side that overlap
+    /// it, the closest, then the one sharing the most edge.
+    pub fn neighbor(&self, dir: Direction) -> Option<PaneId> {
+        let mut rects = LayoutRects::default();
+        self.root
+            .rects(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, &mut rects);
+        let from = rects.panes.iter().find(|p| p.pane == self.focused)?.rect;
         const EPS: f32 = 1e-4;
         let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| (a1.min(b1) - a0.max(b0)).max(0.0);
-        let best = rects
+        rects
+            .panes
             .iter()
-            .filter(|(id, _)| *id != self.focused)
-            .filter_map(|(id, r)| {
+            .filter(|p| p.pane != self.focused)
+            .filter_map(|p| {
+                let r = p.rect;
                 let (distance, shared) = match dir {
                     Direction::Left if r.right() <= from.x + EPS => (
                         from.x - r.right(),
@@ -397,11 +619,17 @@ impl Tab {
                     ),
                     _ => return None,
                 };
-                (shared > EPS).then_some((*id, distance, shared))
+                (shared > EPS).then_some((p.pane, distance, shared))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))?;
-        self.focus(best.0);
-        Some(best.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
+            .map(|(pane, ..)| pane)
+    }
+
+    /// Focus the neighbour in `dir`, if there is one.
+    pub fn focus_direction(&mut self, dir: Direction) -> Option<PaneId> {
+        let pane = self.neighbor(dir)?;
+        self.focus(pane);
+        Some(pane)
     }
 
     /// Focus the next (or previous) pane in visual order, wrapping around.
@@ -427,6 +655,11 @@ impl Tab {
         self.root.resize(self.focused, Axis::of(dir), delta)
     }
 
+    /// Set a split's ratio (a divider drag). Clamped away from the edges.
+    pub fn set_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
+        self.root.set_ratio(split, ratio)
+    }
+
     /// Give every pane an equal share along each axis.
     pub fn equalize(&mut self) {
         self.root.equalize();
@@ -434,7 +667,7 @@ impl Tab {
 
     pub fn toggle_zoom(&mut self) {
         // Zooming a lone pane would change nothing.
-        self.zoomed = !self.zoomed && matches!(self.root, Node::Split { .. });
+        self.zoomed = !self.zoomed && self.is_split();
     }
 }
 
@@ -447,8 +680,13 @@ pub struct WindowLayout {
 
 impl WindowLayout {
     pub fn new(first: PaneId) -> Self {
+        Self::from_tab(Tab::new(first))
+    }
+
+    /// A layout holding one existing tab (e.g. one dragged out of another window).
+    pub fn from_tab(tab: Tab) -> Self {
         Self {
-            tabs: vec![Tab::new(first)],
+            tabs: vec![tab],
             active: 0,
         }
     }
@@ -461,6 +699,7 @@ impl WindowLayout {
         self.active
     }
 
+    /// The active tab. Panics on an empty layout (see [`WindowLayout::is_empty`]).
     pub fn active_tab(&self) -> &Tab {
         &self.tabs[self.active]
     }
@@ -469,24 +708,40 @@ impl WindowLayout {
         &mut self.tabs[self.active]
     }
 
-    /// The tab holding `pane`.
+    /// The index of the tab holding `pane`.
     pub fn tab_of(&self, pane: PaneId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.contains(pane))
     }
 
+    pub fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id() == id)
+    }
+
+    pub fn tab_mut(&mut self, index: usize) -> Option<&mut Tab> {
+        self.tabs.get_mut(index)
+    }
+
     /// Open a tab with one pane right after the active tab and select it.
     pub fn add_tab(&mut self, pane: PaneId) -> usize {
-        let index = self.active + 1;
+        let index = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
         self.tabs.insert(index, Tab::new(pane));
         self.active = index;
         index
     }
 
     /// Close tab `index`; returns its panes so their sessions can be closed. `None` if the
-    /// index is invalid. Closing the last tab leaves the layout empty (see
-    /// [`WindowLayout::is_empty`]); the frontend then closes the window, and must not call
-    /// the `active_tab` accessors on it.
+    /// index is invalid. Closing the last tab leaves the layout empty
+    /// ([`WindowLayout::is_empty`]): the window should close.
     pub fn close_tab(&mut self, index: usize) -> Option<Vec<PaneId>> {
+        self.take_tab(index).map(|tab| tab.panes())
+    }
+
+    /// Remove tab `index` with its panes intact, to insert it elsewhere.
+    pub fn take_tab(&mut self, index: usize) -> Option<Tab> {
         if index >= self.tabs.len() {
             return None;
         }
@@ -494,7 +749,15 @@ impl WindowLayout {
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        Some(tab.panes())
+        Some(tab)
+    }
+
+    /// Insert a tab at `index` (clamped to the end) and select it.
+    pub fn insert_tab(&mut self, index: usize, tab: Tab) -> usize {
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active = index;
+        index
     }
 
     pub fn is_empty(&self) -> bool {
@@ -565,6 +828,22 @@ mod tests {
         Rect::new(0.0, 0.0, 100.0, 50.0)
     }
 
+    fn pane_rects(tab: &Tab) -> Vec<(PaneId, Rect)> {
+        tab.rects(full(), 0.0)
+            .panes
+            .iter()
+            .map(|p| (p.pane, p.rect))
+            .collect()
+    }
+
+    fn split_ids(tab: &Tab) -> Vec<SplitId> {
+        tab.rects(full(), 0.0)
+            .dividers
+            .iter()
+            .map(|d| d.split)
+            .collect()
+    }
+
     #[test]
     fn splits_and_lays_out() {
         let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
@@ -573,7 +852,7 @@ mod tests {
         assert!(tab.split(b, Direction::Down, c));
         assert_eq!(tab.focused(), c);
         assert_eq!(tab.panes(), vec![a, b, c]);
-        let rects = tab.layout(full(), 0.0);
+        let rects = pane_rects(&tab);
         assert_eq!(rects[0], (a, Rect::new(0.0, 0.0, 50.0, 50.0)));
         assert_eq!(rects[1], (b, Rect::new(50.0, 0.0, 50.0, 25.0)));
         assert_eq!(rects[2], (c, Rect::new(50.0, 25.0, 50.0, 25.0)));
@@ -581,9 +860,60 @@ mod tests {
         let d = PaneId::new();
         tab.split(a, Direction::Left, d);
         assert_eq!(tab.panes(), vec![d, a, b, c]);
-        // A gap leaves room for dividers.
-        let gapped = Tab::new(a);
-        assert_eq!(gapped.layout(full(), 2.0)[0].1, full());
+    }
+
+    #[test]
+    fn reports_dividers_for_drags() {
+        let (a, b) = (PaneId::new(), PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Right, b);
+        let rects = tab.rects(full(), 2.0);
+        assert_eq!(rects.panes[0].rect, Rect::new(0.0, 0.0, 49.0, 50.0));
+        assert_eq!(rects.panes[1].rect, Rect::new(51.0, 0.0, 49.0, 50.0));
+        let divider = rects.dividers[0];
+        assert_eq!(divider.rect, Rect::new(49.0, 0.0, 2.0, 50.0));
+        // Dragging the divider to x = 25 puts it a quarter of the way across.
+        let ratio = divider.ratio_at(25.0, 10.0);
+        assert!((ratio - 24.0 / 98.0).abs() < 1e-5);
+        assert!(tab.set_ratio(divider.split, ratio));
+        assert!(tab.rects(full(), 2.0).panes[0].rect.width < 25.0);
+        // Drags past the edge are clamped.
+        tab.set_ratio(divider.split, -3.0);
+        assert!(tab.rects(full(), 0.0).panes[0].rect.width >= 5.0 - 1e-4);
+        assert!(!tab.set_ratio(SplitId::new(), 0.3));
+    }
+
+    #[test]
+    fn snapshots_flatten_in_pre_order() {
+        let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Right, b);
+        tab.split(b, Direction::Down, c);
+        let snapshot = tab.snapshot("t".into());
+        assert_eq!(snapshot.focused, c);
+        assert_eq!(snapshot.nodes.len(), 5);
+        let LayoutNodeKind::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = snapshot.nodes[0].kind
+        else {
+            panic!("root is a split");
+        };
+        assert_eq!(axis, Axis::Horizontal);
+        assert_eq!(snapshot.nodes[first as usize].kind, LayoutNodeKind::Pane(a));
+        assert_eq!(snapshot.nodes[second as usize].parent, Some(0));
+        let LayoutNodeKind::Split { first, second, .. } = snapshot.nodes[second as usize].kind
+        else {
+            panic!("second child is a split");
+        };
+        assert_eq!(snapshot.nodes[first as usize].kind, LayoutNodeKind::Pane(b));
+        assert_eq!(
+            snapshot.nodes[second as usize].kind,
+            LayoutNodeKind::Pane(c)
+        );
+        assert_eq!(split_ids(&tab).len(), 2);
     }
 
     #[test]
@@ -592,6 +922,7 @@ mod tests {
         let mut tab = Tab::new(a);
         tab.split(a, Direction::Right, b);
         tab.split(b, Direction::Down, c);
+        assert_eq!(tab.neighbor(Direction::Right), None);
         assert_eq!(tab.focus_direction(Direction::Left), Some(a));
         assert_eq!(tab.focus_direction(Direction::Left), None);
         assert_eq!(tab.focus_direction(Direction::Right), Some(b));
@@ -608,17 +939,12 @@ mod tests {
         let mut tab = Tab::new(a);
         tab.split(a, Direction::Right, b);
         tab.split(b, Direction::Down, c);
+        let outer = split_ids(&tab)[0];
         assert_eq!(tab.close(b), Some(Closed::Pane { focus: c }));
-        assert_eq!(
-            tab.root(),
-            &Node::Split {
-                axis: Axis::Horizontal,
-                ratio: 0.5,
-                first: Box::new(Node::Pane(a)),
-                second: Box::new(Node::Pane(c)),
-            }
-        );
+        assert_eq!(tab.panes(), vec![a, c]);
+        assert_eq!(split_ids(&tab), vec![outer], "the outer split keeps its id");
         assert_eq!(tab.close(c), Some(Closed::Pane { focus: a }));
+        assert!(!tab.is_split());
         assert_eq!(tab.close(a), Some(Closed::Tab));
         assert_eq!(tab.close(PaneId::new()), None);
     }
@@ -629,20 +955,16 @@ mod tests {
         let mut tab = Tab::new(a);
         tab.split(a, Direction::Right, b);
         tab.split(b, Direction::Right, c);
-        // Focus is on c (second of the inner split): growing left moves the inner divider.
+        // Focus is on c (second of the inner split): moving left moves the inner divider.
         assert!(tab.resize(Direction::Left, 0.1));
         assert!(!tab.resize(Direction::Up, 0.1), "no vertical split to move");
         tab.equalize();
-        let widths: Vec<f32> = tab
-            .layout(full(), 0.0)
-            .iter()
-            .map(|(_, r)| r.width)
-            .collect();
-        for w in widths {
-            assert!((w - 100.0 / 3.0).abs() < 0.01);
+        for (_, rect) in pane_rects(&tab) {
+            assert!((rect.width - 100.0 / 3.0).abs() < 0.01);
         }
         tab.toggle_zoom();
-        assert_eq!(tab.layout(full(), 0.0), vec![(c, full())]);
+        assert_eq!(pane_rects(&tab), vec![(c, full())]);
+        assert!(tab.rects(full(), 0.0).dividers.is_empty());
         tab.focus(a);
         assert!(!tab.is_zoomed(), "focusing another pane unzooms");
     }
@@ -668,5 +990,24 @@ mod tests {
         assert_eq!(window.close_tab(0), Some(vec![b]));
         assert_eq!(window.close_pane(c), None);
         assert!(window.is_empty());
+    }
+
+    #[test]
+    fn moves_tabs_between_layouts() {
+        let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
+        let mut first = WindowLayout::new(a);
+        first.add_tab(b);
+        let moved = first.take_tab(1).unwrap();
+        assert_eq!(first.active_index(), 0);
+        let mut second = WindowLayout::new(c);
+        assert_eq!(
+            second.insert_tab(99, moved.clone()),
+            1,
+            "clamped to the end"
+        );
+        assert_eq!(second.active_tab().focused(), b);
+        let fresh = WindowLayout::from_tab(moved);
+        assert_eq!(fresh.tabs().len(), 1);
+        assert!(first.take_tab(5).is_none());
     }
 }

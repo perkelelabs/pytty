@@ -78,43 +78,165 @@ pub enum Action {
 }
 
 impl Action {
-    /// Actions without arguments, by config name.
-    const SIMPLE: &'static [(&'static str, Action)] = &[
-        ("new_window", Action::NewWindow),
-        ("new_tab", Action::NewTab),
-        ("close_pane", Action::ClosePane),
-        ("close_tab", Action::CloseTab),
-        ("close_window", Action::CloseWindow),
-        ("focus_next_pane", Action::FocusNextPane),
-        ("focus_previous_pane", Action::FocusPreviousPane),
-        ("equalize_panes", Action::EqualizePanes),
-        ("toggle_zoom", Action::ToggleZoom),
-        ("next_tab", Action::NextTab),
-        ("previous_tab", Action::PreviousTab),
-        ("copy", Action::Copy),
-        ("paste", Action::Paste),
-        ("paste_selection", Action::PasteSelection),
-        ("select_all", Action::SelectAll),
-        ("find", Action::Find),
-        ("find_next", Action::FindNext),
-        ("find_previous", Action::FindPrevious),
-        ("scroll_line_up", Action::ScrollLineUp),
-        ("scroll_line_down", Action::ScrollLineDown),
-        ("scroll_page_up", Action::ScrollPageUp),
-        ("scroll_page_down", Action::ScrollPageDown),
-        ("scroll_to_top", Action::ScrollToTop),
-        ("scroll_to_bottom", Action::ScrollToBottom),
-        ("clear_scrollback", Action::ClearScrollback),
-        ("reset_terminal", Action::ResetTerminal),
-        ("increase_font_size", Action::IncreaseFontSize),
-        ("decrease_font_size", Action::DecreaseFontSize),
-        ("reset_font_size", Action::ResetFontSize),
-        ("toggle_fullscreen", Action::ToggleFullscreen),
-        ("open_config", Action::OpenConfig),
-        ("reload_config", Action::ReloadConfig),
-        ("quit", Action::Quit),
-        ("unbind", Action::Unbind),
+    /// Actions without arguments: config name and menu title.
+    const SIMPLE: &'static [(&'static str, Action, &'static str)] = &[
+        ("new_window", Action::NewWindow, "New Window"),
+        ("new_tab", Action::NewTab, "New Tab"),
+        ("close_pane", Action::ClosePane, "Close Pane"),
+        ("close_tab", Action::CloseTab, "Close Tab"),
+        ("close_window", Action::CloseWindow, "Close Window"),
+        ("focus_next_pane", Action::FocusNextPane, "Next Pane"),
+        (
+            "focus_previous_pane",
+            Action::FocusPreviousPane,
+            "Previous Pane",
+        ),
+        ("equalize_panes", Action::EqualizePanes, "Equalize Panes"),
+        ("toggle_zoom", Action::ToggleZoom, "Zoom Pane"),
+        ("next_tab", Action::NextTab, "Next Tab"),
+        ("previous_tab", Action::PreviousTab, "Previous Tab"),
+        ("copy", Action::Copy, "Copy"),
+        ("paste", Action::Paste, "Paste"),
+        ("paste_selection", Action::PasteSelection, "Paste Selection"),
+        ("select_all", Action::SelectAll, "Select All"),
+        ("find", Action::Find, "Find"),
+        ("find_next", Action::FindNext, "Find Next"),
+        ("find_previous", Action::FindPrevious, "Find Previous"),
+        ("scroll_line_up", Action::ScrollLineUp, "Scroll Up One Line"),
+        (
+            "scroll_line_down",
+            Action::ScrollLineDown,
+            "Scroll Down One Line",
+        ),
+        ("scroll_page_up", Action::ScrollPageUp, "Scroll Up One Page"),
+        (
+            "scroll_page_down",
+            Action::ScrollPageDown,
+            "Scroll Down One Page",
+        ),
+        ("scroll_to_top", Action::ScrollToTop, "Scroll to Top"),
+        (
+            "scroll_to_bottom",
+            Action::ScrollToBottom,
+            "Scroll to Bottom",
+        ),
+        (
+            "clear_scrollback",
+            Action::ClearScrollback,
+            "Clear Scrollback",
+        ),
+        ("reset_terminal", Action::ResetTerminal, "Reset Terminal"),
+        ("increase_font_size", Action::IncreaseFontSize, "Bigger"),
+        ("decrease_font_size", Action::DecreaseFontSize, "Smaller"),
+        ("reset_font_size", Action::ResetFontSize, "Actual Size"),
+        (
+            "toggle_fullscreen",
+            Action::ToggleFullscreen,
+            "Toggle Full Screen",
+        ),
+        ("open_config", Action::OpenConfig, "Open Configuration"),
+        (
+            "reload_config",
+            Action::ReloadConfig,
+            "Reload Configuration",
+        ),
+        ("quit", Action::Quit, "Quit"),
+        ("unbind", Action::Unbind, "Unbind"),
     ];
+
+    /// Every action a menu, palette or shortcut can trigger, grouped for menus (window,
+    /// tab, pane, edit, find, view, app). Parametrised actions appear once per useful
+    /// argument.
+    pub fn all() -> Vec<Action> {
+        use Direction::{Down, Left, Right, Up};
+        let mut all = vec![
+            Action::NewWindow,
+            Action::NewTab,
+            Action::Split(Right),
+            Action::Split(Down),
+            Action::Split(Left),
+            Action::Split(Up),
+            Action::ClosePane,
+            Action::CloseTab,
+            Action::CloseWindow,
+            Action::NextTab,
+            Action::PreviousTab,
+            Action::MoveTab(-1),
+            Action::MoveTab(1),
+        ];
+        all.extend((1..=8).map(Action::SelectTab));
+        all.push(Action::SelectTab(0));
+        all.extend([
+            Action::FocusPane(Left),
+            Action::FocusPane(Right),
+            Action::FocusPane(Up),
+            Action::FocusPane(Down),
+            Action::FocusNextPane,
+            Action::FocusPreviousPane,
+            Action::ResizePane(Left),
+            Action::ResizePane(Right),
+            Action::ResizePane(Up),
+            Action::ResizePane(Down),
+            Action::EqualizePanes,
+            Action::ToggleZoom,
+            Action::Copy,
+            Action::Paste,
+            Action::PasteSelection,
+            Action::SelectAll,
+            Action::Find,
+            Action::FindNext,
+            Action::FindPrevious,
+            Action::ScrollLineUp,
+            Action::ScrollLineDown,
+            Action::ScrollPageUp,
+            Action::ScrollPageDown,
+            Action::ScrollToTop,
+            Action::ScrollToBottom,
+            Action::ScrollToPrompt(-1),
+            Action::ScrollToPrompt(1),
+            Action::ClearScrollback,
+            Action::ResetTerminal,
+            Action::IncreaseFontSize,
+            Action::DecreaseFontSize,
+            Action::ResetFontSize,
+            Action::ToggleFullscreen,
+            Action::OpenConfig,
+            Action::ReloadConfig,
+            Action::Quit,
+        ]);
+        all
+    }
+
+    /// The stable id: the config-file spelling, e.g. `split:right`. Same as `to_string`.
+    pub fn id(self) -> String {
+        self.to_string()
+    }
+
+    /// Menu title in English, e.g. "Split Right".
+    pub fn title(self) -> String {
+        if let Some((_, _, title)) = Self::SIMPLE.iter().find(|(_, a, _)| *a == self) {
+            return (*title).to_owned();
+        }
+        let dir = |d: Direction| match d {
+            Direction::Left => "Left",
+            Direction::Right => "Right",
+            Direction::Up => "Up",
+            Direction::Down => "Down",
+        };
+        match self {
+            Action::Split(d) => format!("Split {}", dir(d)),
+            Action::FocusPane(d) => format!("Focus Pane {}", dir(d)),
+            Action::ResizePane(d) => format!("Move Divider {}", dir(d)),
+            Action::SelectTab(0) => "Select Last Tab".to_owned(),
+            Action::SelectTab(n) => format!("Select Tab {n}"),
+            Action::MoveTab(n) if n < 0 => "Move Tab Left".to_owned(),
+            Action::MoveTab(_) => "Move Tab Right".to_owned(),
+            Action::ScrollToPrompt(-1) => "Previous Prompt".to_owned(),
+            Action::ScrollToPrompt(1) => "Next Prompt".to_owned(),
+            Action::ScrollToPrompt(n) => format!("Jump {n} Prompts"),
+            _ => unreachable!("simple actions are listed in Action::SIMPLE"),
+        }
+    }
 }
 
 fn direction_name(dir: Direction) -> &'static str {
@@ -127,7 +249,7 @@ fn direction_name(dir: Direction) -> &'static str {
 impl fmt::Display for Action {
     /// The config-file spelling, e.g. `split:right` or `select_tab:3`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some((name, _)) = Self::SIMPLE.iter().find(|(_, a)| a == self) {
+        if let Some((name, ..)) = Self::SIMPLE.iter().find(|(_, a, _)| a == self) {
             return f.write_str(name);
         }
         match self {
@@ -171,8 +293,8 @@ impl FromStr for Action {
             ("scroll_to_prompt", Some(n)) => Action::ScrollToPrompt(n.parse().map_err(|_| err())?),
             (name, None) => Self::SIMPLE
                 .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, a)| *a)
+                .find(|(n, ..)| *n == name)
+                .map(|(_, a, _)| *a)
                 .ok_or_else(err)?,
             _ => return Err(err()),
         })
@@ -304,6 +426,75 @@ impl fmt::Display for KeyChord {
     }
 }
 
+impl KeyChord {
+    /// How the platform writes this shortcut in menus: `⌃⌥⇧⌘T` on macOS, `Ctrl+Shift+T`
+    /// elsewhere.
+    pub fn label(&self, platform: Platform) -> String {
+        let mac = platform == Platform::MacOs;
+        let mods: &[(Mods, &str)] = if mac {
+            &[
+                (Mods::CTRL, "\u{2303}"),
+                (Mods::ALT, "\u{2325}"),
+                (Mods::SHIFT, "\u{21e7}"),
+                (Mods::SUPER, "\u{2318}"),
+            ]
+        } else {
+            &[
+                (Mods::CTRL, "Ctrl+"),
+                (Mods::ALT, "Alt+"),
+                (Mods::SHIFT, "Shift+"),
+                (Mods::SUPER, "Super+"),
+            ]
+        };
+        let mut label: String = mods
+            .iter()
+            .filter(|(m, _)| self.mods.contains(*m))
+            .map(|(_, name)| *name)
+            .collect();
+        label.push_str(&self.key_label(mac));
+        label
+    }
+
+    fn key_label(&self, mac: bool) -> String {
+        let named = |code: KeyCode| -> Option<(&str, &str)> {
+            Some(match code {
+                KeyCode::Enter => ("\u{21a9}", "Enter"),
+                KeyCode::Tab => ("\u{21e5}", "Tab"),
+                KeyCode::Escape => ("\u{238b}", "Esc"),
+                KeyCode::Backspace => ("\u{232b}", "Backspace"),
+                KeyCode::Delete => ("\u{2326}", "Delete"),
+                KeyCode::ArrowLeft => ("\u{2190}", "Left"),
+                KeyCode::ArrowRight => ("\u{2192}", "Right"),
+                KeyCode::ArrowUp => ("\u{2191}", "Up"),
+                KeyCode::ArrowDown => ("\u{2193}", "Down"),
+                KeyCode::PageUp => ("\u{21de}", "Page Up"),
+                KeyCode::PageDown => ("\u{21df}", "Page Down"),
+                KeyCode::Home => ("\u{2196}", "Home"),
+                KeyCode::End => ("\u{2198}", "End"),
+                KeyCode::Insert => ("Insert", "Insert"),
+                _ => return None,
+            })
+        };
+        match self.key {
+            Key::Char(' ') => "Space".to_owned(),
+            Key::Char(c) => c.to_uppercase().collect(),
+            Key::Code(code) => match named(code) {
+                Some((symbol, word)) => (if mac { symbol } else { word }).to_owned(),
+                None => code.w3c().to_owned(),
+            },
+        }
+    }
+
+    /// The key as plain data: the character it types, or its W3C code name for named keys
+    /// (`"ArrowLeft"`, `"F11"`). For building native menu key equivalents.
+    pub fn key_name(&self) -> String {
+        match self.key {
+            Key::Char(c) => c.to_string(),
+            Key::Code(code) => code.w3c().to_owned(),
+        }
+    }
+}
+
 /// The ASCII character a letter or digit key types on a US layout, so shortcuts keep
 /// working with non-Latin layouts.
 fn latin_fallback(code: KeyCode) -> Option<char> {
@@ -404,6 +595,15 @@ impl KeyBindings {
             .into_iter()
             .flatten()
             .find_map(|key| self.map.get(&KeyChord { mods, key }).copied())
+    }
+
+    /// Every chord bound to `action`, in definition order.
+    pub fn chords_for(&self, action: Action) -> Vec<KeyChord> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|chord| self.map.get(chord) == Some(&action))
+            .collect()
     }
 
     /// The first chord bound to `action`, for showing in menus.
@@ -557,6 +757,34 @@ mod tests {
         }
         assert!("split:sideways".parse::<Action>().is_err());
         assert!("explode".parse::<Action>().is_err());
+    }
+
+    #[test]
+    fn catalog_has_unique_ids_and_titles() {
+        let all = Action::all();
+        let mut ids: Vec<String> = all.iter().map(|a| a.id()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len());
+        for action in all {
+            assert_eq!(action.id().parse::<Action>(), Ok(action));
+            assert!(!action.title().is_empty());
+        }
+        assert_eq!(Action::Split(Direction::Right).title(), "Split Right");
+        assert_eq!(Action::SelectTab(0).title(), "Select Last Tab");
+    }
+
+    #[test]
+    fn labels_shortcuts_per_platform() {
+        let chord: KeyChord = "cmd+shift+t".parse().unwrap();
+        assert_eq!(chord.label(Platform::MacOs), "\u{21e7}\u{2318}T");
+        let chord: KeyChord = "ctrl+shift+page_up".parse().unwrap();
+        assert_eq!(chord.label(Platform::Linux), "Ctrl+Shift+Page Up");
+        assert_eq!(chord.key_name(), "PageUp");
+        let chord: KeyChord = "f11".parse().unwrap();
+        assert_eq!(chord.label(Platform::Windows), "F11");
+        let bindings = KeyBindings::defaults(Platform::MacOs);
+        assert_eq!(bindings.chords_for(Action::IncreaseFontSize).len(), 2);
     }
 
     #[test]

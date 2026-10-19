@@ -155,6 +155,16 @@ pub fn wide_scene() -> Frame {
     b.finish()
 }
 
+/// Emoji presentation: VS16 and emoji sequences must pick a colour font even where a
+/// monochrome emoji font sorts first (Linux "Noto Emoji"); VS15 asks for text.
+pub fn presentation_scene() -> Frame {
+    let mut b = FrameBuilder::new(24, 2);
+    // default (text) / VS16 / VS15 for the heart and the smiley, then default-emoji characters.
+    b.put_fg(0, 0, "\u{2764} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{263A} \u{263A}\u{FE0F} \u{263A}\u{FE0E}", theme::FG);
+    b.put_fg(1, 0, "#\u{FE0F}\u{20E3} \u{1F44B}\u{1F3FD} \u{1F600} \u{1F1EF}\u{1F1F5}", theme::FG);
+    b.finish()
+}
+
 pub fn box_scene() -> Frame {
     use theme::*;
     let mut b = FrameBuilder::new(32, 8);
@@ -343,6 +353,33 @@ pub fn showcase() -> Frame {
     let col = b.put_fg(18, 0, "$ ", GREEN);
     let col = b.put_fg(18, col, "cargo run --example frame_png", FG);
     b.cursor(col, 18, CursorShape::Block);
+    b.finish()
+}
+
+/// A full screen of syntax-coloured code, for timing (`frame_png --bench`).
+pub fn busy_scene(cols: u16, rows: u16) -> Frame {
+    use theme::*;
+    const WORDS: [&str; 24] = [
+        "fn", "let", "mut", "self", "frame", "->", "=>", "!=", "==", "Result<()>", "Vec<u8>", "match",
+        "Some(x)", "None", "{", "}", "&&", "||", "0x1F", "\"text\"", "impl", "0..n", "where", "println!",
+    ];
+    const COLORS: [Rgb; 9] = [FG, PURPLE, BLUE, YELLOW, GREEN, ORANGE, CYAN, RED, COMMENT];
+    let mut b = FrameBuilder::new(cols, rows);
+    let mut seed = 0x2545_f491_u32;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    for row in 0..rows {
+        let mut col = next(8) as u16;
+        while col < cols {
+            let style = Style { attrs: if next(10) == 0 { Attrs::BOLD } else { Attrs::empty() }, ..style(COLORS[next(9)]) };
+            col = b.put(row, col, WORDS[next(WORDS.len())], style) + 1;
+        }
+    }
+    b.cursor(0, rows - 1, CursorShape::Block);
     b.finish()
 }
 

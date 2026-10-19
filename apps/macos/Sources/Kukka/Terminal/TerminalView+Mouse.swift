@@ -1,76 +1,69 @@
 import AppKit
-import KukkaModel
+import KukkaCore
 
 extension TerminalView {
-    /// Event location in physical pixels from the top-left corner (the view is flipped).
-    func pixelPosition(_ event: NSEvent) -> CGPoint {
-        convertToBacking(convert(event.locationInWindow, from: nil))
-    }
-
-    private func send(_ event: NSEvent, _ action: MouseButtonEvent.Action, _ button: MouseButton) -> Bool {
-        surface.mouseButton(MouseButtonEvent(
-            action: action,
-            button: button,
-            position: pixelPosition(event),
-            mods: Modifiers(event.modifierFlags),
-            clickCount: max(1, event.clickCount)))
+    @discardableResult
+    private func sendMouse(_ event: NSEvent, _ action: KukkaMouseAction, _ button: KukkaMouseButton) -> KukkaMouseOutcome {
+        // Surface pixels from the top-left corner (the view is flipped).
+        let p = convertToBacking(convert(event.locationInWindow, from: nil))
+        var e = KukkaMouseEvent(action: action, button: button, mods: event.modifierFlags.kukkaMods,
+                                x: Float(p.x), y: Float(p.y))
+        return kukka_app_mouse(core.handle, pane.raw, &e)
     }
 
     override func mouseDown(with event: NSEvent) {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
-        _ = send(event, .press, .left)
+        sendMouse(event, KUKKA_MOUSE_ACTION_PRESS, KUKKA_MOUSE_BUTTON_LEFT)
     }
 
-    override func mouseUp(with event: NSEvent) { _ = send(event, .release, .left) }
+    override func mouseUp(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_RELEASE, KUKKA_MOUSE_BUTTON_LEFT) }
 
     override func rightMouseDown(with event: NSEvent) {
         // With mouse reporting on, the program gets the click; otherwise the context menu.
-        if !send(event, .press, .right) { super.rightMouseDown(with: event) }
+        if sendMouse(event, KUKKA_MOUSE_ACTION_PRESS, KUKKA_MOUSE_BUTTON_RIGHT) == KUKKA_MOUSE_OUTCOME_IGNORED {
+            super.rightMouseDown(with: event)
+        }
     }
 
-    override func rightMouseUp(with event: NSEvent) { _ = send(event, .release, .right) }
+    override func rightMouseUp(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_RELEASE, KUKKA_MOUSE_BUTTON_RIGHT) }
+    override func otherMouseDown(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_PRESS, Self.button(event)) }
+    override func otherMouseUp(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_RELEASE, Self.button(event)) }
 
-    override func otherMouseDown(with event: NSEvent) { _ = send(event, .press, Self.button(event)) }
-    override func otherMouseUp(with event: NSEvent) { _ = send(event, .release, Self.button(event)) }
-
-    private static func button(_ event: NSEvent) -> MouseButton {
-        event.buttonNumber == 2 ? .middle : .other(event.buttonNumber + 1)
+    private static func button(_ event: NSEvent) -> KukkaMouseButton {
+        switch event.buttonNumber {
+        case 3: KUKKA_MOUSE_BUTTON_BACK
+        case 4: KUKKA_MOUSE_BUTTON_FORWARD
+        default: KUKKA_MOUSE_BUTTON_MIDDLE
+        }
     }
 
-    override func mouseMoved(with event: NSEvent) {
-        surface.mouseMoved(to: pixelPosition(event), mods: Modifiers(event.modifierFlags))
-    }
-
-    override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
-    override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
-    override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_NONE) }
+    override func mouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_LEFT) }
+    override func rightMouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_RIGHT) }
+    override func otherMouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, Self.button(event)) }
 
     override func scrollWheel(with event: NSEvent) {
-        let momentum: ScrollEvent.Momentum = switch event.momentumPhase {
-        case .began: .began
-        case .changed, .stationary: .changed
-        case .ended, .cancelled: .ended
-        default: .none
-        }
-        surface.scroll(ScrollEvent(
-            dx: event.scrollingDeltaX,
-            dy: event.scrollingDeltaY,
-            precise: event.hasPreciseScrollingDeltas,
-            momentum: momentum,
-            position: pixelPosition(event),
-            mods: Modifiers(event.modifierFlags)))
+        // The core takes lines (negative: up into history) and keeps the fractions.
+        // Trackpads report points, wheel mice report lines.
+        let dy = event.scrollingDeltaY
+        guard dy != 0 else { return }
+        let lines = event.hasPreciseScrollingDeltas ? dy / (Double(metrics?.cell_height ?? 34) / scale) : dy
+        kukka_app_scroll(core.handle, pane.raw, -lines)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Split Right", action: #selector(TerminalWindowController.splitRight(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Split Down", action: #selector(TerminalWindowController.splitDown(_:)), keyEquivalent: "")
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Clear Buffer", action: #selector(clearBuffer(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Close", action: #selector(TerminalWindowController.closeFocusedPane(_:)), keyEquivalent: "")
+        for (title, id) in [("Copy", "copy"), ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
+                            ("Split Down", "split:down"), ("", ""), ("Clear Scrollback", "clear_scrollback"),
+                            ("Close Pane", "close_pane")] {
+            guard !id.isEmpty else {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: title, action: #selector(performCoreAction(_:)), keyEquivalent: "")
+            item.representedObject = id
+            menu.addItem(item)
+        }
         return menu
     }
 }

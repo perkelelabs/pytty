@@ -108,8 +108,9 @@ pub(crate) trait Backend: Send {
     /// The pixels of the last frame (offscreen targets only).
     fn read_pixels(&mut self) -> Result<Image, RenderError>;
 
+    /// The last finished frame; it stays reserved until `release_dmabuf`.
     #[cfg(target_os = "linux")]
-    fn dmabuf(&self) -> Option<crate::DmabufFrame>;
+    fn dmabuf(&mut self) -> Option<crate::DmabufFrame>;
 
     #[cfg(target_os = "linux")]
     fn release_dmabuf(&mut self, id: u64);

@@ -1,15 +1,20 @@
-//! Unix PTY: `posix_openpt`, and a child that starts a new session with the PTY slave as
-//! its controlling terminal.
+//! Unix PTY: `posix_openpt`, and a child started with `posix_spawn` in a new session with
+//! the PTY slave as its controlling terminal.
+//!
+//! `posix_spawn` instead of `fork`: forking a multithreaded process runs libSystem's
+//! atfork handlers in the child, and on macOS those abort (the child dies with SIGKILL)
+//! when another thread was initialising a library at that moment, e.g. CoreFoundation
+//! state used by FSEvents. `posix_spawn` runs no code in the child before `exec`. The new
+//! session (`POSIX_SPAWN_SETSID`) is created before the file actions run, so opening the
+//! slave as the child's stdin makes it the controlling terminal on macOS and Linux.
 
-use std::ffi::{CStr, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
@@ -22,56 +27,29 @@ use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 use crate::{Command, ExitStatus, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
-    // macOS rejects O_CLOEXEC in posix_openpt, so set it right after.
+    // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
+    // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
     let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
     rustix::io::fcntl_setfd(&master, FdFlags::CLOEXEC)?;
     rustix::pty::grantpt(&master)?;
     rustix::pty::unlockpt(&master)?;
     let slave_path = rustix::pty::ptsname(&master, Vec::new())?;
+
+    // UTF-8 aware line editing (backspace over multi-byte characters in cooked mode). The
+    // child opens the slave itself; this descriptor only configures it.
     let slave = rustix::fs::open(
         slave_path.as_c_str(),
         OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-
-    // UTF-8 aware line editing (backspace over multi-byte characters in cooked mode).
     let mut attrs = termios::tcgetattr(&slave)?;
     attrs.input_modes |= InputModes::IUTF8;
     termios::tcsetattr(&slave, OptionalActions::Now, &attrs)?;
     termios::tcsetwinsize(&master, winsize(size))?;
 
-    let mut cmd = build_command(command);
-    cmd.stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
-        .stderr(Stdio::from(slave));
-    // SAFETY: the closure only makes async-signal-safe calls (setsid, ioctl, signal).
-    unsafe {
-        cmd.pre_exec(|| {
-            // A new session without a controlling terminal, then make the slave (already on
-            // stdin) the controlling terminal so job control and SIGWINCH work.
-            rustix::process::setsid()?;
-            rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
-            for signal in [
-                libc::SIGCHLD,
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTERM,
-                libc::SIGALRM,
-            ] {
-                libc::signal(signal, libc::SIG_DFL);
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn()?;
-    let pid = i32::try_from(child.id())
-        .ok()
-        .and_then(Pid::from_raw)
-        .ok_or_else(|| io::Error::other("invalid child pid"))?;
-    // Close the parent's copies of the slave so reads see end of file once the child side
-    // is gone.
-    drop(cmd);
+    let pid = spawn_child(command, &slave_path)?;
+    // Without the parent's copy, reads see end of file once the child side is gone.
+    drop(slave);
 
     Ok(Pty {
         reader: PtyReader(File::from(master.try_clone()?)),
@@ -85,7 +63,22 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     })
 }
 
-fn build_command(command: &Command) -> std::process::Command {
+/// `POSIX_SPAWN_SETSID`; the libc crate lacks it for Apple targets.
+#[cfg(target_vendor = "apple")]
+const POSIX_SPAWN_SETSID: libc::c_short = 0x0400;
+#[cfg(not(target_vendor = "apple"))]
+const POSIX_SPAWN_SETSID: libc::c_short = libc::POSIX_SPAWN_SETSID as libc::c_short;
+
+/// macOS: the child inherits only the descriptors the file actions set up, whatever else
+/// the app has open. Elsewhere every descriptor kukka opens is close-on-exec already.
+#[cfg(target_vendor = "apple")]
+const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short =
+    libc::POSIX_SPAWN_CLOEXEC_DEFAULT as libc::c_short;
+#[cfg(not(target_vendor = "apple"))]
+const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0;
+
+/// Start the child with `tty` as its stdin, stdout, stderr and controlling terminal.
+fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
     let (program, argv0) = match command.program() {
         Some(program) => (program.to_owned(), program.to_owned()),
         None => {
@@ -94,18 +87,159 @@ fn build_command(command: &Command) -> std::process::Command {
             (shell, argv0)
         }
     };
-    let mut cmd = std::process::Command::new(program);
-    cmd.arg0(argv0).args(&command.args);
-    if let Some(dir) = command.working_dir() {
-        cmd.current_dir(dir);
-    }
-    for (key, value) in command.env_changes() {
-        match value {
-            Some(value) => cmd.env(key, value),
-            None => cmd.env_remove(key),
+    let program = c_string(&program)?;
+    let argv = std::iter::once(argv0.as_os_str())
+        .chain(command.args.iter().map(OsString::as_os_str))
+        .map(c_string)
+        .collect::<io::Result<Vec<_>>>()?;
+    let envp = environment(command)
+        .into_iter()
+        .map(|(key, value)| {
+            let mut pair = key;
+            pair.push("=");
+            pair.push(value);
+            c_string(&pair)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let cwd = command
+        .working_dir()
+        .map(|dir| c_string(dir.as_os_str()))
+        .transpose()?;
+
+    let mut attr = SpawnAttr::new()?;
+    let flags = POSIX_SPAWN_SETSID
+        | POSIX_SPAWN_CLOEXEC_DEFAULT
+        | libc::POSIX_SPAWN_SETSIGDEF as libc::c_short
+        | libc::POSIX_SPAWN_SETSIGMASK as libc::c_short;
+    let mut actions = FileActions::new()?;
+    // SAFETY: the attribute and action objects are initialized and outlive the calls; all
+    // strings are NUL-terminated and alive until `posix_spawn` returns.
+    unsafe {
+        check(libc::posix_spawnattr_setflags(&mut attr.0, flags))?;
+        // Signals the app ignores or blocks (Rust ignores SIGPIPE) must not leak into the
+        // shell.
+        let mut all = MaybeUninit::<libc::sigset_t>::uninit();
+        libc::sigfillset(all.as_mut_ptr());
+        check(libc::posix_spawnattr_setsigdefault(
+            &mut attr.0,
+            all.as_ptr(),
+        ))?;
+        let mut none = MaybeUninit::<libc::sigset_t>::uninit();
+        libc::sigemptyset(none.as_mut_ptr());
+        check(libc::posix_spawnattr_setsigmask(&mut attr.0, none.as_ptr()))?;
+
+        check(libc::posix_spawn_file_actions_addopen(
+            &mut actions.0,
+            0,
+            tty.as_ptr(),
+            libc::O_RDWR,
+            0,
+        ))?;
+        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 1))?;
+        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 2))?;
+        if let Some(cwd) = &cwd {
+            check(libc::posix_spawn_file_actions_addchdir_np(
+                &mut actions.0,
+                cwd.as_ptr(),
+            ))?;
+        }
+
+        let argv_ptrs = null_terminated(&argv);
+        let envp_ptrs = null_terminated(&envp);
+        let spawn = if program.as_bytes().contains(&b'/') {
+            libc::posix_spawn
+        } else {
+            libc::posix_spawnp
         };
+        let mut pid: libc::pid_t = 0;
+        check(spawn(
+            &mut pid,
+            program.as_ptr(),
+            &actions.0,
+            &attr.0,
+            argv_ptrs.as_ptr(),
+            envp_ptrs.as_ptr(),
+        ))?;
+        Pid::from_raw(pid).ok_or_else(|| io::Error::other("posix_spawn returned no pid"))
     }
-    cmd
+}
+
+/// The inherited environment with the command's changes applied in order.
+fn environment(command: &Command) -> Vec<(OsString, OsString)> {
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    for (key, value) in command.env_changes() {
+        vars.retain(|(k, _)| k != key);
+        if let Some(value) = value {
+            vars.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    vars
+}
+
+fn c_string(s: &OsStr) -> io::Result<CString> {
+    CString::new(s.as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} contains a NUL byte", s.to_string_lossy()),
+        )
+    })
+}
+
+fn null_terminated(strings: &[CString]) -> Vec<*mut libc::c_char> {
+    strings
+        .iter()
+        .map(|s| s.as_ptr().cast_mut())
+        .chain(std::iter::once(std::ptr::null_mut()))
+        .collect()
+}
+
+/// posix_spawn functions return an error number instead of setting `errno`.
+fn check(rc: libc::c_int) -> io::Result<()> {
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(rc))
+    }
+}
+
+struct SpawnAttr(libc::posix_spawnattr_t);
+
+impl SpawnAttr {
+    fn new() -> io::Result<Self> {
+        let mut attr = MaybeUninit::<libc::posix_spawnattr_t>::uninit();
+        // SAFETY: initializes `attr`; on success it is valid until destroyed in Drop.
+        unsafe {
+            check(libc::posix_spawnattr_init(attr.as_mut_ptr()))?;
+            Ok(Self(attr.assume_init()))
+        }
+    }
+}
+
+impl Drop for SpawnAttr {
+    fn drop(&mut self) {
+        // SAFETY: initialized in `new`.
+        unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
+    }
+}
+
+struct FileActions(libc::posix_spawn_file_actions_t);
+
+impl FileActions {
+    fn new() -> io::Result<Self> {
+        let mut actions = MaybeUninit::<libc::posix_spawn_file_actions_t>::uninit();
+        // SAFETY: initializes `actions`; on success it is valid until destroyed in Drop.
+        unsafe {
+            check(libc::posix_spawn_file_actions_init(actions.as_mut_ptr()))?;
+            Ok(Self(actions.assume_init()))
+        }
+    }
+}
+
+impl Drop for FileActions {
+    fn drop(&mut self) {
+        // SAFETY: initialized in `new`.
+        unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
+    }
 }
 
 /// A leading dash in `argv[0]` makes a shell a login shell.

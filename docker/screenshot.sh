@@ -12,7 +12,7 @@ export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json)"
 export GTK_A11Y=none
 
 weston --backend=headless --renderer=gl --width=1280 --height=820 --socket="$WAYLAND_DISPLAY" \
-    --idle-time=0 --shell=kiosk --log="$XDG_RUNTIME_DIR/weston.log" &
+    --idle-time=0 --log="$XDG_RUNTIME_DIR/weston.log" &
 weston_pid=$!
 trap 'kill $weston_pid 2>/dev/null || true' EXIT
 

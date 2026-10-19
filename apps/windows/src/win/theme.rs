@@ -1,4 +1,4 @@
-//! System theme (light/dark, accent) and the chrome palette derived from it.
+//! System theme (light/dark) and the chrome palette derived from it.
 //!
 //! Dark mode detection follows Microsoft's documented approach for Win32 apps: read
 //! `UISettings::GetColorValue(Foreground)` and treat a light foreground as dark mode.
@@ -31,6 +31,10 @@ impl Color {
         Self { a, ..self }
     }
 
+    pub fn from_rgb(c: kukka_core::frame_types::Rgb, alpha: f32) -> Self {
+        Self { r: f32::from(c.r) / 255.0, g: f32::from(c.g) / 255.0, b: f32::from(c.b) / 255.0, a: alpha }
+    }
+
     fn luminance(self) -> f32 {
         0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b
     }
@@ -39,15 +43,18 @@ impl Color {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    pub accent: Color,
     /// Mica Alt backdrop is available (Windows 11 22H2+); otherwise the strip is painted solid.
     pub backdrop: bool,
 }
 
 impl Theme {
     pub fn system() -> Self {
-        let (dark, accent) = read_ui_settings().unwrap_or((true, Color::rgb(0x00, 0x78, 0xD4)));
-        Self { dark, accent, backdrop: frame::system_backdrop_supported() }
+        let dark = read_dark_mode().unwrap_or(true);
+        Self { dark, backdrop: frame::system_backdrop_supported() }
+    }
+
+    pub fn appearance(&self) -> kukka_core::Appearance {
+        if self.dark { kukka_core::Appearance::Dark } else { kukka_core::Appearance::Light }
     }
 
     pub fn palette(&self) -> Palette {
@@ -55,12 +62,9 @@ impl Theme {
     }
 }
 
-fn read_ui_settings() -> windows::core::Result<(bool, Color)> {
-    let settings = UISettings::new()?;
-    let fg = settings.GetColorValue(UIColorType::Foreground)?;
-    let accent = settings.GetColorValue(UIColorType::Accent)?;
-    let fg = Color::rgba(fg.R, fg.G, fg.B, fg.A);
-    Ok((fg.luminance() > 0.5, Color::rgba(accent.R, accent.G, accent.B, accent.A)))
+fn read_dark_mode() -> windows::core::Result<bool> {
+    let fg = UISettings::new()?.GetColorValue(UIColorType::Foreground)?;
+    Ok(Color::rgba(fg.R, fg.G, fg.B, fg.A).luminance() > 0.5)
 }
 
 /// Colours mirror Windows Terminal / WinUI 3 TabView and caption button resources.
@@ -83,7 +87,6 @@ pub struct Palette {
     pub terminal_bg: Color,
     pub terminal_fg: Color,
     pub divider: Color,
-    pub focus: Color,
 }
 
 impl Palette {
@@ -106,7 +109,6 @@ impl Palette {
             terminal_bg,
             terminal_fg: Color::rgb(0xCC, 0xCC, 0xCC),
             divider: Color::rgba(0xFF, 0xFF, 0xFF, 0x30),
-            focus: theme.accent,
         }
     }
 
@@ -129,7 +131,6 @@ impl Palette {
             terminal_bg,
             terminal_fg: Color::rgb(0x1E, 0x1E, 0x1E),
             divider: Color::rgba(0x00, 0x00, 0x00, 0x30),
-            focus: theme.accent,
         }
     }
 }

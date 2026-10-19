@@ -11,8 +11,9 @@ rust-version.workspace = true
 crate-type = ["staticlib", "lib"]
 
 [dependencies]
-# Linked now so the packaging pipeline proves libghostty-vt (Zig-built) ends up in both slices.
-kukka-vt = { path = "../kukka-vt" }
+kukka-core = { path = "../kukka-core" }
+kukka-render = { path = "../kukka-render" }
+kukka-text = { path = "../kukka-text" }
 
 [lints]
 workspace = true

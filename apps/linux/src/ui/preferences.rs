@@ -1,16 +1,18 @@
 //! Preferences dialog (`AdwPreferencesDialog`, the libadwaita 1.6+ successor of
-//! `AdwPreferencesWindow`). Small by design: common options here, everything else in the
-//! TOML config file. Rows bind to `KukkaApplication` properties, which become reads/writes of
-//! the `kukka-core` config once it lands.
+//! `AdwPreferencesWindow`). Only frontend settings live here (colour scheme, quick terminal);
+//! everything else is the core's TOML config, which the dialog opens in the user's editor.
+
+use std::path::Path;
 
 use adw::prelude::*;
-use gtk::{gio, glib, pango};
+use gtk::glib;
+use kukka_core::Config;
 
-use super::app::KukkaApplication;
+use super::app::{KukkaApplication, with_ws};
 
 const QUICK_COMMAND: &str = "kukka --toggle-quick-terminal";
 
-pub fn present(app: &KukkaApplication, parent: Option<&gtk::Window>) {
+pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Widget>>) {
     let dialog = adw::PreferencesDialog::new();
     dialog.add(&appearance_page(app));
     dialog.add(&quick_terminal_page(app, &dialog));
@@ -46,53 +48,11 @@ fn appearance_page(app: &KukkaApplication) -> adw::PreferencesPage {
     style.add(&scheme);
     page.add(&style);
 
-    let text = adw::PreferencesGroup::builder().title("Text").build();
-    let dialog = gtk::FontDialog::builder().title("Terminal Font").build();
-    dialog.set_filter(Some(&gtk::CustomFilter::new(|item| {
-        if let Some(family) = item.downcast_ref::<pango::FontFamily>() {
-            family.is_monospace()
-        } else {
-            item.downcast_ref::<pango::FontFace>()
-                .is_none_or(|face| face.family().is_monospace())
-        }
-    })));
-    let font_button = gtk::FontDialogButton::builder()
-        .dialog(&dialog)
-        .level(gtk::FontLevel::Font)
-        .valign(gtk::Align::Center)
-        .font_desc(&pango::FontDescription::from_string(&app.font()))
-        .build();
-    font_button.connect_font_desc_notify(glib::clone!(
-        #[weak]
-        app,
-        move |button| {
-            if let Some(desc) = button.font_desc() {
-                app.set_font(desc.to_string());
-            }
-        }
-    ));
-    let font = adw::ActionRow::builder()
-        .title("Font")
-        .activatable_widget(&font_button)
-        .build();
-    font.add_suffix(&font_button);
-    text.add(&font);
-    let dim = adw::SwitchRow::builder()
-        .title("Dim Inactive Panes")
-        .subtitle("Fade split panes that do not have keyboard focus")
-        .build();
-    app.bind_property("dim-inactive", &dim, "active")
-        .sync_create()
-        .bidirectional()
-        .build();
-    text.add(&dim);
-    page.add(&text);
-
     let config = adw::PreferencesGroup::builder()
         .title("Configuration File")
-        .description("Every option, including ones not shown here, lives in one TOML file.")
+        .description("Fonts, colours, shortcuts, profiles and everything else live in one TOML file. Changes apply when you save it.")
         .build();
-    let path = glib::user_config_dir().join("kukka").join("config.toml");
+    let path = with_ws(|ws| ws.config_path().map(Path::to_path_buf)).or_else(Config::default_path).unwrap_or_default();
     let open = gtk::Button::builder()
         .icon_name("document-edit-symbolic")
         .tooltip_text("Open in Text Editor")
@@ -105,17 +65,12 @@ fn appearance_page(app: &KukkaApplication) -> adw::PreferencesPage {
         .subtitle_selectable(true)
         .activatable_widget(&open)
         .build();
-    open.connect_clicked(move |button| {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if !path.exists() {
-            let _ = std::fs::write(&path, "# kukka configuration\n");
-        }
-        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-        let window = button.root().and_downcast::<gtk::Window>();
-        launcher.launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
-    });
+    // The core writes the commented template if the file is missing, then asks us to open it.
+    open.connect_clicked(glib::clone!(
+        #[weak]
+        app,
+        move |_| app.perform("open_config", None)
+    ));
     row.add_suffix(&open);
     config.add(&row);
     page.add(&config);

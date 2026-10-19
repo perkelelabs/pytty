@@ -4,6 +4,8 @@
 //! braille, legacy computing, powerline and text decorations.
 
 mod collection;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod colr;
 mod config;
 mod face;
 mod metrics;

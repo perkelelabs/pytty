@@ -129,6 +129,12 @@ impl ChromeLayout {
         self.buttons.iter().find(|(b, _)| *b == button).map(|(_, r)| *r)
     }
 
+    /// Index of the tab slot under `x`, clamped to the existing tabs (live drag reorder).
+    pub fn tab_slot_at(&self, x: f32) -> Option<usize> {
+        let last = self.tabs.len().checked_sub(1)?;
+        Some(self.tabs.iter().position(|t| x < t.rect.right()).unwrap_or(last))
+    }
+
     /// Hit test in client pixels. Caption buttons span the full strip height (Fitts's law:
     /// the top-right pixel of a maximized window must hit close).
     pub fn hit(&self, x: f32, y: f32) -> ChromeHit {
@@ -209,6 +215,15 @@ mod tests {
         let l = ChromeLayout::compute(&params(700.0, 6));
         assert!(l.tabs[0].close.is_some());
         assert!(l.tabs[1].close.is_none());
+    }
+
+    #[test]
+    fn tab_slot_clamps() {
+        let l = ChromeLayout::compute(&params(1200.0, 3));
+        assert_eq!(l.tab_slot_at(-50.0), Some(0));
+        assert_eq!(l.tab_slot_at(l.tabs[1].rect.x + 1.0), Some(1));
+        assert_eq!(l.tab_slot_at(5000.0), Some(2));
+        assert_eq!(ChromeLayout::compute(&params(1200.0, 0)).tab_slot_at(10.0), None);
     }
 
     #[test]

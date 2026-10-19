@@ -1,104 +1,113 @@
 import AppKit
+import KukkaCore
 
-/// The menu bar, built in code. Actions travel the responder chain:
-/// TerminalView (copy, paste, font size) -> TerminalWindowController (splits, panes)
-/// -> NSWindow (tabs, full screen) -> NSApplication -> AppDelegate (windows, hotkey, secure input).
-/// Shortcuts follow macOS and iTerm2 conventions; they will be driven by the core's
-/// keybinding config once it lands.
+/// The menu bar. Terminal items are the core's actions: titles, shortcuts and enabled /
+/// checked state all come from kukka-core (and so from the user's `[keybindings]`); this
+/// file only decides where each action sits. They dispatch `performCoreAction:` through the
+/// responder chain to the focused TerminalView (or AppDelegate when no terminal is key).
+/// Items that are pure macOS (Services, Hide, Minimize, tab bar) stay native.
 enum MainMenu {
-    static func build() -> NSMenu {
+    /// Builds the menu bar; call `refresh` when the core's bindings change.
+    static func build(_ core: Core) -> NSMenu {
         let main = NSMenu()
         let appName = ProcessInfo.processInfo.processName
 
         let services = NSMenu(title: "Services")
         NSApp.servicesMenu = services
         main.addItem(submenu(appName, [
-            item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            item("Settings\u{2026}", #selector(AppDelegate.openSettings(_:)), ","),
-            item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:)), ""),
+            action("open_config", title: "Settings\u{2026}"),
+            action("reload_config"),
+            item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:))),
             .separator(),
             submenuItem("Services", services),
             .separator(),
             item("Hide \(appName)", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
-            item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
-            item("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q"),
+            action("quit", title: "Quit \(appName)"),
         ]))
 
         main.addItem(submenu("Shell", [
-            item("New Window", #selector(AppDelegate.newWindow(_:)), "n"),
-            item("New Tab", #selector(AppDelegate.newTab(_:)), "t"),
+            action("new_window"),
+            action("new_tab"),
             .separator(),
-            item("Split Right", #selector(TerminalWindowController.splitRight(_:)), "d"),
-            item("Split Down", #selector(TerminalWindowController.splitDown(_:)), "d", [.command, .shift]),
-            item("Split Left", #selector(TerminalWindowController.splitLeft(_:)), ""),
-            item("Split Up", #selector(TerminalWindowController.splitUp(_:)), ""),
+            action("split:right"),
+            action("split:down"),
+            action("split:left"),
+            action("split:up"),
             .separator(),
-            item("Close", #selector(TerminalWindowController.closeFocusedPane(_:)), "w"),
-            item("Close Window", #selector(TerminalWindowController.closeWindow(_:)), "w", [.command, .shift]),
+            action("close_pane"),
+            action("close_tab"),
+            action("close_window"),
+            .separator(),
+            action("reset_terminal"),
         ]))
 
-        let edit = submenu("Edit", [
+        main.addItem(submenu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
             item("Redo", Selector(("redo:")), "z", [.command, .shift]),
             .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"),
-            item("Copy", #selector(TerminalView.copy(_:)), "c"),
-            item("Paste", #selector(TerminalView.paste(_:)), "v"),
-            item("Select All", #selector(TerminalView.selectAll(_:)), "a"),
+            action("copy"),
+            action("paste"),
+            action("select_all"),
             .separator(),
-            submenuItem("Find", NSMenu(title: "Find").with([
-                item("Find\u{2026}", Selector(("find:")), "f"),
-                item("Find Next", Selector(("findNext:")), "g"),
-                item("Find Previous", Selector(("findPrevious:")), "g", [.command, .shift]),
-                item("Use Selection for Find", Selector(("useSelectionForFind:")), "e"),
-            ])),
+            submenuItem("Find", menu("Find", [action("find"), action("find_next"), action("find_previous")])),
             .separator(),
-            item("Clear Buffer", #selector(TerminalView.clearBuffer(_:)), "k"),
-        ])
-        main.addItem(edit)
-
-        main.addItem(submenu("View", [
-            item("Show Tab Bar", #selector(NSWindow.toggleTabBar(_:)), ""),
-            item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:)), "\\", [.command, .shift]),
-            .separator(),
-            item("Zoom Pane", #selector(TerminalWindowController.toggleZoomPane(_:)), "\r", [.command, .shift]),
-            item("Equalize Panes", #selector(TerminalWindowController.equalizePanes(_:)), ""),
-            .separator(),
-            item("Make Text Bigger", #selector(TerminalView.increaseFontSize(_:)), "+"),
-            item("Make Text Smaller", #selector(TerminalView.decreaseFontSize(_:)), "-"),
-            item("Actual Size", #selector(TerminalView.resetFontSize(_:)), "0"),
-            .separator(),
-            // Globe/fn-F is the system-wide full screen shortcut since macOS 15.
-            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", .function),
+            action("clear_scrollback"),
         ]))
 
-        let selectTab = NSMenu(title: "Select Tab")
-        for n in 1...9 {
-            selectTab.addItem(item("Tab \(n)", #selector(AppDelegate.selectTab(_:)), "\(n)", tag: n))
-        }
+        main.addItem(submenu("View", [
+            item("Show Tab Bar", #selector(NSWindow.toggleTabBar(_:))),
+            item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:))),
+            .separator(),
+            action("toggle_zoom"),
+            action("equalize_panes"),
+            submenuItem("Move Divider", menu("Move Divider", [
+                action("resize_pane:left"), action("resize_pane:right"),
+                action("resize_pane:up"), action("resize_pane:down"),
+            ])),
+            .separator(),
+            action("increase_font_size"),
+            action("decrease_font_size"),
+            action("reset_font_size"),
+            .separator(),
+            submenuItem("Scroll", menu("Scroll", [
+                action("scroll_line_up"), action("scroll_line_down"),
+                action("scroll_page_up"), action("scroll_page_down"),
+                action("scroll_to_top"), action("scroll_to_bottom"),
+                .separator(),
+                action("scroll_to_prompt:-1"), action("scroll_to_prompt:1"),
+            ])),
+            .separator(),
+            action("toggle_fullscreen"),
+        ]))
+
         let window = submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
-            item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
+            item("Zoom", #selector(NSWindow.performZoom(_:))),
             .separator(),
-            item("Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "{"),
-            item("Show Next Tab", #selector(NSWindow.selectNextTab(_:)), "}"),
-            submenuItem("Select Tab", selectTab),
-            item("Move Tab to New Window", #selector(NSWindow.moveTabToNewWindow(_:)), ""),
-            item("Merge All Windows", #selector(NSWindow.mergeAllWindows(_:)), ""),
+            action("previous_tab"),
+            action("next_tab"),
+            action("move_tab:-1"),
+            action("move_tab:1"),
+            item("Move Tab to New Window", #selector(NSWindow.moveTabToNewWindow(_:))),
+            item("Merge All Windows", #selector(NSWindow.mergeAllWindows(_:))),
+            submenuItem("Select Tab", menu("Select Tab", (1...8).map { action("select_tab:\($0)") } + [action("select_tab:0")])),
             .separator(),
-            item("Select Previous Pane", #selector(TerminalWindowController.selectPreviousPane(_:)), "["),
-            item("Select Next Pane", #selector(TerminalWindowController.selectNextPane(_:)), "]"),
-            item("Select Pane Above", #selector(TerminalWindowController.selectPaneAbove(_:)), arrow(NSUpArrowFunctionKey), [.command, .option]),
-            item("Select Pane Below", #selector(TerminalWindowController.selectPaneBelow(_:)), arrow(NSDownArrowFunctionKey), [.command, .option]),
-            item("Select Pane Left", #selector(TerminalWindowController.selectPaneLeft(_:)), arrow(NSLeftArrowFunctionKey), [.command, .option]),
-            item("Select Pane Right", #selector(TerminalWindowController.selectPaneRight(_:)), arrow(NSRightArrowFunctionKey), [.command, .option]),
+            action("focus_previous_pane"),
+            action("focus_next_pane"),
+            action("focus_pane:up"),
+            action("focus_pane:down"),
+            action("focus_pane:left"),
+            action("focus_pane:right"),
             .separator(),
-            item("Toggle Hotkey Window", #selector(AppDelegate.toggleHotkeyWindow(_:)), ""),
+            item("Toggle Hotkey Window", #selector(AppDelegate.toggleHotkeyWindow(_:))),
             .separator(),
-            item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), ""),
+            item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
         ])
         main.addItem(window)
         NSApp.windowsMenu = window.submenu
@@ -106,23 +115,78 @@ enum MainMenu {
         let help = submenu("Help", [])
         main.addItem(help)
         NSApp.helpMenu = help.submenu
+
+        refresh(main, core)
         return main
     }
 
-    private static func arrow(_ key: Int) -> String {
-        String(Character(UnicodeScalar(UInt16(key))!))
+    /// Applies the core's titles and shortcuts to every action item.
+    static func refresh(_ menu: NSMenu, _ core: Core) {
+        let actions = core.actions()
+        func walk(_ menu: NSMenu) {
+            for item in menu.items {
+                if let sub = item.submenu { walk(sub) }
+                guard let id = item.representedObject as? String, let info = actions[id] else { continue }
+                if !(item.keepsTitle) { item.title = info.title }
+                let (key, mods) = keyEquivalent(info)
+                item.keyEquivalent = key
+                item.keyEquivalentModifierMask = mods
+            }
+        }
+        walk(menu)
     }
 
-    private static func item(_ title: String, _ action: Selector?, _ key: String,
-                             _ mods: NSEvent.ModifierFlags = .command, tag: Int = 0) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.keyEquivalentModifierMask = key.isEmpty ? [] : mods
-        item.tag = tag
+    /// A core shortcut as an NSMenuItem key equivalent.
+    private static func keyEquivalent(_ info: CoreActionInfo) -> (String, NSEvent.ModifierFlags) {
+        guard let key = info.key else { return ("", []) }
+        var mods: NSEvent.ModifierFlags = []
+        if info.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { mods.insert(.shift) }
+        if info.mods & UInt16(KUKKA_MODS_CTRL) != 0 { mods.insert(.control) }
+        if info.mods & UInt16(KUKKA_MODS_ALT) != 0 { mods.insert(.option) }
+        if info.mods & UInt16(KUKKA_MODS_SUPER) != 0 { mods.insert(.command) }
+        func function(_ k: Int) -> String { String(Character(UnicodeScalar(UInt16(k))!)) }
+        let named: [String: String] = [
+            "Enter": "\r", "Tab": "\t", "Escape": "\u{1b}", "Backspace": "\u{8}", "Space": " ",
+            "Delete": function(NSDeleteFunctionKey), "Insert": function(NSInsertFunctionKey),
+            "Home": function(NSHomeFunctionKey), "End": function(NSEndFunctionKey),
+            "PageUp": function(NSPageUpFunctionKey), "PageDown": function(NSPageDownFunctionKey),
+            "ArrowLeft": function(NSLeftArrowFunctionKey), "ArrowRight": function(NSRightArrowFunctionKey),
+            "ArrowUp": function(NSUpArrowFunctionKey), "ArrowDown": function(NSDownArrowFunctionKey),
+        ]
+        if let k = named[key] { return (k, mods) }
+        if key.hasPrefix("F"), let n = Int(key.dropFirst()), (1...24).contains(n) {
+            return (function(NSF1FunctionKey + n - 1), mods)
+        }
+        return (key.count == 1 ? key : "", mods)
+    }
+
+    // MARK: Builders
+
+    private static func action(_ id: String, title: String? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title ?? id, action: #selector(TerminalView.performCoreAction(_:)), keyEquivalent: "")
+        item.representedObject = id
+        item.keepsTitle = title != nil
+        // Show the shortcut exactly as configured; the core matches keys itself (typed
+        // character, then physical key), so AppKit must not remap it per layout.
+        item.allowsAutomaticKeyEquivalentLocalization = false
         return item
     }
 
+    private static func item(_ title: String, _ action: Selector?, _ key: String = "",
+                             _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = key.isEmpty ? [] : mods
+        return item
+    }
+
+    private static func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+        let menu = NSMenu(title: title)
+        items.forEach(menu.addItem)
+        return menu
+    }
+
     private static func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
-        submenuItem(title, NSMenu(title: title).with(items))
+        submenuItem(title, menu(title, items))
     }
 
     private static func submenuItem(_ title: String, _ menu: NSMenu) -> NSMenuItem {
@@ -132,9 +196,11 @@ enum MainMenu {
     }
 }
 
-private extension NSMenu {
-    func with(_ items: [NSMenuItem]) -> NSMenu {
-        items.forEach(addItem)
-        return self
+private extension NSMenuItem {
+    /// Set on items whose title is macOS-specific ("Settings…", "Quit Kukka") rather than
+    /// the core's generic one; stored in `tag`.
+    var keepsTitle: Bool {
+        get { tag == 1 }
+        set { tag = newValue ? 1 : 0 }
     }
 }

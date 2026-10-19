@@ -127,3 +127,19 @@ fn sprites_fill_whole_cells() {
         assert!(fonts.sprite(sprite).is_some(), "U+{:04X} draws nothing", c as u32);
     }
 }
+
+#[test]
+fn emoji_render_in_colour() {
+    let mut fonts = jetbrains_mono(14.0);
+    for emoji in ["😀", "👍🏽", "🇫🇮", "❤️", "🦀", "✨", "👨‍👩‍👧", "1️⃣"] {
+        let face = fonts.face_for(emoji, FontStyle::Regular);
+        let glyphs = fonts.shape(face, &[RunCell { text: emoji, wide: true }]).to_vec();
+        assert_eq!(glyphs.len(), 1, "{emoji} should shape to one glyph: {glyphs:?}");
+        let bitmap = fonts.rasterize(face, glyphs[0].glyph, 2).expect("visible");
+        assert_eq!(bitmap.format, BitmapFormat::Rgba, "{emoji} is not in colour");
+    }
+    // Text presentation stays monochrome.
+    let face = fonts.face_for("\u{2764}\u{FE0E}", FontStyle::Regular);
+    let glyph = fonts.shape(face, &[RunCell { text: "\u{2764}\u{FE0E}", wide: false }])[0].glyph;
+    assert_eq!(fonts.rasterize(face, glyph, 1).map(|b| b.format), Some(BitmapFormat::Alpha));
+}

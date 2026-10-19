@@ -1,82 +1,179 @@
-//! Test hooks driven by environment variables (used by `docker/screenshot.sh`):
+//! Scripted test hooks for headless verification (`docker/screenshot.sh`).
 //!
-//! - `KUKKA_DEBUG_ACTIONS`: `;`-separated detailed action names run once the first window maps,
-//!   e.g. `win.split-right;win.focus-pane('left');app.preferences`.
-//! - `KUKKA_SCREENSHOT`: after a few frames, render the window to this PNG and quit.
+//! `KUKKA_DEBUG_SCRIPT` holds one step per line, run against the first window once it maps:
+//!
+//! | Step | Does |
+//! |---|---|
+//! | `do <core action id>` | Perform a core action on the focused pane (`split:right`, `copy`) |
+//! | `gaction <app.x / win.x>` | Activate a GTK action (`app.preferences`, `win.tab-overview`) |
+//! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
+//! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
+//! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
+//! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
+//! | `resize <w> <h>` | Resize the window (logical pixels) |
+//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
+//!
+//! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::glib;
+use kukka_core::{MouseAction, MouseButton};
 
-use super::app::KukkaApplication;
+use super::app::{KukkaApplication, with_ws};
 use super::window::KukkaWindow;
 
-/// Frames to wait after the actions ran, so allocation, idle focus and animations settle.
-const SETTLE_FRAMES: u32 = 30;
+const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_millis(16);
+/// Consecutive quiet polls (no pending frame or event) before a screenshot.
+const SETTLE_POLLS: u32 = 6;
 
 pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
-    let actions = std::env::var("KUKKA_DEBUG_ACTIONS").unwrap_or_default();
-    let screenshot = std::env::var_os("KUKKA_SCREENSHOT");
-    if actions.is_empty() && screenshot.is_none() {
+    let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
+    let screenshot = std::env::var_os("KUKKA_SCREENSHOT").map(PathBuf::from);
+    if script.trim().is_empty() && screenshot.is_none() {
         return;
     }
-    let started = Rc::new(Cell::new(false));
-    win.connect_map(glib::clone!(
+    // Only the first window runs the script.
+    if app.windows().len() > 1 {
+        return;
+    }
+    let handler = std::rc::Rc::new(std::cell::Cell::new(None));
+    let id = win.connect_map(glib::clone!(
         #[weak]
         app,
+        #[strong]
+        handler,
         move |win| {
-            if started.replace(true) {
-                return;
+            if let Some(id) = handler.take() {
+                win.disconnect(id);
             }
-            for action in actions.split(';').map(str::trim).filter(|a| !a.is_empty()) {
-                if let Err(err) = run_action(&app, win.upcast_ref(), action) {
-                    eprintln!("KUKKA_DEBUG_ACTIONS: {action}: {err}");
-                }
-            }
-            let Some(path) = screenshot.clone() else {
-                return;
-            };
-            let frames = Cell::new(0);
-            win.add_tick_callback(glib::clone!(
-                #[weak]
-                app,
-                #[upgrade_or]
-                glib::ControlFlow::Break,
-                move |win, _| {
-                    frames.set(frames.get() + 1);
-                    if frames.get() < SETTLE_FRAMES {
-                        return glib::ControlFlow::Continue;
-                    }
-                    // Dialogs (preferences, about) are part of the window's widget tree.
-                    if let Err(err) = save_png(win.upcast_ref(), &path) {
-                        eprintln!("KUKKA_SCREENSHOT: {err}");
-                    }
+            let (win, script, screenshot) = (win.clone(), script.clone(), screenshot.clone());
+            glib::spawn_future_local(async move {
+                run(&win, &script, screenshot.as_deref()).await;
+                if let Some(path) = screenshot {
+                    shot(&win, &path).await;
                     app.quit();
-                    glib::ControlFlow::Break
                 }
-            ));
+            });
         }
     ));
+    handler.set(Some(id));
 }
 
-fn run_action(
-    app: &KukkaApplication,
-    win: &gtk::Widget,
-    detailed: &str,
-) -> Result<(), glib::Error> {
-    let (name, target) = gio::Action::parse_detailed_name(detailed)?;
-    match name.strip_prefix("app.") {
-        Some(app_action) => app.activate_action(app_action, target.as_ref()),
-        None => win
-            .activate_action(&name, target.as_ref())
-            .map_err(|e| glib::Error::new(glib::FileError::Inval, &e.to_string()))?,
+async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Path>) {
+    for line in script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (step, arg) = line.split_once(' ').unwrap_or((line, ""));
+        settle(win).await;
+        let Some(app) = KukkaApplication::get() else { return };
+        match step {
+            "do" => app.perform(arg, win.focused_pane()),
+            "gaction" => {
+                let target: &gtk::Widget = win.upcast_ref();
+                match arg.strip_prefix("app.") {
+                    Some(name) => app.activate_action(name, None),
+                    None => {
+                        let _ = target.activate_action(arg, None);
+                    }
+                }
+            }
+            "type" => {
+                if let Some(pane) = win.focused_pane() {
+                    with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
+                }
+            }
+            "expect" => {
+                let start = Instant::now();
+                while !win.focused_terminal().is_some_and(|t| t.screen_text().contains(arg)) {
+                    if start.elapsed() > EXPECT_TIMEOUT {
+                        eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {arg:?}");
+                        break;
+                    }
+                    glib::timeout_future(POLL).await;
+                }
+            }
+            "select" => select(win, arg),
+            "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg))),
+            "commit" => win.focused_terminal().iter().for_each(|t| {
+                t.set_preedit(None);
+                t.commit_text(arg);
+            }),
+            "resize" => {
+                let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
+                if let (Some(w), Some(h)) = (size.next(), size.next()) {
+                    win.set_default_size(w, h);
+                }
+            }
+            "shot" => {
+                if let Some(base) = screenshot {
+                    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    shot(win, &base.with_file_name(format!("{stem}-{arg}.png"))).await;
+                }
+            }
+            _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
+        }
     }
-    Ok(())
 }
 
-fn save_png(win: &gtk::Window, path: &std::ffi::OsStr) -> Result<(), String> {
+/// `\n` (sent as Enter, i.e. CR), `\t`, `\e` and `\\`; anything else stays as written.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('e') => out.push('\x1b'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Drag-selects between two cells of the focused pane through the core's mouse handling.
+fn select(win: &KukkaWindow, arg: &str) {
+    let v: Vec<f64> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let (Some(term), [c1, r1, c2, r2]) = (win.focused_terminal(), v[..]) else { return };
+    let ((cw, ch), padding) = term.cell_geometry();
+    let at = |c: f64, r: f64| (padding + (c + 0.5) * cw, padding + (r + 0.5) * ch);
+    let state = gtk::gdk::ModifierType::empty();
+    let (x1, y1) = at(c1, r1);
+    let (x2, y2) = at(c2, r2);
+    term.send_mouse(MouseAction::Press, Some(MouseButton::Left), x1, y1, state);
+    term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), (x1 + x2) / 2.0, (y1 + y2) / 2.0, state);
+    term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), x2, y2, state);
+    term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
+}
+
+/// Waits until no pane has a frame pending and events are drained for a few polls in a row.
+async fn settle(win: &KukkaWindow) {
+    let mut quiet = 0;
+    while quiet < SETTLE_POLLS {
+        glib::timeout_future(POLL).await;
+        let busy = win.terminals().iter().any(|t| t.frame_pending());
+        quiet = if busy { 0 } else { quiet + 1 };
+    }
+}
+
+async fn shot(win: &KukkaWindow, path: &std::path::Path) {
+    settle(win).await;
+    if let Err(err) = save_png(win.upcast_ref(), path) {
+        eprintln!("KUKKA_SCREENSHOT: {err}");
+    }
+}
+
+fn save_png(win: &gtk::Window, path: &std::path::Path) -> Result<(), String> {
     let (width, height) = (f64::from(win.width()), f64::from(win.height()));
     let paintable = gtk::WidgetPaintable::new(Some(win));
     let snapshot = gtk::Snapshot::new();

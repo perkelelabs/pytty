@@ -22,6 +22,7 @@ impl Rect {
         self.y + self.h
     }
 
+    #[cfg(test)]
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
@@ -44,6 +45,18 @@ impl Rect {
         let (x0, y0) = (self.x.round(), self.y.round());
         let (x1, y1) = (self.right().round(), self.bottom().round());
         Self::new(x0, y0, x1 - x0, y1 - y0)
+    }
+}
+
+impl From<kukka_core::Rect> for Rect {
+    fn from(r: kukka_core::Rect) -> Self {
+        Self::new(r.x, r.y, r.width, r.height)
+    }
+}
+
+impl Rect {
+    pub fn to_core(self) -> kukka_core::Rect {
+        kukka_core::Rect::new(self.x, self.y, self.w, self.h)
     }
 }
 

@@ -1,0 +1,207 @@
+import AppKit
+import KukkaCore
+import KukkaModel
+
+/// Carries out the core's events: creates and closes native windows, applies layout
+/// snapshots, does the platform work actions ask for (clipboard, full screen, ...), and
+/// reports native tab drags back to the core.
+final class TerminalWindows: CoreDelegate {
+    let core: Core
+    private(set) var groups: [UInt64: WindowGroup] = [:]
+    /// Tab windows and pane views by core id. They outlive a single group because tabs move
+    /// between windows; anything no group shows any more is freed after each event batch.
+    var tabs: [UInt64: TabWindowController] = [:]
+    private var paneViews: [PaneID: TerminalView] = [:]
+    /// The next window the core opens is shown in this panel (the hotkey window).
+    var pendingPanel: NSWindow?
+    /// Called when the menu shortcuts may have changed (config reload).
+    var onConfigReloaded: (() -> Void)?
+
+    private var tabGroupObservations: [NSKeyValueObservation] = []
+    private var reconcileScheduled = false
+
+    init(core: Core) {
+        self.core = core
+        core.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(nativeTabsMayHaveChanged), name: NSWindow.didBecomeKeyNotification, object: nil)
+    }
+
+    /// The pane keystrokes go to, if any terminal window is key.
+    var keyPane: PaneID? {
+        groups.values.first(where: \.hasKeyWindow)?.focusedPane
+    }
+
+    func view(for pane: PaneID) -> TerminalView? { paneViews[pane] }
+
+    func tabID(of window: NSWindow) -> UInt64? {
+        (window.windowController as? TabWindowController)?.tabID
+    }
+
+    /// The views for a layout's panes (created on first sight) at the window's font size.
+    func views(for layout: WindowLayout) -> [PaneID: TerminalView] {
+        var result: [PaneID: TerminalView] = [:]
+        for pane in layout.panes {
+            let view = paneViews[pane] ?? TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
+            view.fontSize = layout.fontSize
+            paneViews[pane] = view
+            result[pane] = view
+        }
+        return result
+    }
+
+    /// Frees every renderer before the core goes away.
+    func closeAll() {
+        groups.values.forEach { $0.close() }
+        groups.removeAll()
+        collectGarbage()
+    }
+
+    // MARK: CoreDelegate
+
+    func core(_ core: Core, paneNeedsDisplay pane: PaneID) {
+        paneViews[pane]?.setNeedsDraw()
+    }
+
+    func core(_ core: Core, handle event: CoreEvent) {
+        switch event.kind {
+        case KUKKA_EVENT_KIND_WINDOW_OPENED:
+            let presentation: WindowGroup.Presentation = pendingPanel.map { .panel($0) } ?? .tabs
+            pendingPanel = nil
+            groups[event.window] = WindowGroup(id: event.window, windows: self, presentation: presentation)
+        case KUKKA_EVENT_KIND_WINDOW_CLOSED:
+            groups.removeValue(forKey: event.window)?.close()
+        case KUKKA_EVENT_KIND_LAYOUT_CHANGED, KUKKA_EVENT_KIND_TITLE_CHANGED:
+            guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
+            group.apply(layout)
+        case KUKKA_EVENT_KIND_BELL:
+            NSSound.beep()
+            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+        case KUKKA_EVENT_KIND_COPY_TO_CLIPBOARD:
+            // The primary selection is an X11/Wayland concept.
+            guard !event.primary, let text = event.text else { return }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+        case KUKKA_EVENT_KIND_PASTE_REQUESTED:
+            guard !event.primary, let text = NSPasteboard.general.terminalText() else { return }
+            paneViews[event.pane]?.paste(text: text)
+        case KUKKA_EVENT_KIND_FONT_SIZE_CHANGED:
+            for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
+        case KUKKA_EVENT_KIND_TOGGLE_FULLSCREEN:
+            groups[event.window]?.activeWindow?.toggleFullScreen(nil)
+        case KUKKA_EVENT_KIND_OPEN_CONFIG:
+            guard let path = event.text else { return }
+            openInEditor(URL(filePath: path))
+        case KUKKA_EVENT_KIND_CONFIG_RELOADED:
+            if let warning = event.text { NSLog("kukka config: \(warning)") }
+            paneViews.values.forEach { $0.reloadFont() }
+            onConfigReloaded?()
+        case KUKKA_EVENT_KIND_CONFIG_WARNING, KUKKA_EVENT_KIND_CONFIG_FAILED:
+            NSLog("kukka config: \(event.text ?? "")")
+        case KUKKA_EVENT_KIND_SHOW_FIND:
+            // The find bar lands with search (M2).
+            NSSound.beep()
+        case KUKKA_EVENT_KIND_QUIT:
+            NSApp.terminate(nil)
+        default:
+            // Cwd, notifications, exits (the core closes exited panes itself), search updates.
+            break
+        }
+    }
+
+    func coreDidHandleEvents(_ core: Core) {
+        collectGarbage()
+        observeTabGroups()
+    }
+
+    /// Frees pane views and closes tab windows that no core window shows any more. Runs after
+    /// a whole event batch, so a tab moving between windows is adopted, not closed.
+    private func collectGarbage() {
+        let layouts = groups.values.compactMap(\.layout)
+        let livePanes = Set(layouts.flatMap(\.panes))
+        let liveTabs = Set(layouts.flatMap { $0.tabs.map(\.id) })
+        for (pane, view) in paneViews where !livePanes.contains(pane) {
+            view.teardown()
+            view.removeFromSuperview()
+            paneViews[pane] = nil
+        }
+        for (tab, controller) in tabs where !liveTabs.contains(tab) {
+            controller.closeFromCore()
+            tabs[tab] = nil
+        }
+    }
+
+    // MARK: Native tab bar -> core
+
+    /// Native tab bars change behind our back: tab drags (reorder, out into a new window,
+    /// into another window), "Move Tab to New Window", "Merge All Windows". Watch every tab
+    /// group our windows are in.
+    private func observeTabGroups() {
+        let tabGroups = tabs.values.compactMap { $0.window?.tabGroup }
+        var seen = Set<ObjectIdentifier>()
+        tabGroupObservations = tabGroups.compactMap { group in
+            guard seen.insert(ObjectIdentifier(group)).inserted else { return nil }
+            return group.observe(\.windows) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.nativeTabsMayHaveChanged() }
+            }
+        }
+    }
+
+    @objc private func nativeTabsMayHaveChanged() {
+        guard !reconcileScheduled else { return }
+        reconcileScheduled = true
+        // Let AppKit finish the drag before comparing.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reconcileScheduled = false
+            self.reconcileNativeTabs()
+        }
+    }
+
+    /// Finds the first difference between the native tab bars and the core's windows and
+    /// asks the core to move that tab. The core's layout change brings the native side in
+    /// line, which triggers another (by then empty) pass.
+    private func reconcileNativeTabs() {
+        func coreWindow(of window: NSWindow) -> UInt64? {
+            tabID(of: window).flatMap { tab in
+                groups.values.first { $0.layout?.tabs.contains { $0.id == tab } == true }?.id
+            }
+        }
+        for group in groups.values {
+            guard case .tabs = group.presentation, let layout = group.layout else { continue }
+            let coreOrder = layout.tabs.map(\.id)
+            for tab in coreOrder {
+                guard let window = tabs[tab]?.window, window.isVisible else { continue }
+                let native = window.tabbedWindows ?? [window]
+                let others = native.filter { $0 !== window }.compactMap(coreWindow(of:))
+                if others.isEmpty {
+                    if coreOrder.count > 1 {
+                        core.moveTab(tab, to: nil, index: 0) // dragged out on its own
+                        return
+                    }
+                } else if !others.contains(group.id), let destination = others.first {
+                    core.moveTab(tab, to: destination, index: native.firstIndex(of: window) ?? 0)
+                    return
+                }
+            }
+            guard let first = tabs[coreOrder[0]]?.window, let native = first.tabbedWindows else { continue }
+            let nativeOrder = native.compactMap(tabID(of:)).filter(coreOrder.contains)
+            guard nativeOrder.count == coreOrder.count, nativeOrder != coreOrder else { continue }
+            for (index, tab) in nativeOrder.enumerated() where coreOrder[index] != tab {
+                core.moveTab(tab, to: group.id, index: index) // reordered by drag
+                return
+            }
+        }
+    }
+
+    /// The `.toml` handler if there is one, else TextEdit.
+    private func openInEditor(_ url: URL) {
+        let workspace = NSWorkspace.shared
+        if workspace.urlForApplication(toOpen: url) != nil {
+            workspace.open(url)
+        } else if let textEdit = workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") {
+            workspace.open([url], withApplicationAt: textEdit, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+}

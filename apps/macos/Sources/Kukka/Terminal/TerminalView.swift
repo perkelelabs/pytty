@@ -1,42 +1,60 @@
 import AppKit
+import KukkaCore
 import KukkaModel
 import QuartzCore
 
-protocol TerminalViewDelegate: AnyObject {
-    func terminalViewDidBecomeFocused(_ view: TerminalView)
-}
-
-/// One terminal pane: a layer-backed view whose backing layer is a `CAMetalLayer` the
-/// renderer draws into on vsync. All terminal behaviour lives in the `TerminalSurface`;
-/// this view only translates AppKit events and manages the layer and display link.
+/// One terminal pane: a layer-backed view whose backing `CAMetalLayer` the core's renderer
+/// (`KukkaSurface`) draws into on vsync. Terminal behaviour lives in the core; this view
+/// translates AppKit events and manages the layer, the surface and the display link.
 final class TerminalView: NSView {
-    let surface: any TerminalSurface
-    weak var delegate: (any TerminalViewDelegate)?
+    let pane: PaneID
+    let core: Core
+    /// Font size of the window this pane is in, in points.
+    var fontSize: Double {
+        didSet { if fontSize != oldValue { reloadFont() } }
+    }
 
-    var paneID: PaneID { surface.paneID }
+    /// Re-reads the font config at `fontSize` (zoom, config reload).
+    func reloadFont() {
+        guard let surface else { return }
+        kukka_surface_set_font_size(surface, core.handle, Float(fontSize))
+        setNeedsDraw()
+    }
+
+    private(set) var surface: OpaquePointer?
 
     // Keyboard / IME state, see TerminalView+Keyboard.swift.
     var markedText = NSMutableAttributedString()
     /// Non-nil only while `keyDown` runs `interpretKeyEvents`: collects committed text.
     var keyTextAccumulator: [String]?
-
-    private var displayLink: CADisplayLink?
+    /// Shows IME marked text at the cursor until it is committed.
+    var preeditLabel: NSTextField?
+    /// Display link and rendering on the render thread.
+    private let renderer = PaneRenderer()
     private var trackingArea: NSTrackingArea?
-    private var windowObservers: [NSObjectProtocol] = []
+    private var blinkTimer: Timer?
 
-    init(surface: any TerminalSurface) {
-        self.surface = surface
+    init(pane: PaneID, core: Core, fontSize: Double) {
+        self.pane = pane
+        self.core = core
+        self.fontSize = fontSize
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
         // The renderer owns the pixels; AppKit must never redraw or stretch the layer.
         layerContentsRedrawPolicy = .never
-        surface.delegate = self
-        surface.attach(layer: metalLayer)
         registerForDraggedTypes(Self.dropTypes)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
+
+    /// Frees the renderer; the view is going away for good (its pane closed).
+    func teardown() {
+        renderer.detach()
+        blinkTimer?.invalidate()
+        if let surface { kukka_surface_free(surface) }
+        surface = nil
+    }
 
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -45,7 +63,7 @@ final class TerminalView: NSView {
         layer.framebufferOnly = true
         layer.isOpaque = false
         layer.needsDisplayOnBoundsChange = false
-        // During live resize show the old frame anchored top-left instead of stretched.
+        // During live resize show the last frame anchored top-left instead of stretched.
         layer.contentsGravity = .topLeft
         layer.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         return layer
@@ -57,11 +75,13 @@ final class TerminalView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // MARK: Size and scale
+    var scale: Double { Double(window?.backingScaleFactor ?? metalLayer.contentsScale) }
+
+    // MARK: Size, scale, surface
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        updateSurfaceSize()
+        updateSurface()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -74,75 +94,78 @@ final class TerminalView: NSView {
             metalLayer.contentsScale = window.backingScaleFactor
             CATransaction.commit()
         }
-        updateSurfaceSize()
+        updateSurface()
     }
 
-    private func updateSurfaceSize() {
-        let scale = window?.backingScaleFactor ?? metalLayer.contentsScale
+    private var pixelSize: (UInt32, UInt32) {
         let px = convertToBacking(bounds).size
-        surface.setSize(SurfaceSize(
-            widthPx: UInt32(max(0, px.width.rounded())),
-            heightPx: UInt32(max(0, px.height.rounded())),
-            scale: scale))
+        return (UInt32(max(1, px.width.rounded())), UInt32(max(1, px.height.rounded())))
+    }
+
+    /// Creates the renderer once the view is in a window, else keeps it sized.
+    private func updateSurface() {
+        guard window != nil, bounds.width >= 1, bounds.height >= 1 else { return }
+        let (w, h) = pixelSize
+        if let surface {
+            kukka_surface_resize(surface, w, h, Float(scale))
+        } else {
+            let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
+            surface = kukka_surface_new(core.handle, pane.raw, layerPtr, w, h, Float(scale), Float(fontSize))
+            renderer.setSurface(surface)
+        }
+        setNeedsDraw()
+    }
+
+    /// Cell and cursor geometry as of the last frame; nil before the first one.
+    var metrics: KukkaSurfaceMetrics? {
+        surface.map { kukka_surface_metrics($0) }.flatMap { $0.cell_height > 0 ? $0 : nil }
     }
 
     // MARK: Window, focus, vsync
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        windowObservers.forEach(NotificationCenter.default.removeObserver)
-        windowObservers.removeAll()
-        displayLink?.invalidate()
-        displayLink = nil
-        guard let window else { return }
-
-        // NSView.displayLink (macOS 14+) follows whichever screen the view is on.
-        let link = displayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.tick(_:)))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            windowObservers.append(NotificationCenter.default.addObserver(
-                forName: name, object: window, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.focusDidChange() }
-            })
+        guard window != nil else { return }
+        // NSView.displayLink (macOS 14+) follows whichever screen the view is on; it fires
+        // on the render thread's run loop.
+        if !hasDisplayLink {
+            renderer.attach(displayLink(target: renderer, selector: #selector(PaneRenderer.tick(_:))))
+            hasDisplayLink = true
         }
         viewDidChangeBackingProperties()
-        focusDidChange()
     }
 
-    fileprivate func displayLinkTick(_ link: CADisplayLink) {
-        if surface.needsDraw {
-            surface.draw()
-        } else {
-            // Idle: stop vsync callbacks until the surface reports new content.
-            link.isPaused = true
-        }
+    private var hasDisplayLink = false
+
+    /// New output, resize or focus change: render on the next refresh.
+    func setNeedsDraw() {
+        renderer.wake()
+        updateBlinkTimer()
     }
 
-    /// True when keystrokes go to this pane.
-    var isFocused: Bool {
-        window?.isKeyWindow == true && window?.firstResponder === self
-    }
-
-    private func focusDidChange() {
-        surface.setFocused(isFocused)
-        if isFocused {
-            // Re-assert secure input scoping etc. once those exist; for now just tell the controller.
-            delegate?.terminalViewDidBecomeFocused(self)
+    /// Runs a blink timer only while the cursor actually blinks.
+    private func updateBlinkTimer() {
+        let blinking = core.cursorBlinking(pane)
+        if blinking, blinkTimer == nil {
+            var on = true
+            blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    on.toggle()
+                    self.core.setCursorBlink(self.pane, on: on)
+                    self.setNeedsDraw()
+                }
+            }
+        } else if !blinking, let timer = blinkTimer {
+            timer.invalidate()
+            blinkTimer = nil
+            core.setCursorBlink(pane, on: true)
         }
     }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { DispatchQueue.main.async { [weak self] in self?.focusDidChange() } }
-        return ok
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let ok = super.resignFirstResponder()
-        if ok { DispatchQueue.main.async { [weak self] in self?.focusDidChange() } }
+        if ok { core.focus(pane) }
         return ok
     }
 
@@ -161,39 +184,10 @@ final class TerminalView: NSView {
         NSCursor.iBeam.set()
     }
 
-    // MARK: Menu actions handled per pane
+    // MARK: Core actions (menus, context menu, key equivalents)
 
-    @IBAction func clearBuffer(_ sender: Any?) { surface.clearScrollback() }
-    @IBAction func increaseFontSize(_ sender: Any?) { surface.adjustFontSize(1) }
-    @IBAction func decreaseFontSize(_ sender: Any?) { surface.adjustFontSize(-1) }
-    @IBAction func resetFontSize(_ sender: Any?) { surface.adjustFontSize(nil) }
-    @IBAction override func selectAll(_ sender: Any?) { surface.selectAll() }
-}
-
-extension TerminalView: TerminalSurfaceDelegate {
-    func surfaceNeedsDisplay(_ surface: any TerminalSurface) {
-        displayLink?.isPaused = false
-    }
-
-    func surfaceTitleDidChange(_ surface: any TerminalSurface) {
-        (window?.windowController as? TerminalWindowController)?.paneTitleDidChange(paneID)
-    }
-
-    func surfaceDidExit(_ surface: any TerminalSurface) {
-        (window?.windowController as? TerminalWindowController)?.closePane(paneID)
-    }
-}
-
-/// CADisplayLink retains its target; this breaks the cycle with the view.
-private final class DisplayLinkTarget: NSObject {
-    weak var view: TerminalView?
-    init(_ view: TerminalView) { self.view = view }
-
-    @objc func tick(_ link: CADisplayLink) {
-        guard let view else {
-            link.invalidate()
-            return
-        }
-        view.displayLinkTick(link)
+    @IBAction func performCoreAction(_ sender: Any?) {
+        guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        core.perform(id, pane: pane)
     }
 }

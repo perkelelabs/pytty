@@ -8,6 +8,7 @@ mod frame;
 mod ime;
 mod input;
 mod paint;
+mod render;
 mod theme;
 mod util;
 mod window;

@@ -2,11 +2,14 @@
 
 #[cfg(target_os = "linux")]
 mod dmabuf;
+mod gpu;
 mod output;
 
 use std::mem::size_of;
+use std::sync::Arc;
 
 use kukka_frame::ImageData;
+use gpu::Gpu;
 use output::Output;
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
@@ -19,6 +22,8 @@ const IMAGE_RECT_SIZE: u64 = size_of::<[f32; 4]>() as u64;
 const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
 
 pub(crate) struct WgpuBackend {
+    /// Keeps the shared instance and adapter alive.
+    _gpu: Arc<Gpu>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     output: Output,
@@ -57,12 +62,16 @@ impl GrowingBuffer {
         Self { label, buffer: vertex_buffer(device, label, 4096) }
     }
 
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8]) {
-        if data.len() as u64 > self.buffer.size() {
-            self.buffer = vertex_buffer(device, self.label, (data.len() as u64).next_power_of_two());
+    /// Writes `parts` back to back from the start of the buffer.
+    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, parts: &[&[u8]]) {
+        let len: usize = parts.iter().map(|p| p.len()).sum();
+        if len as u64 > self.buffer.size() {
+            self.buffer = vertex_buffer(device, self.label, (len as u64).next_power_of_two());
         }
-        if !data.is_empty() {
-            queue.write_buffer(&self.buffer, 0, data);
+        let mut offset = 0;
+        for part in parts.iter().filter(|p| !p.is_empty()) {
+            queue.write_buffer(&self.buffer, offset, part);
+            offset += part.len() as u64;
         }
     }
 }
@@ -109,46 +118,13 @@ fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, origin: [u32; 2],
     );
 }
 
-fn backends_for(target: &SurfaceTarget) -> wgpu::Backends {
-    match target {
-        #[cfg(target_os = "macos")]
-        SurfaceTarget::MetalLayer(_) => wgpu::Backends::METAL,
-        #[cfg(windows)]
-        SurfaceTarget::Windows(_) => wgpu::Backends::DX12,
-        #[cfg(target_os = "linux")]
-        SurfaceTarget::Dmabuf => wgpu::Backends::VULKAN,
-        SurfaceTarget::Offscreen => wgpu::Backends::PRIMARY | wgpu::Backends::GL,
-    }
-}
-
 impl WgpuBackend {
     pub fn new(target: SurfaceTarget, width: u32, height: u32) -> Result<Self, RenderError> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = backends_for(&target);
-        let instance = wgpu::Instance::new(desc.with_env());
-        let surface = output::create_surface(&instance, &target)?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter: false,
-            compatible_surface: surface.as_ref(),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| RenderError::Adapter(e.to_string()))?;
-        let info = adapter.get_info();
-        log::debug!("GPU adapter: {} ({:?})", info.name, info.backend);
-        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
-        let max_texture_size = limits.max_texture_dimension_2d;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("kukka"),
-            required_features: wgpu::Features::empty(),
-            required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|e| RenderError::Device(e.to_string()))?;
+        let (gpu, surface) = Gpu::for_target(&target)?;
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let max_texture_size = gpu.max_texture_size;
         let (width, height) = (width.min(max_texture_size), height.min(max_texture_size));
-        let output = Output::new(&target, surface, &adapter, &device, width, height)?;
+        let output = Output::new(&target, surface, &gpu.adapter, &device, width, height)?;
 
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("kukka globals"),
@@ -198,6 +174,7 @@ impl WgpuBackend {
             ..Default::default()
         });
         Ok(Self {
+            _gpu: gpu,
             rows: vertex_buffer(&device, "kukka rows", QUAD_SIZE),
             misc: GrowingBuffer::new(&device, "kukka overlay quads"),
             image_rects: GrowingBuffer::new(&device, "kukka image rects"),
@@ -442,15 +419,15 @@ impl Backend for WgpuBackend {
             return Ok(());
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&list.uniforms));
-        let misc: Vec<Quad> = list.under.iter().chain(list.over).copied().collect();
-        self.misc.write(&self.device, &self.queue, bytemuck::cast_slice(&misc));
+        let (under, over) = (bytemuck::cast_slice(list.under), bytemuck::cast_slice(list.over));
+        self.misc.write(&self.device, &self.queue, &[under, over]);
         let rects: Vec<[f32; 4]> = list
             .images_below
             .iter()
             .chain(list.images_above)
             .map(|d| [d.pos[0], d.pos[1], d.size[0], d.size[1]])
             .collect();
-        self.image_rects.write(&self.device, &self.queue, bytemuck::cast_slice(&rects));
+        self.image_rects.write(&self.device, &self.queue, &[bytemuck::cast_slice(&rects)]);
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka frame") });
         {
@@ -576,8 +553,8 @@ impl Backend for WgpuBackend {
     }
 
     #[cfg(target_os = "linux")]
-    fn dmabuf(&self) -> Option<crate::DmabufFrame> {
-        match &self.output {
+    fn dmabuf(&mut self) -> Option<crate::DmabufFrame> {
+        match &mut self.output {
             Output::Dmabuf(exporter) => exporter.current(),
             _ => None,
         }

@@ -13,7 +13,10 @@ out=${KUKKA_APP_DIR:-$repo/target/macos/app}/$config
 app=$out/Kukka.app
 
 # The Rust core first: Package.swift links Frameworks/KukkaCore.xcframework.
-"$pkg/scripts/build-core.sh" "$config"
+# KUKKA_SKIP_CORE=1 reuses the existing one (e.g. while the core is mid-change).
+if [[ -z ${KUKKA_SKIP_CORE:-} ]]; then
+  "$pkg/scripts/build-core.sh" "$config"
+fi
 
 case $config in
   debug) build=(swift build --package-path "$pkg") ;;

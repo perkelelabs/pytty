@@ -1,37 +1,27 @@
 import AppKit
 import Carbon.HIToolbox
-import KukkaModel
+import KukkaCore
 
-// Keyboard input and IME. Flow (same as Ghostty and iTerm2): keyDown runs the event through
-// interpretKeyEvents so input methods see it; insertText / setMarkedText report back what the
-// IME produced; then one neutral KeyEvent per committed string goes to the surface, which owns
-// all encoding (legacy, modifyOtherKeys, kitty) and keybinding decisions.
+// Keyboard input and IME. Flow (as in Ghostty and iTerm2): keyDown runs the event through
+// interpretKeyEvents so input methods see it; insertText / setMarkedText report back what
+// the IME produced; then one key event per committed string goes to the core, which owns
+// shortcuts and all encoding (legacy, modifyOtherKeys, kitty, option-as-alt).
 
-extension Modifiers {
-    init(_ flags: NSEvent.ModifierFlags) {
-        var m: Modifiers = []
-        if flags.contains(.shift) { m.insert(.shift) }
-        if flags.contains(.control) { m.insert(.ctrl) }
-        if flags.contains(.option) { m.insert(.alt) }
-        if flags.contains(.command) { m.insert(.super) }
-        if flags.contains(.capsLock) { m.insert(.capsLock) }
-        // Device-dependent bits from IOLLEvent.h tell which side is held.
-        let raw = flags.rawValue
-        if raw & UInt(NX_DEVICERSHIFTKEYMASK) != 0 { m.insert(.rightShift) }
-        if raw & UInt(NX_DEVICERCTLKEYMASK) != 0 { m.insert(.rightCtrl) }
-        if raw & UInt(NX_DEVICERALTKEYMASK) != 0 { m.insert(.rightAlt) }
-        if raw & UInt(NX_DEVICERCMDKEYMASK) != 0 { m.insert(.rightSuper) }
-        self = m
-    }
-
-    var eventFlags: NSEvent.ModifierFlags {
-        var f: NSEvent.ModifierFlags = []
-        if contains(.shift) { f.insert(.shift) }
-        if contains(.ctrl) { f.insert(.control) }
-        if contains(.alt) { f.insert(.option) }
-        if contains(.super) { f.insert(.command) }
-        if contains(.capsLock) { f.insert(.capsLock) }
-        return f
+extension NSEvent.ModifierFlags {
+    /// `KUKKA_MODS_*` bits, including which side is held (IOLLEvent.h device bits).
+    var kukkaMods: UInt16 {
+        var m: UInt16 = 0
+        if contains(.shift) { m |= UInt16(KUKKA_MODS_SHIFT) }
+        if contains(.control) { m |= UInt16(KUKKA_MODS_CTRL) }
+        if contains(.option) { m |= UInt16(KUKKA_MODS_ALT) }
+        if contains(.command) { m |= UInt16(KUKKA_MODS_SUPER) }
+        if contains(.capsLock) { m |= UInt16(KUKKA_MODS_CAPS_LOCK) }
+        let raw = rawValue
+        if raw & UInt(NX_DEVICERSHIFTKEYMASK) != 0 { m |= UInt16(KUKKA_MODS_SHIFT_RIGHT) }
+        if raw & UInt(NX_DEVICERCTLKEYMASK) != 0 { m |= UInt16(KUKKA_MODS_CTRL_RIGHT) }
+        if raw & UInt(NX_DEVICERALTKEYMASK) != 0 { m |= UInt16(KUKKA_MODS_ALT_RIGHT) }
+        if raw & UInt(NX_DEVICERCMDKEYMASK) != 0 { m |= UInt16(KUKKA_MODS_SUPER_RIGHT) }
+        return m
     }
 }
 
@@ -44,74 +34,73 @@ enum KeyboardLayout {
     }
 }
 
+/// Text worth sending: no C0 controls, DEL, or macOS private-use function-key characters
+/// (the core encodes those keys from the physical key and modifiers).
+private func keyText(_ s: String?) -> String? {
+    guard let s, !s.isEmpty else { return nil }
+    if s.unicodeScalars.count == 1, let c = s.unicodeScalars.first {
+        if c.value < 0x20 || c.value == 0x7F || (0xF700...0xF8FF).contains(c.value) { return nil }
+    }
+    return s
+}
+
+/// The modifier a modifier key toggles, for flagsChanged.
+private func modifierBit(keyCode: UInt16) -> UInt16? {
+    switch Int(keyCode) {
+    case kVK_Shift, kVK_RightShift: UInt16(KUKKA_MODS_SHIFT)
+    case kVK_Control, kVK_RightControl: UInt16(KUKKA_MODS_CTRL)
+    case kVK_Option, kVK_RightOption: UInt16(KUKKA_MODS_ALT)
+    case kVK_Command, kVK_RightCommand: UInt16(KUKKA_MODS_SUPER)
+    case kVK_CapsLock: UInt16(KUKKA_MODS_CAPS_LOCK)
+    default: nil
+    }
+}
+
 extension TerminalView {
     override func keyDown(with event: NSEvent) {
-        // Let the surface decide option-as-alt: when it strips .alt we ask AppKit for the
-        // characters without option so the core can encode ESC-prefixed meta keys.
-        let mods = Modifiers(event.modifierFlags)
-        let wanted = surface.translationMods(mods).eventFlags
-        var translationFlags = event.modifierFlags
-        for flag: NSEvent.ModifierFlags in [.shift, .control, .option, .command] {
-            if wanted.contains(flag) { translationFlags.insert(flag) } else { translationFlags.remove(flag) }
-        }
-        // Reuse the original event when nothing changed: Korean IMEs rely on its identity.
-        let translationEvent = translationFlags == event.modifierFlags ? event : NSEvent.keyEvent(
-            with: event.type,
-            location: event.locationInWindow,
-            modifierFlags: translationFlags,
-            timestamp: event.timestamp,
-            windowNumber: event.windowNumber,
-            context: nil,
-            characters: event.characters(byApplyingModifiers: translationFlags) ?? "",
-            charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
-            isARepeat: event.isARepeat,
-            keyCode: event.keyCode) ?? event
-
-        let action: KeyEvent.Action = event.isARepeat ? .repeat : .press
+        let action = event.isARepeat ? KUKKA_KEY_ACTION_REPEAT : KUKKA_KEY_ACTION_PRESS
         let markedBefore = hasMarkedText()
         let layoutBefore = markedBefore ? nil : KeyboardLayout.id
 
         keyTextAccumulator = []
         defer { keyTextAccumulator = nil }
-        interpretKeyEvents([translationEvent])
+        interpretKeyEvents([event])
 
         // A key that switched the input source (e.g. ctrl+space) belongs to the system.
         if !markedBefore, layoutBefore != KeyboardLayout.id { return }
 
-        syncPreedit()
         let composing = hasMarkedText() || markedBefore
         let committed = keyTextAccumulator ?? []
 
         if markedBefore, !committed.isEmpty {
             // The IME committed its composition with this key (e.g. Return in Japanese
             // input); the key itself must not reach the terminal.
-            committed.forEach(surface.commitText)
+            committed.forEach(sendCommittedText)
             return
         }
         if !committed.isEmpty {
-            for text in committed {
-                surface.key(keyEvent(event, action: action, translationFlags: translationFlags, text: text))
-            }
+            for text in committed { sendKey(event, action: action, text: text) }
             return
         }
-        surface.key(keyEvent(event, action: action, translationFlags: translationFlags,
-                             text: translationEvent.characters, composing: composing))
+        sendKey(event, action: action, text: event.characters, composing: composing)
     }
 
     override func keyUp(with event: NSEvent) {
-        surface.key(keyEvent(event, action: .release, translationFlags: event.modifierFlags, text: nil))
+        sendKey(event, action: KUKKA_KEY_ACTION_RELEASE, text: nil)
     }
 
     override func flagsChanged(with event: NSEvent) {
-        let key = Key(macKeyCode: event.keyCode)
-        guard let modifier = key.modifier, !hasMarkedText() else { return }
-        let held = Modifiers(event.modifierFlags)
-        let action: KeyEvent.Action = held.isSuperset(of: modifier) ? .press : .release
-        surface.key(KeyEvent(action: action, key: key, mods: held))
+        guard let bit = modifierBit(keyCode: event.keyCode), !hasMarkedText() else { return }
+        let mods = event.modifierFlags.kukkaMods
+        var e = KukkaKeyEvent()
+        e.action = mods & bit != 0 ? KUKKA_KEY_ACTION_PRESS : KUKKA_KEY_ACTION_RELEASE
+        e.keycode = event.keyCode
+        e.mods = mods
+        kukka_app_key(core.handle, pane.raw, &e)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown, isFocused else { return false }
+        guard event.type == .keyDown, window?.firstResponder === self else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch event.charactersIgnoringModifiers {
         case "\r" where flags.contains(.control):
@@ -123,30 +112,72 @@ extension TerminalView {
             keyDown(with: event)
             return true
         default:
-            // Command shortcuts go to the menu first. Anything the menu does not claim comes
-            // back through keyDown, where the surface encodes it or applies a keybinding.
+            // The menu gets command shortcuts first (its items carry the core's bindings).
+            // Whatever it does not claim comes back through keyDown, where the core runs a
+            // binding (e.g. a second chord for the same action) or encodes the key.
             return false
         }
     }
 
-    private func keyEvent(_ event: NSEvent, action: KeyEvent.Action, translationFlags: NSEvent.ModifierFlags,
-                          text: String?, composing: Bool = false) -> KeyEvent {
-        let text = KeyEvent.filteredText(text)
-        // Only shift and option can be consumed by the layout to produce text.
-        let consumed = text == nil ? [] : Modifiers(translationFlags).intersection([.shift, .alt])
-        let unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
-        return KeyEvent(
-            action: action,
-            key: Key(macKeyCode: event.keyCode),
-            mods: Modifiers(event.modifierFlags),
-            consumedMods: consumed,
-            text: text,
-            unshiftedCodepoint: unshifted,
-            composing: composing)
+    private func sendKey(_ event: NSEvent, action: KukkaKeyAction, text: String?, composing: Bool = false) {
+        let text = keyText(text)
+        var e = KukkaKeyEvent()
+        e.action = action
+        e.keycode = event.keyCode
+        e.mods = event.modifierFlags.kukkaMods
+        // Only shift and option can be used up by the layout to produce text.
+        if text != nil {
+            e.consumed_mods = event.modifierFlags.intersection([.shift, .option]).kukkaMods
+        }
+        e.unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
+        e.composing = composing
+        if let text {
+            text.withCString { ptr in
+                e.text = ptr
+                kukka_app_key(core.handle, pane.raw, &e)
+            }
+        } else {
+            kukka_app_key(core.handle, pane.raw, &e)
+        }
     }
 
-    private func syncPreedit() {
-        surface.setPreedit(markedText.length > 0 ? markedText.string : nil)
+    /// Text committed outside a plain key (IME commit, dictation, emoji picker): typed
+    /// input, never a paste.
+    private func sendCommittedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        var e = KukkaKeyEvent()
+        e.action = KUKKA_KEY_ACTION_PRESS
+        e.keycode = 0xFFFF
+        text.withCString { ptr in
+            e.text = ptr
+            kukka_app_key(core.handle, pane.raw, &e)
+        }
+    }
+
+    /// Draws the IME composition at the cursor as a native label (the core's frame has no
+    /// preedit yet), underlined like system text fields do.
+    func updatePreedit() {
+        guard markedText.length > 0, let m = metrics else {
+            preeditLabel?.removeFromSuperview()
+            preeditLabel = nil
+            return
+        }
+        let label = preeditLabel ?? {
+            let l = NSTextField(labelWithString: "")
+            l.drawsBackground = true
+            l.backgroundColor = .textBackgroundColor
+            l.textColor = .textColor
+            addSubview(l)
+            preeditLabel = l
+            return l
+        }()
+        label.attributedStringValue = NSAttributedString(string: markedText.string, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+        label.sizeToFit()
+        let s = scale
+        label.setFrameOrigin(NSPoint(x: Double(m.cursor_x) / s, y: Double(m.cursor_y) / s))
     }
 
     /// Swallows AppKit editing commands (moveLeft:, insertNewline:, ...) from
@@ -169,27 +200,29 @@ extension TerminalView: NSTextInputClient {
         case let s as String: markedText = NSMutableAttributedString(string: s)
         default: return
         }
-        // Outside keyDown (e.g. layout switched mid-composition) update immediately.
-        if keyTextAccumulator == nil { syncPreedit() }
+        updatePreedit()
     }
 
     func unmarkText() {
         guard markedText.length > 0 else { return }
         markedText = NSMutableAttributedString()
-        syncPreedit()
+        updatePreedit()
     }
 
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
 
     func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
-        guard range.length > 0, let text = surface.selectionText() else { return nil }
+        guard range.length > 0, let text = core.selectionText(pane) else { return nil }
         return NSAttributedString(string: text)
     }
 
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        var rect = surface.imeCursorRect()
+        guard let m = metrics else { return window?.convertToScreen(convert(bounds, to: nil)) ?? .zero }
+        let s = scale
+        var rect = NSRect(x: Double(m.cursor_x) / s, y: Double(m.cursor_y) / s,
+                          width: Double(m.cursor_width) / s, height: Double(m.cell_height) / s)
         if range.length == 0 { rect.size.width = 0 }
         let inWindow = convert(rect, to: nil)
         return window?.convertToScreen(inWindow) ?? inWindow
@@ -205,9 +238,8 @@ extension TerminalView: NSTextInputClient {
         unmarkText()
         if keyTextAccumulator != nil {
             keyTextAccumulator?.append(text)
-        } else if !text.isEmpty {
-            // Dictation, emoji picker, Services "insert": typed input, never a paste.
-            surface.commitText(text)
+        } else {
+            sendCommittedText(text)
         }
     }
 }

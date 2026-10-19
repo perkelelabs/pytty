@@ -8,15 +8,14 @@
 
 mod chrome;
 mod geometry;
-mod keys;
-mod layout;
+mod keymap;
 #[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
 fn main() {
-    if let Err(err) = win::run() {
-        win::fatal(&err);
+    if let Err(message) = win::run() {
+        win::fatal(&message);
         std::process::exit(1);
     }
 }

@@ -12,10 +12,12 @@ rust-version.workspace = true
 name = "kukka-linux"
 path = "src/main.rs"
 
-# Platform-independent logic (layout tree, key tables) builds and is unit-tested on every
-# host; everything that touches GTK lives in `src/ui` and only builds on Linux, so a plain
-# `cargo build --workspace` on macOS keeps working.
+# Everything that touches GTK lives in `src/ui` and only builds on Linux, so a plain
+# `cargo build --workspace` on macOS keeps working. Layout, actions and keybindings come from
+# kukka-core; the frontend mirrors them.
 [target.'cfg(target_os = "linux")'.dependencies]
+kukka-core = { version = "0.1.0", path = "../../crates/kukka-core" }
+kukka-render = { version = "0.1.0", path = "../../crates/kukka-render" }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_22"] }
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "gtk4"] }

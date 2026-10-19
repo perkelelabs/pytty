@@ -10,12 +10,364 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 1
+#define KUKKA_ABI_VERSION 2
 
 /**
- * Called from any thread with the `userdata` given at registration.
+ * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
  */
-typedef void (*KukkaCallback)(void *userdata);
+#define KUKKA_MODS_SHIFT (1 << 0)
+
+#define KUKKA_MODS_CTRL (1 << 1)
+
+/**
+ * Option.
+ */
+#define KUKKA_MODS_ALT (1 << 2)
+
+/**
+ * Command.
+ */
+#define KUKKA_MODS_SUPER (1 << 3)
+
+#define KUKKA_MODS_CAPS_LOCK (1 << 4)
+
+#define KUKKA_MODS_NUM_LOCK (1 << 5)
+
+/**
+ * Set together with the plain bit when the right-hand key is held.
+ */
+#define KUKKA_MODS_SHIFT_RIGHT (1 << 6)
+
+#define KUKKA_MODS_CTRL_RIGHT (1 << 7)
+
+#define KUKKA_MODS_ALT_RIGHT (1 << 8)
+
+#define KUKKA_MODS_SUPER_RIGHT (1 << 9)
+
+/**
+ * `KukkaLayoutNode::parent` of the root.
+ */
+#define KUKKA_NO_PARENT UINT32_MAX
+
+typedef enum {
+  KUKKA_PASTE_OUTCOME_PASTED,
+  /**
+   * The text could run commands: ask, then `kukka_app_paste_unchecked`.
+   */
+  KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION,
+} KukkaPasteOutcome;
+
+typedef enum {
+  /**
+   * Create the native window for `window`.
+   */
+  KUKKA_EVENT_KIND_WINDOW_OPENED,
+  /**
+   * Close the native window for `window`.
+   */
+  KUKKA_EVENT_KIND_WINDOW_CLOSED,
+  /**
+   * Tabs, splits, ratios, zoom or focus of `window` changed: re-read its snapshot.
+   */
+  KUKKA_EVENT_KIND_LAYOUT_CHANGED,
+  /**
+   * `pane`'s title changed (`text`); the tab title may have too.
+   */
+  KUKKA_EVENT_KIND_TITLE_CHANGED,
+  /**
+   * `pane`'s working directory (`text`, a path).
+   */
+  KUKKA_EVENT_KIND_CWD_CHANGED,
+  KUKKA_EVENT_KIND_BELL,
+  /**
+   * Desktop notification: `title`, `text` = body.
+   */
+  KUKKA_EVENT_KIND_NOTIFICATION,
+  /**
+   * `pane`'s program exited with `code` (-1: killed by a signal).
+   */
+  KUKKA_EVENT_KIND_CHILD_EXITED,
+  /**
+   * Put `text` on the clipboard (`primary`: the selection clipboard, ignored on macOS).
+   * Also sent for OSC 52 writes from programs.
+   */
+  KUKKA_EVENT_KIND_COPY_TO_CLIPBOARD,
+  /**
+   * Read the clipboard and call `kukka_app_paste` for `pane`.
+   */
+  KUKKA_EVENT_KIND_PASTE_REQUESTED,
+  /**
+   * Show the find bar for `pane`.
+   */
+  KUKKA_EVENT_KIND_SHOW_FIND,
+  /**
+   * Search moved: `count` matches, `index` selected (-1: none).
+   */
+  KUKKA_EVENT_KIND_SEARCH_UPDATED,
+  /**
+   * `window`'s font size is now `number` points: update its surfaces.
+   */
+  KUKKA_EVENT_KIND_FONT_SIZE_CHANGED,
+  KUKKA_EVENT_KIND_TOGGLE_FULLSCREEN,
+  /**
+   * Open the config file at `text` in the user's editor.
+   */
+  KUKKA_EVENT_KIND_OPEN_CONFIG,
+  /**
+   * The config was reloaded; `text` is one warning (sent once per warning, or once
+   * with NULL when there are none).
+   */
+  KUKKA_EVENT_KIND_CONFIG_RELOADED,
+  /**
+   * Startup config problem (`text`).
+   */
+  KUKKA_EVENT_KIND_CONFIG_WARNING,
+  /**
+   * The config failed to load (`text`); the old one stays in effect.
+   */
+  KUKKA_EVENT_KIND_CONFIG_FAILED,
+  KUKKA_EVENT_KIND_QUIT,
+} KukkaEventKind;
+
+typedef enum {
+  KUKKA_KEY_ACTION_PRESS,
+  KUKKA_KEY_ACTION_REPEAT,
+  KUKKA_KEY_ACTION_RELEASE,
+} KukkaKeyAction;
+
+typedef enum {
+  /**
+   * Sent to the program (mouse reporting).
+   */
+  KUKKA_MOUSE_OUTCOME_REPORTED,
+  KUKKA_MOUSE_OUTCOME_SELECTION,
+  KUKKA_MOUSE_OUTCOME_SCROLLED,
+  /**
+   * Not handled (right / middle click): the frontend may show a menu or paste.
+   */
+  KUKKA_MOUSE_OUTCOME_IGNORED,
+} KukkaMouseOutcome;
+
+typedef enum {
+  KUKKA_MOUSE_ACTION_PRESS,
+  KUKKA_MOUSE_ACTION_RELEASE,
+  KUKKA_MOUSE_ACTION_MOTION,
+} KukkaMouseAction;
+
+typedef enum {
+  /**
+   * Motion without a button held.
+   */
+  KUKKA_MOUSE_BUTTON_NONE,
+  KUKKA_MOUSE_BUTTON_LEFT,
+  KUKKA_MOUSE_BUTTON_MIDDLE,
+  KUKKA_MOUSE_BUTTON_RIGHT,
+  /**
+   * One wheel notch (three lines). Prefer `kukka_app_scroll` for scrolling.
+   */
+  KUKKA_MOUSE_BUTTON_WHEEL_UP,
+  KUKKA_MOUSE_BUTTON_WHEEL_DOWN,
+  KUKKA_MOUSE_BUTTON_WHEEL_LEFT,
+  KUKKA_MOUSE_BUTTON_WHEEL_RIGHT,
+  KUKKA_MOUSE_BUTTON_BACK,
+  KUKKA_MOUSE_BUTTON_FORWARD,
+} KukkaMouseButton;
+
+typedef enum {
+  /**
+   * Children side by side; the divider is vertical.
+   */
+  KUKKA_AXIS_HORIZONTAL,
+  /**
+   * Children stacked; the divider is horizontal.
+   */
+  KUKKA_AXIS_VERTICAL,
+} KukkaAxis;
+
+/**
+ * The app model. Opaque; main thread only.
+ */
+typedef struct KukkaApp KukkaApp;
+
+/**
+ * Renders one pane. Opaque. `kukka_surface_draw` runs on a render thread (e.g. a display
+ * link on its own run loop); `kukka_surface_resize` and `kukka_surface_metrics` from any
+ * thread; `kukka_surface_new` and `kukka_surface_set_font_size` on the main thread (they
+ * read the config).
+ */
+typedef struct KukkaSurface KukkaSurface;
+
+/**
+ * Called from any thread when there is work for the main thread: `pane` has new output
+ * to draw (non-zero), or the app has events to poll (`pane` == 0). Must not call back into
+ * the library; schedule `kukka_app_poll_events` / a redraw on the main thread instead.
+ */
+typedef void (*KukkaNotifyCallback)(void *userdata, uint64_t pane);
+
+/**
+ * An action as a menu shows it. Strings are valid only during the callback.
+ */
+typedef struct {
+  /**
+   * Stable id, e.g. "split:right".
+   */
+  const char *id;
+  const char *title;
+  /**
+   * First bound shortcut: the character it types ("t", "]") or a W3C code name
+   * ("ArrowLeft", "F11", "Enter"); NULL when unbound.
+   */
+  const char *key;
+  /**
+   * `KukkaMods` bits of that shortcut.
+   */
+  uint16_t mods;
+  bool enabled;
+  bool checked;
+} KukkaActionInfo;
+
+typedef void (*KukkaActionCallback)(void *userdata, const KukkaActionInfo *info);
+
+typedef struct {
+  /**
+   * False for an unknown id.
+   */
+  bool known;
+  bool enabled;
+  bool checked;
+} KukkaActionState;
+
+/**
+ * One event. Strings are valid only during the callback.
+ */
+typedef struct {
+  KukkaEventKind kind;
+  uint64_t window;
+  uint64_t pane;
+  const char *text;
+  /**
+   * Byte length of `text` (it may contain anything for clipboard writes).
+   */
+  size_t text_len;
+  const char *title;
+  bool primary;
+  float number;
+  uint64_t count;
+  int64_t index;
+  int32_t code;
+} KukkaEvent;
+
+typedef void (*KukkaEventCallback)(void *userdata, const KukkaEvent *event);
+
+typedef struct {
+  KukkaKeyAction action;
+  /**
+   * `NSEvent.keyCode` (the core maps it to a physical key).
+   */
+  uint16_t keycode;
+  uint16_t mods;
+  /**
+   * Modifiers the layout used to produce `text`.
+   */
+  uint16_t consumed_mods;
+  /**
+   * What the key types (UTF-8, NUL-terminated), NULL for none. Never control characters.
+   */
+  const char *text;
+  /**
+   * What the key types with no modifiers (Unicode scalar), 0 for none.
+   */
+  uint32_t unshifted;
+  /**
+   * IME composition in progress.
+   */
+  bool composing;
+} KukkaKeyEvent;
+
+typedef struct {
+  KukkaMouseAction action;
+  KukkaMouseButton button;
+  uint16_t mods;
+  /**
+   * Surface pixels from the pane's top-left corner (padding included).
+   */
+  float x;
+  float y;
+} KukkaMouseEvent;
+
+/**
+ * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
+ * then its second. Indices point into the tab's `nodes`.
+ */
+typedef struct {
+  uint32_t parent;
+  /**
+   * Non-zero for a pane leaf.
+   */
+  uint64_t pane;
+  /**
+   * Non-zero for a split.
+   */
+  uint64_t split;
+  KukkaAxis axis;
+  /**
+   * The first child's share.
+   */
+  float ratio;
+  uint32_t first;
+  uint32_t second;
+} KukkaLayoutNode;
+
+typedef struct {
+  uint64_t id;
+  /**
+   * User-set title or the focused pane's title.
+   */
+  const char *title;
+  uint64_t focused_pane;
+  /**
+   * Only the focused pane is shown.
+   */
+  bool zoomed;
+  const KukkaLayoutNode *nodes;
+  size_t node_count;
+} KukkaTabSnapshot;
+
+typedef struct {
+  uint64_t id;
+  size_t active_tab;
+  float font_size;
+  const KukkaTabSnapshot *tabs;
+  size_t tab_count;
+} KukkaWindowSnapshot;
+
+typedef struct {
+  uint16_t cols;
+  uint16_t rows;
+  /**
+   * Device pixels.
+   */
+  uint32_t cell_width;
+  uint32_t cell_height;
+  uint32_t padding;
+} KukkaGrid;
+
+typedef struct {
+  /**
+   * Device pixels.
+   */
+  uint32_t cell_width;
+  uint32_t cell_height;
+  uint32_t padding;
+  uint16_t cols;
+  uint16_t rows;
+  /**
+   * The cursor cell's rectangle in device pixels from the top-left (IME placement).
+   */
+  uint32_t cursor_x;
+  uint32_t cursor_y;
+  uint32_t cursor_width;
+} KukkaSurfaceMetrics;
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,13 +384,344 @@ uint32_t kukka_abi_version(void);
 const char *kukka_version(void);
 
 /**
- * Calls `callback(userdata)` once from a new background thread, like the real wakeup
- * callback will. Exists to test the cross-thread callback path from Swift.
+ * Frees a string returned as owned by this library. NULL is ignored.
  *
  * # Safety
- * `callback` must be safe to call from another thread with `userdata`.
+ * `s` must come from this library and not be freed twice.
  */
-void kukka_stub_call_from_thread(KukkaCallback callback, void *userdata);
+void kukka_string_free(char *s);
+
+/**
+ * Creates the app: loads the config file (`config_path`, or the platform default when
+ * NULL) and watches it for changes. Problems arrive as `KUKKA_EVENT_KIND_CONFIG_WARNING`
+ * events. Free with `kukka_app_free`.
+ *
+ * # Safety
+ * `config_path` is NULL or a valid string; `notify` must be callable from any thread with
+ * `userdata` until `kukka_app_free` returns.
+ */
+KukkaApp *kukka_app_new(const char *config_path, KukkaNotifyCallback notify, void *userdata);
+
+/**
+ * Closes every window and hangs up every session. No notify calls after it returns.
+ *
+ * # Safety
+ * `app` comes from `kukka_app_new` and is not used afterwards. Free its surfaces first.
+ */
+void kukka_app_free(KukkaApp *app);
+
+/**
+ * Opens a window with one tab running the default profile, sized from the config.
+ * Returns its id, or 0 when the shell could not start. `WINDOW_OPENED` and
+ * `LAYOUT_CHANGED` events follow.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_open_window(KukkaApp *app);
+
+/**
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_close_window(KukkaApp *app, uint64_t window);
+
+/**
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_close_pane(KukkaApp *app, uint64_t pane);
+
+/**
+ * The window holding `pane`, or 0.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_window_of(KukkaApp *app, uint64_t pane);
+
+/**
+ * The focused pane of a window's active tab, or 0.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_focused_pane(KukkaApp *app, uint64_t window);
+
+/**
+ * Native window focus (focus reports, hollow cursor).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_focused(KukkaApp *app, uint64_t window, bool focused);
+
+/**
+ * Focus a pane, selecting its tab. Returns whether the layout changed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_focus_pane(KukkaApp *app, uint64_t pane);
+
+/**
+ * A tab was selected in the native tab bar.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_select_tab(KukkaApp *app, uint64_t window, uint64_t tab);
+
+/**
+ * Moves a tab (native tab drag, "Move Tab to New Window", "Merge All Windows") to
+ * `window` at `index` (clamped); `window` 0 creates a new window. The tab becomes the
+ * destination's active tab. Returns the destination window, or 0 for an unknown tab or
+ * window. `LAYOUT_CHANGED` follows for both windows, plus `WINDOW_OPENED` /
+ * `WINDOW_CLOSED` as needed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_move_tab(KukkaApp *app, uint64_t tab, uint64_t window, size_t index);
+
+/**
+ * Divider drag: the first child's share of the split, clamped by the core.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_set_split_ratio(KukkaApp *app, uint64_t split, float ratio);
+
+/**
+ * Follow the system appearance (`[light_theme]` when light).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_appearance(KukkaApp *app, bool dark);
+
+/**
+ * Window padding in points from the config.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+float kukka_app_window_padding(KukkaApp *app);
+
+/**
+ * Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_confirm_close(KukkaApp *app);
+
+/**
+ * Calls `callback` for every action, with its state for `pane` (0: no pane, everything
+ * pane-related disabled). Used to build menus.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_actions(KukkaApp *app, uint64_t pane, KukkaActionCallback callback, void *userdata);
+
+/**
+ * Enabled / checked state of one action for `pane` (menu validation).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+ */
+KukkaActionState kukka_app_action_state(KukkaApp *app, const char *id, uint64_t pane);
+
+/**
+ * Performs an action by id with `pane` as the target. Returns whether it did anything;
+ * results that need platform UI arrive as events.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+ */
+bool kukka_app_perform(KukkaApp *app, const char *id, uint64_t pane);
+
+/**
+ * Pastes clipboard / dropped text (bracketed paste, unsafe control bytes stripped).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+KukkaPasteOutcome kukka_app_paste(KukkaApp *app, uint64_t pane, const char *text, size_t len);
+
+/**
+ * Pastes without the safety check (after the user confirmed).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+void kukka_app_paste_unchecked(KukkaApp *app, uint64_t pane, const char *text, size_t len);
+
+/**
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_has_selection(KukkaApp *app, uint64_t pane);
+
+/**
+ * The selected text (owned, free with `kukka_string_free`), or NULL without a selection.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_selection_text(KukkaApp *app, uint64_t pane);
+
+/**
+ * Whether the pane's cursor blinks right now; run a blink timer only while true.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_cursor_blinking(KukkaApp *app, uint64_t pane);
+
+/**
+ * Blink timer tick: show (`on`) or hide the cursor.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_cursor_blink_on(KukkaApp *app, uint64_t pane, bool on);
+
+/**
+ * Drains everything that happened (layout, session events, clipboard, config reloads) and
+ * calls `callback` for each. Call it on every notify with `pane` == 0 and after redrawing
+ * a pane (session events ride on pane notifications).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid. The callback must not
+ * free the app.
+ */
+void kukka_app_poll_events(KukkaApp *app, KukkaEventCallback callback, void *userdata);
+
+/**
+ * A key for `pane`: a bound shortcut performs its action, anything else is encoded for the
+ * terminal. Returns whether the key was used.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `event` is valid.
+ */
+bool kukka_app_key(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
+
+/**
+ * Whether the key is bound to an action (it should not go to the IME).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `event` is valid.
+ */
+bool kukka_app_key_is_bound(KukkaApp *app, const KukkaKeyEvent *event);
+
+/**
+ * Mouse input for `pane`: reporting, selection, wheel scrolling. A press focuses the pane.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `event` is valid.
+ */
+KukkaMouseOutcome kukka_app_mouse(KukkaApp *app, uint64_t pane, const KukkaMouseEvent *event);
+
+/**
+ * Precise scrolling (trackpad, wheel lines): negative scrolls up into history. Fractions
+ * accumulate in the core. Routed like the wheel (reported to programs that use the mouse,
+ * arrow keys on the alternate screen with DECSET 1007, else the viewport scrolls).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaMouseOutcome kukka_app_scroll(KukkaApp *app, uint64_t pane, double delta_lines);
+
+/**
+ * The window's tabs and split trees, or NULL for an unknown window. Free with
+ * `kukka_snapshot_free`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaWindowSnapshot *kukka_app_snapshot(KukkaApp *app, uint64_t window);
+
+/**
+ * # Safety
+ * `snapshot` comes from `kukka_app_snapshot` (or is NULL) and is not used afterwards.
+ */
+void kukka_snapshot_free(KukkaWindowSnapshot *snapshot);
+
+/**
+ * The grid a new window should show: the pane's current size in cells (the config's
+ * `[window] columns/rows`, or the source pane's size for `new_window`) with the cell size
+ * the font has at `font_points` and `scale`. Lets the frontend size the native window
+ * before any renderer exists. All zero on failure.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaGrid kukka_app_initial_grid(KukkaApp *app, uint64_t pane, float font_points, float scale);
+
+/**
+ * Creates the surface for `pane`, drawing into `layer` (the view's `CAMetalLayer`) at
+ * `width` x `height` device pixels and `scale`, with the window's font size in points.
+ * The renderer itself is created by the first `kukka_surface_draw`. NULL for an unknown
+ * pane.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `layer` is a `CAMetalLayer` that outlives the
+ * surface.
+ */
+KukkaSurface *kukka_surface_new(KukkaApp *app,
+                                uint64_t pane,
+                                void *layer,
+                                uint32_t width,
+                                uint32_t height,
+                                float scale,
+                                float font_points);
+
+/**
+ * Frees the surface and its renderer. The frontend's render thread must no longer use it.
+ *
+ * # Safety
+ * `surface` comes from `kukka_surface_new` (or is NULL) and is not used afterwards.
+ */
+void kukka_surface_free(KukkaSurface *surface);
+
+/**
+ * The view changed size or moved to a screen with another scale factor. Takes effect on
+ * the next draw.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void kukka_surface_resize(KukkaSurface *surface, uint32_t width, uint32_t height, float scale);
+
+/**
+ * The window's font size changed (or the config was reloaded: re-reads `[font]` and the
+ * padding). Takes effect on the next draw.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `surface` is live.
+ */
+void kukka_surface_set_font_size(KukkaSurface *surface, KukkaApp *app, float points);
+
+/**
+ * Applies pending size and font changes, brings the frame up to date and renders it if
+ * anything changed. Call it on every display refresh while it returns true; it returns
+ * whether the pane still needs rendering (more output arrived, or the program holds output
+ * with synchronized updates). Render thread only.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+bool kukka_surface_draw(KukkaSurface *surface);
+
+/**
+ * Cell size, grid and cursor rectangle as of the last draw (zero before the first).
+ *
+ * # Safety
+ * `surface` is live.
+ */
+KukkaSurfaceMetrics kukka_surface_metrics(KukkaSurface *surface);
 
 #ifdef __cplusplus
 }  // extern "C"

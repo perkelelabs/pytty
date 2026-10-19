@@ -17,10 +17,10 @@ use kukka_frame::Frame;
 use kukka_pty::{Child, ExitStatus, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
     CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode, KeyEvent, Mods,
-    MouseAction, MouseButton, MouseEvent, OptionAsAlt, Progress, RenderView, Scroll, SearchStatus,
-    SemanticMark, Vt, VtEvent,
+    MouseAction, MouseButton, MouseEvent, OptionAsAlt, Progress, RenderView, Scroll, SearchQuery,
+    SearchStatus, SemanticMark, Vt, VtEvent,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::frame::{self, FrameInputs};
 use crate::theme::Theme;
@@ -35,6 +35,8 @@ pub type Wakeup = Arc<dyn Fn() + Send + Sync>;
 const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
 const READ_BUFFER: usize = 64 * 1024;
 const WHEEL_LINES: isize = 3;
+/// How long the exit report waits for the child's remaining output.
+const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -171,6 +173,8 @@ pub enum Error {
     Spawn(#[from] std::io::Error),
     #[error(transparent)]
     Vt(#[from] kukka_vt::Error),
+    #[error("unknown action `{0}`")]
+    UnknownAction(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -182,17 +186,62 @@ struct Shared {
     /// `None` once the session is dropped; the lock makes drop wait for running calls.
     wakeup: RwLock<Option<Wakeup>>,
     wakeup_pending: AtomicBool,
+    /// Something visible changed since the last `fill_frame`.
+    render_dirty: AtomicBool,
     /// When the current render hold began.
     hold_since: Mutex<Option<Instant>>,
+    /// Set when the reader hit end of file: everything the child wrote has been parsed.
+    reader_done: Mutex<bool>,
+    reader_done_cv: Condvar,
 }
 
 impl Shared {
+    fn new(vt: Vt, wakeup: Option<Wakeup>) -> Self {
+        Self {
+            vt: Mutex::new(vt),
+            events: Mutex::new(Vec::new()),
+            wakeup: RwLock::new(wakeup),
+            wakeup_pending: AtomicBool::new(false),
+            render_dirty: AtomicBool::new(true),
+            hold_since: Mutex::new(None),
+            reader_done: Mutex::new(false),
+            reader_done_cv: Condvar::new(),
+        }
+    }
+
+    fn finish_reading(&self) {
+        *self.reader_done.lock() = true;
+        self.reader_done_cv.notify_all();
+    }
+
+    /// Wait until the reader has parsed all output, at most `timeout`: processes the child
+    /// left running in the background may keep the terminal open.
+    fn wait_reader_done(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut done = self.reader_done.lock();
+        while !*done {
+            if self
+                .reader_done_cv
+                .wait_until(&mut done, deadline)
+                .timed_out()
+            {
+                break;
+            }
+        }
+    }
+
     fn notify(&self) {
         if !self.wakeup_pending.swap(true, Ordering::AcqRel)
             && let Some(wakeup) = &*self.wakeup.read()
         {
             wakeup();
         }
+    }
+
+    /// Something visible changed: render again and tell the frontend.
+    fn mark_dirty(&self) {
+        self.render_dirty.store(true, Ordering::Release);
+        self.notify();
     }
 
     fn push_events(&self, events: impl IntoIterator<Item = Event>) {
@@ -229,23 +278,34 @@ impl Shared {
     }
 }
 
-/// Frontend-side state, only touched by the thread that renders.
-struct View {
-    render: RenderView,
+/// What `fill_frame` needs. Locked only while rendering or changing the theme, so a render
+/// thread never waits for input handling.
+struct RenderSide {
+    view: RenderView,
     theme: Theme,
     theme_dirty: bool,
+}
+
+/// Pointer and focus state, touched by input calls.
+struct InputSide {
     focused: bool,
     blink_on: bool,
-    cursor_blinking: bool,
     /// Left button held for a selection gesture.
     selecting: bool,
     buttons_down: u8,
+    /// Last pointer position, where precise scrolling reports its wheel events.
+    pointer: (f32, f32),
+    /// Fraction of a line left over from precise scrolling.
+    scroll_remainder: f64,
 }
 
-/// A running terminal session. All methods take `&self`; it is `Send + Sync`.
+/// A running terminal session. All methods take `&self`; it is `Send + Sync`, so it can be
+/// shared (`Arc<Session>`) between the UI thread and a render thread.
 pub struct Session {
     shared: Arc<Shared>,
-    view: Mutex<View>,
+    render: Mutex<RenderSide>,
+    pointer: Mutex<InputSide>,
+    cursor_blinking: AtomicBool,
     input: Sender<Vec<u8>>,
     master: PtyMaster,
     child: Arc<Child>,
@@ -283,19 +343,16 @@ impl Session {
         }
         let pty = kukka_pty::spawn(&command, pty_size(size))?;
 
-        let shared = Arc::new(Shared {
-            vt: Mutex::new(vt),
-            events: Mutex::new(Vec::new()),
-            wakeup: RwLock::new(Some(wakeup)),
-            wakeup_pending: AtomicBool::new(false),
-            hold_since: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new(vt, Some(wakeup)));
         let (input, input_rx) = mpsc::channel::<Vec<u8>>();
         let child = Arc::new(pty.child);
         spawn_thread("kukka-pty-reader", {
             let shared = shared.clone();
             let replies = input.clone();
-            move || read_loop(pty.reader, &shared, &replies)
+            move || {
+                read_loop(pty.reader, &shared, &replies);
+                shared.finish_reading();
+            }
         })?;
         spawn_thread("kukka-pty-writer", move || {
             write_loop(pty.writer, &input_rx)
@@ -305,22 +362,29 @@ impl Session {
             let child = child.clone();
             move || {
                 if let Ok(status) = child.wait() {
+                    // Report the exit after the child's last output, so its final title,
+                    // notifications and text arrive first.
+                    shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
                     shared.push_events([Event::ChildExited(status)]);
                 }
             }
         })?;
 
         Ok(Self {
-            view: Mutex::new(View {
-                render: RenderView::new()?,
+            render: Mutex::new(RenderSide {
+                view: RenderView::new()?,
                 theme: config.theme,
                 theme_dirty: true,
+            }),
+            pointer: Mutex::new(InputSide {
                 focused: true,
                 blink_on: true,
-                cursor_blinking: false,
                 selecting: false,
                 buttons_down: 0,
+                pointer: (0.0, 0.0),
+                scroll_remainder: 0.0,
             }),
+            cursor_blinking: AtomicBool::new(false),
             shared,
             input,
             master: pty.master,
@@ -352,7 +416,7 @@ impl Session {
             return Ok(false);
         }
         let _ = self.input.send(bytes);
-        self.shared.notify();
+        self.shared.mark_dirty();
         Ok(true)
     }
 
@@ -379,82 +443,132 @@ impl Session {
             vt.take_replies()
         };
         self.write(&bytes);
-        self.shared.notify();
+        self.shared.mark_dirty();
         Ok(PasteOutcome::Pasted)
     }
 
     /// Route a mouse event: to the program if it enabled mouse reporting (Shift overrides),
     /// otherwise to selection (left button) and scrollback (wheel).
     pub fn mouse(&self, event: &MouseEvent) -> Result<MouseOutcome> {
-        let mut view = self.view.lock();
+        let mut input = self.pointer.lock();
+        input.pointer = (event.x, event.y);
         if let Some(bit) = event.button.and_then(button_bit) {
             match event.action {
-                MouseAction::Press => view.buttons_down |= bit,
-                MouseAction::Release => view.buttons_down &= !bit,
+                MouseAction::Press => input.buttons_down |= bit,
+                MouseAction::Release => input.buttons_down &= !bit,
                 MouseAction::Motion => {}
             }
         }
         let mut vt = self.shared.vt.lock();
         let outcome = if vt.mouse_tracking() && !event.mods.contains(Mods::SHIFT) {
             let mut bytes = Vec::new();
-            vt.encode_mouse(event, view.buttons_down != 0, &mut bytes)?;
+            vt.encode_mouse(event, input.buttons_down != 0, &mut bytes)?;
             self.write(&bytes);
             MouseOutcome::Reported
         } else {
-            self.local_mouse(&mut vt, &mut view, event)?
+            self.local_mouse(&mut vt, &mut input, event)?
         };
         drop(vt);
-        drop(view);
+        drop(input);
         if matches!(outcome, MouseOutcome::Selection | MouseOutcome::Scrolled) {
-            self.shared.notify();
+            self.shared.mark_dirty();
         }
         Ok(outcome)
+    }
+
+    /// Scroll by `lines` (negative scrolls up into history), fractions allowed for precise
+    /// trackpad scrolling; they accumulate until a whole line is reached. Routed like wheel
+    /// events: wheel reports at the last pointer position when the program enabled mouse
+    /// reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the
+    /// viewport scrolls.
+    pub fn scroll_lines(&self, lines: f64) -> Result<MouseOutcome> {
+        if !lines.is_finite() {
+            return Ok(MouseOutcome::Ignored);
+        }
+        let mut input = self.pointer.lock();
+        let total = input.scroll_remainder + lines;
+        let whole = total.trunc();
+        input.scroll_remainder = total - whole;
+        // Far more lines than any screen; also keeps the cast exact.
+        let whole = whole.clamp(-1e6, 1e6) as isize;
+        if whole == 0 {
+            return Ok(MouseOutcome::Ignored);
+        }
+        let mut vt = self.shared.vt.lock();
+        let outcome = if vt.mouse_tracking() {
+            let (x, y) = input.pointer;
+            let wheel = MouseEvent {
+                action: MouseAction::Press,
+                button: Some(if whole < 0 {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                }),
+                mods: Mods::empty(),
+                x,
+                y,
+            };
+            let mut bytes = Vec::new();
+            for _ in 0..whole.unsigned_abs() {
+                vt.encode_mouse(&wheel, input.buttons_down != 0, &mut bytes)?;
+            }
+            self.write(&bytes);
+            MouseOutcome::Reported
+        } else {
+            self.wheel(&mut vt, whole)?
+        };
+        drop(vt);
+        drop(input);
+        if outcome == MouseOutcome::Scrolled {
+            self.shared.mark_dirty();
+        }
+        Ok(outcome)
+    }
+
+    /// Wheel scrolling when the program does not report the mouse: arrow keys for
+    /// full-screen programs that asked for them (DECSET 1007), else the viewport.
+    fn wheel(&self, vt: &mut Vt, lines: isize) -> Result<MouseOutcome> {
+        if vt.alternate_scroll() {
+            let code = if lines < 0 {
+                KeyCode::ArrowUp
+            } else {
+                KeyCode::ArrowDown
+            };
+            let mut bytes = Vec::new();
+            for _ in 0..lines.unsigned_abs() {
+                vt.encode_key(&KeyEvent::press(code, Mods::empty()), &mut bytes)?;
+            }
+            self.write(&bytes);
+            Ok(MouseOutcome::Reported)
+        } else {
+            vt.scroll(Scroll::Lines(lines));
+            Ok(MouseOutcome::Scrolled)
+        }
     }
 
     fn local_mouse(
         &self,
         vt: &mut Vt,
-        view: &mut View,
+        input: &mut InputSide,
         event: &MouseEvent,
     ) -> Result<MouseOutcome> {
         let at = cell_at(vt.size(), event.x, event.y);
         let pos = (f64::from(event.x), f64::from(event.y));
         Ok(match (event.action, event.button) {
-            (
-                MouseAction::Press,
-                Some(button @ (MouseButton::WheelUp | MouseButton::WheelDown)),
-            ) => {
-                let up = button == MouseButton::WheelUp;
-                if vt.alternate_scroll() {
-                    // Full-screen programs without mouse support get arrow keys instead.
-                    let code = if up {
-                        KeyCode::ArrowUp
-                    } else {
-                        KeyCode::ArrowDown
-                    };
-                    let mut bytes = Vec::new();
-                    for _ in 0..WHEEL_LINES {
-                        vt.encode_key(&KeyEvent::press(code, Mods::empty()), &mut bytes)?;
-                    }
-                    self.write(&bytes);
-                    MouseOutcome::Reported
-                } else {
-                    vt.scroll(Scroll::Lines(if up { -WHEEL_LINES } else { WHEEL_LINES }));
-                    MouseOutcome::Scrolled
-                }
-            }
+            (MouseAction::Press, Some(MouseButton::WheelUp)) => self.wheel(vt, -WHEEL_LINES)?,
+            (MouseAction::Press, Some(MouseButton::WheelDown)) => self.wheel(vt, WHEEL_LINES)?,
             (MouseAction::Press, Some(MouseButton::Left)) => {
                 vt.selection_press(at, pos, self.epoch.elapsed(), self.double_click)?;
-                view.selecting = true;
+                input.selecting = true;
                 MouseOutcome::Selection
             }
-            (MouseAction::Motion, _) if view.selecting => {
+            (MouseAction::Motion, _) if input.selecting => {
                 vt.selection_drag(at, pos, event.mods.contains(Mods::ALT))?;
                 MouseOutcome::Selection
             }
-            (MouseAction::Release, Some(MouseButton::Left)) if view.selecting => {
+            (MouseAction::Release, Some(MouseButton::Left)) if input.selecting => {
                 vt.selection_release(Some(at))?;
-                view.selecting = false;
+                input.selecting = false;
                 MouseOutcome::Selection
             }
             _ => MouseOutcome::Ignored,
@@ -464,22 +578,23 @@ impl Session {
     /// Tell the session whether its view has keyboard focus (reported to programs that
     /// asked; the cursor is drawn hollow while unfocused).
     pub fn focus(&self, focused: bool) {
-        self.view.lock().focused = focused;
+        self.pointer.lock().focused = focused;
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
         self.write(&bytes);
-        self.shared.notify();
+        self.shared.mark_dirty();
     }
 
     /// Blink phase for a blinking cursor; the frontend drives it with a timer while
     /// [`Session::cursor_blinking`] is true.
     pub fn set_cursor_blink_on(&self, on: bool) {
-        self.view.lock().blink_on = on;
+        self.pointer.lock().blink_on = on;
+        self.shared.render_dirty.store(true, Ordering::Release);
     }
 
     /// The cursor currently blinks (as of the last frame).
     pub fn cursor_blinking(&self) -> bool {
-        self.view.lock().cursor_blinking
+        self.cursor_blinking.load(Ordering::Acquire)
     }
 
     /// Resize the grid (the primary screen reflows) and the PTY.
@@ -491,7 +606,7 @@ impl Session {
         };
         self.shared.vt.lock().resize(size)?;
         self.master.resize(pty_size(size))?;
-        self.shared.notify();
+        self.shared.mark_dirty();
         Ok(())
     }
 
@@ -501,7 +616,7 @@ impl Session {
 
     pub fn scroll(&self, scroll: Scroll) {
         self.shared.vt.lock().scroll(scroll);
-        self.shared.notify();
+        self.shared.mark_dirty();
     }
 
     /// Change colours; the next frame is redrawn in full.
@@ -511,24 +626,43 @@ impl Session {
             vt.set_colors(&theme.term_colors())?;
             vt.set_color_scheme(theme.color_scheme());
         }
-        let mut view = self.view.lock();
-        view.theme = theme;
-        view.theme_dirty = true;
-        drop(view);
-        self.shared.notify();
+        let mut render = self.render.lock();
+        render.theme = theme;
+        render.theme_dirty = true;
+        drop(render);
+        self.shared.mark_dirty();
         Ok(())
+    }
+
+    /// Drop the scrollback; at a shell prompt also clear the screen and have the shell
+    /// redraw its prompt.
+    pub fn clear_scrollback(&self) {
+        if self.shared.vt.lock().clear_scrollback() {
+            self.write(b"\x0c");
+        }
+        self.shared.mark_dirty();
+    }
+
+    /// Full terminal reset (RIS): modes, colours, screen and scrollback.
+    pub fn reset(&self) {
+        self.shared.vt.lock().reset();
+        self.shared.mark_dirty();
     }
 
     pub fn select_all(&self) -> Result<()> {
         self.shared.vt.lock().select_all()?;
-        self.shared.notify();
+        self.shared.mark_dirty();
         Ok(())
     }
 
     pub fn clear_selection(&self) -> Result<()> {
         self.shared.vt.lock().clear_selection()?;
-        self.shared.notify();
+        self.shared.mark_dirty();
         Ok(())
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.shared.vt.lock().has_selection()
     }
 
     /// The selection as text to copy (soft wraps joined, trailing spaces trimmed).
@@ -536,23 +670,34 @@ impl Session {
         self.shared.vt.lock().selection_text()
     }
 
-    /// Search screen and scrollback (literal, ASCII case-insensitive); empty clears.
+    /// Search screen and scrollback for literal text (smart case); empty clears.
     pub fn search(&self, needle: &str) -> Result<SearchStatus> {
-        let status = self.shared.vt.lock().search(needle)?;
-        self.shared.notify();
+        self.search_query(&SearchQuery::literal(needle))
+    }
+
+    /// Search screen and scrollback: literal or regex, smart or fixed case; all matches are
+    /// highlighted and later output is searched as it arrives. An empty pattern clears the
+    /// search; an invalid regex is an error.
+    pub fn search_query(&self, query: &SearchQuery) -> Result<SearchStatus> {
+        let status = self.shared.vt.lock().search(query)?;
+        self.shared.mark_dirty();
         Ok(status)
     }
 
     /// Select the next older (or newer) match and scroll to it.
     pub fn search_next(&self, older: bool) -> Result<SearchStatus> {
-        let status = self.shared.vt.lock().search_select(older)?;
-        self.shared.notify();
+        let status = self.shared.vt.lock().search_select(older);
+        self.shared.mark_dirty();
         Ok(status)
+    }
+
+    pub fn search_active(&self) -> bool {
+        self.shared.vt.lock().search_active()
     }
 
     /// Catch the search up with new output.
     pub fn search_status(&self) -> Result<SearchStatus> {
-        Ok(self.shared.vt.lock().search_progress()?)
+        Ok(self.shared.vt.lock().search_progress())
     }
 
     /// The OSC 8 link under a surface position.
@@ -582,6 +727,20 @@ impl Session {
         let _ = self.child.hangup();
     }
 
+    /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
+    /// session; they can keep drawing its last frame.
+    pub fn close(&self) {
+        // No wakeups once this returns: the frontend may free what the callback refers to.
+        *self.shared.wakeup.write() = None;
+        self.hangup();
+    }
+
+    /// Something visible changed since the last [`Session::fill_frame`]. A render thread can
+    /// poll this every display refresh instead of waiting for the wakeup.
+    pub fn needs_render(&self) -> bool {
+        self.shared.render_dirty.load(Ordering::Acquire)
+    }
+
     /// Drain pending events.
     pub fn poll_events(&self) -> Vec<Event> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
@@ -592,39 +751,49 @@ impl Session {
     /// left as they were. Keep passing the same `Frame`. Returns whether anything visible
     /// changed. While the program holds rendering (synchronized output) the frame is left
     /// alone for up to a second.
+    ///
+    /// Thread-safe: call it from a render thread through an `Arc<Session>`, one thread and
+    /// one `Frame` per session at a time. The terminal lock is held only while changes are
+    /// captured; building the frame happens without it, and input calls do not wait for it.
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
-        let mut view = self.view.lock();
-        let view = &mut *view;
+        self.shared.render_dirty.store(false, Ordering::Release);
+        let (focused, cursor_blink_on) = {
+            let input = self.pointer.lock();
+            (input.focused, input.blink_on)
+        };
+        let mut side = self.render.lock();
+        let side = &mut *side;
         let pending = {
             let mut vt = self.shared.vt.lock();
             if vt.render_held() && self.shared.hold_active() {
+                // Try again next refresh; the hold times out.
+                self.shared.render_dirty.store(true, Ordering::Release);
                 return Ok(false);
             }
-            vt.begin_render(&mut view.render)?
+            vt.begin_render(&mut side.view)?
         };
         let mut render = pending.finish()?;
         let changed = frame::fill(
             frame,
             &mut render,
-            &view.theme,
+            &side.theme,
             FrameInputs {
-                focused: view.focused,
-                cursor_blink_on: view.blink_on,
-                force_full: view.theme_dirty,
+                focused,
+                cursor_blink_on,
+                force_full: side.theme_dirty,
             },
         )?;
-        view.cursor_blinking = render.cursor().blinking;
-        view.theme_dirty = false;
+        self.cursor_blinking
+            .store(render.cursor().blinking, Ordering::Release);
+        side.theme_dirty = false;
         Ok(changed)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // No wakeups once we return: the frontend may free what the callback refers to.
-        *self.shared.wakeup.write() = None;
-        self.hangup();
+        self.close();
     }
 }
 
@@ -654,7 +823,7 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) 
         }
         shared.push_events(events.into_iter().filter_map(Event::from_vt));
         if shared.update_hold(held) {
-            shared.notify();
+            shared.mark_dirty();
         }
     }
 }
@@ -716,18 +885,13 @@ mod tests {
     #[test]
     fn wakeups_are_coalesced_until_the_frontend_catches_up() {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let shared = Shared {
-            vt: Mutex::new(Vt::new(10, 2).unwrap()),
-            events: Mutex::new(Vec::new()),
-            wakeup: RwLock::new(Some(Arc::new({
-                let count = count.clone();
-                move || {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }
-            }))),
-            wakeup_pending: AtomicBool::new(false),
-            hold_since: Mutex::new(None),
-        };
+        let wakeup: Wakeup = Arc::new({
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), Some(wakeup));
         shared.notify();
         shared.notify();
         shared.push_events([Event::Bell]);
@@ -745,13 +909,7 @@ mod tests {
 
     #[test]
     fn render_hold_times_out() {
-        let shared = Shared {
-            vt: Mutex::new(Vt::new(10, 2).unwrap()),
-            events: Mutex::new(Vec::new()),
-            wakeup: RwLock::new(None),
-            wakeup_pending: AtomicBool::new(false),
-            hold_since: Mutex::new(None),
-        };
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
         assert!(!shared.update_hold(true), "a new hold defers rendering");
         assert!(shared.hold_active());
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);

@@ -5,10 +5,12 @@
 //!
 //! ```text
 //! root
-//! ├── content    terminal-area background and split dividers
-//! │   └── pane*  one visual per pane; phase 2 hands it to wgpu
-//! │              (SurfaceTargetUnsafe::CompositionVisual), which calls SetContent
-//! └── chrome     tab strip and caption buttons
+//! ├── content      terminal-area background and split dividers
+//! │   ├── panes    container
+//! │   │   └── pane*  one visual per pane, handed to kukka-render
+//! │   │              (WindowsTarget::CompositionVisual); wgpu calls SetContent on it
+//! │   └── overlay  IME composition text at the cursor
+//! └── chrome       tab strip and caption buttons
 //! ```
 //!
 //! The DComp device is created over a Direct2D device so `IDCompositionSurface::BeginDraw`
@@ -112,6 +114,13 @@ impl Layer {
         Ok(Self { visual, surface: None, size: Cell::new((0, 0)) })
     }
 
+    /// Raw `IDCompositionVisual*` for the renderer (`WindowsTarget::CompositionVisual`).
+    /// `IDCompositionVisual2` derives from `IDCompositionVisual`, so the pointer is valid as
+    /// either; it lives as long as this layer.
+    pub fn visual_ptr(&self) -> std::ptr::NonNull<std::ffi::c_void> {
+        std::ptr::NonNull::new(self.visual.as_raw()).expect("live COM pointer")
+    }
+
     pub fn set_bounds(&self, rect: Rect) -> Result<()> {
         // SAFETY: setting properties on a live visual.
         unsafe {
@@ -183,32 +192,41 @@ pub struct WindowTree {
     _target: IDCompositionTarget,
     _root: IDCompositionVisual2,
     pub content: Layer,
+    /// Container for pane visuals (no content of its own), between content and overlay.
+    panes: IDCompositionVisual2,
+    /// IME composition text, above the panes.
+    pub overlay: Layer,
     pub chrome: Layer,
 }
 
 impl WindowTree {
     pub fn new(gpu: &Gpu, hwnd: HWND) -> Result<Self> {
-        // SAFETY: hwnd is a live top-level window owned by this thread.
+        // SAFETY: hwnd is a live top-level window owned by this thread; all visuals belong
+        // to the same device.
         unsafe {
             let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = gpu.dcomp.CreateVisual()?;
             let content = Layer::new(gpu)?;
+            let panes = gpu.dcomp.CreateVisual()?;
+            let overlay = Layer::new(gpu)?;
             let chrome = Layer::new(gpu)?;
             root.AddVisual(&content.visual, false, None)?;
             root.AddVisual(&chrome.visual, true, &content.visual)?;
+            content.visual.AddVisual(&panes, false, None)?;
+            content.visual.AddVisual(&overlay.visual, true, &panes)?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, _root: root, content, chrome })
+            Ok(Self { _target: target, _root: root, content, panes, overlay, chrome })
         }
     }
 
     pub fn add_pane(&self, pane: &Layer) -> Result<()> {
         // SAFETY: both visuals are live and belong to the same device.
-        unsafe { self.content.visual.AddVisual(&pane.visual, true, None) }
+        unsafe { self.panes.AddVisual(&pane.visual, true, None) }
     }
 
     pub fn remove_pane(&self, pane: &Layer) {
         // SAFETY: both visuals are live and belong to the same device.
-        if let Err(err) = unsafe { self.content.visual.RemoveVisual(&pane.visual) } {
+        if let Err(err) = unsafe { self.panes.RemoveVisual(&pane.visual) } {
             log!("RemoveVisual failed: {err}");
         }
     }

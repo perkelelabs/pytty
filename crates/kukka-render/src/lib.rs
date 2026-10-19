@@ -10,7 +10,9 @@ mod atlas;
 mod backend;
 mod grid;
 
+#[cfg(any(target_os = "macos", windows))]
 use std::ffi::c_void;
+#[cfg(any(target_os = "macos", windows))]
 use std::ptr::NonNull;
 
 use atlas::GlyphAtlas;
@@ -48,21 +50,40 @@ impl MetalLayer {
     }
 }
 
-/// A raw Win32 window or DirectComposition visual.
+/// A Win32 window or DirectComposition visual to present into.
 #[cfg(windows)]
-pub enum WindowsTarget {
-    /// An `HWND`. Swapchains on a window cannot be transparent.
+pub struct WindowsTarget(pub(crate) WindowsHandle);
+
+#[cfg(windows)]
+pub(crate) enum WindowsHandle {
     Hwnd(std::num::NonZeroIsize),
-    /// An `IDCompositionVisual*`; supports transparency (Mica, background opacity).
     CompositionVisual(NonNull<c_void>),
+}
+
+#[cfg(windows)]
+impl WindowsTarget {
+    /// An `IDCompositionVisual*`: supports transparency (Mica, background opacity). Call
+    /// `IDCompositionDevice::Commit` once after [`Renderer::new`].
+    ///
+    /// # Safety
+    /// `visual` must be a valid `IDCompositionVisual` that outlives the [`Renderer`].
+    pub unsafe fn composition_visual(visual: NonNull<c_void>) -> Self {
+        Self(WindowsHandle::CompositionVisual(visual))
+    }
+
+    /// An `HWND`. Swap chains on a window cannot be transparent.
+    ///
+    /// # Safety
+    /// `hwnd` must be a valid window that outlives the [`Renderer`].
+    pub unsafe fn hwnd(hwnd: std::num::NonZeroIsize) -> Self {
+        Self(WindowsHandle::Hwnd(hwnd))
+    }
 }
 
 /// Where frames go.
 pub enum SurfaceTarget {
     #[cfg(target_os = "macos")]
     MetalLayer(MetalLayer),
-    /// # Safety
-    /// Built with [`SurfaceTarget::windows`]; the window or visual must outlive the renderer.
     #[cfg(windows)]
     Windows(WindowsTarget),
     /// An offscreen texture, read back with [`Renderer::read_pixels`] (tests, screenshots).
@@ -70,15 +91,6 @@ pub enum SurfaceTarget {
     /// Exportable dmabufs for GTK's `GdkDmabufTextureBuilder`, see [`Renderer::dmabuf`].
     #[cfg(target_os = "linux")]
     Dmabuf,
-}
-
-#[cfg(windows)]
-impl SurfaceTarget {
-    /// # Safety
-    /// The window or visual must stay valid for the lifetime of the [`Renderer`].
-    pub unsafe fn windows(target: WindowsTarget) -> Self {
-        SurfaceTarget::Windows(target)
-    }
 }
 
 /// A frame exported as a dmabuf. The fd stays owned by the renderer; hand it to
@@ -89,7 +101,8 @@ impl SurfaceTarget {
 pub struct DmabufFrame {
     pub id: u64,
     pub fd: std::os::fd::RawFd,
-    /// DRM fourcc (`DRM_FORMAT_ARGB8888`: premultiplied, sRGB-encoded B, G, R, A bytes).
+    /// DRM fourcc: `AB24` (`DRM_FORMAT_ABGR8888`, bytes R, G, B, A), sRGB-encoded,
+    /// premultiplied alpha.
     pub fourcc: u32,
     pub modifier: u64,
     pub offset: u32,
@@ -162,7 +175,8 @@ impl Renderer {
         })
     }
 
-    /// The target changed size or moved to a display with another scale factor.
+    /// The target changed size or moved to a display with another scale factor. A new scale
+    /// changes the cell size: ask [`grid_size_for`](Self::grid_size_for) again.
     pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) -> Result<(), RenderError> {
         if scale_factor != self.scale_factor {
             self.scale_factor = scale_factor;
@@ -271,9 +285,10 @@ impl Renderer {
         self.backend.read_pixels()
     }
 
-    /// The dmabuf holding the last rendered frame. Dmabuf targets only.
+    /// The dmabuf holding the last rendered frame. Dmabuf targets only. The buffer is not
+    /// rendered into again until [`release_dmabuf`](Self::release_dmabuf).
     #[cfg(target_os = "linux")]
-    pub fn dmabuf(&self) -> Option<DmabufFrame> {
+    pub fn dmabuf(&mut self) -> Option<DmabufFrame> {
         self.backend.dmabuf()
     }
 

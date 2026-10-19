@@ -12,6 +12,62 @@ Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xco
 
 Sections below are filled in as each part lands.
 
+## Core crates
+
+`kukka-pty`, `kukka-vt` and `kukka-core` build and test on every platform. The first build
+of `kukka-vt` fetches the pinned Ghostty commit with git and builds libghostty-vt with Zig
+(about a minute; cached per target dir afterwards). The Zig optimize mode follows the cargo
+profile's opt-level, so dev builds get an optimized engine. Use your own target dir per
+platform so builds do not invalidate each other.
+
+| Task | Command |
+|---|---|
+| Test (macOS) | `CARGO_TARGET_DIR=target/core cargo test -p kukka-pty -p kukka-vt -p kukka-core` |
+| Lint (macOS) | `CARGO_TARGET_DIR=target/core cargo clippy -p kukka-pty -p kukka-vt -p kukka-core --all-targets` |
+| Windows check, lint and build | `CARGO_TARGET_DIR=target/core-win cargo xwin clippy -p kukka-pty -p kukka-vt -p kukka-core --all-targets --target x86_64-pc-windows-msvc` (then `build --tests`) |
+| Windows engine tests under Wine | `WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/core-win/x86_64-pc-windows-msvc/debug/deps/vt-<hash>.exe` |
+| Linux test and lint | `scripts/linux.sh cargo test -p kukka-pty -p kukka-vt -p kukka-core` |
+
+The headless harness (`crates/kukka-core/tests/session.rs`) spawns real `/bin/sh` processes on
+a PTY and waits on the session's wakeup callback, never sleeping; the whole core suite runs in
+well under a second after the build.
+
+Windows MSVC cross builds need nothing extra: the vendored `third_party/libghostty-vt-sys`
+build script points Zig at the MSVC CRT and Windows SDK that `cargo xwin` downloads (found
+through the `/imsvc` paths in `CFLAGS_<target>`, else cargo-xwin's cache directory; override
+with `GHOSTTY_MSVC_SYSROOT`, a directory with cargo-xwin's `crt/` and `sdk/` layout). Ghostty's
+own build cannot cross-compile msvc; `patches/0001-msvc-cross-libc.patch` makes it apply that
+libc file to msvc compile steps only. Wine runs the engine tests but not ConPTY or the config
+watcher (Wine gives ConPTY clients no console handles and reports no directory changes on
+macOS), so PTY runtime tests need real Windows.
+
+To bump the engine: pick a libghostty-rs commit, set its Ghostty commit as `GHOSTTY_COMMIT` in
+`third_party/libghostty-vt-sys/build.rs`, copy its `src/bindings.rs`, check the patches still
+apply, bump the `rev` in `crates/kukka-vt/Cargo.toml`, and regenerate
+`crates/kukka-vt/src/keycode.rs` with `crates/kukka-vt/tools/gen_keycodes.py`.
+
+## Renderer
+
+`kukka-text` and `kukka-render` (design: [rendering.md](rendering.md)). Use their own target
+dir. Tests render offscreen on whatever GPU is there (Metal, lavapipe in Docker) and finish
+in about a second after the build.
+
+| Task | Command |
+|---|---|
+| Test (macOS) | `CARGO_TARGET_DIR=target/render cargo test -p kukka-text -p kukka-render` |
+| Lint (macOS) | `CARGO_TARGET_DIR=target/render cargo clippy -p kukka-text -p kukka-render --all-targets` |
+| Update macOS goldens after an intended visual change | `KUKKA_UPDATE_GOLDENS=1 CARGO_TARGET_DIR=target/render cargo test -p kukka-render --test golden` |
+| Render a sample frame to PNG | `CARGO_TARGET_DIR=target/render cargo run -p kukka-render --example frame_png -- out.png [--scene NAME] [--test-font] [--font FAMILY] [--scale 2]` |
+| Frame timings (200x60 cells) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example frame_png -- /tmp/busy.png --scene busy --bench 50` |
+| Windows type check + lint | `CARGO_TARGET_DIR=target/render-win cargo xwin clippy -p kukka-text -p kukka-render --all-targets --target x86_64-pc-windows-msvc` |
+| Linux test + lint (Docker, includes dmabuf export) | `scripts/linux.sh cargo test -p kukka-text -p kukka-render --target-dir /target/render` (and `cargo clippy ... --all-targets`) |
+| Update Linux goldens | the test command above with `--config 'env.KUKKA_UPDATE_GOLDENS="1"'` (changes cargo's environment, so it rebuilds once) |
+
+Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
+`*.actual.png` and `*.diff.png` to the target dir and print the path. `frame_png` scenes:
+showcase (default), text, wide, presentation, box, decoration, cursor, overlay, transparent,
+image, busy.
+
 ## Windows
 
 Built and type-checked from macOS with `cargo-xwin` (downloads the MSVC CRT and Windows SDK on
@@ -25,7 +81,8 @@ invalidate the host build cache.
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |
 | Platform-independent tests (any host) | `cargo test -p kukka-windows` |
-| Wine smoke run (starts, creates the window, exits 0 after 4 s) | `KUKKA_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/kukka.exe` |
+| Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
+| Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `KUKKA_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/kukka.exe` |
 
 Output: `target/windows/<target>/<profile>/kukka.exe`. Icon, version info and the application
 manifest are embedded by the build script without `rc.exe`/`llvm-rc`. On non-Windows hosts the
@@ -44,11 +101,12 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 | Model unit tests (needs the xcframework once) | `swift test --package-path apps/macos` |
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |
 | Run | `open target/macos/app/debug/Kukka.app` |
-| Scripted smoke test + screenshot | see [macos.md](macos.md#verifying-debug-builds) |
+| Scripted smoke test + screenshots | `apps/macos/scripts/smoke.sh steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
 
 `bundle.sh` runs `build-core.sh` first: cargo builds `kukka-ffi` into `target/macos`, then
 cbindgen regenerates `crates/kukka-ffi/include/kukka.h`. The first release build cross-builds
 libghostty-vt with Zig for x86_64 and takes a few minutes; after that builds are incremental.
+`KUKKA_SKIP_CORE=1` reuses the existing xcframework (when the Rust crates are mid-change).
 Output goes to `target/macos/app/<config>/Kukka.app` (override with `KUKKA_APP_DIR`). The
 bundle is signed ad-hoc with the hardened runtime and `Resources/Kukka.entitlements`; set
 `KUKKA_SIGN_IDENTITY` to a Developer ID identity for distribution. `Resources/AppIcon.icns`

@@ -1,27 +1,39 @@
-//! `KukkaWindow`: `AdwApplicationWindow` with a header bar, `AdwTabBar`/`AdwTabView`,
-//! `AdwTabOverview` and a toast overlay. Window actions (`win.*`) operate on the selected tab.
+//! `KukkaWindow`: the native window of one core window. `AdwTabView` pages mirror the core's
+//! tabs (order, titles, selection); user gestures on the tab bar (select, close, reorder,
+//! drag between windows or out, overview "new tab") go to the core, and the next
+//! `LayoutChanged` brings the view in line.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::{KeyAction, PaneId, SearchStatus, TabId, WindowId};
 
+use super::app::{KukkaApplication, with_ws};
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
-use crate::layout::{Axis, Direction};
+use super::{keys, menus};
 
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub struct KukkaWindow {
+        pub id: Cell<Option<WindowId>>,
         pub tab_view: OnceCell<adw::TabView>,
         pub overview: OnceCell<adw::TabOverview>,
         pub toasts: OnceCell<adw::ToastOverlay>,
         pub title: OnceCell<adw::WindowTitle>,
-        /// Selected page title -> header bar title and window title.
-        pub title_bindings: RefCell<Vec<glib::Binding>>,
+        pub menu_button: OnceCell<gtk::MenuButton>,
+        pub find_bar: OnceCell<gtk::SearchBar>,
+        pub find_entry: OnceCell<gtk::SearchEntry>,
+        pub find_status: OnceCell<gtk::Label>,
+        pub find_pane: Cell<Option<PaneId>>,
+        /// Set while applying a snapshot, so view signals are not sent back to the core.
+        pub syncing: Cell<bool>,
+        /// The core already closed this window (or was told to).
+        pub core_closed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
         pub menu_page: RefCell<Option<adw::TabPage>>,
     }
@@ -33,15 +45,7 @@ mod imp {
         type ParentType = adw::ApplicationWindow;
     }
 
-    impl ObjectImpl for KukkaWindow {
-        fn constructed(&self) {
-            self.parent_constructed();
-            let obj = self.obj();
-            obj.build_ui();
-            obj.setup_actions();
-        }
-    }
-
+    impl ObjectImpl for KukkaWindow {}
     impl WidgetImpl for KukkaWindow {}
     impl WindowImpl for KukkaWindow {}
     impl ApplicationWindowImpl for KukkaWindow {}
@@ -56,94 +60,181 @@ glib::wrapper! {
 }
 
 impl KukkaWindow {
-    /// A new window with one tab.
-    pub fn new(app: &impl IsA<gtk::Application>) -> Self {
-        let win = Self::empty(app);
-        win.add_tab();
+    pub fn new(app: &KukkaApplication, id: WindowId) -> Self {
+        let win = Self::new_pending(app);
+        win.imp().id.set(Some(id));
         win
     }
 
-    /// A window without tabs, used as the target when a tab is dragged out.
-    fn empty(app: &impl IsA<gtk::Application>) -> Self {
-        glib::Object::builder()
-            .property("application", app)
-            .property("default-width", 860)
-            .property("default-height", 580)
-            .property("title", "kukka")
-            .build()
+    /// A window the core does not know yet: the target of a tab drag-out. It adopts the core
+    /// window that `move_tab_to` creates when the page lands (see `on_page_attached`).
+    pub fn new_pending(app: &KukkaApplication) -> Self {
+        let win: Self = glib::Object::builder().property("application", app).property("title", "kukka").build();
+        win.build_ui();
+        win.setup_actions();
+        win.connect_close_request(|win| {
+            let imp = win.imp();
+            if !win.hides_on_close() && !imp.core_closed.replace(true)
+                && let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get())
+            {
+                app.forget_window(id);
+                with_ws(|ws| ws.close_window(id));
+            }
+            glib::Propagation::Proceed
+        });
+        win.connect_is_active_notify(|win| {
+            if let Some(id) = win.imp().id.get() {
+                let active = win.is_active();
+                with_ws(|ws| ws.set_window_focused(id, active));
+            }
+        });
+        win
     }
 
-    pub fn tab_view(&self) -> &adw::TabView {
-        self.imp().tab_view.get().expect("built in constructed")
+    pub fn id(&self) -> Option<WindowId> {
+        self.imp().id.get()
+    }
+
+    /// The core closed this window (last tab gone, `close_window`).
+    pub fn close_from_core(&self) {
+        self.imp().core_closed.set(true);
+        self.destroy();
+    }
+
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        let id = self.id()?;
+        with_ws(|ws| ws.focused_pane(id))
     }
 
     pub fn toast(&self, message: &str) {
-        self.imp()
-            .toasts
-            .get()
-            .expect("built in constructed")
-            .add_toast(adw::Toast::new(message));
+        self.imp().toasts.get().expect("built").add_toast(adw::Toast::new(message));
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.tabs().iter().flat_map(TabContent::terminals).collect()
+        self.tab_contents().iter().flat_map(TabContent::terminals).collect()
     }
 
-    pub fn add_tab(&self) -> adw::TabPage {
-        let content = TabContent::new();
-        let page = self.tab_view().append(&content);
-        content
-            .bind_property("title", &page, "title")
-            .sync_create()
-            .build();
-        self.tab_view().set_selected_page(&page);
-        page
+    /// The terminal of the core's focused pane.
+    pub fn focused_terminal(&self) -> Option<TerminalWidget> {
+        let pane = self.focused_pane()?;
+        self.tab_contents().iter().find_map(|t| t.terminal(pane))
     }
 
-    fn tabs(&self) -> Vec<TabContent> {
+    pub fn tab_view(&self) -> &adw::TabView {
+        self.imp().tab_view.get().expect("built")
+    }
+
+    fn pages(&self) -> Vec<adw::TabPage> {
         let pages = self.tab_view().pages();
-        (0..pages.n_items())
-            .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
-            .filter_map(|page| page.child().downcast::<TabContent>().ok())
-            .collect()
+        (0..pages.n_items()).filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>()).collect()
+    }
+
+    fn tab_contents(&self) -> Vec<TabContent> {
+        self.pages().iter().filter_map(|p| p.child().downcast().ok()).collect()
+    }
+
+    fn page_of(&self, tab: TabId) -> Option<adw::TabPage> {
+        self.pages().into_iter().find(|p| p.child().downcast::<TabContent>().ok().and_then(|c| c.tab()) == Some(tab))
     }
 
     fn current_tab(&self) -> Option<TabContent> {
         self.tab_view().selected_page()?.child().downcast().ok()
     }
 
-    fn with_tab(&self, f: impl FnOnce(&TabContent)) {
-        if let Some(tab) = self.current_tab() {
-            f(&tab);
+    /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
+    pub fn sync(&self) {
+        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
+        let imp = self.imp();
+        let view = self.tab_view();
+        imp.syncing.set(true);
+        for (index, tab) in snapshot.tabs.iter().enumerate() {
+            let page = self.page_of(tab.id).unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
+            if view.page_position(&page) != index as i32 {
+                view.reorder_page(&page, index as i32);
+            }
+            page.set_title(&tab.title);
+            if let Ok(content) = page.child().downcast::<TabContent>() {
+                content.sync(tab);
+            }
+        }
+        for page in self.pages() {
+            let tab = page.child().downcast::<TabContent>().ok().and_then(|c| c.tab());
+            if !snapshot.tabs.iter().any(|t| Some(t.id) == tab) {
+                view.close_page(&page);
+            }
+        }
+        if let Some(page) = snapshot.tabs.get(snapshot.active_tab).and_then(|t| self.page_of(t.id)) {
+            view.set_selected_page(&page);
+        }
+        imp.syncing.set(false);
+        self.sync_titles();
+        // Focus once new pane views are mapped; keep it in the find bar while searching.
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move || {
+                if !win.imp().find_bar.get().is_some_and(gtk::SearchBar::is_search_mode)
+                    && let Some(tab) = win.current_tab()
+                {
+                    tab.focus_terminal();
+                }
+            }
+        ));
+    }
+
+    /// Tab titles follow the focused pane's terminal title (or a user-set title).
+    pub fn sync_titles(&self) {
+        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
+        for tab in &snapshot.tabs {
+            if let Some(page) = self.page_of(tab.id) {
+                page.set_title(&tab.title);
+            }
+        }
+        if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
+            self.set_title(Some(&active.title));
+            self.imp().title.get().expect("built").set_title(&active.title);
         }
     }
 
-    fn with_terminal(&self, f: impl FnOnce(&TerminalWidget)) {
-        self.with_tab(|tab| f(&tab.focused_terminal()));
+    /// Config reloaded: menus show the new shortcuts, terminals pick up fonts and padding.
+    pub fn config_changed(&self) {
+        let imp = self.imp();
+        imp.menu_button.get().expect("built").set_menu_model(Some(&menus::primary()));
+        self.tab_view().set_menu_model(Some(&menus::tab_context()));
+        self.terminals().iter().for_each(TerminalWidget::config_changed);
     }
 
-    /// Target of tab context-menu actions: the page the menu was opened on, else the selected one.
-    fn action_page(&self) -> Option<adw::TabPage> {
-        self.imp()
-            .menu_page
-            .borrow()
-            .clone()
-            .or_else(|| self.tab_view().selected_page())
+    pub fn show_find(&self, pane: PaneId) {
+        let imp = self.imp();
+        imp.find_pane.set(Some(pane));
+        imp.find_bar.get().expect("built").set_search_mode(true);
+        imp.find_entry.get().expect("built").grab_focus();
     }
 
-    fn close_pane(&self) {
-        let view = self.tab_view();
-        if let (Some(page), Some(tab)) = (view.selected_page(), self.current_tab())
-            && tab.close_focused()
-        {
-            view.close_page(&page);
+    pub fn update_find(&self, status: &SearchStatus) {
+        let label = match (status.total_matches, status.selected) {
+            (0, _) => "No matches".to_owned(),
+            (total, Some(selected)) => format!("{} of {total}", selected + 1),
+            (total, None) => format!("{total} matches"),
+        };
+        self.imp().find_status.get().expect("built").set_label(&label);
+    }
+
+    fn search(&self, needle: &str) {
+        let Some(pane) = self.imp().find_pane.get().or_else(|| self.focused_pane()) else { return };
+        match with_ws(|ws| ws.search(pane, needle)) {
+            Ok(status) if !needle.is_empty() => self.update_find(&status),
+            Ok(_) => self.imp().find_status.get().expect("built").set_label(""),
+            Err(err) => glib::g_warning!("kukka", "search: {err}"),
         }
     }
 
     fn build_ui(&self) {
         let imp = self.imp();
         let tab_view = adw::TabView::new();
-        tab_view.set_menu_model(Some(&tab_menu()));
+        // Tab shortcuts are the core's (next_tab, select_tab:N, move_tab...).
+        tab_view.set_shortcuts(adw::TabViewShortcuts::empty());
+        tab_view.set_menu_model(Some(&menus::tab_context()));
 
         let title = adw::WindowTitle::new("kukka", "");
         let header = adw::HeaderBar::new();
@@ -151,62 +242,100 @@ impl KukkaWindow {
         header.pack_start(
             &gtk::Button::builder()
                 .icon_name("tab-new-symbolic")
-                .action_name("win.new-tab")
+                .action_name("win.do")
+                .action_target(&"new_tab".to_variant())
                 .tooltip_text("New Tab")
                 .build(),
         );
-        header.pack_end(
-            &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
-                .menu_model(&primary_menu())
-                .primary(true)
-                .tooltip_text("Main Menu")
-                .build(),
-        );
-        header.pack_end(
-            &adw::TabButton::builder()
-                .view(&tab_view)
-                .action_name("win.tab-overview")
-                .build(),
-        );
-
-        let tab_bar = adw::TabBar::builder()
-            .view(&tab_view)
-            .autohide(true)
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menus::primary())
+            .primary(true)
+            .tooltip_text("Main Menu")
             .build();
+        header.pack_end(&menu_button);
+        header.pack_end(&adw::TabButton::builder().view(&tab_view).action_name("win.tab-overview").build());
+
+        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+        let find_bar = self.build_find_bar();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&tab_view));
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
+        toolbar.add_top_bar(&find_bar);
         toolbar.set_content(Some(&toasts));
 
-        let overview = adw::TabOverview::builder()
-            .view(&tab_view)
-            .child(&toolbar)
-            .enable_new_tab(true)
-            .build();
+        let overview = adw::TabOverview::builder().view(&tab_view).child(&toolbar).enable_new_tab(true).build();
         overview.connect_create_tab(glib::clone!(
             #[weak(rename_to = win)]
             self,
             #[upgrade_or_panic]
-            move |_| win.add_tab()
+            move |_| {
+                win.perform("new_tab", win.focused_pane());
+                win.tab_view().selected_page().expect("the core selected the new tab")
+            }
         ));
         self.set_content(Some(&overview));
 
         tab_view.connect_selected_page_notify(glib::clone!(
             #[weak(rename_to = win)]
             self,
-            move |view| win.on_selected_page(view.selected_page())
+            move |view| {
+                let (Some(id), Some(tab)) = (win.id(), view.selected_page().and_then(|p| p.child().downcast::<TabContent>().ok()))
+                else {
+                    return;
+                };
+                if !win.imp().syncing.get()
+                    && let Some(tab_id) = tab.tab()
+                {
+                    with_ws(|ws| ws.select_tab(id, tab_id));
+                    idle_pump();
+                }
+            }
         ));
-        tab_view.connect_n_pages_notify(glib::clone!(
+        tab_view.connect_close_page(glib::clone!(
             #[weak(rename_to = win)]
             self,
-            move |view| {
-                if view.n_pages() == 0 {
-                    win.close();
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |view, page| {
+                if win.imp().syncing.get() {
+                    view.close_page_finish(page, true);
+                } else {
+                    // Ask the core; the next sync removes the page.
+                    view.close_page_finish(page, false);
+                    let pane = page.child().downcast::<TabContent>().ok().and_then(|c| c.focused_pane());
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        win,
+                        move || win.perform("close_tab", pane)
+                    ));
                 }
+                glib::Propagation::Stop
+            }
+        ));
+        tab_view.connect_page_reordered(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, position| win.on_page_reordered(page, position)
+        ));
+        tab_view.connect_page_attached(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, position| win.on_page_attached(page, position)
+        ));
+        tab_view.connect_create_window(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            None,
+            move |_| {
+                let app = win.application().and_downcast::<KukkaApplication>()?;
+                let target = KukkaWindow::new_pending(&app);
+                target.present();
+                Some(target.tab_view().clone())
             }
         ));
         tab_view.connect_setup_menu(glib::clone!(
@@ -216,141 +345,187 @@ impl KukkaWindow {
                 win.imp().menu_page.replace(page.cloned());
             }
         ));
-        tab_view.connect_create_window(glib::clone!(
+
+        // Shortcuts while focus is outside a terminal (header bar buttons, tab bar).
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
             #[weak(rename_to = win)]
             self,
             #[upgrade_or]
-            None,
-            move |_| {
-                let app = win.application()?;
-                let new = KukkaWindow::empty(&app);
-                new.present();
-                Some(new.tab_view().clone())
+            glib::Propagation::Proceed,
+            move |ctl, _, _, _| {
+                let (Some(event), Some(pane)) = (ctl.current_event().and_downcast::<gtk::gdk::KeyEvent>(), win.focused_pane())
+                else {
+                    return glib::Propagation::Proceed;
+                };
+                let key = keys::key_event(&event, KeyAction::Press);
+                if with_ws(|ws| ws.lookup_key(&key)).is_some() && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
             }
         ));
+        self.add_controller(keys);
 
         imp.tab_view.set(tab_view).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
         imp.title.set(title).expect("once");
+        imp.menu_button.set(menu_button).expect("once");
     }
 
-    fn on_selected_page(&self, page: Option<adw::TabPage>) {
+    fn build_find_bar(&self) -> gtk::SearchBar {
         let imp = self.imp();
-        for old in imp.title_bindings.take() {
-            old.unbind();
+        let entry = gtk::SearchEntry::builder().hexpand(true).placeholder_text("Find in terminal").build();
+        let status = gtk::Label::builder().css_classes(["dim-label", "numeric"]).build();
+        let button = |icon: &str, tooltip: &str, id: &str| {
+            gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .action_name("win.do")
+                .action_target(&id.to_variant())
+                .build()
+        };
+        let nav = gtk::Box::builder().css_classes(["linked"]).build();
+        nav.append(&button("go-up-symbolic", "Find Previous", "find_previous"));
+        nav.append(&button("go-down-symbolic", "Find Next", "find_next"));
+        let row = gtk::Box::builder().spacing(6).build();
+        row.append(&entry);
+        row.append(&status);
+        row.append(&nav);
+        let bar = gtk::SearchBar::builder()
+            .child(&adw::Clamp::builder().maximum_size(640).child(&row).build())
+            .show_close_button(true)
+            .build();
+        bar.connect_entry(&entry);
+
+        entry.connect_search_changed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |entry| win.search(&entry.text())
+        ));
+        entry.connect_activate(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.perform("find_next", win.imp().find_pane.get())
+        ));
+        bar.connect_search_mode_enabled_notify(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |bar| {
+                if !bar.is_search_mode() {
+                    win.search("");
+                    win.imp().find_pane.set(None);
+                    if let Some(tab) = win.current_tab() {
+                        tab.focus_terminal();
+                    }
+                }
+            }
+        ));
+        imp.find_bar.set(bar.clone()).expect("once");
+        imp.find_entry.set(entry).expect("once");
+        imp.find_status.set(status).expect("once");
+        bar
+    }
+
+    /// A tab was dragged to `position` within this window.
+    fn on_page_reordered(&self, page: &adw::TabPage, position: i32) {
+        if self.imp().syncing.get() {
+            return;
         }
-        let Some(page) = page else { return };
-        let title = imp.title.get().expect("built in constructed");
-        imp.title_bindings.replace(vec![
-            page.bind_property("title", title, "title")
-                .sync_create()
-                .build(),
-            page.bind_property("title", self, "title")
-                .sync_create()
-                .build(),
-        ]);
-        if let Ok(tab) = page.child().downcast::<TabContent>() {
-            glib::idle_add_local_once(move || tab.focus_terminal());
+        if let (Some(id), Some(tab)) = (self.id(), tab_of(page)) {
+            with_ws(|ws| ws.move_tab_to(tab, Some(id), position.max(0) as usize));
+            idle_pump();
+        }
+    }
+
+    /// A tab landed here from another window (drag and drop, drag-out, "Move to New Window").
+    /// The page and its pane views moved already; tell the core, adopting the core window it
+    /// creates if this window is still pending.
+    fn on_page_attached(&self, page: &adw::TabPage, position: i32) {
+        if self.imp().syncing.get() {
+            return;
+        }
+        let Some(tab) = tab_of(page) else { return };
+        let Some(app) = KukkaApplication::get() else { return };
+        match self.id() {
+            Some(id) => {
+                with_ws(|ws| ws.move_tab_to(tab, Some(id), position.max(0) as usize));
+            }
+            None => {
+                if let Some(id) = with_ws(|ws| ws.move_tab_to(tab, None, 0)) {
+                    self.imp().id.set(Some(id));
+                    app.adopt_window(id, self);
+                }
+            }
+        }
+        idle_pump();
+    }
+
+    /// Moves a tab into a new window, keeping its page and pane views.
+    fn move_to_new_window(&self, page: &adw::TabPage) {
+        let Some(app) = KukkaApplication::get() else { return };
+        let target = KukkaWindow::new_pending(&app);
+        target.present();
+        self.tab_view().transfer_page(page, target.tab_view(), 0);
+    }
+
+    fn perform(&self, id: &str, pane: Option<PaneId>) {
+        if let Some(app) = KukkaApplication::get() {
+            app.perform(id, pane.or_else(|| self.focused_pane()));
         }
     }
 
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaWindow>;
-        let simple = |name: &str, f: fn(&KukkaWindow)| {
-            Entry::builder(name)
-                .activate(move |win: &KukkaWindow, _, _| f(win))
-                .build()
-        };
+        let string = Some(glib::VariantTy::STRING);
         self.add_action_entries([
-            simple("new-tab", |w| {
-                w.add_tab();
-            }),
-            simple("close-tab", |w| {
-                if let Some(page) = w.action_page() {
-                    w.tab_view().close_page(&page);
-                }
-            }),
-            simple("close-other-tabs", |w| {
-                if let Some(page) = w.action_page() {
-                    w.tab_view().close_other_pages(&page);
-                }
-            }),
-            simple("move-to-new-window", |w| {
-                let (Some(page), Some(app)) = (w.action_page(), w.application()) else {
-                    return;
-                };
-                let new = KukkaWindow::empty(&app);
-                w.tab_view().transfer_page(&page, new.tab_view(), 0);
-                new.present();
-            }),
-            simple("tab-overview", |w| {
-                let overview = w.imp().overview.get().expect("built");
-                overview.set_open(!overview.is_open());
-            }),
-            simple("split-right", |w| w.with_tab(|t| t.split(Axis::Horizontal))),
-            simple("split-down", |w| w.with_tab(|t| t.split(Axis::Vertical))),
-            simple("close-pane", Self::close_pane),
-            simple("zoom-pane", |w| w.with_tab(TabContent::toggle_zoom)),
-            simple("copy", |w| w.with_terminal(TerminalWidget::copy)),
-            simple("paste", |w| w.with_terminal(TerminalWidget::paste)),
-            simple("select-all", |w| {
-                w.with_terminal(TerminalWidget::select_all)
-            }),
-            simple("font-bigger", |w| {
-                w.with_terminal(|t| t.zoom_font(Some(1.0)))
-            }),
-            simple("font-smaller", |w| {
-                w.with_terminal(|t| t.zoom_font(Some(-1.0)))
-            }),
-            simple("font-reset", |w| w.with_terminal(|t| t.zoom_font(None))),
-            Entry::builder("focus-pane")
-                .parameter_type(Some(glib::VariantTy::STRING))
-                .activate(|win: &KukkaWindow, _, param| {
-                    let dir = match param.and_then(|p| p.str()) {
-                        Some("left") => Direction::Left,
-                        Some("right") => Direction::Right,
-                        Some("up") => Direction::Up,
-                        Some("down") => Direction::Down,
-                        _ => return,
-                    };
-                    win.with_tab(|t| t.focus_direction(dir));
+            Entry::builder("do")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    if let Some(id) = param.and_then(|p| p.str()) {
+                        win.perform(id, None);
+                    }
+                })
+                .build(),
+            Entry::builder("tab-do")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    let page = win.imp().menu_page.borrow().clone().or_else(|| win.tab_view().selected_page());
+                    let pane = page.and_then(|p| p.child().downcast::<TabContent>().ok()).and_then(|c| c.focused_pane());
+                    if let Some(id) = param.and_then(|p| p.str()) {
+                        win.perform(id, pane);
+                    }
+                })
+                .build(),
+            Entry::builder("tab-move-new")
+                .activate(|win: &Self, _, _| {
+                    let page = win.imp().menu_page.borrow().clone().or_else(|| win.tab_view().selected_page());
+                    if let Some(page) = page {
+                        win.move_to_new_window(&page);
+                    }
+                })
+                .build(),
+            Entry::builder("tab-overview")
+                .activate(|win: &Self, _, _| {
+                    let overview = win.imp().overview.get().expect("built");
+                    overview.set_open(!overview.is_open());
                 })
                 .build(),
         ]);
-        self.add_action(&gio::PropertyAction::new(
-            "fullscreen",
-            self,
-            "fullscreened",
-        ));
     }
 }
 
-fn primary_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    let new = gio::Menu::new();
-    new.append(Some("_New Window"), Some("app.new-window"));
-    new.append(Some("New _Tab"), Some("win.new-tab"));
-    menu.append_section(None, &new);
-    let view = gio::Menu::new();
-    view.append(Some("_Fullscreen"), Some("win.fullscreen"));
-    menu.append_section(None, &view);
-    let app = gio::Menu::new();
-    app.append(Some("_Preferences"), Some("app.preferences"));
-    app.append(Some("_Keyboard Shortcuts"), Some("app.shortcuts"));
-    app.append(Some("_About kukka"), Some("app.about"));
-    menu.append_section(None, &app);
-    menu
+fn tab_of(page: &adw::TabPage) -> Option<TabId> {
+    page.child().downcast::<TabContent>().ok()?.tab()
 }
 
-fn tab_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    let move_section = gio::Menu::new();
-    move_section.append(Some("Move to New _Window"), Some("win.move-to-new-window"));
-    menu.append_section(None, &move_section);
-    let close = gio::Menu::new();
-    close.append(Some("Close _Other Tabs"), Some("win.close-other-tabs"));
-    close.append(Some("_Close"), Some("win.close-tab"));
-    menu.append_section(None, &close);
-    menu
+/// Drains workspace events on the next main-loop turn (from inside view signal handlers).
+fn idle_pump() {
+    glib::idle_add_local_once(|| {
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+    });
 }

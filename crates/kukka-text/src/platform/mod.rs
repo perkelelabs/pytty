@@ -30,11 +30,22 @@ pub(crate) struct FontLocation {
     pub index: u32,
 }
 
+/// How a grapheme cluster asks to be drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presentation {
+    Default,
+    /// Colour emoji: VS16, emoji sequences, or an `Emoji_Presentation` base.
+    Emoji,
+    /// Monochrome text: VS15.
+    Text,
+}
+
 /// The platform's own answer to "which installed font draws this text".
 pub(crate) trait SystemFallback: Sized {
     fn new() -> Self;
 
-    /// A font for `text` (one grapheme cluster) in `style`. `emoji` asks for a colour
-    /// emoji font; `family` is the primary family, whose fallback list the platform uses.
-    fn find(&mut self, text: &str, style: FontStyle, emoji: bool, family: &str) -> Option<FontLocation>;
+    /// A font for `text` (one grapheme cluster) in `style`, preferring colour fonts for
+    /// [`Presentation::Emoji`] and monochrome ones for [`Presentation::Text`]. `family` is
+    /// the primary family, whose fallback list the platform uses.
+    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, family: &str) -> Option<FontLocation>;
 }

@@ -1,0 +1,202 @@
+# Rendering
+
+The grid is drawn by one shared GPU renderer (`crates/kukka-render`) on top of a text stack
+(`crates/kukka-text`). The renderer consumes `kukka_frame::Frame` (see
+[architecture.md](architecture.md)) and knows nothing about terminal semantics: colours,
+selection, inverse and faint are already resolved by the core. Build and test commands:
+[building.md](building.md#renderer).
+
+## Public API
+
+```rust
+use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget};
+
+let mut renderer = Renderer::new(target, (width_px, height_px), scale_factor, FontConfig::default())?;
+renderer.set_padding(Padding::uniform(8.0));                     // logical px
+let (cols, rows) = renderer.grid_size_for(width_px, height_px); // tell the core
+renderer.render(&frame)?;                                        // on vsync, only when dirty
+renderer.resize(width_px, height_px, scale_factor)?;             // live resize, DPI change
+renderer.set_font(new_font_config)?;                             // config reload, zoom
+let (cell_w, cell_h) = renderer.cell_size();                     // device px
+```
+
+| Item | Notes |
+|---|---|
+| `Renderer::new(target, size_px, scale_factor, font)` | Sizes are device pixels. The first renderer in a process pays the system font scan (about 100 ms) and GPU device creation (15-20 ms); later ones reuse both and take about 1 ms plus surface setup. |
+| `resize(w, h, scale)` | A new `scale` reloads fonts at the new pixel size. |
+| `set_font(FontConfig)` | Rebuilds fonts, clears the glyph atlases, redraws everything. |
+| `set_padding(Padding)`, `grid_size_for(w, h)` | Padding in logical px. The grid starts at the top-left padding; leftover pixels right and below take the padding colour. |
+| `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
+| `render(&Frame)` | Rebuilds and uploads only changed rows. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. |
+| `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
+| `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
+
+`Renderer` is `Send`: create it on the UI thread, render from the display-link thread. Use one
+`Renderer` per terminal surface (pane); they share one GPU device per process.
+
+Measured on an M-series Mac (release build, 200x60 cells of syntax-coloured code at 2x,
+`frame_png --scene busy --bench 50`): full redraw 0.8 ms, one dirty row 0.13 ms, cursor move
+0.15 ms of CPU time per frame. The first frame of a new font size also rasterizes its glyphs
+(about 50 ms for a full screen).
+
+`FontConfig` (all fields have defaults): `families` (priority list; empty means SF Mono,
+Menlo on macOS, Cascadia Mono, Consolas on Windows, fontconfig's `monospace` on Linux),
+`size` in points (macOS: 1 pt = 1 logical px; Windows and Linux: 96 dpi), `weight` and
+`bold_weight`, `features` (HarfBuzz syntax: `"-calt"` disables ligatures, `"ss01"`,
+`"cv05=2"`), `font_files` (extra font files or directories, registered once per process),
+`line_height` and `cell_width` multipliers, `builtin_sprites` (procedural box drawing and
+friends, default on), `thicken` (macOS font smoothing; slight emboldening on Linux).
+
+## Surface targets
+
+### macOS: `SurfaceTarget::MetalLayer`
+
+```rust
+let target = SurfaceTarget::MetalLayer(unsafe { kukka_render::MetalLayer::new(ca_metal_layer) });
+```
+
+- The frontend owns the `CAMetalLayer` (from `makeBackingLayer`), keeps its `contentsScale`
+  and bounds current, and passes physical size and scale to `new` and `resize`. The layer must
+  outlive the renderer.
+- The renderer configures it through wgpu: `Bgra8UnormSrgb`, drawable size,
+  `maximumDrawableCount = 2` (`desired_maximum_frame_latency = 1`), and sets its colour space
+  to sRGB (terminal colours are sRGB; an unmanaged layer oversaturates them on P3 displays).
+- Present mode `Fifo` (Metal has no mailbox). With rendering only on dirty display-link ticks
+  and one frame of latency it is as responsive as mailbox.
+- `layer.opaque` follows `Frame::background_opacity`: below 1.0 the surface switches to a
+  non-opaque alpha mode with premultiplied pixels. The window must be non-opaque as well.
+
+### Windows: `SurfaceTarget::Windows`
+
+```rust
+let target = SurfaceTarget::Windows(unsafe { WindowsTarget::composition_visual(visual) });
+// or unsafe { WindowsTarget::hwnd(hwnd) } for a plain, opaque window
+```
+
+- **Composition visual (recommended)**: an `IDCompositionVisual*` per pane. wgpu (DX12)
+  creates a composition swap chain and calls `SetContent` but does **not** commit: call
+  `IDCompositionDevice::Commit()` once after `Renderer::new`. Visuals keep a fixed
+  premultiplied alpha mode, so the swap chain is never recreated and needs no further commits
+  (resizes use `ResizeBuffers`). Transparent pixels show Mica.
+- **HWND**: flip-model swap chains on a window are opaque only.
+- Present mode `Mailbox` (flip-discard, sync interval 0 without tearing: the newest frame shows
+  at the next vblank) with a frame latency of 1.
+
+### Linux: `SurfaceTarget::Dmabuf`
+
+```rust
+renderer.render(&frame)?;
+if let Some(d) = renderer.dmabuf() {
+    // GdkDmabufTextureBuilder: fourcc d.fourcc, modifier d.modifier, one plane:
+    // fd d.fd, stride d.stride, offset d.offset, size d.width x d.height, premultiplied.
+    // When GTK releases the texture: renderer.release_dmabuf(d.id)
+}
+```
+
+- Frames are rendered into exportable Vulkan images: `R8G8B8A8_SRGB`, LINEAR tiling, dedicated
+  `DMA_BUF` memory, fourcc `AB24` (`DRM_FORMAT_ABGR8888`), modifier LINEAR. wgpu-hal owns the
+  image and memory; the fd stays owned by the renderer (dup it if GTK should keep its own).
+- `dmabuf()` reserves the returned buffer until `release_dmabuf(id)`; frames never fetched are
+  recycled. Up to four buffers rotate.
+- `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
+  implicit-sync fence is exported yet).
+- `Renderer::new` fails when the driver cannot export dmabufs (for example a container without
+  `/dev/udmabuf`); fall back to `Offscreen` + `read_pixels()` + `GdkMemoryTexture`.
+- Real GPUs could use optimal tiling with a DRM modifier negotiated against
+  `gdk_display_get_dmabuf_formats()`; see [linux.md](linux.md#texture-path-findings).
+
+### Offscreen
+
+`SurfaceTarget::Offscreen` renders into an `Rgba8UnormSrgb` texture; `read_pixels()` copies it
+back. Used by golden tests and `frame_png`; works on software adapters (lavapipe, WARP).
+
+## Frame contract as the renderer reads it
+
+- Rows are cached by index and rebuilt when `Row::dirty`, `Frame::full_redraw`, the background
+  colour or opacity changed, or the cursor entered or left the row. Clean rows may arrive
+  with empty `cells`: the renderer keeps its own copy.
+- `Cell::text` is one grapheme cluster; `CellWidth::Spacer` cells draw no text (their
+  background still draws).
+- `background_opacity` applies to cells whose background equals `Frame::background` and to the
+  padding.
+- Cursor: `Block` draws below text and recolours the glyph under it with `text_color`;
+  `HollowBlock`, `Bar` and `Underline` draw above text. `None` hides it; ligatures keep
+  splitting at the last cursor position so they do not flicker while the cursor blinks.
+- Overlays: search matches and trigger highlights are translucent fills below text (the core
+  picks colours); prompt marks are a bar in the left padding (column 0 without padding).
+- Decorations: `Underline` styles, `STRIKETHROUGH`, `OVERLINE`; `HOVERED_LINK` without an
+  explicit underline gets a single underline.
+- Images: `new_images` are uploaded once (sRGB RGBA8, straight alpha) and drawn scaled to their
+  cell rectangle, below or above text, clipped to the grid. `dropped_images` frees them.
+
+## Pipeline
+
+One render pass per frame on an sRGB target (blending in linear space, premultiplied alpha):
+
+1. **Backgrounds**: one full-screen triangle; each pixel looks up its cell in a per-cell
+   `Rgba8UnormSrgb` texture (dirty rows only are re-uploaded). Outside the grid: padding colour.
+2. **Images below text**.
+3. **Under quads**: block cursor, search and trigger highlights.
+4. **Row quads**: glyphs, sprites and decorations; one instanced draw per row from that row's
+   slot of a single vertex buffer (slots grow on demand).
+5. **Images above text**.
+6. **Over quads**: hollow, bar and underline cursors, prompt marks.
+
+Quads are 24-byte instances (`pos`, `size`, atlas `uv`, sRGB `color`, sRGB `bg` under the
+glyph, `kind`). Glyphs are read with `textureLoad` (pixel-exact, no filtering) from an R8
+coverage atlas or an sRGB RGBA colour atlas. Atlases start at 1024 and 512 px, grow by
+doubling up to 4096 (or the device limit), and when full evict the least recently used half
+and rebuild all rows; if that is not enough they clear and rebuild once more.
+
+**Gamma.** Linear blending gives correct colours for translucency, images and overlays, but
+linearly blended coverage makes text too light on light backgrounds and too bold on dark ones.
+The glyph shader converts coverage to the alpha that reproduces the luminance of gamma-space
+blending, using the background carried in the quad: native text weight, correct colour math.
+
+**Transparency.** Compositors expect premultiplied sRGB. For translucent background pixels the
+shader pre-compensates (`encode(c) * a` rather than `encode(c * a)`), so a 50 % background
+shows exactly the configured colour at 50 %.
+
+## Text (`kukka-text`)
+
+| Concern | Implementation |
+|---|---|
+| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic. Variable fonts get explicit values for every axis; faces without bold or italic are synthesized. |
+| Per-codepoint fallback | macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
+| Presentation | VS16, ZWJ sequences, keycaps, skin tones and `Emoji_Presentation` characters ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `color=false`, CoreText's cascade list skipping colour fonts. |
+| Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells. Shaped runs are cached by content. |
+| Metrics | `skrifa`: cell width = widest printable ASCII advance, height = ascent + descent + line gap, rounded to integers; baseline centred. Underline and strikethrough from `post`/`OS/2`, never thinner than about the stem width (size / 15), so lines are not hairlines on HiDPI. |
+| Rasterization | `Rasterizer` trait. CoreText (macOS): grayscale coverage, optional font smoothing, colour glyphs in sRGB. DirectWrite (Windows): grayscale `CreateGlyphRunAnalysis`; colour glyphs through Direct2D `DrawGlyphRunWithColorSupport` (Windows 11; older systems fall back to monochrome outlines). swash (Linux): hinted outlines and CBDT/sbix bitmaps; COLR v0 and v1 glyphs (current Noto Color Emoji is COLRv1 only) are painted through skrifa's `ColorPainter` on tiny-skia (gradients, composite modes, clips). Colour glyphs are scaled down to fit their cells and centred. |
+| Sprites | Drawn at exactly the cell size so lines join without seams: box drawing U+2500-257F (light, heavy, double, dashes, rounded corners, diagonals), block elements U+2580-259F, braille U+2800-28FF, legacy computing U+1FB00-1FB9B (sextants, wedges, triangles, eighths, shades), octants U+1CD00-1CDE5, powerline U+E0B0-E0BF, and the underline styles (single, double, curly, dotted, dashed), strikethrough and overline. Axis-aligned parts are pixel-exact; curves and diagonals are anti-aliased with tiny-skia. |
+
+## Tests
+
+| Test | Covers |
+|---|---|
+| `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, every sprite codepoint draws. |
+| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, 50 % opacity, inline image. Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw. |
+| `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
+| `kukka-render` `tests/metal_layer.rs` (macOS) | The real surface path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, acquire and present, opaque switching, resize. |
+| `kukka-render` atlas unit test | Growth to the limit, LRU eviction, clearing. |
+
+Goldens live per platform in `crates/kukka-render/tests/golden/{macos,linux}` because each
+platform rasterizes with its own stack and fallback fonts. They use the bundled JetBrains Mono
+(`crates/kukka-text/testdata/fonts`, OFL) so installed fonts do not matter; CJK and emoji come
+from the system, so an OS update that changes those fonts needs a golden update. A mismatch
+writes `<name>.actual.png` and `<name>.diff.png` under the cargo target dir (the failure
+message has the path). Tolerance: channel difference 16 on at most 0.1 % of the pixels.
+Windows has no goldens yet (no Windows runner); it is type-checked and linted with `cargo xwin`.
+
+## Known gaps
+
+- Windows has no golden images and no runtime test on real Windows yet. Under Wine (see
+  [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen rendering
+  work; variable-font instances and colour emoji depend on Windows itself.
+- Linux dmabufs are LINEAR only and `render()` waits for the GPU instead of exporting a sync
+  file; optimal tiling with DRM modifiers is future work.
+- No bidi reordering; runs are shaped left to right.
+- Nerd Font icons are not resized to the cell (Ghostty-style constraints); the legacy
+  computing fill patterns (U+1FB95-1FB99, U+1FB9C onwards) come from the font.
+- Inline images: no source cropping or sub-cell offsets yet (kitty), and bilinear filtering of
+  straight-alpha images can darken transparent edges.
+- The system font list is scanned once per process; fonts installed later need a restart.

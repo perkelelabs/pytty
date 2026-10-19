@@ -1,6 +1,6 @@
 use std::env;
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Pinned ghostty commit. Update this to pull a newer version.
@@ -435,11 +435,13 @@ fn fetch_ghostty(out_dir: &Path) -> PathBuf {
 
     // Skip fetch if we already have the right commit with the current patches.
     let patches = read_patches();
-    let stamp_contents = patches.iter().fold(GHOSTTY_COMMIT.to_owned(), |mut acc, (_, text)| {
-        acc.push('\n');
-        acc.push_str(text);
-        acc
-    });
+    let stamp_contents = patches
+        .iter()
+        .fold(GHOSTTY_COMMIT.to_owned(), |mut acc, (_, text)| {
+            acc.push('\n');
+            acc.push_str(text);
+            acc
+        });
     if stamp.exists()
         && let Ok(existing) = std::fs::read_to_string(&stamp)
         && existing == stamp_contents
@@ -603,8 +605,9 @@ fn zig_target(target: &str) -> String {
 
 /// kukka: patches applied to the fetched Ghostty checkout, sorted by file name.
 fn read_patches() -> Vec<(PathBuf, String)> {
-    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"))
-        .join("patches");
+    let dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"))
+            .join("patches");
     let mut patches: Vec<(PathBuf, String)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()))
         .map(|entry| entry.expect("failed to read patch entry").path())
@@ -716,6 +719,10 @@ fn rewrite_archive_as_coff(path: &Path) {
         .unwrap_or_else(|error| panic!("failed to wait for zig ar: {error}"));
     assert!(status.success(), "zig ar failed with status {status}");
     std::fs::rename(&tmp, path).unwrap_or_else(|error| {
-        panic!("failed to rename {} -> {}: {error}", tmp.display(), path.display())
+        panic!(
+            "failed to rename {} -> {}: {error}",
+            tmp.display(),
+            path.display()
+        )
     });
 }

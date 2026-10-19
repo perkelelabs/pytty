@@ -40,6 +40,7 @@ pub(super) struct SurfaceOutput {
 }
 
 /// Creates the platform surface for window targets.
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn create_surface(
     instance: &wgpu::Instance,
     target: &SurfaceTarget,
@@ -48,11 +49,11 @@ pub(super) fn create_surface(
         #[cfg(target_os = "macos")]
         SurfaceTarget::MetalLayer(layer) => wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer.0.as_ptr()),
         #[cfg(windows)]
-        SurfaceTarget::Windows(crate::WindowsTarget::CompositionVisual(visual)) => {
+        SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::CompositionVisual(visual))) => {
             wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr())
         }
         #[cfg(windows)]
-        SurfaceTarget::Windows(crate::WindowsTarget::Hwnd(hwnd)) => {
+        SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::Hwnd(hwnd))) => {
             let handle = wgpu::rwh::Win32WindowHandle::new(*hwnd);
             wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Windows(wgpu::rwh::WindowsDisplayHandle::new())),
@@ -64,6 +65,15 @@ pub(super) fn create_surface(
     // SAFETY: the constructors of the window targets make the caller guarantee validity.
     let surface = unsafe { instance.create_surface_unsafe(raw) }.map_err(|e| RenderError::Surface(e.to_string()))?;
     Ok(Some(surface))
+}
+
+/// Linux renders into dmabufs or offscreen textures, never into a window surface.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(super) fn create_surface(
+    _instance: &wgpu::Instance,
+    _target: &SurfaceTarget,
+) -> Result<Option<wgpu::Surface<'static>>, RenderError> {
+    Ok(None)
 }
 
 impl Output {
@@ -78,12 +88,21 @@ impl Output {
         if let Some(surface) = surface {
             #[cfg(target_os = "macos")]
             let SurfaceTarget::MetalLayer(layer) = target else { unreachable!("surfaces come from window targets") };
+            // wgpu attaches a DirectComposition swap chain to the visual only when it creates
+            // one, and the frontend has to commit that. Switching alpha modes would recreate
+            // it, so composition visuals stay premultiplied (they host Mica anyway).
+            #[cfg(windows)]
+            let fixed_alpha =
+                matches!(target, SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::CompositionVisual(_))));
+            #[cfg(not(windows))]
+            let fixed_alpha = false;
             return Ok(Output::Surface(SurfaceOutput::new(
                 surface,
                 adapter,
                 device,
                 width,
                 height,
+                fixed_alpha,
                 #[cfg(target_os = "macos")]
                 LayerPtr(layer.0),
             )?));
@@ -153,6 +172,7 @@ impl SurfaceOutput {
         device: &wgpu::Device,
         width: u32,
         height: u32,
+        fixed_alpha: bool,
         #[cfg(target_os = "macos")] layer: LayerPtr,
     ) -> Result<Self, RenderError> {
         let caps = surface.get_capabilities(adapter);
@@ -183,6 +203,10 @@ impl SurfaceOutput {
         let translucent_mode = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
             .into_iter()
             .find(|&m| has(m));
+        let opaque_mode = match translucent_mode {
+            Some(mode) if fixed_alpha => mode,
+            _ => opaque_mode,
+        };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,

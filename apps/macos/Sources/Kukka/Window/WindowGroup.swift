@@ -1,0 +1,163 @@
+import AppKit
+import KukkaModel
+
+/// The native side of one core window: its tabs as NSWindows in one native tab group (or
+/// the hotkey panel showing the active tab). Rebuilt from the core's snapshot on every
+/// layout change; it never decides layout itself. Tab windows and pane views live in
+/// `TerminalWindows`, because tabs and panes can move between core windows.
+final class WindowGroup {
+    enum Presentation {
+        case tabs
+        /// The hotkey window: one panel showing the active tab.
+        case panel(NSWindow)
+    }
+
+    let id: UInt64
+    let presentation: Presentation
+    private unowned let windows: TerminalWindows
+    private(set) var layout: WindowLayout?
+    /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
+    private var panelController: TabWindowController?
+
+    var core: Core { windows.core }
+
+    init(id: UInt64, windows: TerminalWindows, presentation: Presentation) {
+        self.id = id
+        self.windows = windows
+        self.presentation = presentation
+    }
+
+    /// Native windows of this group's tabs, in core order.
+    var tabWindows: [NSWindow] {
+        if let panelController { return [panelController.window].compactMap(\.self) }
+        return (layout?.tabs ?? []).compactMap { windows.tabs[$0.id]?.window }
+    }
+
+    var hasKeyWindow: Bool { tabWindows.contains(where: \.isKeyWindow) }
+
+    var activeTab: TabLayout? {
+        guard let layout, layout.tabs.indices.contains(layout.activeTab) else { return nil }
+        return layout.tabs[layout.activeTab]
+    }
+
+    /// The window showing the active tab.
+    var activeWindow: NSWindow? {
+        if let panelController { return panelController.window }
+        return activeTab.flatMap { windows.tabs[$0.id]?.window }
+    }
+
+    var focusedPane: PaneID? { activeTab?.focused }
+
+    func perform(_ action: String) {
+        guard let pane = focusedPane else { return }
+        core.perform(action, pane: pane)
+    }
+
+    func closeTab(_ tab: UInt64) {
+        guard let pane = layout?.tabs.first(where: { $0.id == tab })?.focused else { return }
+        core.perform("close_tab", pane: pane)
+    }
+
+    func tabDidBecomeKey(_ controller: TabWindowController) {
+        core.setWindowFocused(id, true)
+        if let active = activeTab, active.id != controller.tabID,
+           layout?.tabs.contains(where: { $0.id == controller.tabID }) == true {
+            // A click on a native tab.
+            core.selectTab(window: id, tab: controller.tabID)
+        }
+    }
+
+    func tabDidResignKey(_ controller: TabWindowController) {
+        // Switching tabs resigns one and keys another; only report real focus loss.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.hasKeyWindow else { return }
+            self.core.setWindowFocused(self.id, false)
+        }
+    }
+
+    // MARK: Core -> native
+
+    func apply(_ layout: WindowLayout) {
+        let isFirst = self.layout == nil
+        self.layout = layout
+        let views = windows.views(for: layout)
+        switch presentation {
+        case .tabs: syncTabs(layout, views: views, isFirst: isFirst)
+        case .panel(let panel): syncPanel(layout, panel, views: views)
+        }
+        core.setWindowFocused(id, hasKeyWindow)
+    }
+
+    /// The core closed the window (its views and tab windows are collected by
+    /// `TerminalWindows` unless another window adopted them).
+    func close() {
+        if case .panel(let panel) = presentation { panel.orderOut(nil) }
+        layout = nil
+    }
+
+    private func syncTabs(_ layout: WindowLayout, views: [PaneID: TerminalView], isFirst: Bool) {
+        let members = Set(layout.tabs.map(\.id))
+        var previous: NSWindow?
+        for tab in layout.tabs {
+            let controller = windows.tabs[tab.id] ?? {
+                let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
+                windows.tabs[tab.id] = controller
+                return controller
+            }()
+            controller.group = self
+            controller.show(tab, views: views)
+            guard let window = controller.window else { continue }
+            if let previous {
+                // Keep the native tab order equal to the core's.
+                let native = previous.tabbedWindows ?? [previous]
+                let next = native.firstIndex(of: previous).map { $0 + 1 }
+                if next.map({ native.indices.contains($0) && native[$0] === window }) != true {
+                    if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
+                    previous.addTabbedWindow(window, ordered: .above)
+                }
+            } else if let native = window.tabbedWindows,
+                      native.contains(where: { windows.tabID(of: $0).map { !members.contains($0) } ?? false }) {
+                // The core moved this tab out of another window's tab bar.
+                window.tabGroup?.removeWindow(window)
+                window.makeKeyAndOrderFront(nil)
+            } else if !window.isVisible {
+                placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
+            }
+            previous = window
+        }
+        guard let active = activeTab, let controller = windows.tabs[active.id],
+              let window = controller.window else { return }
+        if isFirst || hasKeyWindow || !window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+        } else if window.tabGroup?.selectedWindow !== window {
+            window.tabGroup?.selectedWindow = window
+        }
+        if let view = views[active.focused] { controller.focus(view) }
+    }
+
+    private func syncPanel(_ layout: WindowLayout, _ panel: NSWindow, views: [PaneID: TerminalView]) {
+        guard let active = activeTab else { return }
+        let controller = panelController ?? TabWindowController(tabID: active.id, window: panel)
+        panelController = controller
+        controller.group = self
+        controller.show(active, views: views)
+        if let view = views[active.focused] { controller.focus(view) }
+    }
+
+    /// Sizes a new window to the configured grid and cascades it from the key window.
+    private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double) {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let grid = core.initialGrid(pane: firstPane, fontSize: fontSize, scale: scale)
+        if grid.cols > 0 {
+            let w = (Double(grid.cols) * Double(grid.cell_width) + 2 * Double(grid.padding)) / scale
+            let h = (Double(grid.rows) * Double(grid.cell_height) + 2 * Double(grid.padding)) / scale
+            window.setContentSize(NSSize(width: w.rounded(.up), height: h.rounded(.up)))
+        }
+        if let key = NSApp.keyWindow, key.windowController is TabWindowController {
+            window.setFrameTopLeftPoint(key.cascadeTopLeft(from: NSPoint(x: key.frame.minX, y: key.frame.maxY)))
+        } else {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+}

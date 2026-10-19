@@ -3,9 +3,9 @@
 #
 #   scripts/linux.sh build [cargo args]       cargo build -p kukka-linux
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
-#   scripts/linux.sh screenshot [name] [actions] [light|dark]
-#                                             headless weston run -> build/linux/<name>.png
-#                                             presets: window splits overview prefs shortcuts about
+#   scripts/linux.sh screenshot [name] [script] [light|dark]
+#                                             headless weston run -> build/linux/<name>*.png
+#                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
 #
@@ -33,7 +33,7 @@ run() {
         -v kukka-target:/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always \
-        -e KUKKA_DEBUG_ACTIONS -e ADW_DEBUG_COLOR_SCHEME \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME \
         -w /src "$IMAGE" "$@"
 }
 
@@ -47,23 +47,25 @@ case "$cmd" in
     shell) run bash ;;
     screenshot)
         name="${1:-window}"
-        # Presets keep the standard checks reproducible; an explicit action list overrides.
-        case "$name" in
-            splits) preset="win.new-tab;win.split-right;win.split-down;win.focus-pane('left')" ;;
-            overview) preset="win.new-tab;win.split-right;win.new-tab;win.tab-overview" ;;
-            prefs) preset="app.preferences" ;;
-            shortcuts) preset="app.shortcuts" ;;
-            about) preset="app.about" ;;
-            *) preset="" ;;
-        esac
-        export KUKKA_DEBUG_ACTIONS="${2:-$preset}"
+        # Presets (apps/linux/screenshots/<name>.steps) keep the standard checks reproducible;
+        # an explicit script (steps separated by newlines) overrides. Steps: ui/debug.rs.
+        preset="$ROOT/apps/linux/screenshots/$name.steps"
+        if [[ -n "${2:-}" ]]; then
+            export KUKKA_DEBUG_SCRIPT="$2"
+        elif [[ -f "$preset" ]]; then
+            KUKKA_DEBUG_SCRIPT="$(cat "$preset")"
+            export KUKKA_DEBUG_SCRIPT
+        else
+            export KUKKA_DEBUG_SCRIPT=""
+        fi
         case "${3:-dark}" in
             light) export ADW_DEBUG_COLOR_SCHEME=prefer-light ;;
             *) export ADW_DEBUG_COLOR_SCHEME=prefer-dark ;;
         esac
         mkdir -p "$ROOT/build/linux"
+        rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
         run bash -c "cargo build -p kukka-linux && docker/screenshot.sh /src/build/linux/$name.png"
-        echo "build/linux/$name.png"
+        (cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png 2>/dev/null)
         ;;
     *)
         sed -n '2,13p' "$0"

@@ -269,16 +269,21 @@ impl RowBuilder<'_> {
         fonts: &mut Fonts,
         atlas: &mut GlyphAtlas,
     ) -> Result<(), AtlasFull> {
-        let glyph = match atlas.get(key, fonts) {
-            Ok(Some(glyph)) => glyph,
-            Ok(None) => return Ok(()),
-            Err(full) if self.strict => return Err(full),
-            Err(_) => return Ok(()),
-        };
-        let cell = &cells[col.min(cells.len() - 1)];
-        let (fg, bg) = self.colors(col, cell);
-        quads.push(self.glyph_quad(glyph, col, x, y, fg, bg));
+        if let Some(glyph) = self.lookup(key, fonts, atlas)? {
+            let cell = &cells[col.min(cells.len() - 1)];
+            let (fg, bg) = self.colors(col, cell);
+            quads.push(self.glyph_quad(glyph, col, x, y, fg, bg));
+        }
         Ok(())
+    }
+
+    /// The atlas entry for `key`. A full atlas is an error only in strict mode; otherwise
+    /// the glyph is skipped.
+    fn lookup(&self, key: GlyphKey, fonts: &mut Fonts, atlas: &mut GlyphAtlas) -> Result<Option<AtlasGlyph>, AtlasFull> {
+        match atlas.get(key, fonts) {
+            Err(_) if !self.strict => Ok(None),
+            result => result,
+        }
     }
 
     fn glyph_quad(&self, glyph: AtlasGlyph, col: usize, x: i32, y: i32, fg: Rgb, bg: Rgb) -> Quad {
@@ -334,13 +339,9 @@ impl RowBuilder<'_> {
                 sprites[2] = Some((Sprite::Overline, fg));
             }
             for (sprite, color) in sprites.into_iter().flatten() {
-                let glyph = match atlas.get(GlyphKey::Sprite(sprite), fonts) {
-                    Ok(Some(glyph)) => glyph,
-                    Ok(None) => continue,
-                    Err(full) if self.strict => return Err(full),
-                    Err(_) => continue,
-                };
-                quads.push(self.glyph_quad(glyph, col, 0, 0, color, bg));
+                if let Some(glyph) = self.lookup(GlyphKey::Sprite(sprite), fonts, atlas)? {
+                    quads.push(self.glyph_quad(glyph, col, 0, 0, color, bg));
+                }
             }
         }
         Ok(())
@@ -382,7 +383,7 @@ pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, gutter: i32, under: 
             solid(x, y + t, t, ch - 2 * t, color, 255),
             solid(x + w - t, y + t, t, ch - 2 * t, color, 255),
         ]),
-        CursorShape::Bar => over.push(solid(x, y, (t * 2).min(cw), ch, color, 255)),
+        CursorShape::Bar => over.push(solid(x, y, t.max(2).min(cw), ch, color, 255)),
         CursorShape::Underline => {
             let h = (t * 2).min(ch);
             let top = (m.underline_position as i32).min(ch - h);
@@ -433,11 +434,11 @@ fn span(cell: &Cell) -> usize {
     if cell.width == CellWidth::Wide { 2 } else { 1 }
 }
 
-pub(crate) fn rgba(c: Rgb, a: u8) -> [u8; 4] {
+fn rgba(c: Rgb, a: u8) -> [u8; 4] {
     [c.r, c.g, c.b, a]
 }
 
-pub(crate) fn unit_to_u8(v: f32) -> u8 {
+fn unit_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
