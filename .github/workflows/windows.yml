@@ -167,7 +167,7 @@ jobs:
         run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
 
       # The .NET SDK is on both images. WiX v7 binaries come under the Open Source
-      # Maintenance Fee EULA (docs/windows.md#packaging), accepted with WIX_EULA below.
+      # Maintenance Fee EULA (docs/windows.md#packaging); see WIX_EULA below.
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version $env:WIX_VERSION
@@ -176,7 +176,9 @@ jobs:
       # Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today) nothing is signed.
       - name: Package
         env:
-          WIX_EULA: wix7
+          # Empty until the repo owner accepts the WiX EULA by setting the repository variable
+          # WIX_EULA=wix7 (Settings > Variables); packaging fails with a clear error until then.
+          WIX_EULA: ${{ vars.WIX_EULA }}
           KUKKA_SIGNTOOL_ARGS: ${{ secrets.WINDOWS_SIGNTOOL_ARGS }}
         run: apps/windows/packaging/package.ps1 -Target ${{ matrix.target }} -OutDir dist
 
