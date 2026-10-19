@@ -1,0 +1,7 @@
+type seq 1 30 | sed s/^/alpha-/\n
+expect alpha-30
+do new_tab
+type echo alpha-7 in another tab\n
+expect in another tab
+do find_globally
+dialog-text alpha-7

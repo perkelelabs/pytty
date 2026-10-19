@@ -572,8 +572,8 @@ impl KukkaApplication {
         match ui {
             AppUi::Preferences => preferences::present(self, win.as_ref()),
             AppUi::Shortcuts => self.show_shortcuts(),
-            AppUi::CommandPalette => win.iter().for_each(|w| super::palette::present(w)),
-            AppUi::FindGlobally => win.iter().for_each(|w| super::global_find::present(w)),
+            AppUi::CommandPalette => win.iter().for_each(super::palette::present),
+            AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
             _ => {}
         }

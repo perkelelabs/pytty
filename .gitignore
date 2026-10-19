@@ -2,3 +2,7 @@ target/
 .DS_Store
 *.xcframework
 /build/
+# Crash dumps (e.g. from Docker test runs)
+/core
+core.[0-9]*
+*.dmp

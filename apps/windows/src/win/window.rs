@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
     DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
-    SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
+    PaneScope, SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -28,7 +28,7 @@ use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON}
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
+    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, VK_CONTROL, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
@@ -38,8 +38,9 @@ use super::compositor::{Gpu, Layer, WindowTree};
 use super::dragdrop::{DropTarget, Dropped, paths_as_text};
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
-use super::paint::{self, ChromeView, Fonts, PreeditView};
+use super::paint::{self, ChromeView, Fonts};
 use super::findbar::FindBar;
+use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
 use super::notify;
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
@@ -136,12 +137,19 @@ struct State {
     /// Background of the focused pane: the selected tab and gaps use it.
     terminal_bg: Option<Rgb>,
     preedit: Preedit,
+    /// Program status per pane (OSC 7501 / 21337), for the tab dots.
+    statuses: HashMap<PaneId, kukka_core::PaneStatus>,
+    /// The pane showing `preedit` (cleared there when focus moves).
+    preedit_pane: Option<PaneId>,
     chars: CharAssembler,
     wheel: WheelAccumulator,
     /// Keys whose press reached the core; only their releases are forwarded.
     pressed_keys: HashSet<KeyCode>,
     /// Pane receiving the current mouse drag.
     mouse_pane: Option<PaneId>,
+    /// Last pointer position over the client area, and the pane with an underlined link.
+    pointer: Option<(f32, f32)>,
+    link_hover: Option<PaneId>,
     divider_drag: Option<DividerRect>,
     tab_drag: Option<TabDrag>,
     blink_timer: bool,
@@ -238,6 +246,8 @@ pub struct Window {
     /// The find bar (created on first use) and the pane it searches while open.
     find: RefCell<Option<Rc<FindBar>>>,
     find_pane: Cell<Option<PaneId>>,
+    /// Command palette / shortcut list / Find in All Panes (created on first use).
+    palette: RefCell<Option<Rc<Palette>>>,
 }
 
 impl Window {
@@ -267,10 +277,14 @@ impl Window {
                 font_points: 0.0,
                 terminal_bg: None,
                 preedit: Preedit::default(),
+                preedit_pane: None,
+                statuses: HashMap::new(),
                 chars: CharAssembler::default(),
                 wheel: WheelAccumulator::default(),
                 pressed_keys: HashSet::new(),
                 mouse_pane: None,
+                pointer: None,
+                link_hover: None,
                 divider_drag: None,
                 tab_drag: None,
                 blink_timer: false,
@@ -286,6 +300,7 @@ impl Window {
             script: RefCell::new(None),
             find: RefCell::new(None),
             find_pane: Cell::new(None),
+            palette: RefCell::new(None),
         });
 
         let (style, ex_style) = match kind {
@@ -344,23 +359,41 @@ impl Window {
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings\tCtrl+,"));
+                    let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
                 }
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
+                let saved = app.ws().window_frame(core);
                 let (x, y, keep_pos) = match app.take_next_window_position() {
                     Some(at) => (at.x - s.px(48.0) as i32, at.y - s.px(20.0) as i32, SWP_NOZORDER),
                     None => (0, 0, SWP_NOMOVE | SWP_NOZORDER),
                 };
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    x,
-                    y,
-                    s.px(DEFAULT_SIZE_DIP.0) as i32,
-                    s.px(DEFAULT_SIZE_DIP.1) as i32,
-                    keep_pos | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
+                match saved {
+                    // A restored window goes back where it was (physical pixels).
+                    Some(f) => {
+                        window.state.borrow_mut().fit_pending = false;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            f.x as i32,
+                            f.y as i32,
+                            f.width as i32,
+                            f.height as i32,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
+                    None => {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x,
+                            y,
+                            s.px(DEFAULT_SIZE_DIP.0) as i32,
+                            s.px(DEFAULT_SIZE_DIP.1) as i32,
+                            keep_pos | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
                 let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
             }
         }
@@ -445,7 +478,7 @@ impl Window {
             before != st.focused_pane()
         };
         if focus_moved && !self.state.borrow().preedit.text.is_empty() {
-            self.state.borrow_mut().preedit = Preedit::default();
+            self.set_preedit(Preedit::default());
             ime::cancel(self.hwnd());
         }
         self.sync_panes();
@@ -456,6 +489,18 @@ impl Window {
     /// Font size or font config changed: renderers whose font differs are re-fonted, re-grid.
     pub fn font_changed(&self) {
         self.sync_panes();
+        self.invalidate();
+    }
+
+    /// What a pane's programs report changed: redraw its tab's status dot.
+    pub fn pane_status_changed(&self, pane: PaneId, status: kukka_core::PaneStatus) {
+        let mut st = self.state.borrow_mut();
+        if status.records.is_empty() && status.indicator.is_none() {
+            st.statuses.remove(&pane);
+        } else {
+            st.statuses.insert(pane, status);
+        }
+        drop(st);
         self.invalidate();
     }
 
@@ -717,7 +762,7 @@ impl Window {
         if composing {
             self.update_ime_position();
         }
-        if bg_changed || composing {
+        if bg_changed {
             self.invalidate();
         }
         self.update_blink_timer();
@@ -795,7 +840,7 @@ impl Window {
         Some(gpu)
     }
 
-    /// Chrome, terminal-area background and the IME overlay (Direct2D).
+    /// Chrome, terminal-area background and pane overlays (Direct2D).
     fn render_chrome(&self) {
         let had_gfx = self.state.borrow().gfx.is_some();
         let Some(gpu) = self.ensure_gfx() else { return };
@@ -803,17 +848,7 @@ impl Window {
             // New visual tree: panes need new visuals and renderers.
             self.sync_panes();
         }
-        let preedit_format = {
-            let st = self.state.borrow();
-            if st.preedit.text.is_empty() {
-                None
-            } else {
-                let family = self.app.ws().config().font.family.clone();
-                let px = st.font_points * 96.0 / 72.0 * st.scale().0;
-                paint::terminal_format(&gpu.dwrite, family.as_deref(), px).ok()
-            }
-        };
-        if let Err(err) = self.render_chrome_with(&gpu, preedit_format.as_ref()) {
+        if let Err(err) = self.render_chrome_with(&gpu) {
             log!("render failed: {err}");
             if gpu.is_lost() {
                 self.app.device_lost();
@@ -821,11 +856,7 @@ impl Window {
         }
     }
 
-    fn render_chrome_with(
-        &self,
-        gpu: &Rc<Gpu>,
-        preedit_format: Option<&windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
-    ) -> Result<()> {
+    fn render_chrome_with(&self, gpu: &Rc<Gpu>) -> Result<()> {
         let (opacity, dim_amount) = {
             let ws = self.app.ws();
             (ws.config().window.opacity.clamp(0.0, 1.0), ws.config().window.dim_inactive_panes.clamp(0.0, 1.0))
@@ -841,7 +872,6 @@ impl Window {
             return Ok(());
         }
         let scale = st.scale();
-        let cursor = st.cursor_rect();
         let focused = st.focused_pane();
         let split = st.panes.values().filter(|v| v.attached).count() > 1;
         let Some(gfx) = st.gfx.as_mut() else { return Ok(()) };
@@ -859,6 +889,22 @@ impl Window {
         }
         let (w, h) = st.size;
         let strip_h = st.chrome.height();
+        let indicators: Vec<Option<Color>> = st
+            .snapshot
+            .as_ref()
+            .map(|snap| {
+                snap.tabs
+                    .iter()
+                    .map(|tab| {
+                        let panes = tab.nodes.iter().filter_map(|n| match n.kind {
+                            kukka_core::LayoutNodeKind::Pane(p) => Some(p),
+                            _ => None,
+                        });
+                        panes.filter_map(|p| st.statuses.get(&p)).filter_map(status_dot).min_by_key(|(rank, _)| *rank).map(|(_, c)| c)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let titles: Vec<String> =
             st.snapshot.as_ref().map(|s| s.tabs.iter().map(|t| t.title.clone()).collect()).unwrap_or_default();
         let selected = st.snapshot.as_ref().map_or(0, |s| s.active_tab);
@@ -873,6 +919,7 @@ impl Window {
                 active: st.active,
                 maximized: st.maximized,
                 palette: &palette,
+                indicators: &indicators,
             };
             gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view))?;
         } else {
@@ -920,23 +967,6 @@ impl Window {
             }
         }
 
-        match (preedit_format, cursor) {
-            (Some(format), Some(cursor)) if !st.preedit.text.is_empty() => {
-                let text_w = st.preedit.text.chars().count().max(1) as f32 * (cursor.right - cursor.left) as f32;
-                let size = (text_w.min(content.w), (cursor.bottom - cursor.top) as f32);
-                gfx.tree.overlay.set_bounds(Rect::new(cursor.left as f32, cursor.top as f32 - strip_h, 0.0, 0.0))?;
-                let view = PreeditView {
-                    text: &st.preedit.text,
-                    caret: st.preedit.cursor,
-                    size,
-                    format,
-                    fg: palette.terminal_fg,
-                    bg: palette.terminal_bg.with_alpha(1.0),
-                };
-                gfx.tree.overlay.draw(gpu, size.0 as u32, size.1.max(1.0) as u32, |dc| paint::preedit(dc, &view))?;
-            }
-            _ => gfx.tree.overlay.clear()?,
-        }
         drop(guard);
         gpu.commit();
         Ok(())
@@ -1229,6 +1259,115 @@ impl Window {
 
     fn is_own_popup(&self, hwnd: HWND) -> bool {
         self.find.borrow().as_ref().is_some_and(|bar| bar.hwnd() == hwnd)
+            || self.palette.borrow().as_ref().is_some_and(|p| p.hwnd() == hwnd)
+    }
+
+    // ---- command palette, shortcuts, Find in All Panes ---------------------------------------
+
+    pub fn show_palette(self: &Rc<Self>, mode: PaletteMode) {
+        if self.palette.borrow().is_none() {
+            match Palette::create(self.app.hinstance(), self) {
+                Ok(palette) => *self.palette.borrow_mut() = Some(palette),
+                Err(err) => {
+                    log!("palette failed: {err}");
+                    return;
+                }
+            }
+        }
+        let entries = match mode {
+            PaletteMode::FindGlobally => Vec::new(),
+            _ => self.action_entries(mode == PaletteMode::Shortcuts),
+        };
+        let (top, dark, dpi) = {
+            let st = self.state.borrow();
+            (st.chrome.height() as i32, st.theme.dark, st.dpi)
+        };
+        let palette = self.palette.borrow().clone();
+        if let Some(palette) = palette {
+            palette.open(mode, entries, self.hwnd(), top, dark, dpi);
+        }
+    }
+
+    /// The core's actions for the focused pane: every enabled one with its shortcut, or
+    /// (`shortcuts_only`) every bound one with all its shortcuts.
+    fn action_entries(&self, shortcuts_only: bool) -> Vec<PaletteEntry> {
+        let Some(pane) = self.focused_pane() else { return Vec::new() };
+        let ws = self.app.ws();
+        let platform = ws.platform();
+        let mut entries: Vec<PaletteEntry> = ws
+            .actions(pane)
+            .into_iter()
+            .filter(|a| if shortcuts_only { !a.shortcuts.is_empty() } else { a.enabled })
+            .map(|a| {
+                let labels: Vec<String> = a.shortcuts.iter().map(|c| c.label(platform)).collect();
+                let detail = if shortcuts_only { labels.join(", ") } else { labels.first().cloned().unwrap_or_default() };
+                PaletteEntry { title: a.title, detail, action: EntryAction::Perform(a.id) }
+            })
+            .collect();
+        if shortcuts_only {
+            entries.sort_by(|a, b| a.title.cmp(&b.title));
+        }
+        entries
+    }
+
+    /// Find in All Panes: the field changed.
+    pub fn palette_search(&self, text: &str) {
+        let result = self.app.ws().search_all(&SearchQuery::literal(text));
+        if let Err(err) = result {
+            log!("find in all panes: {err}");
+        }
+        self.app.wake_renderer();
+        self.palette_results_changed();
+    }
+
+    /// Re-read the global search results into an open Find in All Panes palette.
+    pub fn palette_results_changed(&self) {
+        let palette = self.palette.borrow().clone();
+        let Some(palette) = palette.filter(|p| p.is_open() && p.mode() == PaletteMode::FindGlobally) else { return };
+        let entries: Vec<PaletteEntry> = {
+            let ws = self.app.ws();
+            ws.search_results()
+                .into_iter()
+                .filter(|m| m.match_count > 0)
+                .map(|m| {
+                    let more = if m.complete { "" } else { "+" };
+                    let plural = if m.match_count == 1 { "match" } else { "matches" };
+                    PaletteEntry {
+                        title: format!("{} ({}{more} {plural})", ws.pane_title(m.pane), m.match_count),
+                        detail: m.first_match_preview.map(|p| p.text).unwrap_or_default(),
+                        action: EntryAction::Reveal(m.pane),
+                    }
+                })
+                .collect()
+        };
+        palette.set_entries(entries);
+    }
+
+    pub fn palette_chose(&self, _mode: PaletteMode, action: EntryAction) {
+        match action {
+            EntryAction::Perform(id) => self.perform(&id, None),
+            EntryAction::Reveal(pane) => {
+                let result = self.app.ws().reveal_match(pane, 0);
+                if let Err(err) = result {
+                    log!("reveal match: {err}");
+                }
+                self.app.wake_renderer();
+                self.app.pump();
+            }
+        }
+    }
+
+    /// Esc: a global find ends every pane's search (and its highlights).
+    pub fn palette_dismissed(&self, mode: PaletteMode) {
+        if mode == PaletteMode::FindGlobally {
+            let _ = self.app.ws().search_all(&SearchQuery::default());
+            self.app.wake_renderer();
+        }
+        // SAFETY: focus back to our own window.
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd());
+            let _ = SetFocus(Some(self.hwnd()));
+        }
     }
 
     /// The user is looking at `pane`: this window is in front and the pane is focused.
@@ -1310,6 +1449,11 @@ impl Window {
 
     fn send_key(&self, ev: &KeyEvent) {
         let Some(pane) = self.focused_pane() else { return };
+        if !self.confirm_close_key(ev, pane) {
+            // Cancelled: its release must not reach the terminal either.
+            self.state.borrow_mut().pressed_keys.remove(&ev.code);
+            return;
+        }
         let result = self.app.ws().key(pane, ev);
         if let Err(err) = result {
             log!("key failed: {err}");
@@ -1422,6 +1566,16 @@ impl Window {
             return;
         }
         let Some((pane, px, py)) = self.state.borrow().pane_at(x, y) else { return };
+        // Ctrl-click opens the link there instead of selecting (OpenUrl / OpenFile follow).
+        let modifier = self.app.ws().link_modifier();
+        if button == MouseButton::Left && !modifier.is_empty() && input::mouse_mods().contains(modifier) {
+            let cell = self.app.ws().session(pane).map(|s| s.cell_at(px, py));
+            let opened = cell.is_some_and(|cell| self.app.ws().open_link(pane, Some(cell)));
+            if opened {
+                self.app.pump();
+                return;
+            }
+        }
         self.state.borrow_mut().mouse_pane = Some(pane);
         // SAFETY: capture for our own window so drags keep reporting outside it.
         unsafe { SetCapture(self.hwnd()) };
@@ -1529,8 +1683,76 @@ impl Window {
                 None => st.pane_at(x, y),
             }
         };
+        self.state.borrow_mut().pointer = Some((x, y));
+        if held.is_none() {
+            self.update_link_hover();
+        }
         if let Some((pane, px, py)) = target {
             self.mouse_to_pane(pane, MouseAction::Motion, held, px, py);
+        }
+    }
+
+    /// Underline the link under the pointer while the link modifier (Ctrl) is held; the
+    /// pointer becomes a hand there. Called on motion and when Ctrl goes down or up.
+    fn update_link_hover(&self) {
+        let held = {
+            let ws = self.app.ws();
+            let modifier = ws.link_modifier();
+            !modifier.is_empty() && input::mouse_mods().contains(modifier)
+        };
+        let (target, previous) = {
+            let st = self.state.borrow();
+            let target = st.pointer.and_then(|(x, y)| st.pane_at(x, y)).filter(|_| held);
+            (target, st.link_hover)
+        };
+        let next = target.map(|(pane, _, _)| pane);
+        if let Some(old) = previous.filter(|p| Some(*p) != next) {
+            self.app.ws().set_hover(old, None);
+        }
+        if let Some((pane, px, py)) = target {
+            let cell = self.app.ws().session(pane).map(|s| s.cell_at(px, py));
+            if let Some(cell) = cell {
+                self.app.ws().set_hover(pane, Some(cell));
+            }
+        }
+        if next != previous || next.is_some() {
+            self.state.borrow_mut().link_hover = next;
+            self.app.wake_renderer();
+            self.update_cursor();
+        }
+    }
+
+    /// The pointer for where it is: dividers, chrome, else what the pane's session asks
+    /// for (hand over a link, the program's OSC 22 shape, else the text cursor).
+    fn update_cursor(&self) {
+        let mut pt = POINT::default();
+        // SAFETY: cursor queries for our own window.
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            let _ = ScreenToClient(self.hwnd(), &mut pt);
+        }
+        let (x, y) = (pt.x as f32, pt.y as f32);
+        let cursor = {
+            let st = self.state.borrow();
+            let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
+            match divider {
+                Some(d) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
+                Some(_) => IDC_SIZENS,
+                None if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
+                None => match st.pane_at(x, y) {
+                    Some((pane, _, _)) => {
+                        let shape = self.app.ws().session(pane).map(|s| s.mouse_shape());
+                        shape.map_or(IDC_IBEAM, cursor_for)
+                    }
+                    None => IDC_ARROW,
+                },
+            }
+        };
+        // SAFETY: loading and setting a system cursor.
+        unsafe {
+            if let Ok(c) = LoadCursorW(None, cursor) {
+                SetCursor(Some(c));
+            }
         }
     }
 
@@ -1609,9 +1831,58 @@ impl Window {
     }
 
     fn close_tab(&self, index: usize) {
-        let pane = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| t.focused));
-        if pane.is_some() {
-            self.perform("close_tab", pane);
+        let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| (t.id, t.focused)));
+        let Some((tab, pane)) = tab else { return };
+        let busy = self.app.ws().busy_panes(PaneScope::Tab(tab));
+        if self.app.confirm_close(&busy, "tab", Some(self.hwnd())) {
+            self.perform("close_tab", Some(pane));
+        }
+    }
+
+    /// Before a close shortcut runs: confirm when programs still run there. False cancels.
+    fn confirm_close_key(&self, ev: &KeyEvent, pane: PaneId) -> bool {
+        use kukka_core::Action;
+        if ev.action == kukka_core::KeyAction::Release {
+            return true;
+        }
+        let action = self.app.ws().lookup_key(ev);
+        let (busy, what) = {
+            let ws = self.app.ws();
+            match action {
+                Some(Action::ClosePane) => {
+                    let busy = ws.session(pane).is_some_and(|s| s.is_busy());
+                    (if busy { vec![pane] } else { Vec::new() }, "pane")
+                }
+                Some(Action::CloseTab) => {
+                    let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(s.active_tab).map(|t| t.id));
+                    (tab.map(|t| ws.busy_panes(PaneScope::Tab(t))).unwrap_or_default(), "tab")
+                }
+                Some(Action::CloseWindow) => (ws.busy_panes(PaneScope::Window(self.core)), "window"),
+                _ => return true,
+            }
+        };
+        self.app.confirm_close(&busy, what, Some(self.hwnd()))
+    }
+
+    /// Where the window is, for session restore (physical pixels; not while maximized,
+    /// minimized or full screen, so the restored size is the normal one).
+    fn remember_frame(&self) {
+        let hwnd = self.hwnd();
+        // SAFETY: plain queries on our own window.
+        let normal = unsafe { !IsIconic(hwnd).as_bool() && !IsZoomed(hwnd).as_bool() } && self.state.borrow().fullscreen.is_none();
+        let mut r = RECT::default();
+        // SAFETY: as above.
+        if !normal || unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+            return;
+        }
+        let frame = kukka_core::workspace::WindowFrame {
+            x: f64::from(r.left),
+            y: f64::from(r.top),
+            width: f64::from(r.right - r.left),
+            height: f64::from(r.bottom - r.top),
+        };
+        if let Some(mut ws) = self.app.try_ws() {
+            ws.set_window_frame(self.core, frame);
         }
     }
 
@@ -1667,6 +1938,30 @@ impl Window {
             self.app.wake_renderer();
             self.invalidate();
         }
+    }
+
+    /// The IME composition goes to the focused pane's session; the renderer draws
+    /// `Frame::preedit` at the cursor. An empty text ends it.
+    fn set_preedit(&self, preedit: Preedit) {
+        let target = if preedit.text.is_empty() { None } else { self.focused_pane() };
+        let previous = {
+            let mut st = self.state.borrow_mut();
+            st.preedit = preedit.clone();
+            std::mem::replace(&mut st.preedit_pane, target)
+        };
+        let ws = self.app.ws();
+        if let Some(old) = previous.filter(|p| Some(*p) != target)
+            && let Some(session) = ws.session(old)
+        {
+            session.set_preedit(None);
+        }
+        if let Some(session) = target.and_then(|p| ws.session(p)) {
+            // The IME reports the caret in UTF-16 units; the core wants a byte offset.
+            let caret = utf16_to_byte(&preedit.text, preedit.cursor);
+            session.set_preedit(Some((&preedit.text, caret)));
+        }
+        drop(ws);
+        self.app.wake_renderer();
     }
 
     fn update_ime_position(&self) {
@@ -1895,43 +2190,20 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_SETCURSOR if loword(lp.0 as usize) as u32 == HTCLIENT => {
-                let mut pt = POINT::default();
-                // SAFETY: cursor queries for our own window.
-                unsafe {
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = ScreenToClient(hwnd, &mut pt);
-                }
-                let (x, y) = (pt.x as f32, pt.y as f32);
-                let cursor = {
-                    let st = self.state.borrow();
-                    let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
-                    match divider {
-                        Some(d) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
-                        Some(_) => IDC_SIZENS,
-                        None if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
-                        None => IDC_IBEAM,
-                    }
-                };
-                // SAFETY: loading a system cursor.
-                unsafe {
-                    if let Ok(c) = LoadCursorW(None, cursor) {
-                        SetCursor(Some(c));
-                    }
-                }
+                self.update_cursor();
                 Some(LRESULT(1))
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let mods = input::mod_state().mods();
                 let vk = wp.0 as u16;
+                if vk == VK_CONTROL.0 {
+                    self.update_link_hover();
+                }
                 // Alt+F4 closes, Alt+Space opens the system menu: leave both to Windows.
                 if msg == WM_SYSKEYDOWN && mods.contains(Mods::ALT) && (vk == VK_F4.0 || vk == VK_SPACE.0) {
                     return None;
                 }
                 match input::key_down(hwnd, wp, lp) {
-                    // Ctrl+, opens Settings (until the core has an `open_settings` action).
-                    KeyDown::Event(ev) if ev.unshifted == Some(',') && ev.mods.binding_mods() == Mods::CTRL => {
-                        self.app.open_settings();
-                    }
                     KeyDown::Event(ev) => {
                         self.state.borrow_mut().pressed_keys.insert(ev.code);
                         self.send_key(&ev);
@@ -1944,6 +2216,9 @@ impl Window {
             }
             // Releases also keep a lone Alt or F10 from entering menu mode.
             WM_KEYUP | WM_SYSKEYUP => {
+                if wp.0 as u16 == VK_CONTROL.0 {
+                    self.update_link_hover();
+                }
                 let ev = input::key_up(wp, lp);
                 if self.state.borrow_mut().pressed_keys.remove(&ev.code) {
                     self.send_key(&ev);
@@ -1982,16 +2257,14 @@ impl Window {
                 for item in ime::composition(hwnd, lp) {
                     match item {
                         Composition::Commit(text) => self.send_text(&text),
-                        Composition::Preedit(p) => self.state.borrow_mut().preedit = p,
+                        Composition::Preedit(p) => self.set_preedit(p),
                     }
                 }
                 self.update_ime_position();
-                self.invalidate();
                 Some(LRESULT(0))
             }
             WM_IME_ENDCOMPOSITION => {
-                self.state.borrow_mut().preedit = Preedit::default();
-                self.invalidate();
+                self.set_preedit(Preedit::default());
                 None
             }
             WM_SIZE => {
@@ -2099,16 +2372,37 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
+                let busy = self.app.ws().busy_panes(PaneScope::Window(self.core));
+                if !self.app.confirm_close(&busy, "window", Some(hwnd)) {
+                    return Some(LRESULT(0));
+                }
+                // Closing the last window quits: keep it for the next launch first.
+                if self.app.normal_window_count() <= 1 {
+                    self.app.save_session();
+                }
                 // The core closes its sessions and answers with WindowClosed -> destroy().
                 self.app.ws().close_window(self.core);
                 self.app.pump();
                 Some(LRESULT(0))
+            }
+            WM_QUERYENDSESSION | WM_ENDSESSION => {
+                // Logging off or shutting down: keep the session without asking.
+                self.app.save_session();
+                None
+            }
+            WM_WINDOWPOSCHANGED if self.kind == WindowKind::Normal => {
+                self.remember_frame();
+                None
             }
             WM_DESTROY => {
                 self.destroying.set(true);
                 if let Some(bar) = self.find.borrow_mut().take() {
                     // SAFETY: our own popup.
                     let _ = unsafe { DestroyWindow(bar.hwnd()) };
+                }
+                if let Some(palette) = self.palette.borrow_mut().take() {
+                    // SAFETY: our own popup.
+                    let _ = unsafe { DestroyWindow(palette.hwnd()) };
                 }
                 if self.drop_target.borrow_mut().take().is_some() {
                     // SAFETY: revoking the registration made in `register_drop_target`.
@@ -2140,6 +2434,61 @@ fn drop_renderer(view: &mut PaneView) {
     view.layer = None;
     view.font = None;
     view.attached = false;
+}
+
+/// The system cursor for the shape a pane asks for.
+fn cursor_for(shape: kukka_core::MouseShape) -> PCWSTR {
+    use kukka_core::MouseShape;
+    match shape {
+        MouseShape::Text => IDC_IBEAM,
+        MouseShape::Pointer => IDC_HAND,
+        MouseShape::Crosshair => IDC_CROSS,
+        MouseShape::Wait => IDC_WAIT,
+        MouseShape::Progress => IDC_APPSTARTING,
+        MouseShape::Help => IDC_HELP,
+        MouseShape::NotAllowed => IDC_NO,
+        MouseShape::Grab | MouseShape::Grabbing | MouseShape::Move => IDC_SIZEALL,
+        MouseShape::ColResize => IDC_SIZEWE,
+        MouseShape::RowResize => IDC_SIZENS,
+        _ => IDC_ARROW,
+    }
+}
+
+/// A status's tab dot and its urgency (lower first): the program's own indicator colour
+/// (OSC 21337), else by state: blocked orange, error red, done green, working accent.
+fn status_dot(status: &kukka_core::PaneStatus) -> Option<(u8, Color)> {
+    use kukka_core::ProgramState;
+    let record = status.attention();
+    let rank = match record.map(|r| r.state) {
+        Some(ProgramState::Blocked) => 0,
+        Some(ProgramState::Error) => 1,
+        Some(ProgramState::Done) => 2,
+        Some(ProgramState::Working) => 3,
+        _ => 4,
+    };
+    if let Some(color) = status.indicator {
+        return Some((rank, Color::from_rgb(color, 1.0)));
+    }
+    let color = match record?.state {
+        ProgramState::Blocked => Color::rgb(0xF7, 0xA6, 0x00),
+        ProgramState::Error => Color::rgb(0xE8, 0x11, 0x23),
+        ProgramState::Done => Color::rgb(0x16, 0xC6, 0x0C),
+        ProgramState::Working => super::theme::accent(),
+        ProgramState::Idle | ProgramState::Clear => return None,
+    };
+    Some((rank, color))
+}
+
+/// Byte offset in `text` of the position `units` UTF-16 code units in.
+fn utf16_to_byte(text: &str, units: usize) -> usize {
+    let mut count = 0;
+    for (byte, c) in text.char_indices() {
+        if count >= units {
+            return byte;
+        }
+        count += c.len_utf16();
+    }
+    text.len()
 }
 
 fn rect_of(r: RECT) -> Rect {

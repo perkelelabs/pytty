@@ -1,0 +1,10 @@
+# Keep LF everywhere, including Windows checkouts (runners default to core.autocrlf=true).
+# Patches are applied byte-for-byte to Ghostty's LF sources, so they must never be converted.
+* text=auto eol=lf
+*.patch -text
+
+*.png binary
+*.ttf binary
+*.otf binary
+*.icns binary
+*.ico binary

@@ -135,14 +135,12 @@ impl Window {
             "settle" => script.waiting = Waiting::Settle { quiet: 0, since: Instant::now() },
             "select" => self.script_select(arg),
             "preedit" => {
-                self.state.borrow_mut().preedit = Preedit { text: arg.to_owned(), cursor: arg.encode_utf16().count() };
+                self.set_preedit(Preedit { text: arg.to_owned(), cursor: arg.encode_utf16().count() });
                 self.update_ime_position();
-                self.invalidate();
             }
             "commit" => {
-                self.state.borrow_mut().preedit = Preedit::default();
+                self.set_preedit(Preedit::default());
                 self.send_text(arg);
-                self.invalidate();
             }
             "resize" => self.script_resize(arg),
             "find" => {

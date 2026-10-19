@@ -1,5 +1,5 @@
 //! Direct2D/DirectWrite drawing of the chrome (tabs, caption buttons), the terminal-area
-//! background with split dividers, and the IME composition overlay. Physical pixels throughout.
+//! background with split dividers, and pane overlays (dimming, badges). Physical pixels throughout.
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
@@ -185,6 +185,8 @@ pub struct ChromeView<'a> {
     pub active: bool,
     pub maximized: bool,
     pub palette: &'a Palette,
+    /// Per tab: the status dot of its pane that needs the user most (OSC 7501 / 21337).
+    pub indicators: &'a [Option<Color>],
 }
 
 pub fn chrome(dc: &ID2D1DeviceContext, factory: &ID2D1Factory1, fonts: &Fonts, v: &ChromeView<'_>) -> Result<()> {
@@ -221,6 +223,12 @@ pub fn chrome(dc: &ID2D1DeviceContext, factory: &ID2D1Factory1, fonts: &Fonts, v
         let icon_w = s.px(16.0);
         let icon = Rect::new(r.x + pad, r.y, icon_w, r.h);
         p.text(glyph::TERMINAL, &fonts.tab_icon, icon, if selected { text } else { text_dim });
+        if let Some(Some(dot)) = v.indicators.get(i) {
+            // A status dot over the icon's top-right corner.
+            let d = s.px(8.0);
+            let dot_rect = Rect::new(icon.right() - d / 2.0, r.y + r.h / 2.0 - s.px(9.0), d, d);
+            p.fill_rounded(dot_rect, d / 2.0, *dot);
+        }
 
         let title_x = icon.right() + s.px(8.0);
         let title_right = slot.close.map_or(r.right() - pad, |c| c.x - s.px(4.0));
@@ -349,37 +357,3 @@ pub fn badge_format(dwrite: &IDWriteFactory, size_px: f32) -> Result<IDWriteText
     Ok(format)
 }
 
-/// IME composition text drawn over the cursor cell: terminal colours, underlined, with
-/// the IME caret.
-pub struct PreeditView<'a> {
-    pub text: &'a str,
-    /// Caret position in UTF-16 units.
-    pub caret: usize,
-    pub size: (f32, f32),
-    pub format: &'a IDWriteTextFormat,
-    pub fg: Color,
-    pub bg: Color,
-}
-
-pub fn preedit(dc: &ID2D1DeviceContext, v: &PreeditView<'_>) -> Result<()> {
-    let p = Painter::new(dc)?;
-    let full = Rect::new(0.0, 0.0, v.size.0, v.size.1);
-    p.fill(full, v.bg);
-    p.text(v.text, v.format, full, v.fg);
-    let line = (v.size.1 / 16.0).max(1.0).round();
-    p.fill(Rect::new(0.0, full.h - line, full.w, line), v.fg);
-    // Caret: proportional estimate inside the run (monospace terminal font).
-    let units = v.text.encode_utf16().count().max(1) as f32;
-    let x = (full.w * v.caret as f32 / units).min(full.w - line);
-    p.fill(Rect::new(x, 0.0, line, full.h), v.fg);
-    Ok(())
-}
-
-/// Text format for the terminal font at `size_px`, for the IME overlay.
-pub fn terminal_format(dwrite: &IDWriteFactory, family: Option<&str>, size_px: f32) -> Result<IDWriteTextFormat> {
-    let family = match family {
-        Some(f) => f,
-        None => pick_family(dwrite, &["Cascadia Mono", "Consolas"]),
-    };
-    text_format(dwrite, family, size_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)
-}

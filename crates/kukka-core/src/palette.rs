@@ -336,6 +336,20 @@ mod tests {
     }
 
     #[test]
+    fn highlights_non_ascii_titles() {
+        let haystacks = ["Größe x"];
+        let mut matcher = Matcher::new("ße", &MatchConfig::default());
+        let found = matcher.match_list_indices(&haystacks);
+        let mut chars: Vec<u32> = found[0]
+            .indices
+            .iter()
+            .filter_map(|&b| char_index(haystacks[0], b))
+            .collect();
+        chars.sort_unstable();
+        assert_eq!(chars, [3, 4]);
+    }
+
+    #[test]
     fn maps_byte_offsets_to_characters() {
         assert_eq!(char_index("Größe x", 4), Some(3));
         assert_eq!(char_index("Größe x", 3), None, "inside ö");

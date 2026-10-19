@@ -423,6 +423,20 @@ impl TerminalWidget {
         self.queue_frame();
     }
 
+    /// Moves the (scripted) pointer to a cell's centre and hovers it as if the link
+    /// modifier were `held`.
+    pub fn hover_cell(&self, col: u16, row: u16, held: bool) {
+        let ((cw, ch), padding) = (self.cell_size_logical(), self.padding_logical());
+        self.imp().pointer.set((padding + (f64::from(col) + 0.5) * cw, padding + (f64::from(row) + 0.5) * ch));
+        self.update_hover(held);
+    }
+
+    /// Ctrl-click on a cell: opens the link there. Returns whether there was one.
+    pub fn click_link(&self, col: u16, row: u16) -> bool {
+        let Some(pane) = self.pane() else { return false };
+        with_ws(|ws| ws.open_link(pane, Some(kukka_core::CellPoint { col, row })))
+    }
+
     /// Cell size and padding in logical pixels, for scripted mouse input.
     pub fn cell_geometry(&self) -> ((f64, f64), f64) {
         (self.cell_size_logical(), self.padding_logical())
@@ -524,15 +538,31 @@ impl TerminalWidget {
         }
     }
 
+    /// The frame tick: render, then let the rest of the UI catch up with what changed.
     fn render_frame(&self) {
-        let imp = self.imp();
         let Some(session) = self.session() else { return };
+        let changed = self.render(&session);
+        if changed {
+            self.schedule_a11y_update();
+            self.update_im_cursor();
+            self.update_pointer_shape(&session);
+            if let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>()) {
+                win.pane_rendered(pane, &session);
+            }
+        }
+        self.update_blink(&session);
+    }
+
+    /// Resizes if needed, fills the frame and renders it; returns whether content changed.
+    /// Holds the renderer borrowed throughout, so it calls nothing that reads it.
+    fn render(&self, session: &Session) -> bool {
+        let imp = self.imp();
         let (width, height) = imp.size_px.get();
         if width <= 1 || height <= 1 {
-            return;
+            return false;
         }
         let mut renderer = imp.renderer.borrow_mut();
-        let Some(renderer) = renderer.as_mut() else { return };
+        let Some(renderer) = renderer.as_mut() else { return false };
         let scale = imp.scale.get() as f32;
         if imp.needs_resize.take() {
             let padding = self.padding_logical() as f32;
@@ -563,18 +593,7 @@ impl TerminalWidget {
                 Err(err) => glib::g_warning!("kukka", "render: {err}"),
             }
         }
-        drop(frame);
-        if changed {
-            self.schedule_a11y_update();
-            self.update_im_cursor();
-            self.update_pointer_shape(&session);
-        }
-        if changed
-            && let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>())
-        {
-            win.pane_rendered(pane, &session);
-        }
-        self.update_blink(&session);
+        changed
     }
 
     /// Runs the blink timer only while the cursor blinks and the window has focus.

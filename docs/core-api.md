@@ -227,6 +227,23 @@ is not its tab's focused pane, a veil of the pane's background colour at opacity
 `config.window.dim_inactive_panes` (0 is off). Re-check it on `LayoutChanged` and
 `ConfigReloaded`.
 
+## Command palette
+
+```rust
+ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label, kind, matched }>
+ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
+```
+
+One flat list of every enabled action (with its shortcut label), open tab, profile ("new
+tab with this profile") and colour scheme (makes it `theme.dark` or `theme.light`, per the
+scheme's background), so frontends only draw a native list. An empty query lists
+everything in that order; otherwise items are ranked by the frizbee fuzzy matcher (fzf-like
+scoring, one typo allowed per four query characters, space-separated words must all match,
+`'exact` `^prefix` `suffix$` `!not`) over title and subtitle. `matched` holds the character
+indices of `title` to embolden. Actions run on the focused pane of the focused window; ids
+are `action:<id>`, `tab:<id>`, `profile:<name>`, `scheme:<name>`. Re-query on every
+keystroke; it is cheap (microseconds for the few hundred items).
+
 ## Search
 
 The find bar searches one pane's screen and its whole scrollback:

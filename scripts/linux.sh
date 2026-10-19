@@ -33,7 +33,7 @@ run() {
         -v kukka-target:/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e G_MESSAGES_DEBUG \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e G_MESSAGES_DEBUG \
         -w /src "$IMAGE" "$@"
 }
 
@@ -57,6 +57,11 @@ case "$cmd" in
             export KUKKA_DEBUG_SCRIPT
         else
             export KUKKA_DEBUG_SCRIPT=""
+        fi
+        # `<name>.steps2`: a second launch in the same container (session restore).
+        if [[ -f "${preset}2" ]]; then
+            KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2")"
+            export KUKKA_DEBUG_SCRIPT2
         fi
         case "${3:-dark}" in
             light) export ADW_DEBUG_COLOR_SCHEME=prefer-light ;;

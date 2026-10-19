@@ -1,0 +1,4 @@
+# First launch: two tabs, a split; quitting saves the session.
+do new_tab
+do split:right
+type cd /tmp\n

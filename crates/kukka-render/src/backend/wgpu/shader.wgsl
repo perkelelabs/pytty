@@ -59,9 +59,35 @@ fn vs_background(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> 
 fn fs_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cell = floor((pos.xy - u.grid_origin) / u.cell_size);
     if (any(cell < vec2<f32>(0.0)) || any(cell >= vec2<f32>(u.grid_size))) {
-        return translucent(srgb_to_linear(u.padding_color.rgb), u.padding_color.a);
+        return default_background();
     }
     let c = textureLoad(backgrounds, vec2<i32>(cell), 0);
+    return translucent(c.rgb, c.a);
+}
+
+fn default_background() -> vec4<f32> {
+    return translucent(srgb_to_linear(u.padding_color.rgb), u.padding_color.a);
+}
+
+// With images under non-default cell backgrounds (kitty z below INT32_MIN / 2): first the
+// default background everywhere, then the images, then the cells whose background differs.
+
+@fragment
+fn fs_default_background() -> @location(0) vec4<f32> {
+    return default_background();
+}
+
+@fragment
+fn fs_cell_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let cell = floor((pos.xy - u.grid_origin) / u.cell_size);
+    if (any(cell < vec2<f32>(0.0)) || any(cell >= vec2<f32>(u.grid_size))) {
+        discard;
+    }
+    let c = textureLoad(backgrounds, vec2<i32>(cell), 0);
+    // Compared as 8-bit sRGB, the precision both colours came in.
+    if (all(round(linear_to_srgb(c.rgb) * 255.0) == round(u.padding_color.rgb * 255.0))) {
+        discard;
+    }
     return translucent(c.rgb, c.a);
 }
 
@@ -140,19 +166,29 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
 struct ImageOut {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    // The source rectangle, texture coordinates: u0, v0, u1, v1.
+    @location(1) @interpolate(flat) source: vec4<f32>,
 }
 
 @vertex
-fn vs_image(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32>) -> ImageOut {
+fn vs_image(
+    @builtin(vertex_index) i: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) source: vec4<f32>,
+) -> ImageOut {
     let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
     var out: ImageOut;
     out.position = to_clip(u.grid_origin + rect.xy + corner * rect.zw);
-    out.uv = corner;
+    out.uv = mix(source.xy, source.zw, corner);
+    out.source = source;
     return out;
 }
 
-// Texels are premultiplied in linear light (see `premultiply_linear`).
+// Texels are premultiplied in linear light (see `premultiply_linear`). Samples stay half a
+// texel inside the source rectangle, so a cropped image shows none of its surroundings.
 @fragment
 fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
-    return textureSample(image, image_sampler, in.uv);
+    let half = 0.5 / vec2<f32>(textureDimensions(image));
+    let uv = clamp(in.uv, in.source.xy + half, max(in.source.zw - half, in.source.xy + half));
+    return textureSample(image, image_sampler, uv);
 }

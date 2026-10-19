@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
+use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PaneScope, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -25,7 +25,7 @@ use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, IsDialogMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, LoadCursorW, LoadIconW,
-    MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
@@ -139,6 +139,12 @@ impl App {
         *self.workspace.borrow_mut() = Some(workspace);
     }
 
+    /// The workspace if it is not borrowed right now (for messages that can arrive while a
+    /// workspace call is on the stack, such as `WM_WINDOWPOSCHANGED` during window creation).
+    pub fn try_ws(&self) -> Option<RefMut<'_, Workspace>> {
+        RefMut::filter_map(self.workspace.try_borrow_mut().ok()?, |w| w.as_mut()).ok()
+    }
+
     /// The workspace, borrowed briefly. Never hold it across Win32 calls that send messages.
     pub fn ws(&self) -> RefMut<'_, Workspace> {
         RefMut::map(self.workspace.borrow_mut(), |w| w.as_mut().expect("workspace loaded at startup"))
@@ -243,6 +249,64 @@ impl App {
         }
     }
 
+    /// Restore the windows saved at the last quit when `restore.enabled`; whether any came back.
+    fn restore_session(&self) -> bool {
+        let (enabled, dir) = {
+            let ws = self.ws();
+            (ws.config().restore.enabled, kukka_core::workspace::default_state_dir())
+        };
+        let Some(dir) = dir.filter(|_| enabled && std::env::var_os("KUKKA_DEBUG_SCRIPT").is_none()) else {
+            return false;
+        };
+        let restored = self.ws().restore_session(&dir);
+        match restored {
+            Ok(windows) => !windows.is_empty(),
+            Err(err) => {
+                log!("session restore failed: {err}");
+                false
+            }
+        }
+    }
+
+    /// Save the open windows for the next launch (on quit, and before the last window closes).
+    pub fn save_session(&self) {
+        let ws = self.ws();
+        let Some(dir) = kukka_core::workspace::default_state_dir() else { return };
+        if !ws.config().restore.enabled || ws.windows().is_empty() {
+            return;
+        }
+        if let Err(err) = ws.save_session(&dir, ws.config().restore.contents) {
+            log!("saving the session failed: {err}");
+        }
+    }
+
+    /// Normal (non-dropdown) native windows still open.
+    pub fn normal_window_count(&self) -> usize {
+        self.live_windows().iter().filter(|w| w.kind() == WindowKind::Normal).count()
+    }
+
+    /// Ask before closing panes where programs still run (`window.confirm_close`). True to go on.
+    pub fn confirm_close(&self, busy: &[PaneId], what: &str, owner: Option<HWND>) -> bool {
+        if busy.is_empty() || !self.ws().config().window.confirm_close {
+            return true;
+        }
+        let names: Vec<String> = {
+            let ws = self.ws();
+            busy.iter()
+                .filter_map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map(|f| f.name))
+                .collect()
+        };
+        let count = busy.len();
+        let programs = if count == 1 { "A program is".to_owned() } else { format!("{count} programs are") };
+        let list = if names.is_empty() { String::new() } else { format!("\n\n{}", names.join(", ")) };
+        let message = wide(&format!("{programs} still running in this {what}.{list}\n\nClose anyway?"));
+        // SAFETY: modal message box; no borrows are held.
+        let answer = unsafe {
+            MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2)
+        };
+        answer == IDOK
+    }
+
     pub fn take_debug_script(&self) -> Option<window::Script> {
         self.debug_script.borrow_mut().take()
     }
@@ -341,12 +405,19 @@ impl App {
     }
 
     /// An action asked for platform UI.
-    fn show_ui(self: &Rc<Self>, _window: WindowId, ui: kukka_core::workspace::AppUi) {
+    fn show_ui(self: &Rc<Self>, window: WindowId, ui: kukka_core::workspace::AppUi) {
+        use super::palette::Mode;
         use kukka_core::workspace::AppUi;
-        match ui {
-            AppUi::Preferences => self.open_settings(),
-            AppUi::ToggleHotkeyWindow => self.toggle_dropdown(),
-            other => log!("{other:?} is not implemented on Windows yet"),
+        let mode = match ui {
+            AppUi::Preferences => return self.open_settings(),
+            AppUi::ToggleHotkeyWindow => return self.toggle_dropdown(),
+            AppUi::CommandPalette => Mode::Commands,
+            AppUi::Shortcuts => Mode::Shortcuts,
+            AppUi::FindGlobally => Mode::FindGlobally,
+            other => return log!("{other:?} is not implemented on Windows yet"),
+        };
+        if let Some(window) = self.window(window) {
+            window.show_palette(mode);
         }
     }
 
@@ -403,6 +474,10 @@ impl App {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.find_status(pane, &status);
                 }
+                // Find in All Panes spans windows: whichever has the palette open refreshes.
+                for window in self.live_windows() {
+                    window.palette_results_changed();
+                }
             }
             WorkspaceEvent::FontSizeChanged { window, .. } => {
                 if let Some(window) = self.window(window) {
@@ -442,7 +517,13 @@ impl App {
                     settings.config_failed(&problem.to_string());
                 }
             }
-            WorkspaceEvent::Quit => self.quit(0),
+            WorkspaceEvent::Quit => {
+                let busy = self.ws().busy_panes(PaneScope::All);
+                if self.confirm_close(&busy, "app", None) {
+                    self.save_session();
+                    self.quit(0);
+                }
+            }
             // TODO(windows): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
@@ -503,16 +584,78 @@ impl App {
                 }
             }
             Event::ChildExited(status) => log!("pane {} exited: {status:?}", pane.get()),
-            Event::ClipboardWrite { target: ClipboardTarget::Standard, text } => {
-                if !self.ws().config().clipboard.osc52_write {
-                    return;
+            Event::OpenUrl(url) => shell_open(&url, None),
+            Event::OpenFile { path, line, column } => self.open_file_at(pane, &path, line, column),
+            Event::ClipboardReadRequest { target, confirm } => self.clipboard_read(pane, target, confirm),
+            Event::StatusChanged(status) => {
+                if let Some(window) = window {
+                    // OSC 9;4 / OSC 7501 progress on the taskbar button; the tab shows a dot.
+                    if let Some(progress) = status.progress {
+                        self.set_progress(window.hwnd(), progress);
+                    } else if let Some(record) = status.attention() {
+                        self.set_progress(window.hwnd(), record_progress(record));
+                    } else {
+                        self.set_progress(window.hwnd(), kukka_core::Progress::Remove);
+                    }
+                    window.pane_status_changed(pane, status);
                 }
+            }
+            // `clipboard.osc52_write` is applied by the core (refused writes never arrive).
+            Event::ClipboardWrite { target: ClipboardTarget::Standard, text } => {
                 if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
                     log!("OSC 52 clipboard write failed: {err}");
                 }
             }
             _ => {}
         }
+    }
+
+    /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
+    /// the system's handler for the file.
+    fn open_file_at(&self, pane: PaneId, path: &std::path::Path, line: Option<u32>, column: Option<u32>) {
+        let (command, in_terminal) = {
+            let ws = self.ws();
+            (ws.config().editor_command(path, line, column), ws.config().links.editor_in_terminal)
+        };
+        let Some(command) = command else {
+            shell_open(&path.display().to_string(), None);
+            return;
+        };
+        if in_terminal {
+            let options = kukka_core::workspace::SpawnOptions { command: Some(command), ..Default::default() };
+            let result = self.ws().perform_with(kukka_core::Action::NewTab, pane, &options);
+            if let Err(err) = result {
+                log!("opening {} in a tab failed: {err}", path.display());
+            }
+            return;
+        }
+        let Some((program, args)) = command.split_first() else { return };
+        // A detached editor process; it outlives us.
+        if let Err(err) = std::process::Command::new(program).args(args).spawn() {
+            log!("starting the editor `{program}` failed: {err}");
+        }
+    }
+
+    /// OSC 52 read: ask first when the policy says so (`clipboard.osc52_read = "ask"`).
+    fn clipboard_read(&self, pane: PaneId, target: ClipboardTarget, confirm: bool) {
+        let Some(session) = self.ws().session_handle(pane) else { return };
+        if target != ClipboardTarget::Standard {
+            // Windows has no primary selection.
+            session.answer_clipboard_read(target, None);
+            return;
+        }
+        if confirm {
+            let owner = self.window_of_pane(pane).map(|w| w.hwnd());
+            let message = wide("A program in this terminal wants to read your clipboard.\n\nAllow it this time?");
+            // SAFETY: modal message box; no borrows are held.
+            let answer = unsafe { MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
+            if answer != IDYES {
+                session.answer_clipboard_read(target, None);
+                return;
+            }
+        }
+        let text = clipboard::get_text(self.message_hwnd.get());
+        session.answer_clipboard_read(target, Some(text.as_deref().unwrap_or("")));
     }
 
     fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId) -> Result<()> {
@@ -613,6 +756,7 @@ impl App {
             }
             super::findbar::FindBar::register_class(self.hinstance)?;
             Settings::register_classes(self.hinstance)?;
+            super::palette::Palette::register_class(self.hinstance)?;
         }
         Ok(())
     }
@@ -707,14 +851,38 @@ impl App {
 }
 
 fn open_file(path: &std::path::Path) {
-    let file = wide(&path.display().to_string());
-    // SAFETY: shell activation with NUL-terminated strings. Values <= 32 are errors (no
-    // association for .toml): fall back to Notepad.
+    // No association for .toml is common: fall back to Notepad.
+    shell_open(&path.display().to_string(), Some("notepad.exe"));
+}
+
+/// Open a URL or file with its registered handler (`ShellExecute` "open"); with `fallback`,
+/// open it with that program when nothing is registered.
+fn shell_open(target: &str, fallback: Option<&str>) {
+    let file = wide(target);
+    // SAFETY: shell activation with NUL-terminated strings. Values <= 32 are errors.
     unsafe {
         let result = ShellExecuteW(None, w!("open"), pcwstr(&file), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-        if result.0 as usize <= 32 {
-            ShellExecuteW(None, w!("open"), w!("notepad.exe"), pcwstr(&file), PCWSTR::null(), SW_SHOWNORMAL);
+        if result.0 as usize > 32 {
+            return;
         }
+        match fallback {
+            Some(program) => {
+                let program = wide(program);
+                ShellExecuteW(None, w!("open"), pcwstr(&program), pcwstr(&file), PCWSTR::null(), SW_SHOWNORMAL);
+            }
+            None => log!("nothing opens `{target}`"),
+        }
+    }
+}
+
+/// A program record's progress for the taskbar button.
+fn record_progress(record: &kukka_core::ProgramRecord) -> kukka_core::Progress {
+    use kukka_core::{ProgramState, Progress};
+    match record.state {
+        ProgramState::Working => record.progress.map_or(Progress::Indeterminate, Progress::Set),
+        ProgramState::Blocked => Progress::Paused(record.progress),
+        ProgramState::Error => Progress::Error(record.progress),
+        ProgramState::Done | ProgramState::Idle | ProgramState::Clear => Progress::Remove,
     }
 }
 
@@ -774,7 +942,9 @@ fn run_app() -> Result<i32> {
         // SAFETY: timer on our own message window.
         unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
     }
-    let opened = app.ws().open_window(None);
+    // Reopen the last session's windows (`[restore]`), else one new window.
+    let restored = app.restore_session();
+    let opened = if restored { Ok(()) } else { app.ws().open_window(None).map(drop) };
     if let Err(err) = opened {
         // Not `Error::new`: it calls RoOriginateErrorW, which Wine does not implement.
         log!("could not start a shell: {err}");

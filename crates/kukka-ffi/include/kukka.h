@@ -179,6 +179,10 @@ typedef enum {
    * `kukka notify`: show a desktop notification (`title`, `text` = body).
    */
   KUKKA_EVENT_KIND_APP_NOTIFICATION,
+  /**
+   * Show a piece of app UI for `window`: `code` is a `KukkaUi`.
+   */
+  KUKKA_EVENT_KIND_SHOW_UI,
 } KukkaEventKind;
 
 typedef enum {
@@ -255,6 +259,30 @@ typedef enum {
   KUKKA_PROGRESS_STATE_INDETERMINATE,
   KUKKA_PROGRESS_STATE_PAUSED,
 } KukkaProgressState;
+
+/**
+ * The app UI a `SHOW_UI` event asks for.
+ */
+typedef enum {
+  /**
+   * The Settings window.
+   */
+  KUKKA_UI_PREFERENCES,
+  /**
+   * The list of keyboard shortcuts.
+   */
+  KUKKA_UI_SHORTCUTS,
+  KUKKA_UI_COMMAND_PALETTE,
+  /**
+   * A find field over every pane.
+   */
+  KUKKA_UI_FIND_GLOBALLY,
+  KUKKA_UI_TOGGLE_HOTKEY_WINDOW,
+  /**
+   * Something newer than this library knows.
+   */
+  KUKKA_UI_OTHER,
+} KukkaUi;
 
 /**
  * The app model. Opaque; main thread only.
@@ -513,6 +541,10 @@ typedef struct {
   uint32_t padding;
   uint16_t cols;
   uint16_t rows;
+  /**
+   * The terminal background as 0xRRGGBB (from the last frame; for veils over the pane).
+   */
+  uint32_t background;
   /**
    * The cursor cell's rectangle in device pixels from the top-left (IME placement).
    */

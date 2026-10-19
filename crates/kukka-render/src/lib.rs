@@ -159,8 +159,7 @@ pub struct Renderer {
     atlas: GlyphAtlas,
     under: Vec<Quad>,
     over: Vec<Quad>,
-    images_below: Vec<ImageDraw>,
-    images_above: Vec<ImageDraw>,
+    images: [Vec<ImageDraw>; 3],
 }
 
 impl Renderer {
@@ -179,8 +178,7 @@ impl Renderer {
             atlas,
             under: Vec::new(),
             over: Vec::new(),
-            images_below: Vec::new(),
-            images_above: Vec::new(),
+            images: Default::default(),
         })
     }
 
@@ -278,7 +276,7 @@ impl Renderer {
         let [left, top, ..] = self.padding_px();
         grid::overlay_quads(frame, &metrics, left, &mut self.under, &mut self.over);
         self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
-        grid::image_draws(frame, &metrics, &mut self.images_below, &mut self.images_above);
+        grid::image_draws(frame, &metrics, &mut self.images);
         let bg = frame.background;
         let uniforms = Uniforms {
             viewport: [self.size.0 as f32, self.size.1 as f32],
@@ -299,8 +297,7 @@ impl Renderer {
             row_lengths,
             under: &self.under,
             over: &self.over,
-            images_below: &self.images_below,
-            images_above: &self.images_above,
+            images: [&self.images[0], &self.images[1], &self.images[2]],
         };
         self.backend.draw(&list, wait)
     }

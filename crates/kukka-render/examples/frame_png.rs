@@ -5,7 +5,7 @@
 //!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
 //! ```
 //! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
-//! overlay, transparent, image, image_layers, icons, busy (200x60 of code). `--bench N` then times N
+//! overlay, transparent, image, image_layers, image_kitty, icons, busy (200x60 of code). `--bench N` then times N
 //! full redraws, N one-row updates and N cursor-only frames (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use kukka_frame::{CursorShape, Frame};
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget};
 
-fn scene(name: &str) -> Option<Frame> {
+/// Scene `name` for cells of `cell` px.
+fn scene(name: &str, cell: (u32, u32)) -> Option<Frame> {
     Some(match name {
         "showcase" => support::showcase(),
         "text" => support::text_scene(),
@@ -29,8 +30,9 @@ fn scene(name: &str) -> Option<Frame> {
         "cursor" => support::cursor_scene(CursorShape::Block),
         "overlay" => support::overlay_scene(),
         "transparent" => support::transparent_scene(),
-        "image" => support::image_scene(),
-        "image_layers" => support::image_layers_scene(),
+        "image" => support::image_scene(cell),
+        "image_layers" => support::image_layers_scene(cell),
+        "image_kitty" => support::image_kitty_scene(cell),
         "icons" => support::icons_scene(),
         "busy" => support::busy_scene(200, 60),
         _ => return None,
@@ -57,14 +59,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option {arg}").into()),
         }
     }
-    let frame = scene(&scene_name).ok_or_else(|| format!("unknown scene {scene_name}"))?;
-
     let started = Instant::now();
     let mut renderer = Renderer::new(SurfaceTarget::Offscreen, (1, 1), scale, font)?;
     let created = started.elapsed();
     let padding = 8.0;
     renderer.set_padding(Padding::uniform(padding));
     let (cw, ch) = renderer.cell_size();
+    let frame = scene(&scene_name, (cw, ch)).ok_or_else(|| format!("unknown scene {scene_name}"))?;
     let pad = (padding * scale).round() as u32 * 2;
     let size = (frame.cols as u32 * cw + pad, frame.row_count() as u32 * ch + pad);
     renderer.resize(size.0, size.1, scale)?;

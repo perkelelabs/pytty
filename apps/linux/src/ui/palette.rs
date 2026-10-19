@@ -16,7 +16,9 @@ pub fn present(win: &KukkaWindow) {
     for info in actions.iter().filter(|a| a.enabled) {
         let row = adw::ActionRow::builder().title(&info.title).activatable(true).name(&info.id).build();
         if let Some(chord) = info.shortcuts.first() {
-            row.add_suffix(&gtk::ShortcutLabel::builder().accelerator(super::keys::accel(chord).unwrap_or_default()).valign(gtk::Align::Center).build());
+            let label = adw::ShortcutLabel::new(&super::keys::accel(chord).unwrap_or_default());
+            label.set_valign(gtk::Align::Center);
+            row.add_suffix(&label);
             row.set_tooltip_text(Some(&chord.label(Platform::Linux)));
         }
         list.append(&row);
@@ -29,7 +31,8 @@ pub fn present(win: &KukkaWindow) {
         let Some(row) = row.downcast_ref::<adw::ActionRow>() else { return false };
         needle.is_empty() || row.title().to_lowercase().contains(&needle) || row.widget_name().contains(&needle)
     });
-    entry.connect_search_changed(glib::clone!(
+    // Filter on every keystroke: the list is short, no search delay needed.
+    entry.connect_changed(glib::clone!(
         #[weak]
         list,
         move |_| {

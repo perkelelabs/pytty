@@ -6,10 +6,9 @@
 //! ```text
 //! root
 //! ├── content      terminal-area background and split dividers
-//! │   ├── panes    container
-//! │   │   └── pane*  one visual per pane, handed to kukka-render
-//! │   │              (WindowsTarget::CompositionVisual); wgpu calls SetContent on it
-//! │   └── overlay  IME composition text at the cursor
+//! │   └── panes    container
+//! │       └── pane*  one visual per pane (child: dimming and badge overlay), handed to kukka-render
+//! │                  (WindowsTarget::composition_visual); wgpu calls SetContent on it
 //! └── chrome       tab strip and caption buttons
 //! ```
 //!
@@ -201,8 +200,6 @@ pub struct WindowTree {
     pub content: Layer,
     /// Container for pane visuals (no content of its own), between content and overlay.
     panes: IDCompositionVisual2,
-    /// IME composition text, above the panes.
-    pub overlay: Layer,
     pub chrome: Layer,
 }
 
@@ -215,14 +212,12 @@ impl WindowTree {
             let root = gpu.dcomp.CreateVisual()?;
             let content = Layer::new(gpu)?;
             let panes = gpu.dcomp.CreateVisual()?;
-            let overlay = Layer::new(gpu)?;
             let chrome = Layer::new(gpu)?;
             root.AddVisual(&content.visual, false, None)?;
             root.AddVisual(&chrome.visual, true, &content.visual)?;
             content.visual.AddVisual(&panes, false, None)?;
-            content.visual.AddVisual(&overlay.visual, true, &panes)?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, root, content, panes, overlay, chrome })
+            Ok(Self { _target: target, root, content, panes, chrome })
         }
     }
 

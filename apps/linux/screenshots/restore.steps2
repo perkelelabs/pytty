@@ -1,0 +1,2 @@
+# Second launch: the tabs and split come back (restore-relaunch.png).
+expect-windows 1

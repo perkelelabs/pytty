@@ -4,8 +4,12 @@ import SwiftUI
 /// The keyboard shortcuts (core `show_shortcuts`): every action with its shortcut as the
 /// core's bindings define it, searchable.
 final class ShortcutsWindowController: NSWindowController {
+    private let hosting: NSHostingController<ShortcutsView>
+
     init(core: Core) {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: ShortcutsView(actions: core.actionList())))
+        hosting = NSHostingController(rootView: ShortcutsView(actions: core.actionList()))
+        hosting.sizingOptions = []
+        let window = NSWindow(contentViewController: hosting)
         window.title = "Keyboard Shortcuts"
         window.styleMask = [.titled, .closable, .resizable]
         window.setContentSize(NSSize(width: 460, height: 560))
@@ -16,14 +20,15 @@ final class ShortcutsWindowController: NSWindowController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    /// Shows the shortcuts as bound now (the config may have changed them).
     func show(core: Core) {
-        window?.contentViewController = NSHostingController(rootView: ShortcutsView(actions: core.actionList()))
+        hosting.rootView = ShortcutsView(actions: core.actionList())
         if window?.isVisible != true { window?.center() }
         if let window { FocusPolicy.show(window) }
     }
 }
 
-private struct ShortcutsView: View {
+struct ShortcutsView: View {
     let actions: [CoreActionInfo]
     @State private var filter = ""
 

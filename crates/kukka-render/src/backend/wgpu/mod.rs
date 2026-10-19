@@ -23,7 +23,9 @@ use super::{AtlasKind, Backend, DrawList, Quad, Uniforms};
 use crate::{Image, RenderError, SurfaceTarget};
 
 const QUAD_SIZE: u64 = size_of::<Quad>() as u64;
-const IMAGE_RECT_SIZE: u64 = size_of::<[f32; 4]>() as u64;
+/// Per image instance: target rectangle (x, y, width, height) and texture rectangle (u0, v0,
+/// u1, v1).
+const IMAGE_INSTANCE_SIZE: u64 = size_of::<[f32; 8]>() as u64;
 const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
 /// Frames the GPU may lag behind before `draw` waits for the oldest: presentation paces
 /// window targets, nothing paces offscreen ones.
@@ -50,7 +52,8 @@ pub(crate) struct WgpuBackend {
     row_capacity: u32,
     misc: GrowingBuffer,
     image_rects: GrowingBuffer,
-    images: FxHashMap<u64, wgpu::BindGroup>,
+    /// Uploaded images and their size in pixels.
+    images: FxHashMap<u64, (wgpu::BindGroup, [u32; 2])>,
     sampler: wgpu::Sampler,
     max_texture_size: u32,
     /// Persistent upload memory for everything a frame writes.
@@ -60,11 +63,15 @@ pub(crate) struct WgpuBackend {
     in_flight: VecDeque<wgpu::SubmissionIndex>,
     /// GPU buffers and textures created, besides staging buffers.
     allocations: u64,
-    image_rects_scratch: Vec<[f32; 4]>,
+    image_rects_scratch: Vec<[f32; 8]>,
 }
 
 struct Pipelines {
     background: wgpu::RenderPipeline,
+    /// The default background everywhere, for images under non-default cell backgrounds...
+    default_background: wgpu::RenderPipeline,
+    /// ...which this draws over them.
+    cell_background: wgpu::RenderPipeline,
     quad: wgpu::RenderPipeline,
     image: wgpu::RenderPipeline,
 }
@@ -333,22 +340,19 @@ impl Pipelines {
         const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
             0 => Sint16x2, 1 => Uint16x2, 2 => Uint16x2, 3 => Unorm8x4, 4 => Unorm8x4, 5 => Uint32
         ];
-        const IMAGE_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x4];
+        const IMAGE_ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
         let instanced = |stride: u64, attributes: &'static [wgpu::VertexAttribute]| wgpu::VertexBufferLayout {
             array_stride: stride,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes,
         };
+        let background = |label, fs| {
+            pipeline(label, &grid_layout, "vs_background", fs, &[], wgpu::PrimitiveTopology::TriangleList, wgpu::BlendState::REPLACE)
+        };
         Self {
-            background: pipeline(
-                "kukka background",
-                &grid_layout,
-                "vs_background",
-                "fs_background",
-                &[],
-                wgpu::PrimitiveTopology::TriangleList,
-                wgpu::BlendState::REPLACE,
-            ),
+            background: background("kukka background", "fs_background"),
+            default_background: background("kukka default background", "fs_default_background"),
+            cell_background: background("kukka cell backgrounds", "fs_cell_background"),
             quad: pipeline(
                 "kukka quads",
                 &grid_layout,
@@ -363,7 +367,7 @@ impl Pipelines {
                 &image_layout,
                 "vs_image",
                 "fs_image",
-                &[Some(instanced(IMAGE_RECT_SIZE, &IMAGE_ATTRIBUTES))],
+                &[Some(instanced(IMAGE_INSTANCE_SIZE, &IMAGE_ATTRIBUTES))],
                 wgpu::PrimitiveTopology::TriangleStrip,
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             ),
@@ -459,7 +463,7 @@ impl Backend for WgpuBackend {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
-        self.images.insert(image.id, bind_group);
+        self.images.insert(image.id, (bind_group, [w, h]));
     }
 
     fn remove_image(&mut self, id: u64) {
@@ -477,7 +481,14 @@ impl Backend for WgpuBackend {
         let mut grown = self.misc.write(&self.device, &mut self.staging, encoder, &[under, over]) as u64;
         let rects = &mut self.image_rects_scratch;
         rects.clear();
-        rects.extend(list.images_below.iter().chain(list.images_above).map(|d| [d.pos[0], d.pos[1], d.size[0], d.size[1]]));
+        rects.extend(list.images.iter().copied().flatten().map(|d| {
+            // The source rectangle in texture coordinates, within the uploaded image.
+            let [w, h] = self.images.get(&d.id).map_or([1, 1], |(_, size)| *size).map(|v| v.max(1) as f32);
+            let [x, y, sw, sh] = d.source.map_or([0.0, 0.0, w, h], |s| s.map(|v| v as f32));
+            let (x0, y0) = (x.min(w), y.min(h));
+            let (x1, y1) = ((x + sw).min(w), (y + sh).min(h));
+            [d.pos[0], d.pos[1], d.size[0], d.size[1], x0 / w, y0 / h, x1 / w, y1 / h]
+        }));
         grown += self.image_rects.write(&self.device, &mut self.staging, encoder, &[bytemuck::cast_slice(rects)]) as u64;
         self.allocations += grown;
 
@@ -503,8 +514,6 @@ impl Backend for WgpuBackend {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals, &[]);
-            pass.set_pipeline(&self.pipelines.background);
-            pass.draw(0..3, 0..1);
 
             // Images are clipped to the grid.
             let [ox, oy] = list.uniforms.grid_origin;
@@ -522,15 +531,28 @@ impl Backend for WgpuBackend {
                 pass.set_pipeline(&self.pipelines.image);
                 pass.set_vertex_buffer(0, self.image_rects.buffer.slice(..));
                 for (i, draw) in range.zip(ids) {
-                    if let Some(bind_group) = self.images.get(&draw.id) {
+                    if let Some((bind_group, _)) = self.images.get(&draw.id) {
                         pass.set_bind_group(1, bind_group, &[]);
                         pass.draw(0..4, i as u32..i as u32 + 1);
                     }
                 }
                 pass.set_scissor_rect(0, 0, self.width, self.height);
             };
-            let below = list.images_below.len();
-            images(&mut pass, 0..below, list.images_below);
+            let [below_backgrounds, below_text, above_text] = list.images;
+            let (first, second) = (below_backgrounds.len(), below_backgrounds.len() + below_text.len());
+            if below_backgrounds.is_empty() {
+                pass.set_pipeline(&self.pipelines.background);
+                pass.draw(0..3, 0..1);
+            } else {
+                // Default background, the images under cell backgrounds, then the
+                // non-default cell backgrounds over them.
+                pass.set_pipeline(&self.pipelines.default_background);
+                pass.draw(0..3, 0..1);
+                images(&mut pass, 0..first, below_backgrounds);
+                pass.set_pipeline(&self.pipelines.cell_background);
+                pass.draw(0..3, 0..1);
+            }
+            images(&mut pass, first..second, below_text);
 
             pass.set_pipeline(&self.pipelines.quad);
             let under = list.under.len() as u32;
@@ -549,7 +571,7 @@ impl Backend for WgpuBackend {
                 }
             }
 
-            images(&mut pass, below..below + list.images_above.len(), list.images_above);
+            images(&mut pass, second..second + above_text.len(), above_text);
 
             let over = list.over.len() as u32;
             if over > 0 {

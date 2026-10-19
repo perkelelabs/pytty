@@ -20,6 +20,7 @@ import KukkaCore
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
+///   window:<title>      snapshots capture the visible window with that title (window: resets)
 ///   setconfig:<key>=<literal>  edit a config option as the Settings window does
 ///   clip:<text>         put text on the clipboard
 ///   pbdump:<path>       write the clipboard's text to a file
@@ -146,6 +147,8 @@ enum DebugAutomation {
                 settings.select(section: arg)
                 snapshotOverride = settings.window
             }
+        case "window":
+            snapshotOverride = arg.isEmpty ? nil : NSApp.windows.first { $0.isVisible && $0.title == arg }
         case "setconfig":
             guard let eq = arg.firstIndex(of: "=") else { break }
             AppDelegate.shared.settingsWindow.model.set(String(arg[..<eq]), String(arg[arg.index(after: eq)...]))

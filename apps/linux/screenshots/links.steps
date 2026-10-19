@@ -1,0 +1,10 @@
+# Links: Ctrl-hover underlines a URL (hand pointer); Ctrl-click on path:line runs links.editor.
+exec mkdir -p ~/.config/kukka && printf '[links]\neditor = "cp {path} /src/build/linux/links-opened.txt"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec printf 'line one\nline two\nopened via link\n' > /tmp/note.txt && rm -f /src/build/linux/links-opened.txt
+type cd /tmp && clear && echo see https://example.com/docs and note.txt:3\n
+expect and note.txt:3
+hover 8 1
+shot hover
+ctrl-click 35 1
+exec for i in $(seq 100); do [ -s /src/build/linux/links-opened.txt ] && break; sleep 0.05; done; echo "opened: $(tail -1 /src/build/linux/links-opened.txt)"

@@ -2,13 +2,13 @@
 //! dirty, gained or lost the cursor, or whose atlas positions went stale are rebuilt and
 //! re-uploaded.
 
-use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Style, Underline};
+use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Style, Underline, Z_BELOW_BACKGROUNDS};
 use kukka_text::{CellMetrics, FaceId, Fit, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite, symbol_cols};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::atlas::{AtlasFull, AtlasGlyph, GlyphAtlas, GlyphKey};
-use crate::backend::{AtlasKind, Backend, ImageDraw, Quad, quad_kind};
+use crate::backend::{AtlasKind, Backend, ImageDraw, ImageLayer, Quad, quad_kind};
 
 /// Overlay opacities; the core picks the colours.
 const SEARCH_ALPHA: u8 = 0x60;
@@ -455,19 +455,27 @@ pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, gutter: i32, under: 
     }
 }
 
-/// Inline image placements in px relative to the grid origin, split by layer.
-pub(crate) fn image_draws(frame: &Frame, m: &CellMetrics, below: &mut Vec<ImageDraw>, above: &mut Vec<ImageDraw>) {
-    below.clear();
-    above.clear();
+/// Inline image placements in px relative to the grid origin, per [`ImageLayer`], each
+/// sorted by `z` (stable, so equal `z` keeps the frame's order).
+pub(crate) fn image_draws(frame: &Frame, m: &CellMetrics, layers: &mut [Vec<ImageDraw>; 3]) {
+    layers.iter_mut().for_each(Vec::clear);
     let (cw, ch) = (m.cell_width as f32, m.cell_height as f32);
     for p in &frame.images {
         let draw = ImageDraw {
             id: p.image_id,
-            pos: [p.col as f32 * cw, p.row as f32 * ch],
-            size: [p.cols as f32 * cw, p.rows as f32 * ch],
+            pos: [p.col as f32 * cw + p.offset[0] as f32, p.row as f32 * ch + p.offset[1] as f32],
+            size: [p.size[0] as f32, p.size[1] as f32],
+            source: p.source,
+            z: p.z,
         };
-        if p.below_text { below.push(draw) } else { above.push(draw) }
+        let layer = match p.z {
+            z if z < Z_BELOW_BACKGROUNDS => ImageLayer::BelowBackgrounds,
+            z if z < 0 => ImageLayer::BelowText,
+            _ => ImageLayer::AboveText,
+        };
+        layers[layer as usize].push(draw);
     }
+    layers.iter_mut().for_each(|layer| layer.sort_by_key(|d| d.z));
 }
 
 fn solid(x: i32, y: i32, w: i32, h: i32, color: Rgb, alpha: u8) -> Quad {

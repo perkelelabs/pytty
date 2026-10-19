@@ -52,6 +52,18 @@ pub(crate) struct ImageDraw {
     pub id: u64,
     pub pos: [f32; 2],
     pub size: [f32; 2],
+    /// Part of the image to draw, image pixels: x, y, width, height; `None` for all of it.
+    pub source: Option<[u32; 4]>,
+    pub z: i32,
+}
+
+/// Where an image goes between the grid's layers (kitty's `z` ranges).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageLayer {
+    /// Under cells with a non-default background too.
+    BelowBackgrounds = 0,
+    BelowText = 1,
+    AboveText = 2,
 }
 
 /// Values shared by all passes.
@@ -75,8 +87,8 @@ pub(crate) struct DrawList<'a> {
     pub row_lengths: &'a [u32],
     pub under: &'a [Quad],
     pub over: &'a [Quad],
-    pub images_below: &'a [ImageDraw],
-    pub images_above: &'a [ImageDraw],
+    /// Images per [`ImageLayer`], each in drawing order.
+    pub images: [&'a [ImageDraw]; 3],
 }
 
 pub(crate) trait Backend: Send {

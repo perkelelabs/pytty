@@ -1,0 +1,5 @@
+# OSC 9;4 error in a background tab: error indicator and attention on its tab.
+do new_tab
+type printf '\\e]9;4;2;50\\e\\\\'; echo marked\n
+expect marked
+do previous_tab

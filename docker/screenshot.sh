@@ -41,5 +41,11 @@ for _ in $(seq 250); do
 done
 [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || { cat "$log"; exit 1; }
 
-KUKKA_SCREENSHOT="$out" timeout 90 dbus-run-session -- "${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux"
+app="${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux"
+KUKKA_SCREENSHOT="$out" timeout 90 dbus-run-session -- "$app"
 test -s "$out"
+# A second launch in the same container (same state directory): session restore checks.
+if [[ -n "${KUKKA_DEBUG_SCRIPT2:-}" ]]; then
+    KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-relaunch.png" \
+        timeout 90 dbus-run-session -- "$app"
+fi

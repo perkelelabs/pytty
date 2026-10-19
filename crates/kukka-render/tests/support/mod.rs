@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kukka_frame::{
     Attrs, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame, ImageData, ImagePlacement, Overlay,
-    OverlayKind, Preedit, Rgb, Row, Style, Underline,
+    OverlayKind, Preedit, Rgb, Row, Style, Underline, Z_BELOW_BACKGROUNDS,
 };
 use kukka_render::{FontConfig, Image};
 use unicode_segmentation::UnicodeSegmentation;
@@ -285,12 +285,18 @@ pub fn gradient(id: u64, width: u32, height: u32) -> ImageData {
     image(id, width, height, |x, y| [(x * 255 / (width - 1)) as u8, (y * 255 / (height - 1)) as u8, 160, 255])
 }
 
-/// A gradient image placed over 6x3 cells, half above text.
-pub fn image_scene() -> Frame {
+/// Image `id` stretched over `cols` x `rows` cells from (`col`, `row`), as an iTerm2 image
+/// is, for cells of `cell` px.
+pub fn over_cells(id: u64, (col, row): (i32, i32), (cols, rows): (u32, u32), z: i32, cell: (u32, u32)) -> ImagePlacement {
+    ImagePlacement { image_id: id, col, row, offset: [0, 0], size: [cols * cell.0, rows * cell.1], source: None, z }
+}
+
+/// A gradient image placed over 6x3 cells, half above text, for cells of `cell` px.
+pub fn image_scene(cell: (u32, u32)) -> Frame {
     let mut b = FrameBuilder::new(16, 4);
     b.put_fg(1, 0, "text under image", theme::FG);
     b.frame.new_images = vec![gradient(7, 48, 24)];
-    b.frame.images = vec![ImagePlacement { image_id: 7, col: 8, row: 0, cols: 6, rows: 3, below_text: false }];
+    b.frame.images = vec![over_cells(7, (8, 0), (6, 3), 0, cell)];
     b.finish()
 }
 
@@ -299,7 +305,7 @@ pub fn image_scene() -> Frame {
 /// cell backgrounds under it are covered, as with kitty's negative z), one above text running
 /// off the bottom and left edges, and a translucent one next to fully transparent pixels whose
 /// colour is pure red (which must not bleed into its edge).
-pub fn image_layers_scene() -> Frame {
+pub fn image_layers_scene(cell: (u32, u32)) -> Frame {
     use theme::*;
     let mut b = FrameBuilder::new(20, 5);
     b.put_fg(0, 0, "below: text on top", FG);
@@ -314,9 +320,45 @@ pub fn image_layers_scene() -> Frame {
     });
     b.frame.new_images = vec![gradient(1, 48, 36), gradient(2, 32, 24), fade];
     b.frame.images = vec![
-        ImagePlacement { image_id: 1, col: 0, row: -1, cols: 8, rows: 3, below_text: true },
-        ImagePlacement { image_id: 2, col: -2, row: 3, cols: 8, rows: 3, below_text: false },
-        ImagePlacement { image_id: 3, col: 10, row: 1, cols: 9, rows: 3, below_text: false },
+        over_cells(1, (0, -1), (8, 3), -1, cell),
+        over_cells(2, (-2, 3), (8, 3), 0, cell),
+        over_cells(3, (10, 1), (9, 3), 0, cell),
+    ];
+    b.finish()
+}
+
+/// kitty graphics placements, for cells of `cell` px: a gradient under even the coloured
+/// cell backgrounds (z below `Z_BELOW_BACKGROUNDS`), text over it; the bottom-right quadrant of
+/// a four-colour image (a source rectangle) scaled over 2x2 cells, none of the other colours
+/// at its edges; a dot at its natural size, half a cell into its cell; two overlapping squares
+/// listed in reverse z order, the higher one on top.
+pub fn image_kitty_scene(cell: (u32, u32)) -> Frame {
+    use theme::*;
+    let (cw, ch) = cell;
+    let mut b = FrameBuilder::new(20, 4);
+    b.put_fg(0, 0, "under backgrounds", FG);
+    b.fill_bg(1, 2..6, SELECTION);
+    b.put_fg(2, 0, "text on top", FG);
+    let quadrants = image(2, 32, 32, |x, y| match (x < 16, y < 16) {
+        (true, true) => [220, 60, 60, 255],
+        (false, true) => [60, 200, 90, 255],
+        (true, false) => [60, 110, 230, 255],
+        (false, false) => [240, 200, 60, 255],
+    });
+    let dot = image(3, 20, 20, |x, y| {
+        let (dx, dy) = (x as i32 * 2 - 19, y as i32 * 2 - 19);
+        if dx * dx + dy * dy <= 361 { [250, 250, 250, 255] } else { [0, 0, 0, 0] }
+    });
+    let square = |id, rgba| image(id, 4, 4, move |_, _| rgba);
+    b.frame.new_images = vec![gradient(1, 64, 32), quadrants, dot, square(4, [180, 120, 220, 255]), square(5, [90, 200, 200, 255])];
+    let place = |image_id, (col, row), offset, size, source, z| ImagePlacement { image_id, col, row, offset, size, source, z };
+    b.frame.images = vec![
+        place(1, (0, 0), [0, 0], [8 * cw, 3 * ch], None, Z_BELOW_BACKGROUNDS - 1),
+        place(2, (10, 0), [0, 0], [2 * cw, 2 * ch], Some([16, 16, 16, 16]), 0),
+        place(3, (14, 0), [cw / 2, ch / 2], [20, 20], None, 0),
+        // Listed higher z first: drawn lower z first, so 5 covers 4 where they overlap.
+        place(5, (13, 2), [cw / 2, 0], [2 * cw, ch], None, 2),
+        place(4, (12, 2), [0, ch / 2], [2 * cw, ch], None, 1),
     ];
     b.finish()
 }

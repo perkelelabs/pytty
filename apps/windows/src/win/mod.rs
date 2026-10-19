@@ -13,6 +13,7 @@ mod ime;
 mod notify;
 mod input;
 mod paint;
+mod palette;
 mod render;
 mod settings;
 mod theme;

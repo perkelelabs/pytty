@@ -6,11 +6,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod a11y_model;
 mod chrome;
 mod dropdown;
 mod geometry;
 mod keymap;
 mod labels;
+mod palette_model;
 mod settings_model;
 #[cfg(windows)]
 mod win;

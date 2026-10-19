@@ -11,6 +11,8 @@
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
+//! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
+//! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
@@ -33,6 +35,8 @@ const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(16);
 /// Consecutive quiet polls (no pending frame or event) before a screenshot.
 const SETTLE_POLLS: u32 = 6;
+/// Longer than `GtkSearchEntry:search-delay`.
+const SEARCH_DELAY: Duration = Duration::from_millis(250);
 
 pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
     let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
@@ -128,6 +132,25 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "select" => select(win, arg),
+            "hover" | "ctrl-click" => {
+                let v: Vec<u16> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                if let (Some(term), &[col, row]) = (win.focused_terminal(), v.as_slice()) {
+                    if step == "hover" {
+                        term.hover_cell(col, row, true);
+                    } else if !term.click_link(col, row) {
+                        eprintln!("KUKKA_DEBUG_SCRIPT: no link at {col} {row}");
+                    }
+                }
+                app.pump();
+            }
+            "dialog-text" => match gtk::prelude::RootExt::focus(win).and_downcast::<gtk::Text>() {
+                Some(text) => {
+                    text.set_text(arg);
+                    // Search fields fire `search-changed` after their search delay (150 ms).
+                    glib::timeout_future(SEARCH_DELAY).await;
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no focused text field"),
+            },
             "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
             "commit" => win.focused_terminal().iter().for_each(|t| {
                 t.set_preedit(None, 0);

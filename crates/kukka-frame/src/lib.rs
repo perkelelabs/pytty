@@ -140,19 +140,32 @@ pub struct ImageData {
     pub rgba: std::sync::Arc<[u8]>,
 }
 
-/// Placement of an inline image (OSC 1337 File, kitty graphics, sixel).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Placement of an inline image (OSC 1337 File, kitty graphics, sixel). Pixel values are
+/// device pixels of the cell grid: the `cell_width` and `cell_height` the frontend gives the
+/// core (the renderer's cell size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImagePlacement {
     pub image_id: u64,
-    /// Top-left cell; may be negative when scrolled partially off-screen.
+    /// Cell of the image's top-left corner; negative when scrolled partially off-screen.
     pub col: i32,
     pub row: i32,
-    /// Size in cells.
-    pub cols: u32,
-    pub rows: u32,
-    /// Draw below text (kitty z < 0) instead of above.
-    pub below_text: bool,
+    /// Offset of the top-left corner inside that cell, px (kitty `X`, `Y`).
+    pub offset: [u32; 2],
+    /// Drawn size, px: the image, or its `source` part, is scaled to exactly this (the core
+    /// resolves kitty `c`/`r` or natural size, iTerm2 width, height and aspect, sixel size).
+    pub size: [u32; 2],
+    /// Part of the image to draw in image pixels: x, y, width, height (kitty `x`, `y`, `w`,
+    /// `h`). `None` draws the whole image.
+    pub source: Option<[u32; 4]>,
+    /// Stacking, kitty's `z`: at or above 0 over text, below 0 under text, below
+    /// [`Z_BELOW_BACKGROUNDS`] also under cells with a non-default background. Higher draws
+    /// over lower; equal `z` keeps the order of [`Frame::images`]. iTerm2 and sixel images: 0.
+    pub z: i32,
 }
+
+/// Images with a `z` below this draw under cells with a non-default background too (kitty's
+/// `INT32_MIN / 2`).
+pub const Z_BELOW_BACKGROUNDS: i32 = i32::MIN / 2;
 
 /// IME composition text, drawn by the renderer over the grid at (`col`, `row`): shaped with
 /// the terminal font on opaque cells, underlined, with a caret in the cursor colour.

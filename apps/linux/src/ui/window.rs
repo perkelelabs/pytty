@@ -435,6 +435,9 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move |view| {
+                if let Some(page) = view.selected_page() {
+                    page.set_needs_attention(false);
+                }
                 let (Some(id), Some(tab)) = (win.id(), view.selected_page().and_then(|p| p.child().downcast::<TabContent>().ok()))
                 else {
                     return;
@@ -463,7 +466,9 @@ impl KukkaWindow {
                     let close = glib::clone!(
                         #[weak]
                         win,
-                        move || glib::idle_add_local_once(move || win.perform("close_tab", pane))
+                        move || {
+                            glib::idle_add_local_once(move || win.perform("close_tab", pane));
+                        }
                     );
                     let tab = content.and_then(|c| c.tab());
                     let app = KukkaApplication::get();

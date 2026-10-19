@@ -23,7 +23,8 @@ const TOLERANCE: u8 = 16;
 const SCALE: f32 = 2.0;
 const PADDING: f32 = 4.0;
 
-fn cases() -> Vec<(&'static str, Frame)> {
+/// The golden scenes, for cells of `cell` px.
+fn cases(cell: (u32, u32)) -> Vec<(&'static str, Frame)> {
     vec![
         ("text", support::text_scene()),
         ("wide", support::wide_scene()),
@@ -37,8 +38,9 @@ fn cases() -> Vec<(&'static str, Frame)> {
         ("cursor_underline", support::cursor_scene(CursorShape::Underline)),
         ("overlay", support::overlay_scene()),
         ("transparent", support::transparent_scene()),
-        ("image", support::image_scene()),
-        ("image_layers", support::image_layers_scene()),
+        ("image", support::image_scene(cell)),
+        ("image_layers", support::image_layers_scene(cell)),
+        ("image_kitty", support::image_kitty_scene(cell)),
         ("icons", support::icons_scene()),
     ]
 }
@@ -86,7 +88,7 @@ fn golden_images() {
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("golden").join(PLATFORM);
     let mut renderer = renderer();
     let mut failures = Vec::new();
-    for (name, frame) in cases() {
+    for (name, frame) in cases(renderer.cell_size()) {
         let image = render(&mut renderer, &frame);
         let path = golden_path(name);
         if update {
@@ -159,7 +161,7 @@ fn incremental_matches_full_redraw() {
 #[test]
 fn images_are_cached_until_dropped() {
     let mut renderer = renderer();
-    let frame = support::image_scene();
+    let frame = support::image_scene(renderer.cell_size());
     let with_image = render(&mut renderer, &frame);
     let mut no_images = frame.clone();
     no_images.images.clear();
