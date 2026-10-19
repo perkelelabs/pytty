@@ -1578,6 +1578,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kukka-host-agent"
+version = "0.1.0"
+dependencies = [
+ "kukka-pty",
+]
+
+[[package]]
 name = "kukka-ipc"
 version = "0.1.0"
 dependencies = [

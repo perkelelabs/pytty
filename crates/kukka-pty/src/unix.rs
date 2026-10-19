@@ -54,12 +54,15 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     Ok(Pty {
         reader: PtyReader(File::from(master.try_clone()?)),
         writer: PtyWriter(File::from(master.try_clone()?)),
-        master: PtyMaster(Master(master)),
-        child: crate::Child(Child {
-            pid,
-            reaped: Mutex::new(false),
-            status: OnceLock::new(),
-        }),
+        master: PtyMaster(Master(master).into()),
+        child: crate::Child(
+            Child {
+                pid,
+                reaped: Mutex::new(false),
+                status: OnceLock::new(),
+            }
+            .into(),
+        ),
     })
 }
 
@@ -310,7 +313,7 @@ fn passwd_shell() -> Option<OsString> {
     (!shell.is_empty()).then(|| OsStr::from_bytes(shell.to_bytes()).to_owned())
 }
 
-fn winsize(size: PtySize) -> Winsize {
+pub(crate) fn winsize(size: PtySize) -> Winsize {
     Winsize {
         ws_row: size.rows,
         ws_col: size.cols,

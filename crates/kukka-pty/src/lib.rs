@@ -19,6 +19,14 @@ mod conpty;
 #[cfg(windows)]
 use conpty as sys;
 
+/// Inside a Flatpak sandbox, terminals run on the host through `kukka-host-agent`.
+#[cfg(target_os = "linux")]
+pub mod flatpak;
+#[cfg(target_os = "linux")]
+use flatpak::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
+#[cfg(not(target_os = "linux"))]
+use sys::{Child as ChildImpl, Master as MasterImpl};
+
 /// Terminal size in cells plus the cell size in pixels (for `TIOCSWINSZ` pixel fields and
 /// image protocols). Pixel sizes may be zero when unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -170,6 +178,10 @@ pub struct Pty {
 
 /// Spawn `command` attached to a new pseudo-terminal of the given size.
 pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+    #[cfg(target_os = "linux")]
+    if let Some(pty) = flatpak::spawn(command, size) {
+        return pty;
+    }
     sys::spawn(command, size)
 }
 
@@ -211,7 +223,7 @@ impl Write for PtyWriter {
 }
 
 /// Controls the terminal itself. `Send + Sync`, so it can be shared.
-pub struct PtyMaster(sys::Master);
+pub struct PtyMaster(MasterImpl);
 
 impl PtyMaster {
     /// Resize the terminal; the foreground process gets `SIGWINCH` (or the ConPTY
@@ -240,6 +252,10 @@ pub struct ProcessInfo {
 /// The working directory of process `pid` (macOS, Linux); `None` on Windows and where it
 /// cannot be read (another user's process).
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(cwd) = flatpak::process_cwd(pid) {
+        return cwd;
+    }
     sys::process_cwd(pid)
 }
 
@@ -247,6 +263,10 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
 /// else the password database, else `/bin/sh`), PowerShell on Windows (pwsh, else Windows
 /// PowerShell, else `%COMSPEC%`).
 pub fn default_shell_program() -> OsString {
+    #[cfg(target_os = "linux")]
+    if let Some(shell) = flatpak::default_shell_program() {
+        return shell;
+    }
     sys::default_shell_program()
 }
 
@@ -258,7 +278,7 @@ pub fn hostname() -> Option<String> {
 
 /// The child process. `Send + Sync`: one thread may block in [`Child::wait`] while another
 /// calls [`Child::hangup`].
-pub struct Child(sys::Child);
+pub struct Child(ChildImpl);
 
 impl Child {
     pub fn pid(&self) -> u32 {

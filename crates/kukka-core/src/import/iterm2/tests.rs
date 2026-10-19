@@ -168,14 +168,20 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
 
     let plan = plan(&sources, &config_path).unwrap();
     assert!(
-        plan.new_text.contains(
-            "# my settings
-[font]
-size = 15.0   # big
-"
-        ),
+        plan.new_text
+            .starts_with("# my settings\ndefault_profile = \"Default\"\n"),
         "{}",
         plan.new_text
+    );
+    assert!(
+        plan.new_text.contains("\n[font]\nsize = 15.0   # big\n"),
+        "{}",
+        plan.new_text
+    );
+    let font = plan.new_text.find("[font]").unwrap();
+    assert!(
+        plan.new_text.find("[profiles.Prod]").unwrap() > font,
+        "new tables come after the user's"
     );
     assert!(
         plan.skipped

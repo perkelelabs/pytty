@@ -188,17 +188,9 @@ pub fn plan(sources: &Sources, config_path: &Path) -> Result<ImportPlan, ImportE
         triggers: 0,
         link_rules: 0,
         skipped: Vec::new(),
-        before_last: None,
     };
-    // New tables go before the file's last table: its comments (the keybindings help in
-    // the template) stay with it at the end.
-    import.before_last = import
-        .doc
-        .iter()
-        .filter_map(|(_, item)| item.as_table()?.position())
-        .max()
-        .map(|last| last - 1);
     import.run(&loaded);
+    place_new_tables(&mut import.doc);
     let new_text = import.doc.to_string();
     // The result must load; a mapping bug must never leave a broken config behind.
     Config::parse(&new_text, Some(config_path))?;
@@ -382,8 +374,6 @@ struct Import {
     triggers: usize,
     link_rules: usize,
     skipped: Vec<Skipped>,
-    /// Document position for new top-level tables.
-    before_last: Option<isize>,
 }
 
 impl Import {
@@ -555,7 +545,6 @@ impl Import {
             Item::Table(t)
         });
         if let Some(profiles) = profiles.as_table_like_mut() {
-            table.set_position(self.before_last);
             profiles.insert(name, Item::Table(table));
             self.profiles.push(name.to_owned());
         }
@@ -929,15 +918,12 @@ impl Import {
     /// Append to an array of tables unless an equal entry is there (same regex and action).
     fn push_unique_in(&mut self, keys: &[&str], mut table: Table) -> bool {
         let (leaf, parents) = keys.split_last().expect("a key");
-        // Right after the parent table (`[links]`), else before the file's last table.
-        let position = match parents.first() {
-            Some(first) => self
-                .doc
-                .get(first)
-                .and_then(Item::as_table)
-                .and_then(Table::position),
-            None => self.before_last,
-        };
+        // Right after the parent table (`[links]`); new top-level tables go at the end.
+        let position = parents
+            .first()
+            .and_then(|first| self.doc.get(first))
+            .and_then(Item::as_table)
+            .and_then(Table::position);
         table.set_position(position);
         let mut parent: &mut dyn toml_edit::TableLike = self.doc.as_table_mut();
         for key in parents {
@@ -962,6 +948,68 @@ impl Import {
         }
         array.push(table);
         true
+    }
+}
+
+/// Give new tables positions after the existing ones, in the order they were added
+/// (toml_edit would otherwise print them first), and move comments that ended the file
+/// (they belong to its last table) above the first of them.
+fn place_new_tables(doc: &mut DocumentMut) {
+    fn last_position(table: &Table) -> isize {
+        let mut last = table.position().unwrap_or(0);
+        for (_, item) in table.iter() {
+            match item {
+                Item::Table(t) => last = last.max(last_position(t)),
+                Item::ArrayOfTables(a) => {
+                    for t in a.iter() {
+                        last = last.max(last_position(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        last
+    }
+    fn assign(table: &mut Table, next: &mut isize, trailing: &mut Option<String>) {
+        let mut place = |t: &mut Table, next: &mut isize, trailing: &mut Option<String>| {
+            if t.position().is_none() {
+                t.set_position(Some(*next));
+                *next += 1;
+                if !t.is_implicit()
+                    && let Some(comments) = trailing.take()
+                {
+                    let prefix = t
+                        .decor()
+                        .prefix()
+                        .and_then(|p| p.as_str())
+                        .unwrap_or("\n")
+                        .to_owned();
+                    t.decor_mut().set_prefix(format!("{comments}{prefix}"));
+                }
+            }
+        };
+        for (_, item) in table.iter_mut() {
+            match item {
+                Item::Table(t) => {
+                    place(t, next, trailing);
+                    assign(t, next, trailing);
+                }
+                Item::ArrayOfTables(a) => {
+                    for t in a.iter_mut() {
+                        place(t, next, trailing);
+                        assign(t, next, trailing);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut next = last_position(doc.as_table()) + 1;
+    let comments = doc.trailing().as_str().unwrap_or_default().to_owned();
+    let mut trailing = (!comments.trim().is_empty()).then_some(comments);
+    assign(doc.as_table_mut(), &mut next, &mut trailing);
+    if trailing.is_none() {
+        doc.set_trailing("");
     }
 }
 

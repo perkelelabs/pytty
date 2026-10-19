@@ -1,0 +1,15 @@
+[package]
+name = "kukka-host-agent"
+description = "Runs kukka's terminals on the host for the Flatpak build (see kukka-pty's flatpak module)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Built as a static musl binary for the Flatpak (`/app/libexec/kukka-host-agent`) so it runs
+# against any host's libc, the way Ptyxis builds ptyxis-agent with libc-compat.
+[target.'cfg(target_os = "linux")'.dependencies]
+kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
+
+[lints]
+workspace = true

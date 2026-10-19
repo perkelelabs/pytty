@@ -328,8 +328,11 @@ cropped to the visible frame. With a script (or `KUKKA_SMOKE_EXIT_MS`) a missing
 instead of fatal.
 
 `.github/workflows/windows.yml` runs on `windows-latest` (x64) and `windows-11-arm`: Zig
-0.16 via `mlugg/setup-zig`, `Swatinem/rust-cache` with workspace crates cached (the
-libghostty-vt build lives in a path crate's `OUT_DIR`), `cargo test --workspace` natively (so
+0.16 via `mlugg/setup-zig` on x64; on arm64 the x86_64 Zig (pinned by SHA-256) under x64
+emulation, because the native aarch64 Zig 0.16.0 crashes there. `Swatinem/rust-cache` caches
+workspace crates too (the libghostty-vt build lives in a path crate's `OUT_DIR`); it and Zig's
+global cache are saved even when a later step fails, so a red run still spares the next one
+the engine build and the dependency downloads. `cargo test --workspace` runs natively (so
 PTY tests use real ConPTY), the render goldens (generated and uploaded as an artifact while no
 Windows goldens are committed), `kukka.exe`, `fetch-conpty.sh`, then a self-test that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
@@ -339,9 +342,7 @@ Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (au
 integration) and waits with `expectlog` for an OSC 133 prompt mark and `CommandFinished` with
 exit status 3 (scripts log shell-integration marks and finished commands). A "Check pwsh"
 step prints which `pwsh` is on PATH, so the core's skip-if-missing pwsh integration test runs.
-The app-level steps run even when the test step failed. Prerequisites in core, reported: the headless session harness
-is `#![cfg(unix)]`, and libghostty-vt-sys does not pass `-Dtarget=*-windows-msvc` on native
-Windows hosts.
+The app-level steps run even when the test step failed.
 
 ## Verification without a Windows machine
 
