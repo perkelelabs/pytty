@@ -1,0 +1,67 @@
+# Features and scope
+
+Scope is iTerm2's essential features (iTerm2 3.7.6, 2026-10-15) minus its known problems,
+on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadmap.md)).
+
+## P0: daily-driver replacement
+
+- Tabs, split panes (horizontal/vertical, zoom, keyboard navigation, dim inactive pane)
+- Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
+- Profiles in the text config; automatic reload on file change
+- Search: regex, highlight all matches, jump between matches, search across tabs
+- Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
+  semantic history (`path:line` opens in the configured editor)
+- Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
+  select command output, exit status marks; OSC 7 and OSC 1337 CurrentDir/RemoteHost
+- Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress
+- Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours
+- Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste with
+  warnings on multi-line/risky paste, OSC 52 clipboard (write allowed, read asks)
+- Window/session restore
+- Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
+
+## P1: beloved, differentiating
+
+- tmux `-CC` control mode: tmux windows/panes as native tabs/splits (cross-platform is a
+  differentiator: only iTerm2 has it today)
+- Inline images: OSC 1337 File/MultipartFile (imgcat), kitty graphics, sixel
+- Triggers: regex on output -> highlight / notify / send text / set user var. Must not
+  slow down the fast path (iTerm2 disables its fast path when triggers exist)
+- Copy mode (vim-style keyboard selection), paste history, advanced paste
+- Instant replay and timestamps
+- Broadcast input (incl. asymmetric source)
+- Badges (OSC 1337 SetBadgeFormat), captured output, annotations
+- Automatic profile switching (host / user / directory)
+- Command palette / open quickly
+- Folding command output blocks
+- Session status for agent workflows: OSC 9;4, OSC 7501, OSC 21337 ("which session waits for me")
+- Scripting via a small CLI + local IPC (no Python runtime download)
+
+## P2: nice to have
+
+Status bar, session notes, tab groups and pinning, SSH integration (file transfer),
+password manager, background image, cursor guide, session archives, OSC 1337 SetUserVar.
+
+## Deliberately out
+
+- AI chat / AI orchestration / companion relays: none, not even as an opt-out
+- Embedded web browser, Touch Bar, Toolbelt bloat, Python runtime
+
+## Designed-out iTerm2 problems
+
+| iTerm2 problem | kukka answer |
+|---|---|
+| Slow output, latency with big scrollback or triggers | Ghostty-grade VT engine, render on vsync only when dirty, triggers run off the hot path |
+| Unbounded memory (100 GB reports) | Scrollback has a byte budget; old pages compressed or spilled to disk |
+| Binary plist settings, not versionable, leak history/tokens | One TOML file (+ includes), secrets never stored in it, state kept separately |
+| Overwhelming settings UI | Small native settings UI for common options; everything else is text with docs |
+| RCE via response sequences, SSH integration writing to remote `/tmp` | Response sequences off unless safe; no auto-installed remote helpers; fuzzing in CI |
+| macOS only | Same core everywhere, native frontends per OS |
+
+## De-facto escape sequences the core must implement
+
+OSC 1337 File / MultipartFile / CurrentDir / Copy / SetUserVar / SetBadgeFormat (parse all
+keys, implement these), OSC 9 and 9;4 (disambiguate from ConEmu OSC 9;n), OSC 133 with
+iTerm2 extensions, OSC 7, OSC 8, OSC 52, OSC 777, kitty keyboard and graphics, sixel,
+DECSET 2026 synchronized output, mode 2027 grapheme clustering. Watch: OSC 1337
+Capabilities, OSC 21337, OSC 7501.

@@ -1,0 +1,178 @@
+//! The contract between `kukka-core` (producer) and `kukka-render` (consumer).
+//!
+//! A [`Frame`] is a fully resolved, render-ready snapshot of one terminal surface:
+//! colours are final (palette, inverse, faint and selection already applied by the core),
+//! so the renderer never needs to know terminal semantics. Plain data, no locks, no GPU types.
+
+use bitflags::bitflags;
+pub use compact_str::CompactString;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Underline {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct Attrs: u16 {
+        const BOLD = 1 << 0;
+        const ITALIC = 1 << 1;
+        const STRIKETHROUGH = 1 << 2;
+        const OVERLINE = 1 << 3;
+        /// Text is not drawn (SGR 8); background still is.
+        const INVISIBLE = 1 << 4;
+        /// Part of an OSC 8 hyperlink.
+        const HYPERLINK = 1 << 5;
+        /// Hyperlink or smart-selection match currently under the pointer.
+        const HOVERED_LINK = 1 << 6;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Style {
+    pub fg: Rgb,
+    pub bg: Rgb,
+    /// `None` means "same as fg".
+    pub underline_color: Option<Rgb>,
+    pub underline: Underline,
+    pub attrs: Attrs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CellWidth {
+    #[default]
+    Narrow,
+    /// First column of a double-width grapheme.
+    Wide,
+    /// Second column of a wide grapheme; renderer draws nothing for it.
+    Spacer,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    /// One grapheme cluster; empty means blank cell.
+    pub text: CompactString,
+    pub width: CellWidth,
+    pub style: Style,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub cells: Vec<Cell>,
+    /// Set when the row changed since the previous frame of the same surface.
+    pub dirty: bool,
+    /// Row ends with a soft wrap (used for ligature shaping across lines: never shape across).
+    pub wrapped: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    HollowBlock,
+    Bar,
+    Underline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub col: u16,
+    pub row: u16,
+    pub shape: CursorShape,
+    pub color: Rgb,
+    /// Colour of the glyph under a block cursor.
+    pub text_color: Rgb,
+    /// Cursor covers a wide grapheme.
+    pub wide: bool,
+}
+
+/// A rectangle in cell coordinates, end exclusive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CellRect {
+    pub col: u16,
+    pub row: u16,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayKind {
+    SearchMatch,
+    ActiveSearchMatch,
+    /// Shell-integration prompt mark in the left gutter.
+    PromptMark { success: Option<bool> },
+    TriggerHighlight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overlay {
+    pub kind: OverlayKind,
+    pub rect: CellRect,
+    pub color: Rgb,
+}
+
+/// Pixel data the renderer uploads once and caches by `id`.
+#[derive(Clone, Debug)]
+pub struct ImageData {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Straight (non-premultiplied) RGBA8, `width * height * 4` bytes.
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+/// Placement of an inline image (OSC 1337 File, kitty graphics, sixel).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImagePlacement {
+    pub image_id: u64,
+    /// Top-left cell; may be negative when scrolled partially off-screen.
+    pub col: i32,
+    pub row: i32,
+    /// Size in cells.
+    pub cols: u32,
+    pub rows: u32,
+    /// Draw below text (kitty z < 0) instead of above.
+    pub below_text: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    pub cols: u16,
+    pub rows: Vec<Row>,
+    /// `None` when hidden (DECTCEM off, blink phase off, or unfocused-hidden).
+    pub cursor: Option<Cursor>,
+    pub background: Rgb,
+    /// 0.0 fully transparent .. 1.0 opaque; applied to `background`-coloured cells only.
+    pub background_opacity: f32,
+    pub overlays: Vec<Overlay>,
+    pub images: Vec<ImagePlacement>,
+    /// Images referenced by `images` that the renderer has not been given yet.
+    pub new_images: Vec<ImageData>,
+    /// Every row is dirty (resize, palette change, scroll); renderer must redraw all.
+    pub full_redraw: bool,
+}
+
+impl Frame {
+    pub fn row_count(&self) -> u16 {
+        u16::try_from(self.rows.len()).unwrap_or(u16::MAX)
+    }
+}
