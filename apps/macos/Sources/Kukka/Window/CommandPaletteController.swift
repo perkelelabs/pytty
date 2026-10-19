@@ -1,0 +1,158 @@
+import AppKit
+import KukkaCore
+import Observation
+import SwiftUI
+
+/// The command palette (core `command_palette`): a Spotlight-style panel over the window.
+/// The core ranks every action, tab, profile and colour scheme for the query; Return runs
+/// the selected row, the arrows move, Escape or clicking elsewhere closes it.
+final class CommandPaletteController: NSWindowController, NSWindowDelegate {
+    @Observable
+    final class Model {
+        var query = ""
+        var items: [PaletteItem] = []
+        var selection = 0
+    }
+
+    let model = Model()
+    private let core: Core
+
+    init(core: Core) {
+        self.core = core
+        let panel = PalettePanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 380),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = true
+        panel.isRestorable = false
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        super.init(window: panel)
+        panel.delegate = self
+        panel.contentViewController = NSHostingController(rootView: PaletteView(
+            model: model, query: { [weak self] in self?.update() }, run: { [weak self] in self?.run($0) },
+            close: { [weak self] in self?.close() }))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    /// Opens over `parent` (or the main screen), with an empty query.
+    func show(over parent: NSWindow?) {
+        guard let window else { return }
+        model.query = ""
+        update()
+        let area = parent?.frame ?? NSScreen.main?.visibleFrame ?? .zero
+        window.setFrameTopLeftPoint(NSPoint(x: area.midX - window.frame.width / 2, y: area.maxY - area.height * 0.18))
+        FocusPolicy.show(window)
+    }
+
+    private func update() {
+        model.items = core.paletteItems(model.query)
+        model.selection = 0
+    }
+
+    func run(_ item: PaletteItem?) {
+        guard let item = item ?? model.items[safe: model.selection] else { return }
+        close()
+        core.runPaletteItem(item.id)
+    }
+
+    func windowDidResignKey(_ notification: Notification) { close() }
+}
+
+/// Borderless-looking panels still need to take keyboard focus.
+private final class PalettePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+private struct PaletteView: View {
+    @Bindable var model: CommandPaletteController.Model
+    let query: () -> Void
+    let run: (PaletteItem?) -> Void
+    let close: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Run a command, switch tab, pick a profile or colour scheme", text: $model.query)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .focused($focused)
+                    .onChange(of: model.query) { query() }
+                    .onSubmit { run(nil) }
+                    .onKeyPress(.downArrow) { move(1) }
+                    .onKeyPress(.upArrow) { move(-1) }
+                    .onKeyPress(.escape) { close(); return .handled }
+            }
+            .padding(14)
+            Divider()
+            ScrollViewReader { proxy in
+                List(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                    row(item, selected: index == model.selection)
+                        .id(index)
+                        .contentShape(Rectangle())
+                        .onTapGesture { run(item) }
+                        .listRowBackground(index == model.selection ? Color.accentColor.opacity(0.25) : Color.clear)
+                }
+                .listStyle(.plain)
+                .onChange(of: model.selection) { proxy.scrollTo(model.selection) }
+            }
+        }
+        .frame(width: 600, height: 380)
+        .onAppear { focused = true }
+    }
+
+    private func move(_ delta: Int) -> KeyPress.Result {
+        guard !model.items.isEmpty else { return .handled }
+        model.selection = (model.selection + delta + model.items.count) % model.items.count
+        return .handled
+    }
+
+    private func row(_ item: PaletteItem, selected: Bool) -> some View {
+        HStack {
+            Image(systemName: icon(item.kind)).foregroundStyle(.secondary).frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(bolded(item.title, item.matched))
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            if let shortcut = item.shortcut {
+                Text(shortcut).foregroundStyle(.secondary).monospaced()
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func icon(_ kind: KukkaPaletteKind) -> String {
+        switch kind {
+        case KUKKA_PALETTE_KIND_TAB: "macwindow"
+        case KUKKA_PALETTE_KIND_PROFILE: "person.crop.square"
+        case KUKKA_PALETTE_KIND_COLOR_SCHEME: "paintpalette"
+        default: "command"
+        }
+    }
+
+    /// The characters the query matched, in bold.
+    private func bolded(_ title: String, _ matched: [Int]) -> AttributedString {
+        var s = AttributedString()
+        let set = Set(matched)
+        for (i, ch) in title.unicodeScalars.enumerated() {
+            var part = AttributedString(String(ch))
+            if set.contains(i) { part.inlinePresentationIntent = .stronglyEmphasized }
+            s += part
+        }
+        return s
+    }
+}

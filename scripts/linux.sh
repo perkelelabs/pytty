@@ -26,7 +26,8 @@ run() {
     # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
     # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
     [[ -z "${KUKKA_NO_DMABUF:-}" ]] && devices=(--device /dev/udmabuf --device /dev/dma_heap/system)
-    docker run --rm ${tty[@]+"${tty[@]}"} ${devices[@]+"${devices[@]}"} \
+    # No core dumps: a crash would write a multi-hundred-MB `core` into the bind-mounted repo.
+    docker run --rm --ulimit core=0 ${tty[@]+"${tty[@]}"} ${devices[@]+"${devices[@]}"} \
         -v "$ROOT":/src \
         -v kukka-cargo-registry:/usr/local/cargo/registry \
         -v kukka-cargo-git:/usr/local/cargo/git \
@@ -37,6 +38,10 @@ run() {
         -w /src "$IMAGE" "$@"
 }
 
+# Everything runs from main(), called on the last line together with `exit`: bash then parses
+# the whole file before running anything, so editing this script while it runs (a long cargo
+# build) cannot make bash read half-edited lines ("t: command not found").
+main() {
 cmd="${1:-build}"
 shift || true
 image
@@ -77,3 +82,6 @@ case "$cmd" in
         exit 2
         ;;
 esac
+}
+
+main "$@"; exit

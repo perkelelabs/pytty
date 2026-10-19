@@ -17,6 +17,8 @@ import KukkaCore
 ///                       focused tab to the first position)
 ///   wheel:<lines>       a mouse wheel event over the focused pane (positive: up / history)
 ///   find:<pattern>      open the focused pane's find bar and search for the pattern
+///   findall:<pattern>   Find in All Panes
+///   palette:<query>     the command palette with a query (snapshots capture it)
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -132,6 +134,17 @@ enum DebugAutomation {
                 }
             default: NSLog("kukka debug: unknown native gesture \(arg)")
             }
+        case "palette":
+            let palette = AppDelegate.shared.palette
+            palette.show(over: targetWindow)
+            palette.model.query = arg
+            palette.model.items = AppDelegate.shared.core.paletteItems(arg)
+            snapshotOverride = palette.window
+        case "findall":
+            let find = windows.globalFind
+            find.show()
+            find.model.pattern = arg
+            find.search()
         case "find", "findregex":
             guard let view = focusedView else { break }
             view.showFindBar()

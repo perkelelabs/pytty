@@ -17,8 +17,10 @@ enum MainMenu {
         main.addItem(submenu(appName, [
             item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            item("Settings\u{2026}", #selector(AppDelegate.showSettings(_:)), ","),
+            action("preferences", title: "Settings\u{2026}"),
             action("open_config", title: "Open Config File"),
+            action("show_shortcuts"),
+            action("command_palette"),
             action("reload_config"),
             item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:))),
             item("Install Command Line Tool\u{2026}", #selector(AppDelegate.installCommandLineTool(_:))),
@@ -56,9 +58,11 @@ enum MainMenu {
             action("copy"),
             action("paste"),
             action("select_all"),
+            action("open_link"),
             .separator(),
             submenuItem("Find", menu("Find", [
                 action("find"), action("find_next"), action("find_previous"),
+                action("find_globally"),
                 item("Use Selection for Find", #selector(TerminalView.useSelectionForFind(_:)), "e"),
             ])),
             .separator(),
@@ -117,7 +121,9 @@ enum MainMenu {
         main.addItem(window)
         NSApp.windowsMenu = window.submenu
 
-        let help = submenu("Help", [])
+        let help = submenu("Help", [
+            item("Acknowledgements", #selector(AppDelegate.showAcknowledgements(_:))),
+        ])
         main.addItem(help)
         NSApp.helpMenu = help.submenu
 
@@ -126,7 +132,7 @@ enum MainMenu {
     }
 
     /// Applies the core's titles and shortcuts to every action item. Native items keep
-    /// their shortcuts (Settings… is cmd+, on macOS); a core action bound to the same keys
+    /// their shortcuts (Hide is cmd+h, Minimize cmd+m); a core action bound to the same keys
     /// shows none, so a shortcut always means one thing in the menu bar.
     static func refresh(_ menu: NSMenu, _ core: Core) {
         let actions = core.actions()

@@ -1353,6 +1353,7 @@ impl Workspace {
             .env
             .push(("KUKKA_PANE".to_owned(), pane.get().to_string()));
         config.env.extend(self.session_env.iter().cloned());
+        self.config.prepare_shell_integration(&mut config);
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         let session = match contents {

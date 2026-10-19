@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 3
+#define KUKKA_ABI_VERSION 4
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -183,7 +183,78 @@ typedef enum {
    * Show a piece of app UI for `window`: `code` is a `KukkaUi`.
    */
   KUKKA_EVENT_KIND_SHOW_UI,
+  /**
+   * Open `text` (a URL) with the system's handler.
+   */
+  KUKKA_EVENT_KIND_OPEN_URL,
+  /**
+   * Open the file `text` at line `count` / column `index` (0 / -1 when not given):
+   * `kukka_app_open_file`, else the system's handler.
+   */
+  KUKKA_EVENT_KIND_OPEN_FILE,
+  /**
+   * What `pane`'s programs report changed (OSC 7501 / 21337 / 9;4): `code` is the
+   * `KukkaProgramState` of the record that needs the user most, `title` its program,
+   * `text` its title or message, `index` its progress (-1: none).
+   */
+  KUKKA_EVENT_KIND_STATUS_CHANGED,
+  /**
+   * A program asks to read the clipboard (OSC 52): ask the user when `code` is 1, then
+   * `kukka_app_answer_clipboard_read`.
+   */
+  KUKKA_EVENT_KIND_CLIPBOARD_READ,
 } KukkaEventKind;
+
+/**
+ * The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
+ * (OSC 22), else the I-beam.
+ */
+typedef enum {
+  KUKKA_MOUSE_SHAPE_TEXT,
+  KUKKA_MOUSE_SHAPE_DEFAULT,
+  KUKKA_MOUSE_SHAPE_POINTER,
+  KUKKA_MOUSE_SHAPE_CROSSHAIR,
+  KUKKA_MOUSE_SHAPE_WAIT,
+  KUKKA_MOUSE_SHAPE_PROGRESS,
+  KUKKA_MOUSE_SHAPE_HELP,
+  KUKKA_MOUSE_SHAPE_NOT_ALLOWED,
+  KUKKA_MOUSE_SHAPE_GRAB,
+  KUKKA_MOUSE_SHAPE_GRABBING,
+  KUKKA_MOUSE_SHAPE_MOVE,
+  KUKKA_MOUSE_SHAPE_COL_RESIZE,
+  KUKKA_MOUSE_SHAPE_ROW_RESIZE,
+} KukkaMouseShape;
+
+typedef enum {
+  KUKKA_SCOPE_ALL,
+  KUKKA_SCOPE_WINDOW,
+  KUKKA_SCOPE_TAB,
+} KukkaScope;
+
+typedef enum {
+  /**
+   * Ignore case unless the pattern has an uppercase letter.
+   */
+  KUKKA_SEARCH_CASE_SMART,
+  KUKKA_SEARCH_CASE_SENSITIVE,
+  KUKKA_SEARCH_CASE_INSENSITIVE,
+} KukkaSearchCase;
+
+typedef enum {
+  KUKKA_PALETTE_KIND_ACTION,
+  /**
+   * Opens a new tab with the profile.
+   */
+  KUKKA_PALETTE_KIND_PROFILE,
+  /**
+   * Switches to an open tab.
+   */
+  KUKKA_PALETTE_KIND_TAB,
+  /**
+   * Makes it the scheme for its appearance.
+   */
+  KUKKA_PALETTE_KIND_COLOR_SCHEME,
+} KukkaPaletteKind;
 
 typedef enum {
   KUKKA_KEY_ACTION_PRESS,
@@ -231,15 +302,6 @@ typedef enum {
 
 typedef enum {
   /**
-   * Ignore case unless the pattern has an uppercase letter.
-   */
-  KUKKA_SEARCH_CASE_SMART,
-  KUKKA_SEARCH_CASE_SENSITIVE,
-  KUKKA_SEARCH_CASE_INSENSITIVE,
-} KukkaSearchCase;
-
-typedef enum {
-  /**
    * Children side by side; the divider is vertical.
    */
   KUKKA_AXIS_HORIZONTAL,
@@ -283,6 +345,21 @@ typedef enum {
    */
   KUKKA_UI_OTHER,
 } KukkaUi;
+
+/**
+ * The state a tab indicator shows (`StatusChanged`).
+ */
+typedef enum {
+  /**
+   * Nothing reported.
+   */
+  KUKKA_PROGRAM_STATE_NONE,
+  KUKKA_PROGRAM_STATE_IDLE,
+  KUKKA_PROGRAM_STATE_WORKING,
+  KUKKA_PROGRAM_STATE_DONE,
+  KUKKA_PROGRAM_STATE_BLOCKED,
+  KUKKA_PROGRAM_STATE_ERROR,
+} KukkaProgramState;
 
 /**
  * The app model. Opaque; main thread only.
@@ -426,6 +503,85 @@ typedef struct {
 } KukkaEvent;
 
 typedef void (*KukkaEventCallback)(void *userdata, const KukkaEvent *event);
+
+/**
+ * The viewport as text for VoiceOver, offsets in UTF-16 units. Free with
+ * `kukka_accessibility_text_free`.
+ */
+typedef struct {
+  /**
+   * UTF-8, one line per row.
+   */
+  const char *text;
+  const size_t *line_starts;
+  size_t line_count;
+  /**
+   * -1 when the cursor is not in view.
+   */
+  int64_t cursor;
+  /**
+   * -1 without a visible selection.
+   */
+  int64_t selection_start;
+  int64_t selection_length;
+} KukkaAccessibilityText;
+
+typedef struct {
+  bool valid;
+  double x;
+  double y;
+  double width;
+  double height;
+} KukkaWindowFrame;
+
+/**
+ * One pane's matches. Strings valid during the callback.
+ */
+typedef struct {
+  uint64_t pane;
+  uint64_t tab;
+  uint64_t window;
+  uint64_t match_count;
+  /**
+   * The pane's whole history has been searched.
+   */
+  bool complete;
+  /**
+   * The newest match's line (cut to some context), NULL without matches.
+   */
+  const char *preview;
+  /**
+   * The match within `preview`, byte offsets.
+   */
+  size_t preview_start;
+  size_t preview_end;
+} KukkaPaneMatches;
+
+typedef void (*KukkaPaneMatchesCallback)(void *userdata, const KukkaPaneMatches *matches);
+
+/**
+ * One palette row. Strings and `matched` valid during the callback.
+ */
+typedef struct {
+  /**
+   * Pass to `kukka_app_run_palette_item`.
+   */
+  const char *id;
+  const char *title;
+  const char *subtitle;
+  /**
+   * `⇧⌘T`, NULL without a shortcut.
+   */
+  const char *shortcut;
+  KukkaPaletteKind kind;
+  /**
+   * Character (Unicode scalar) indices of `title` that matched, ascending.
+   */
+  const uint32_t *matched;
+  size_t matched_count;
+} KukkaPaletteItem;
+
+typedef void (*KukkaPaletteCallback)(void *userdata, const KukkaPaletteItem *item);
 
 typedef struct {
   KukkaKeyAction action;
@@ -882,6 +1038,198 @@ KukkaShortcut kukka_parse_shortcut(const char *text);
 void kukka_app_poll_events(KukkaApp *app, KukkaEventCallback callback, void *userdata);
 
 /**
+ * Pointer motion over a pane: with the link modifier (Cmd) held, underlines the link at
+ * surface pixel (`x`, `y`); without it, removes the underline. Returns whether there is a
+ * link there.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_set_hover(KukkaApp *app, uint64_t pane, float x, float y, bool held);
+
+/**
+ * A click with the link modifier held: opens the link at (`x`, `y`) (`OPEN_URL` /
+ * `OPEN_FILE` follow). Returns false when there is none; then the click is a normal one.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_open_link(KukkaApp *app, uint64_t pane, float x, float y);
+
+/**
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaMouseShape kukka_app_mouse_shape(KukkaApp *app, uint64_t pane);
+
+/**
+ * Opens a file from `OPEN_FILE` with `links.editor` (in a new tab with
+ * `links.editor_in_terminal`, else as a detached process). Returns false when no editor is
+ * configured: open it with the system's handler.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `path` is a valid string.
+ */
+bool kukka_app_open_file(KukkaApp *app,
+                         uint64_t pane,
+                         const char *path,
+                         uint32_t line,
+                         uint32_t column);
+
+/**
+ * The IME composition, drawn by the renderer at the cursor: `text` with the caret at byte
+ * `caret`; NULL ends it.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` is NULL or a valid string.
+ */
+void kukka_app_set_preedit(KukkaApp *app, uint64_t pane, const char *text, size_t caret);
+
+/**
+ * Answers a `CLIPBOARD_READ` request: the clipboard's text, or NULL to refuse.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` is NULL or points to `len` bytes.
+ */
+void kukka_app_answer_clipboard_read(KukkaApp *app,
+                                     uint64_t pane,
+                                     bool primary,
+                                     const char *text,
+                                     size_t len);
+
+/**
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaAccessibilityText *kukka_app_accessibility_text(KukkaApp *app, uint64_t pane);
+
+/**
+ * # Safety
+ * `text` comes from `kukka_app_accessibility_text` (or is NULL).
+ */
+void kukka_accessibility_text_free(KukkaAccessibilityText *text);
+
+/**
+ * Changes whenever the visible text may have changed: compare after frames to post
+ * accessibility value-changed notifications.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_content_generation(KukkaApp *app, uint64_t pane);
+
+/**
+ * How many panes in `scope` (`id` is the window or tab) run a program other than their
+ * shell: "2 programs are still running" before closing or quitting.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint32_t kukka_app_busy_panes(KukkaApp *app, KukkaScope scope, uint64_t id);
+
+/**
+ * Whether a program other than its shell runs in `pane`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_pane_busy(KukkaApp *app, uint64_t pane);
+
+/**
+ * Remembers where a window is (points, screen coordinates) for session restore.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_frame(KukkaApp *app,
+                                uint64_t window,
+                                double x,
+                                double y,
+                                double width,
+                                double height);
+
+/**
+ * Where a restored window was.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
+
+/**
+ * With `[restore] enabled`, reopens the last session from `state_dir` (NULL: the default
+ * state directory). Returns how many windows came back (`WINDOW_OPENED` follows for each);
+ * 0 means open a fresh window.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+ */
+uint32_t kukka_app_restore_session(KukkaApp *app, const char *state_dir);
+
+/**
+ * Saves the session for the next launch (with terminal contents per `[restore] contents`);
+ * does nothing with `[restore] enabled` off.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+ */
+void kukka_app_save_session(KukkaApp *app, const char *state_dir);
+
+/**
+ * Starts `pattern` in every pane (empty ends every search) and reports each pane's
+ * matches so far; histories keep being searched in the background (`SEARCH_UPDATED`, then
+ * `kukka_app_search_results`). An invalid regex returns false with an owned message.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `pattern` is a valid string; `callback` valid;
+ * `error` NULL or writable.
+ */
+bool kukka_app_search_all(KukkaApp *app,
+                          const char *pattern,
+                          bool regex,
+                          KukkaSearchCase case_,
+                          KukkaPaneMatchesCallback callback,
+                          void *userdata,
+                          char **error);
+
+/**
+ * Every pane with an active search, as `kukka_app_search_all` reports them.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_search_results(KukkaApp *app, KukkaPaneMatchesCallback callback, void *userdata);
+
+/**
+ * Jumps to match `index` (0 is the newest) of a pane: selects its tab, focuses it,
+ * `ACTIVATE_WINDOW` follows.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_reveal_match(KukkaApp *app, uint64_t pane, size_t index);
+
+/**
+ * Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
+ * best first; empty lists everything). Cheap: call it on every keystroke.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ */
+void kukka_app_palette_items(KukkaApp *app,
+                             const char *query,
+                             KukkaPaletteCallback callback,
+                             void *userdata);
+
+/**
+ * Runs a palette item on the focused pane. False (logged) for an unknown id.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+ */
+bool kukka_app_run_palette_item(KukkaApp *app, const char *id);
+
+/**
  * A key for `pane`: a bound shortcut performs its action, anything else is encoded for the
  * terminal. Returns whether the key was used.
  *
@@ -1031,16 +1379,6 @@ bool kukka_surface_draw(KukkaSurface *surface);
  * `surface` is live.
  */
 KukkaSurfaceMetrics kukka_surface_metrics(KukkaSurface *surface);
-
-/**
- * The visible screen as text as of the last draw (owned, free with `kukka_string_free`):
- * one line per row joined with "\n", wide-character spacer cells skipped, trailing blanks
- * trimmed. For accessibility (VoiceOver).
- *
- * # Safety
- * `surface` is live.
- */
-char *kukka_surface_text(KukkaSurface *surface);
 
 #ifdef __cplusplus
 }  // extern "C"

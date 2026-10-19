@@ -11,6 +11,7 @@ pub mod layout;
 pub mod links;
 pub mod palette;
 pub mod session;
+pub mod shell_integration;
 pub mod status;
 pub mod theme;
 pub mod workspace;

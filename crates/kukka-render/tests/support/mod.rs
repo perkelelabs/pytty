@@ -384,6 +384,28 @@ pub fn icons_scene() -> Frame {
     b.finish()
 }
 
+/// Colour pairs for comparing text weight with other renderers (`text_parity`): the theme's
+/// light on dark, white on black, black on white, a light theme's dark grey on near white,
+/// and a colour on each kind of background.
+pub fn parity_scene() -> Frame {
+    use theme::*;
+    const SAMPLE: &str = "Hamburgefonstiv 0123 {}";
+    let pairs = [
+        (FG, BG),
+        (Rgb::new(255, 255, 255), Rgb::new(0, 0, 0)),
+        (Rgb::new(0, 0, 0), Rgb::new(255, 255, 255)),
+        (Rgb::new(0x38, 0x3a, 0x42), Rgb::new(0xfa, 0xfa, 0xfa)),
+        (GREEN, BG),
+        (Rgb::new(0x42, 0x71, 0xae), Rgb::new(255, 255, 255)),
+    ];
+    let mut b = FrameBuilder::new(SAMPLE.len() as u16, pairs.len() as u16);
+    for (row, (fg, bg)) in pairs.into_iter().enumerate() {
+        b.fill_bg(row as u16, 0..SAMPLE.len() as u16, bg);
+        b.put(row as u16, 0, SAMPLE, Style { fg, bg, ..Style::default() });
+    }
+    b.finish()
+}
+
 /// Everything at once, for eyeballing with the `frame_png` example.
 pub fn showcase() -> Frame {
     use theme::*;

@@ -96,19 +96,12 @@ impl Server {
 }
 
 fn bind(path: &Path) -> io::Result<Listener> {
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        // Only the user may reach the socket, whatever the directory was created with.
-        let mut perms = std::fs::metadata(dir)?.permissions();
-        if perms.mode() & 0o077 != 0 && dir.file_name().is_some_and(|n| n == "kukka") {
-            perms.set_mode(0o700);
-            std::fs::set_permissions(dir, perms)?;
-        }
+    // Only the user may reach the socket.
+    if let Some(dir) = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty() && !cfg!(windows))
+    {
+        kukka_core::config::create_private_dir(dir)?;
     }
     let options = || -> io::Result<ListenerOptions<'static>> {
         let name = path

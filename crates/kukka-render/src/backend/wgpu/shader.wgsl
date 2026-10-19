@@ -9,6 +9,10 @@ struct Uniforms {
     grid_size: vec2<u32>,
     // sRGB colour and opacity of the padding.
     padding_color: vec4<f32>,
+    // The platform's text contrast (DirectWrite on Windows, zeros elsewhere): alpha
+    // correction ratios for the display gamma, and the grayscale enhanced contrast in x.
+    text_gamma: vec4<f32>,
+    text_contrast: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -109,6 +113,8 @@ struct QuadOut {
     @location(1) color: vec4<f32>,
     @location(2) bg: vec3<f32>,
     @location(3) @interpolate(flat) kind: u32,
+    // DirectWrite's enhanced contrast for this text colour, and the colour's intensity.
+    @location(4) @interpolate(flat) contrast: vec2<f32>,
 }
 
 @vertex
@@ -121,11 +127,24 @@ fn vs_quad(@builtin(vertex_index) i: u32, q: QuadIn) -> QuadOut {
     out.color = vec4<f32>(srgb_to_linear(q.color.rgb), q.color.a);
     out.bg = srgb_to_linear(q.bg.rgb);
     out.kind = q.kind;
+    // As DirectWrite: full enhanced contrast for dark text, none for light text.
+    let lightness = dot(q.color.rgb, vec3<f32>(0.30, 0.59, 0.11));
+    let k = u.text_contrast.x * saturate(lightness * -4.0 + 3.0);
+    out.contrast = vec2<f32>(k, dot(q.color.rgb, vec3<f32>(0.25, 0.5, 0.25)));
     return out;
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The platform's text contrast on coverage: DirectWrite's enhanced contrast and alpha
+// correction (`DWrite_EnhanceContrast`, `DWrite_ApplyAlphaCorrection` in Windows Terminal's
+// dwrite_helpers.hlsl, MIT, Microsoft). Leaves coverage alone where the uniforms are zero.
+fn platform_alpha(a: f32, k: f32, intensity: f32) -> f32 {
+    let c = a * (k + 1.0) / (a * k + 1.0);
+    let g = u.text_gamma;
+    return saturate(c + c * (1.0 - c) * ((g.x * intensity + g.y) * c + (g.z * intensity + g.w)));
 }
 
 // Coverage is linear, but fonts are designed for (and native stacks blend in) gamma
@@ -147,7 +166,7 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
     let texel = vec2<i32>(floor(in.uv));
     switch in.kind {
         case 1u: {
-            let coverage = textureLoad(alpha_atlas, texel, 0).r;
+            let coverage = platform_alpha(textureLoad(alpha_atlas, texel, 0).r, in.contrast.x, in.contrast.y);
             let a = correct_coverage(coverage, in.color.rgb, in.bg) * in.color.a;
             return vec4<f32>(in.color.rgb * a, a);
         }

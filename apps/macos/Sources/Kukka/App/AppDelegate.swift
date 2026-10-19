@@ -34,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = SecureInput.shared
         followAppearance()
         registerHotKey()
-        newWindow()
+        // The last session comes back with `[restore] enabled`; otherwise a fresh window.
+        if core.restoreSession(stateDir: stateDir) == 0 { newWindow() }
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
         #endif
@@ -45,7 +46,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Quitting with programs running asks first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let busy = core.busyPanes(KUKKA_SCOPE_ALL)
+        guard busy > 0, core.configBool("window.confirm_close") != false, !FocusPolicy.isSmokeTest else {
+            return .terminateNow
+        }
+        CloseGuard.confirm(core, busy: busy, what: "Kukka", in: nil) { NSApp.reply(toApplicationShouldTerminate: true) }
+        return busy > 0 && NSApp.modalWindow == nil ? .terminateLater : .terminateNow
+    }
+
+    /// Where the session is saved: the state directory, or a private one in smoke runs
+    /// (`KUKKA_STATE_DIR` to test restore across runs).
+    private var stateDir: String? {
+        if let dir = ProcessInfo.processInfo.environment["KUKKA_STATE_DIR"] { return dir }
+        return FocusPolicy.isSmokeTest ? NSTemporaryDirectory() + "kukka-smoke-state-\(ProcessInfo.processInfo.processIdentifier)" : nil
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        core.saveSession(stateDir: stateDir)
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()
@@ -102,14 +121,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @IBAction func showSettings(_ sender: Any?) { settings.show() }
 
     private lazy var shortcuts = ShortcutsWindowController(core: core)
+    private(set) lazy var palette = CommandPaletteController(core: core)
 
     /// App UI the core's actions ask for.
     private func show(_ ui: KukkaUi) {
         switch ui {
         case KUKKA_UI_PREFERENCES: settings.show()
         case KUKKA_UI_SHORTCUTS: shortcuts.show(core: core)
+        case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
+        case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
         default:
-            // Command palette and global find have no macOS UI yet.
             NSSound.beep()
         }
     }
@@ -130,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch (sender as? NSMenuItem)?.representedObject as? String {
         case "new_window", "new_tab": newWindow()
         case "open_config": openConfigFile()
+        case "preferences": settings.show()
+        case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
         case "quit": NSApp.terminate(nil)
         default: break
         }
@@ -162,6 +185,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
 
     // MARK: Command line tool
+
+    /// Opens the third-party licences bundled as `Resources/licenses.md`.
+    @IBAction func showAcknowledgements(_ sender: Any?) {
+        guard let url = Bundle.main.url(forResource: "licenses", withExtension: "md") else {
+            NSSound.beep()
+            return
+        }
+        if FocusPolicy.isSmokeTest {
+            NSLog("kukka: would open \(url.path)")
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
 
     /// Links `Kukka.app/Contents/Resources/bin/kukka` into /usr/local/bin, asking for an
     /// administrator password when that directory is not writable.
@@ -215,7 +251,8 @@ extension AppDelegate: NSMenuItemValidation {
             item.state = SecureInput.shared.isRequested ? .on : .off
             return true
         case #selector(performCoreAction(_:)):
-            return ["new_window", "new_tab", "open_config", "quit"].contains(item.representedObject as? String ?? "")
+            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit"]
+                .contains(item.representedObject as? String ?? "")
         default:
             return true
         }

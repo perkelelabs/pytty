@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FillRect,
+    DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect,
     GetStockObject, HBRUSH, HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, RoundRect, SelectObject,
     SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -55,7 +55,7 @@ pub enum Mode {
 impl Mode {
     fn cue(self) -> &'static str {
         match self {
-            Mode::Commands => "Type a command",
+            Mode::Commands => "Type a command, tab, profile or colour scheme",
             Mode::Shortcuts => "Search keyboard shortcuts",
             Mode::FindGlobally => "Find in all panes",
         }
@@ -65,6 +65,8 @@ impl Mode {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub title: String,
+    /// Character indices of `title` the query matched (drawn bold).
+    pub matched: Vec<u32>,
     /// Right of the title (shortcuts), or the second line (a match preview).
     pub detail: String,
     pub action: EntryAction,
@@ -74,12 +76,15 @@ pub struct Entry {
 pub enum EntryAction {
     /// Run a core action by id.
     Perform(String),
+    /// Run a command palette item (`ws.run_palette_item`).
+    PaletteItem(String),
     /// Jump to a pane's newest match (global find).
     Reveal(PaneId),
 }
 
 struct Gdi {
     font: HFONT,
+    bold: HFONT,
     small: HFONT,
     bg: HBRUSH,
     field: HBRUSH,
@@ -266,8 +271,8 @@ impl Palette {
 
     fn refilter(&self) {
         let query = self.query();
-        let shown: Vec<usize> = if self.mode.get() == Mode::FindGlobally {
-            // The window already searched for exactly this text.
+        let shown: Vec<usize> = if self.mode.get() != Mode::Shortcuts {
+            // The window already ranked (palette) or searched (global find) for this text.
             (0..self.entries.borrow().len()).collect()
         } else {
             let entries = self.entries.borrow();
@@ -292,7 +297,7 @@ impl Palette {
         self.dark.set(dark);
         self.dpi.set(dpi);
         let face = if super::frame::is_windows_11() { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
-        let font = |dip: f32| {
+        let font = |dip: f32, weight: i32| {
             // SAFETY: creating a font owned by this popup.
             unsafe {
                 CreateFontW(
@@ -300,7 +305,7 @@ impl Palette {
                     0,
                     0,
                     0,
-                    FW_NORMAL.0 as i32,
+                    weight,
                     0,
                     0,
                     0,
@@ -321,8 +326,9 @@ impl Palette {
         // SAFETY: brushes owned by this popup; old objects deleted below.
         let gdi = unsafe {
             Gdi {
-                font: font(15.0),
-                small: font(12.0),
+                font: font(15.0, FW_NORMAL.0 as i32),
+                bold: font(15.0, FW_SEMIBOLD.0 as i32),
+                small: font(12.0, FW_NORMAL.0 as i32),
                 bg: CreateSolidBrush(bg),
                 field: CreateSolidBrush(field),
                 selected: CreateSolidBrush(selected),
@@ -383,11 +389,9 @@ impl Palette {
             } else {
                 (RECT { left: r.left + pad, right: r.right - pad, ..r }, RECT { left: r.left + pad, right: r.right - pad, ..r })
             };
-            let mut title_rect = title_rect;
             let old_font = SelectObject(item.hDC, gdi.font.into());
             SetTextColor(item.hDC, text);
-            let mut title: Vec<u16> = entry.title.encode_utf16().collect();
-            DrawTextW(item.hDC, &mut title, &mut title_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_title(item.hDC, &entry.title, &entry.matched, title_rect, gdi.font, gdi.bold);
             SelectObject(item.hDC, gdi.small.into());
             SetTextColor(item.hDC, dim);
             let mut detail: Vec<u16> = entry.detail.encode_utf16().collect();
@@ -424,12 +428,10 @@ impl Palette {
                 let (id, code) = (loword(wp.0), u32::from(hiword(wp.0)));
                 match (id, code) {
                     (ID_EDIT, EN_CHANGE) => {
-                        if self.mode.get() == Mode::FindGlobally {
-                            if let Some(owner) = owner {
-                                owner.palette_search(&self.query());
-                            }
-                        } else {
+                        if self.mode.get() == Mode::Shortcuts {
                             self.refilter();
+                        } else if let Some(owner) = owner {
+                            owner.palette_query(self.mode.get(), &self.query());
                         }
                     }
                     (ID_LIST, LBN_DBLCLK) => self.choose(),
@@ -532,10 +534,37 @@ impl Palette {
     }
 }
 
+/// The title with the query's matched characters in bold, run by run, clipped to `rect`.
+fn draw_title(hdc: HDC, title: &str, matched: &[u32], rect: RECT, normal: HFONT, bold: HFONT) {
+    let mut x = rect.left;
+    let chars: Vec<char> = title.chars().collect();
+    let mut i = 0;
+    while i < chars.len() && x < rect.right {
+        let is_bold = matched.binary_search(&(i as u32)).is_ok();
+        let mut j = i + 1;
+        while j < chars.len() && matched.binary_search(&(j as u32)).is_ok() == is_bold {
+            j += 1;
+        }
+        let run: String = chars[i..j].iter().collect();
+        let mut wide: Vec<u16> = run.encode_utf16().collect();
+        // SAFETY: drawing into the item DC the list box handed us.
+        unsafe {
+            SelectObject(hdc, if is_bold { bold } else { normal }.into());
+            let mut measure = RECT { left: x, right: rect.right, ..rect };
+            DrawTextW(hdc, &mut wide, &mut measure, DT_LEFT | DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+            let mut target = RECT { left: x, right: rect.right, ..rect };
+            DrawTextW(hdc, &mut wide, &mut target, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            x = measure.right;
+        }
+        i = j;
+    }
+}
+
 fn delete_gdi(gdi: &Gdi) {
     // SAFETY: deleting GDI objects this popup created.
     unsafe {
         let _ = DeleteObject(gdi.font.into());
+        let _ = DeleteObject(gdi.bold.into());
         let _ = DeleteObject(gdi.small.into());
         let _ = DeleteObject(gdi.bg.into());
         let _ = DeleteObject(gdi.field.into());

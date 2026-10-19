@@ -287,6 +287,10 @@ fn start_process(command: &Command, hpcon: HPCON) -> io::Result<(OwnedHandle, u3
     result
 }
 
+pub(crate) fn default_shell_program() -> OsString {
+    default_shell()
+}
+
 /// pwsh from `PATH`, else Windows PowerShell, else `%COMSPEC%`.
 fn default_shell() -> OsString {
     let system_powershell = std::env::var_os("SystemRoot")

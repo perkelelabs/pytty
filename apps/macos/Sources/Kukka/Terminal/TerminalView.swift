@@ -31,9 +31,12 @@ final class TerminalView: NSView {
     private var veil: CALayer?
     /// The find bar, created on first use.
     var findBar: FindBar?
-    /// Shows IME marked text at the cursor until it is committed.
-    var preeditLabel: NSTextField?
+    /// The pointer over this pane in surface pixels (nil outside), for Cmd hover.
+    var lastPointer: CGPoint?
+    /// Caret within the marked text (UTF-16), as the input method placed it.
+    var markedCaret = 0
     var lastAccessibilityAnnouncement: TimeInterval = 0
+    var lastContentGeneration: UInt64 = 0
     /// Display link and rendering on the render thread.
     private let renderer: PaneRenderer
     private var trackingArea: NSTrackingArea?
@@ -121,6 +124,13 @@ final class TerminalView: NSView {
         let (w, h) = pixelSize
         if let surface {
             kukka_surface_resize(surface, w, h, Float(scale))
+            if inLiveResize {
+                // Draw the new size now, inside this Core Animation transaction, so the
+                // content never lags the window edge (docs/rendering.md, live resize).
+                // The surface's lock keeps the render thread out meanwhile.
+                kukka_surface_draw(surface)
+                return
+            }
         } else {
             let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
             surface = kukka_surface_new(core.handle, pane.raw, layerPtr, w, h, Float(scale))
@@ -132,6 +142,19 @@ final class TerminalView: NSView {
     /// Cell and cursor geometry as of the last frame; nil before the first one.
     var metrics: KukkaSurfaceMetrics? {
         surface.map { kukka_surface_metrics($0) }.flatMap { $0.cell_height > 0 ? $0 : nil }
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        metalLayer.presentsWithTransaction = true
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        metalLayer.presentsWithTransaction = false
+        // Commit the flag before the render thread presents again, or its frames are dropped.
+        CATransaction.flush()
+        setNeedsDraw()
     }
 
     // MARK: Window, focus, vsync
@@ -204,7 +227,7 @@ final class TerminalView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        NSCursor.iBeam.set()
+        pointerShape().set()
     }
 
     /// The badge (`kukka set-badge`, profile badge): large translucent text at the top right.
@@ -284,7 +307,18 @@ final class TerminalView: NSView {
 
     @IBAction func performCoreAction(_ sender: Any?) {
         guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        core.perform(id, pane: pane)
+        // Closing a running program asks first (quit asks in applicationShouldTerminate).
+        let group = AppDelegate.shared.windows.group(of: pane)
+        let (busy, what): (Int, String) = switch id {
+        case "close_pane": (core.paneBusy(pane) ? 1 : 0, "this pane")
+        case "close_tab": (group?.tab(of: pane).map { core.busyPanes(KUKKA_SCOPE_TAB, id: $0.id) } ?? 0, "this tab")
+        case "close_window": (group.map { core.busyPanes(KUKKA_SCOPE_WINDOW, id: $0.id) } ?? 0, "this window")
+        default: (0, "")
+        }
+        CloseGuard.confirm(core, busy: busy, what: what, in: window) { [weak self] in
+            guard let self else { return }
+            self.core.perform(id, pane: self.pane)
+        }
     }
 }
 

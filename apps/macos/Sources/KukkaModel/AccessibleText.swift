@@ -53,12 +53,4 @@ public struct AccessibleText: Sendable, Equatable {
         let column = ns.substring(with: NSRange(location: start, length: end - start)).count
         return (row, column)
     }
-
-    /// Where `selection` appears on screen (the last occurrence: selections usually end
-    /// near the newest output), or nil when it is not visible.
-    public func range(of selection: String) -> NSRange? {
-        guard !selection.isEmpty else { return nil }
-        let found = (text as NSString).range(of: selection, options: .backwards)
-        return found.location == NSNotFound ? nil : found
-    }
 }

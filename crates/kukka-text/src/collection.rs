@@ -13,6 +13,7 @@ use fontique::{
 use kukka_frame::CompactString;
 use rustc_hash::FxHashMap;
 use skrifa::attribute::Style;
+use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 use unicode_properties::{EmojiStatus, UnicodeEmoji};
 
@@ -77,8 +78,10 @@ impl<R: Rasterizer> FaceSet<R> {
         } else {
             config.families.iter().map(String::as_str).collect()
         };
+        let families: Vec<&str> = families.into_iter().map(|name| installed_name(&mut collection, name)).collect();
         for family in &config.families {
-            if collection.family_id(family).is_none() {
+            let name = installed_name(&mut collection, family);
+            if collection.family_id(name).is_none() {
                 log::warn!("font family {family:?} not found");
             }
         }
@@ -121,12 +124,12 @@ impl<R: Rasterizer> FaceSet<R> {
             let face = &set.faces[id.index()];
             set.ascii[style as usize] = (0u8..128).filter(|&c| face.covers(c as char)).fold(0, |m, c| m | 1 << c);
         }
-        set.extra_families = config
-            .families
-            .iter()
-            .filter(|name| set.collection.family_id(name).is_some_and(|id| Some(id) != primary_family))
-            .cloned()
-            .collect();
+        for family in &config.families {
+            let name = installed_name(&mut set.collection, family);
+            if set.collection.family_id(name).is_some_and(|id| Some(id) != primary_family) {
+                set.extra_families.push(name.to_owned());
+            }
+        }
         log::debug!("primary font family: {}, then {:?}", set.family, set.extra_families);
         Ok(set)
     }
@@ -152,19 +155,33 @@ impl<R: Rasterizer> FaceSet<R> {
         drop(query);
         let font = found.ok_or(Error::NoFont)?;
         let family = self.collection.family(font.family.0).ok_or(Error::NoFont)?;
-        let path = match family.fonts().get(font.family.1).map(|f| f.source().kind()) {
+        // fontique reads slant from OS/2 alone and so misses fonts that state it only in
+        // `post.italicAngle` (macOS's SF Mono italic): with both faces looking upright it may
+        // pick either for either style. Take a face of the family that really slants as
+        // asked, and never synthesize slant on top of a slanted face.
+        let (mut blob, mut index, mut position, mut synthesis) = (font.blob.clone(), font.index, font.family.1, font.synthesis);
+        if slanted(&blob, index) != style.italic() {
+            let better = family.fonts().iter().enumerate().find_map(|(i, info)| {
+                let data = info.load(Some(&mut self.source_cache))?;
+                let synthesis = info.synthesis(FontWidth::NORMAL, info.style(), weight);
+                (slanted(&data, info.index()) == style.italic()).then_some((data, info.index(), i, synthesis))
+            });
+            if let Some(better) = better {
+                (blob, index, position, synthesis) = better;
+            }
+        }
+        let path = match family.fonts().get(position).map(|f| f.source().kind()) {
             Some(SourceKind::Path(path)) => Some(path.clone()),
             _ => None,
         };
-        let synthesis = font.synthesis;
         let source = FaceSource {
-            data: &font.blob,
+            data: &blob,
             path: path.as_deref(),
-            index: font.index,
+            index,
             size: self.size,
             variations: synthesis.variation_settings(),
             synthetic_bold: synthesis.embolden(),
-            synthetic_italic: synthesis.skew().is_some(),
+            synthetic_italic: synthesis.skew().is_some() && !slanted(&blob, index),
         };
         let id = self.push(Face::load(rasterizer, source)?)?;
         Ok((id, font.family.0))
@@ -348,6 +365,23 @@ impl<R: Rasterizer> FaceSet<R> {
                 Some(Blob::new(Arc::new(map)))
             })
             .clone()
+    }
+}
+
+/// Whether a face is italic or oblique by its own tables.
+fn slanted(data: &Blob<u8>, index: u32) -> bool {
+    FontRef::from_index(data.as_ref(), index).is_ok_and(|font| {
+        font.attributes().style != Style::Normal || font.post().is_ok_and(|post| post.italic_angle().to_f64() != 0.0)
+    })
+}
+
+/// `name`, or the hidden name the platform ships it under when it is not installed as such:
+/// macOS has SF Mono only as its monospaced system font, ".SF NS Mono" (Terminal.app bundles
+/// a copy of its own).
+fn installed_name<'a>(collection: &mut Collection, name: &'a str) -> &'a str {
+    match name {
+        "SF Mono" if cfg!(target_os = "macos") && collection.family_id(name).is_none() => ".SF NS Mono",
+        _ => name,
     }
 }
 

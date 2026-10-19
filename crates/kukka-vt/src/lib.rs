@@ -15,6 +15,7 @@
 
 mod accessibility;
 mod event;
+mod images;
 mod input;
 mod keycode;
 mod osc;
@@ -41,19 +42,21 @@ use libghostty_vt::terminal::{
 use libghostty_vt::{Terminal, focus, key, mouse, paste, style};
 
 pub use event::{ClipboardTarget, Progress, SemanticMark, VtEvent};
+pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage};
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
 pub use keycode::KeyCode;
 pub use kukka_frame::Rgb;
 pub use render::{
-    CellFlags, CursorState, Dirty, Highlight, PendingRender, RenderFrame, RenderView, RowPrompt,
-    RowView, VtCell, VtColor,
+    CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
+    RowPrompt, RowView, VtCell, VtColor,
 };
 pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
 pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
 pub use accessibility::AccessibilityText;
 pub use text::{LineText, ScreenPoint};
 
-use osc::OscSniffer;
+use images::{Geometry, InlineImages, Prepared};
+use osc::{OscSniffer, Sniffed};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -236,6 +239,8 @@ struct Effects {
     events: Vec<VtEvent>,
     render_held: bool,
     color_scheme: ColorScheme,
+    /// Sixel images are shown, so DA1 says so.
+    sixel: bool,
 }
 
 /// An OSC 133 prompt, tracked as the content scrolls.
@@ -281,6 +286,7 @@ pub struct Vt {
     command_start: Option<TrackedGridRef>,
     /// Where the last command's output starts (OSC 133 `C`).
     last_output: Option<TrackedGridRef>,
+    images: InlineImages,
     // Declared last so it is dropped after everything that refers into it.
     term: Terminal<'static, 'static>,
 }
@@ -347,7 +353,7 @@ impl Vt {
         let effects = Rc::new(RefCell::new(Effects::default()));
         install_effects(&mut term, &effects)?;
         term.set_terminfo_name("xterm-256color")?;
-        Ok(Self {
+        let mut vt = Self {
             effects,
             osc: OscSniffer::default(),
             size: GridSize::new(cols, rows),
@@ -369,30 +375,107 @@ impl Vt {
             marks: Vec::new(),
             command_start: None,
             last_output: None,
+            images: InlineImages::new(0),
             term,
-        })
+        };
+        vt.set_image_memory(DEFAULT_IMAGE_MEMORY)?;
+        Ok(vt)
     }
 
-    /// Process output from the child.
+    /// Memory for inline images (kitty graphics, iTerm2 files, sixel), in bytes per screen
+    /// (primary and alternate); the oldest images go when it runs out. 0 turns inline
+    /// images off: kitty commands are refused, files and sixel data are ignored and DA1
+    /// stops reporting sixel support. [`DEFAULT_IMAGE_MEMORY`] unless set.
+    pub fn set_image_memory(&mut self, bytes: u64) -> Result<()> {
+        images::configure(&mut self.term, bytes)?;
+        self.images.limit = bytes;
+        self.osc
+            .set_image_limit(usize::try_from(bytes).unwrap_or(usize::MAX));
+        self.effects.borrow_mut().sixel = bytes > 0;
+        Ok(())
+    }
+
+    /// Process output from the child, images included. Decoding a large image takes a
+    /// while; to do that without holding the terminal, use [`Vt::feed_until_image`].
     pub fn feed(&mut self, mut bytes: &[u8]) {
-        self.touch();
         while !bytes.is_empty() {
-            // Feed up to the end of each reported OSC before recording it, so events stay
-            // in stream order and the terminal state (cursor) matches the sequence.
-            let (used, event) = self.osc.next(bytes);
-            self.term.vt_write(&bytes[..used]);
+            let (used, image) = self.feed_until_image(bytes);
             bytes = &bytes[used..];
+            if let Some(image) = image {
+                self.place_image(image.prepare());
+            }
+        }
+    }
+
+    /// Process output from the child up to the next iTerm2 file or sixel image. Returns
+    /// how many bytes were used and the image, if one stopped the feed: decode it with
+    /// [`InlineImage::prepare`] (no `Vt` needed) and give the result to
+    /// [`Vt::place_image`] before feeding the rest.
+    pub fn feed_until_image(&mut self, bytes: &[u8]) -> (usize, Option<InlineImage>) {
+        images::install_png_decoder();
+        self.touch();
+        let mut used = 0;
+        while used < bytes.len() {
+            // Feed up to the end of each reported sequence before recording it, so events
+            // stay in stream order and the terminal state (cursor) matches the sequence.
+            let rest = &bytes[used..];
+            let (n, found) = self.osc.next(rest);
+            self.term.vt_write(&rest[..n]);
+            used += n;
             if let Some(reply) = self.osc.take_reply() {
                 self.effects.borrow_mut().replies.extend_from_slice(reply);
             }
-            if let Some(event) = event {
-                let command_line = self.on_sniffed(&event);
-                let mut effects = self.effects.borrow_mut();
-                effects.events.push(event);
-                effects
-                    .events
-                    .extend(command_line.map(VtEvent::CommandLine));
+            match found {
+                Some(Sniffed::Event(event)) => {
+                    let command_line = self.on_sniffed(&event);
+                    let mut effects = self.effects.borrow_mut();
+                    effects.events.push(event);
+                    effects
+                        .events
+                        .extend(command_line.map(VtEvent::CommandLine));
+                }
+                Some(Sniffed::Image(capture)) if self.images.limit > 0 => {
+                    let at = Geometry {
+                        cell_width: self.size.cell_width,
+                        cell_height: self.size.cell_height,
+                        cols: self.size.cols,
+                        rows: self.size.rows,
+                        col: self.term.cursor_x().unwrap_or(0),
+                    };
+                    let id = self.images.next_id();
+                    let image = InlineImage::new(capture, at, id, self.images.limit);
+                    return (used, Some(image));
+                }
+                Some(Sniffed::Image(_)) | None => {}
             }
+        }
+        (used, None)
+    }
+
+    /// Put a decoded image at the cursor and move the cursor past it, as its protocol
+    /// does. Earlier iTerm2 or sixel images it covers are deleted: in those protocols an
+    /// image replaces what was in its cells.
+    pub fn place_image(&mut self, image: PreparedImage) {
+        match image.0 {
+            Prepared::Place {
+                id,
+                cols,
+                rows,
+                commands,
+            } => {
+                if self.images.limit == 0 {
+                    return;
+                }
+                let alt = self.alt_screen();
+                self.images
+                    .place(&mut self.term, alt, (id, cols, rows), &commands);
+                self.touch();
+            }
+            Prepared::Download { name, data } => {
+                let mut effects = self.effects.borrow_mut();
+                effects.events.push(VtEvent::Download { name, data });
+            }
+            Prepared::Nothing => {}
         }
     }
 
@@ -1335,7 +1418,16 @@ fn install_effects(
             cell_height: term.height_px().ok()? / u32::from(rows.max(1)),
         })
     })?;
-    term.on_device_attributes(|_| Some(DEVICE_ATTRIBUTES))?;
+    {
+        let effects = effects.clone();
+        term.on_device_attributes(move |_| {
+            Some(if effects.borrow().sixel {
+                DEVICE_ATTRIBUTES_SIXEL
+            } else {
+                DEVICE_ATTRIBUTES
+            })
+        })?;
+    }
     term.on_xtversion(|_| Some(concat!("kukka ", env!("CARGO_PKG_VERSION"))))?;
     Ok(())
 }
@@ -1356,4 +1448,17 @@ const DEVICE_ATTRIBUTES: DeviceAttributes = DeviceAttributes {
         rom_cartridge: 0,
     },
     tertiary: TertiaryDeviceAttributes { unit_id: 0 },
+};
+
+/// [`DEVICE_ATTRIBUTES`] with sixel graphics (feature 4), while images are on.
+const DEVICE_ATTRIBUTES_SIXEL: DeviceAttributes = DeviceAttributes {
+    primary: PrimaryDeviceAttributes::new(
+        ConformanceLevel::VT220,
+        &[
+            DeviceAttributeFeature::SIXEL,
+            DeviceAttributeFeature::ANSI_COLOR,
+            DeviceAttributeFeature::CLIPBOARD,
+        ],
+    ),
+    ..DEVICE_ATTRIBUTES
 };

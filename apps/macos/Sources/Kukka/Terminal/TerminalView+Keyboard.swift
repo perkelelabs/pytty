@@ -90,6 +90,7 @@ extension TerminalView {
     }
 
     override func flagsChanged(with event: NSEvent) {
+        updateHover(commandHeld: event.modifierFlags.contains(.command))
         guard let bit = modifierBit(keyCode: event.keyCode), !hasMarkedText() else { return }
         let mods = event.modifierFlags.kukkaMods
         var e = KukkaKeyEvent()
@@ -154,30 +155,17 @@ extension TerminalView {
         }
     }
 
-    /// Draws the IME composition at the cursor as a native label (the core's frame has no
-    /// preedit yet), underlined like system text fields do.
+    /// Sends the IME composition to the core; the renderer draws it at the cursor
+    /// (underlined, over the cells) with the caret where the input method put it.
     func updatePreedit() {
-        guard markedText.length > 0, let m = metrics else {
-            preeditLabel?.removeFromSuperview()
-            preeditLabel = nil
+        let text = markedText.string
+        guard !text.isEmpty else {
+            core.setPreedit(pane, text: nil, caret: 0)
             return
         }
-        let label = preeditLabel ?? {
-            let l = NSTextField(labelWithString: "")
-            l.drawsBackground = true
-            l.backgroundColor = .textBackgroundColor
-            l.textColor = .textColor
-            addSubview(l)
-            preeditLabel = l
-            return l
-        }()
-        label.attributedStringValue = NSAttributedString(string: markedText.string, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-        ])
-        label.sizeToFit()
-        let s = scale
-        label.setFrameOrigin(NSPoint(x: Double(m.cursor_x) / s, y: Double(m.cursor_y) / s))
+        let caret16 = min(max(markedCaret, 0), (text as NSString).length)
+        let index = String.Index(utf16Offset: caret16, in: text)
+        core.setPreedit(pane, text: text, caret: text.utf8.distance(from: text.startIndex, to: index))
     }
 
     /// Swallows AppKit editing commands (moveLeft:, insertNewline:, ...) from
@@ -200,6 +188,7 @@ extension TerminalView: NSTextInputClient {
         case let s as String: markedText = NSMutableAttributedString(string: s)
         default: return
         }
+        markedCaret = selectedRange.location == NSNotFound ? markedText.length : selectedRange.location
         updatePreedit()
     }
 

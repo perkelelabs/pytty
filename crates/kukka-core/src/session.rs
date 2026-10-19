@@ -74,6 +74,9 @@ pub struct SessionConfig {
     /// Whether programs may write the clipboard (OSC 52); when not, no
     /// [`Event::ClipboardWrite`] is sent.
     pub clipboard_write: bool,
+    /// Memory for inline images (kitty graphics, iTerm2 files, sixel) in bytes, per screen
+    /// (primary and alternate); the oldest images go when it runs out. 0 turns them off.
+    pub image_memory: u64,
 }
 
 impl Default for SessionConfig {
@@ -95,6 +98,7 @@ impl Default for SessionConfig {
             notify_only_unfocused: true,
             clipboard_read: Osc52Read::Ask,
             clipboard_write: true,
+            image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
         }
     }
 }
@@ -161,6 +165,9 @@ pub enum Event {
         line: Option<u32>,
         column: Option<u32>,
     },
+    /// The program sent a file to be saved (OSC 1337 File with `inline=0`, iTerm2's
+    /// `it2dl`). Ask the user before writing it anywhere, e.g. to the downloads folder.
+    Download { name: String, data: Vec<u8> },
     /// The child process exited. The terminal stays readable.
     ChildExited(ExitStatus),
 }
@@ -282,6 +289,7 @@ impl Event {
             | VtEvent::FullReset => return None,
             VtEvent::ITerm2 { key, value } => Self::ITerm2 { key, value },
             VtEvent::BadgeFormat(format) => Self::BadgeFormat(format),
+            VtEvent::Download { name, data } => Self::Download { name, data },
         })
     }
 }
@@ -674,6 +682,7 @@ impl Session {
         vt.set_cursor_defaults(config.cursor_style, config.cursor_blink)?;
         vt.set_option_as_alt(config.option_as_alt);
         vt.set_grapheme_clustering(config.grapheme_clustering)?;
+        vt.set_image_memory(config.image_memory)?;
         // ConPTY keeps its own screen buffer without scrollback.
         vt.set_resize_pulls_scrollback(!cfg!(windows))?;
 
@@ -1034,6 +1043,14 @@ impl Session {
         render.theme = theme;
         render.theme_dirty = true;
         drop(render);
+        self.shared.mark_dirty();
+        Ok(())
+    }
+
+    /// Memory for inline images in bytes per screen; 0 turns them off (see
+    /// [`SessionConfig::image_memory`]). Shrinking it drops the oldest images.
+    pub fn set_image_memory(&self, bytes: u64) -> Result<()> {
+        self.shared.vt.lock().set_image_memory(bytes)?;
         self.shared.mark_dirty();
         Ok(())
     }
@@ -1465,6 +1482,10 @@ impl Session {
         };
         let mut side = self.render.lock();
         let side = &mut *side;
+        if frame.rows.is_empty() {
+            // A new frame, so maybe a new renderer: it has none of the images.
+            side.view.forget_images();
+        }
         let (pending, search, hover) = {
             let mut vt = self.shared.vt.lock();
             if vt.render_held() && self.shared.hold_active() {
@@ -1638,17 +1659,31 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) 
             Err(_) => break,
         };
         *shared.last_output.lock() = Instant::now();
-        let (reply, events, held) = {
-            let mut vt = shared.vt.lock();
-            vt.feed(&buf[..n]);
-            (vt.take_replies(), vt.take_events(), vt.render_held())
-        };
-        if !reply.is_empty() {
-            let _ = replies.send(reply);
-        }
-        shared.vt_events(events);
-        if shared.update_hold(held) {
-            shared.mark_dirty();
+        let mut output = &buf[..n];
+        let mut prepared = None;
+        loop {
+            let (reply, events, held, image) = {
+                let mut vt = shared.vt.lock();
+                if let Some(prepared) = prepared.take() {
+                    vt.place_image(prepared);
+                }
+                let (used, image) = vt.feed_until_image(output);
+                output = &output[used..];
+                (vt.take_replies(), vt.take_events(), vt.render_held(), image)
+            };
+            if !reply.is_empty() {
+                let _ = replies.send(reply);
+            }
+            shared.vt_events(events);
+            if shared.update_hold(held) {
+                shared.mark_dirty();
+            }
+            // An image stopped the feed: decode it without the lock, so frames and input
+            // carry on meanwhile, then place it and feed the rest.
+            match image {
+                Some(image) => prepared = Some(image.prepare()),
+                None => break,
+            }
         }
     }
 }

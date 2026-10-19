@@ -111,6 +111,8 @@ jobs:
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} -- --skip golden_images
 
       - name: Render goldens
+        # Run even when tests failed: one regression must not hide app-level results.
+        if: success() || failure()
         run: |
           if (Test-Path crates/kukka-render/tests/golden/windows) {
             cargo test -p kukka-render --target ${{ matrix.target }} --test golden
@@ -121,15 +123,18 @@ jobs:
           }
 
       - name: Build kukka.exe
+        if: success() || failure()
         run: cargo build -p kukka-windows --target ${{ matrix.target }}
 
       - name: Fetch ConPTY
+        if: success() || failure()
         shell: bash
         run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} debug
 
       # The debug build is a console app: its log goes to stdout/stderr. The script drives the
       # real window (see apps/windows/src/win/window/debug.rs) and exits non-zero on failure.
       - name: Self-test
+        if: success() || failure()
         timeout-minutes: 5
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null

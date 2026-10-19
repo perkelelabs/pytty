@@ -362,3 +362,160 @@ extension Core {
     func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }
     var windowBlur: Bool { kukka_app_window_blur(handle) }
 }
+
+// MARK: - Links, status, sessions, global search
+
+/// One pane's matches in Find in All Panes.
+struct PaneMatches: Identifiable {
+    var pane: PaneID
+    var window: UInt64
+    var count: Int
+    var complete: Bool
+    /// The newest match's line and the match's range in it.
+    var preview: String?
+    var match: Range<String.Index>?
+    var id: UInt64 { pane.raw }
+}
+
+extension Core {
+    /// Cmd held over a pane: underline the link at that pixel; false removes it.
+    @discardableResult
+    func setHover(_ pane: PaneID, at p: CGPoint, held: Bool) -> Bool {
+        kukka_app_set_hover(handle, pane.raw, Float(p.x), Float(p.y), held)
+    }
+
+    func openLink(_ pane: PaneID, at p: CGPoint) -> Bool {
+        kukka_app_open_link(handle, pane.raw, Float(p.x), Float(p.y))
+    }
+
+    func mouseShape(_ pane: PaneID) -> KukkaMouseShape { kukka_app_mouse_shape(handle, pane.raw) }
+
+    /// Opens a file in `links.editor`; false: use the system's handler.
+    func openFile(_ pane: PaneID, path: String, line: Int, column: Int) -> Bool {
+        kukka_app_open_file(handle, pane.raw, path, UInt32(max(line, 0)), UInt32(max(column, 0)))
+    }
+
+    /// The IME composition, caret as a UTF-8 byte offset; nil ends it.
+    func setPreedit(_ pane: PaneID, text: String?, caret: Int) {
+        kukka_app_set_preedit(handle, pane.raw, text, caret)
+    }
+
+    func answerClipboardRead(_ pane: PaneID, primary: Bool, text: String?) {
+        guard var text else {
+            kukka_app_answer_clipboard_read(handle, pane.raw, primary, nil, 0)
+            return
+        }
+        text.withUTF8 {
+            kukka_app_answer_clipboard_read(handle, pane.raw, primary,
+                                            UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count)
+        }
+    }
+
+    /// The visible screen for VoiceOver (UTF-16 offsets).
+    func accessibilityText(_ pane: PaneID) -> (text: String, lineStarts: [Int], cursor: Int?, selection: NSRange?) {
+        guard let raw = kukka_app_accessibility_text(handle, pane.raw) else { return ("", [0], nil, nil) }
+        defer { kukka_accessibility_text_free(raw) }
+        let a = raw.pointee
+        let starts = UnsafeBufferPointer(start: a.line_starts, count: a.line_count).map { Int($0) }
+        return (String(cString: a.text), starts.isEmpty ? [0] : starts,
+                a.cursor < 0 ? nil : Int(a.cursor),
+                a.selection_start < 0 ? nil : NSRange(location: Int(a.selection_start), length: Int(a.selection_length)))
+    }
+
+    func contentGeneration(_ pane: PaneID) -> UInt64 { kukka_app_content_generation(handle, pane.raw) }
+
+    func paneBusy(_ pane: PaneID) -> Bool { kukka_app_pane_busy(handle, pane.raw) }
+
+    /// Panes running a program other than their shell.
+    func busyPanes(_ scope: KukkaScope, id: UInt64 = 0) -> Int { Int(kukka_app_busy_panes(handle, scope, id)) }
+
+    func setWindowFrame(_ window: UInt64, _ frame: NSRect) {
+        kukka_app_set_window_frame(handle, window, frame.minX, frame.minY, frame.width, frame.height)
+    }
+
+    func windowFrame(_ window: UInt64) -> NSRect? {
+        let f = kukka_app_window_frame(handle, window)
+        return f.valid ? NSRect(x: f.x, y: f.y, width: f.width, height: f.height) : nil
+    }
+
+    /// Reopens the last session (`[restore]`); how many windows came back.
+    func restoreSession(stateDir: String?) -> Int { Int(kukka_app_restore_session(handle, stateDir)) }
+    func saveSession(stateDir: String?) { kukka_app_save_session(handle, stateDir) }
+
+    /// Starts (or with an empty pattern ends) Find in All Panes.
+    func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {
+        let mode = caseSensitive.map { $0 ? KUKKA_SEARCH_CASE_SENSITIVE : KUKKA_SEARCH_CASE_INSENSITIVE }
+            ?? KUKKA_SEARCH_CASE_SMART
+        var results: [PaneMatches] = []
+        var error: UnsafeMutablePointer<CChar>?
+        let ok = withUnsafeMutablePointer(to: &results) { sink in
+            kukka_app_search_all(handle, pattern, regex, mode, Self.collectMatches, sink, &error)
+        }
+        guard ok else {
+            defer { kukka_string_free(error) }
+            return .failure(SearchError(message: error.map { String(cString: $0) } ?? "invalid pattern"))
+        }
+        return .success(results)
+    }
+
+    func searchResults() -> [PaneMatches] {
+        var results: [PaneMatches] = []
+        withUnsafeMutablePointer(to: &results) { kukka_app_search_results(handle, Self.collectMatches, $0) }
+        return results
+    }
+
+    @discardableResult
+    func revealMatch(_ pane: PaneID, index: Int = 0) -> Bool { kukka_app_reveal_match(handle, pane.raw, index) }
+
+    private nonisolated static let collectMatches: KukkaPaneMatchesCallback = { userdata, matches in
+        guard let userdata, let m = matches?.pointee else { return }
+        var preview: String?
+        var range: Range<String.Index>?
+        if let raw = m.preview {
+            let bytes = Array(UnsafeBufferPointer(start: UnsafeRawPointer(raw).assumingMemoryBound(to: UInt8.self),
+                                                   count: strlen(raw)))
+            let text = String(decoding: bytes, as: UTF8.self)
+            preview = text
+            let utf8 = text.utf8
+            if m.preview_end <= bytes.count, m.preview_start <= m.preview_end,
+               let lo = utf8.index(utf8.startIndex, offsetBy: m.preview_start, limitedBy: utf8.endIndex),
+               let hi = utf8.index(utf8.startIndex, offsetBy: m.preview_end, limitedBy: utf8.endIndex) {
+                range = lo..<hi
+            }
+        }
+        userdata.assumingMemoryBound(to: [PaneMatches].self).pointee.append(PaneMatches(
+            pane: PaneID(m.pane), window: m.window, count: Int(m.match_count), complete: m.complete,
+            preview: preview, match: range))
+    }
+}
+
+// MARK: - Command palette
+
+struct PaletteItem: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var subtitle: String
+    var shortcut: String?
+    var kind: KukkaPaletteKind
+    /// Character offsets of `title` to embolden.
+    var matched: [Int]
+}
+
+extension Core {
+    func paletteItems(_ query: String) -> [PaletteItem] {
+        var items: [PaletteItem] = []
+        withUnsafeMutablePointer(to: &items) { sink in
+            kukka_app_palette_items(handle, query, { userdata, item in
+                guard let userdata, let i = item?.pointee else { return }
+                userdata.assumingMemoryBound(to: [PaletteItem].self).pointee.append(PaletteItem(
+                    id: String(cString: i.id), title: String(cString: i.title), subtitle: String(cString: i.subtitle),
+                    shortcut: i.shortcut.map { String(cString: $0) }, kind: i.kind,
+                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) }))
+            }, sink)
+        }
+        return items
+    }
+
+    @discardableResult
+    func runPaletteItem(_ id: String) -> Bool { kukka_app_run_palette_item(handle, id) }
+}

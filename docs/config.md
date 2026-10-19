@@ -41,7 +41,11 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `line_height` | number, 0.5 to 3 | `1.0` | Multiplier on the font's natural line height. |
 | `cell_width` | number, 0.5 to 3 | `1.0` | Multiplier on the cell width. |
 | `builtin_box_drawing` | bool | `true` | Draw box drawing, block, braille and powerline characters so they join seamlessly. |
-| `thicken` | bool | `false` | Thicken glyph strokes (macOS font smoothing, emboldening elsewhere). |
+| `thicken` | bool | unset | Thicken glyph strokes (macOS font smoothing, emboldening elsewhere); unset follows the platform (macOS: the system's font smoothing setting; elsewhere off). |
+| `bold_family` | font family | unset | Family for bold text; unset uses `family` (bold synthesized if it has none). |
+| `italic_family` | font family | unset | Family for italic text; unset uses `family`. |
+| `bold_italic_family` | font family | unset | Family for bold italic text; unset uses `italic_family`, then `bold_family`. |
+| `variations` | list of strings | `[]` | Variable font axes for every style, e.g. `"wdth=87.5"`, `"CASL=1"`; weights come from `weight` and `bold_weight`. |
 
 ## `[window]` Window
 
@@ -169,8 +173,15 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch. |
-| `contents` | bool | `false` | Also restore each terminal's screen and scrollback (stored, unencrypted, in the state directory). |
+| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config). |
+| `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
+
+## `[shell_integration]` Shell Integration
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `true` | Load kukka's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). |
+| `features` | list of strings | `["marks", "cwd", "host", "title"]` | What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`. |
 
 ## Profiles
 

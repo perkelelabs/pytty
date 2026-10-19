@@ -208,7 +208,7 @@ the config overrides them.
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
@@ -226,6 +226,33 @@ Inactive-pane dimming is drawn by the frontend, not baked into frames: over ever
 is not its tab's focused pane, a veil of the pane's background colour at opacity
 `config.window.dim_inactive_panes` (0 is off). Re-check it on `LayoutChanged` and
 `ConfigReloaded`.
+
+## Shell integration
+
+Prompt marks, jump to prompt, select output, command notifications, `CommandFinished` and
+profile rules need the shell to report its prompts, commands and directory. kukka makes
+zsh, bash 4.4+, fish, nushell and PowerShell do that by themselves: nothing to install, the
+user's dotfiles untouched (`crates/kukka-core/src/shell_integration.rs`, scripts under
+`shell_integration/`). The workspace calls `config.prepare_shell_integration(&mut
+session_config)` right before each session starts; with `[shell_integration] enabled`
+(default) it rewrites the command and environment of interactive shells only:
+
+| Shell | How it is loaded |
+|---|---|
+| zsh | `ZDOTDIR` points at kukka's `.zshenv`, which restores `ZDOTDIR`, sources the user's `.zshenv` and loads the hooks; zsh then reads the user's `.zprofile`, `.zshrc`, `.zlogin` |
+| bash 4.4+ | `bash --posix` with `ENV` set: the script leaves POSIX mode and runs the startup files bash would have (`/etc/profile` and `~/.bash_profile`/`~/.bash_login`/`~/.profile` for login shells, else `~/.bashrc`). macOS's `/bin/bash` 3.2 is left alone |
+| fish | `vendor_conf.d` script through `XDG_DATA_DIRS` (restored at once); fish 4 emits OSC 133 itself, so only the directory and host are added |
+| nushell | `nu --execute 'source ...'` after the user's config; turns on nushell's own OSC 133/7/2 and adds the host |
+| PowerShell | `-NoExit -Command ". '...'"` after the profile; wraps `prompt` and `PSConsoleHostReadLine` |
+
+The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
+themes such as powerlevel10k and starship build theirs), `133;C` when a command starts,
+`133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
+`file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
+OSC 2 titles (the directory at the prompt, the command while it runs), each per
+`[shell_integration] features` (`marks`, `cwd`, `host`, `title`). They are compiled in and
+written once per process to `<state dir>/shell-integration/<content hash>/` (private to the
+user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never touched.
 
 ## Command palette
 
@@ -428,6 +455,50 @@ ws.save_session(&dir, true)?;   // true: with each terminal's screen and scrollb
 - `Session::snapshot()` and `Session::spawn_restored(config, wakeup, snapshot)` do the same
   for a single session.
 
+## Inline images
+
+Programs can show images with any of the three common protocols. Frames carry them as
+`Frame::images` (placements), `new_images` (pixels the renderer does not have yet) and
+`dropped_images` (uploads to free); see [rendering.md](rendering.md) for how they are drawn.
+
+| Protocol | Sequences | What kukka does |
+|---|---|---|
+| kitty graphics | `ESC _ G ... ESC \` | The engine's implementation: transmission (direct, file, temporary file, shared memory; PNG, RGB, RGBA, gray, zlib), placement at the cursor or relative to another, deletion, queries, `z`, source rectangles, `c`/`r` scaling, sub-cell offsets. |
+| iTerm2 files | `OSC 1337 ; File=args : base64 ST`, or `MultipartFile=args`, `FilePart=base64`..., `FileEnd` | `inline=1` shows PNG, JPEG, GIF (first frame), WebP, BMP, TIFF and ICO. `width`/`height` in cells, `Npx`, `N%` of the grid or `auto`; given both ways with `preserveAspectRatio` (default) the image fits inside that box. Too wide for the rest of the row, it is scaled down to fit. The cursor ends right of the image on its last row, as in iTerm2. `inline=0` (`it2dl`) sends `Event::Download { name, data }`: ask before saving it. |
+| sixel | `DCS P1;P2;P3 q ... ST` | Square pixels, `P2=1` keeps undrawn pixels transparent. The screen scrolls far enough to show the whole image and the cursor ends on the row of the last sixel band at the image's left edge (VT340). DA1 reports sixel support (feature 4). |
+
+- All three live in the engine's kitty image storage, one per screen (primary and
+  alternate). A placement is pinned to its rows: it scrolls with the text, keeps its
+  place through reflow on resize (and its pixel size; kitty placements scaled with `c`/`r`
+  follow the cell size), is cleared with the screen (ED 2) and leaves with the scrollback.
+- Memory: `SessionConfig::image_memory` bytes per screen (default
+  `DEFAULT_IMAGE_MEMORY`, 320 MiB, as kitty and Ghostty); when it runs out the oldest
+  images go. `Session::set_image_memory(bytes)` changes it on reload. 0 turns inline images
+  off: kitty commands are refused, files and sixel data ignored, DA1 stops reporting sixel.
+- iTerm2 and sixel images are drawn under text (`z = -1`), as text written over them in
+  those protocols replaces the image, and a new one deletes the earlier iTerm2 or sixel
+  images it overlaps (a sixel animation drawn in place, a preview redrawn).
+- The PTY reader decodes iTerm2 files and sixel data without holding the terminal lock:
+  `Vt::feed_until_image` stops after the sequence, `InlineImage::prepare()` decodes and
+  scales (downscaling with Lanczos3 to the drawn size, which also keeps less in memory;
+  larger than natural size is left to the renderer, over whole cells), and
+  `Vt::place_image` hands the pixels to the engine as a kitty image and moves the cursor.
+  `Vt::feed` does all three in one call. Sources up to 20000 pixels a side decode, and
+  decoding may allocate at most the image budget; stored images are at most 10000 pixels
+  a side.
+- Frames list the visible placements bottom to top (`z`, then older first), with
+  `offset`, `size` and `source` in the cell grid's device pixels. An image's id identifies
+  its pixels for the whole process: changed pixels (a kitty retransmission, the next
+  animation frame) get a new id and the old one is dropped. Pixels are sent the first time
+  an image is on screen; uploads are dropped when an image has no placement left, and
+  beyond 128 MiB of uploads per pane the ones off screen are dropped (and sent again when
+  they come back). A new `Frame` (a new renderer) gets every visible image again.
+- Not yet: kitty Unicode placeholders (`U=1`) and animation playback, animated GIFs (the
+  first frame shows), sixel display mode (DECSDM) and XTSMGRAPHICS queries. Text written
+  over an image does not erase it; programs that need that use kitty deletion or clear the
+  screen. Whether image sequences from Windows console programs get through ConPTY is not
+  tested yet.
+
 ## Rendering on another thread
 
 Frames can be built on a display-link / vsync thread so rendering never waits for the UI
@@ -476,7 +547,7 @@ off until the next one.
 
 | Call | Does |
 |---|---|
-| `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`/`new_images`/`dropped_images` stay empty until inline images (M3). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
+| `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus and clipboard handling). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
@@ -489,6 +560,7 @@ off until the next one.
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
 | `select_all`, `clear_selection`, `has_selection`, `selected_text` | Selection; text is copied with soft wraps joined and trailing spaces trimmed. |
 | `answer_clipboard_read(target, Some(text) / None)` | Answer an OSC 52 clipboard read (`Event::ClipboardReadRequest { target, confirm }`): read that clipboard (with `confirm`, after asking the user) and send its text, or refuse with `None` (nothing is sent). Only requests the program made are answered, each once. The policy is `SessionConfig::clipboard_read` (config `clipboard.osc52_read`: `ask` by default, `allow`, `deny`: no request events); `set_clipboard_read` changes it on reload. |
+| `set_image_memory(bytes)` | The inline image budget per screen; 0 turns images off. See [Inline images](#inline-images). |
 | `set_clipboard_write(bool)` | Whether OSC 52 writes become `ClipboardWrite` events (`SessionConfig::clipboard_write`, config `clipboard.osc52_write`); refused writes are dropped in the core. |
 | `remote_host() -> Option<RemoteHost { user, host }>` | The machine (and user) the shell reports it runs on: OSC 1337 RemoteHost (`user@host`), or the host of an OSC 7 directory on another machine; `RemoteHost::is_local()`. Changes arrive as `Event::RemoteHostChanged`. |
 | `select(start, end, block)`, `selection() -> Option<SelectionRange { start, end, block }>` | Set and read the selection in viewport cells (`selection` is cut to the viewport, `None` when out of view): accessibility selection APIs (ITextRangeProvider::Select, setSelectedTextRange, AT-SPI). |

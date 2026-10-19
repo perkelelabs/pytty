@@ -80,7 +80,8 @@ impl Workspace {
     /// (typically on quit): tabs, splits, each pane's directory and profile, and with
     /// `contents` each terminal's screen and scrollback.
     pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
-        std::fs::create_dir_all(dir)?;
+        // Private: the snapshots hold scrollback, which can contain secrets.
+        crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
         let windows = self
             .windows
@@ -113,11 +114,11 @@ impl Workspace {
             windows,
         };
         for (name, bytes) in &snapshots {
-            std::fs::write(dir.join(name), bytes)?;
+            crate::config::write_private(&dir.join(name), bytes)?;
         }
         let text = toml::to_string(&saved).map_err(io::Error::other)?;
         let temporary = dir.join(format!("{STATE_FILE}.tmp"));
-        std::fs::write(&temporary, text)?;
+        crate::config::write_private(&temporary, text.as_bytes())?;
         std::fs::rename(&temporary, dir.join(STATE_FILE))?;
         // Snapshots of panes that are gone.
         for entry in std::fs::read_dir(dir)?.flatten() {

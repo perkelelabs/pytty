@@ -12,6 +12,7 @@ use libghostty_vt::render::{
 use libghostty_vt::screen::{CellContentTag, CellWide, RowSemanticPrompt};
 use libghostty_vt::style::{self, StyleColor};
 
+use crate::images::{ImageFrame, ImageSync};
 use crate::search::MatchSpan;
 use crate::{CellPoint, Result, Scrollbar, TermColors, from_rgb};
 
@@ -22,6 +23,7 @@ pub struct RenderView {
     cells: CellIterator<'static>,
     row_cells: Vec<VtCell>,
     text: String,
+    images: ImageSync,
 }
 
 // SAFETY: as for `Vt`: no thread-local engine state, and the handles are only reachable
@@ -36,7 +38,14 @@ impl RenderView {
             cells: CellIterator::new()?,
             row_cells: Vec::new(),
             text: String::new(),
+            images: ImageSync::default(),
         })
+    }
+
+    /// Give every image to the renderer again, as for a new one: frames from here on list
+    /// all visible images in [`RenderFrame::take_images`] uploads.
+    pub fn forget_images(&mut self) {
+        self.images.forget();
     }
 }
 
@@ -61,7 +70,9 @@ pub(crate) fn begin<'a>(
         cells,
         row_cells,
         text,
+        images,
     } = view;
+    let images = images.collect(term)?;
     Ok(PendingRender {
         update: state.begin_update(term)?,
         parts: Parts {
@@ -70,6 +81,7 @@ pub(crate) fn begin<'a>(
             row_cells,
             text,
             overlays,
+            images,
         },
     })
 }
@@ -80,6 +92,7 @@ struct Parts<'a> {
     row_cells: &'a mut Vec<VtCell>,
     text: &'a mut String,
     overlays: Overlays,
+    images: ImageFrame,
 }
 
 /// A render update that has captured the terminal state but not finished processing it.
@@ -194,6 +207,14 @@ pub struct Highlight {
     pub active: bool,
 }
 
+/// A frame's images; see [`RenderFrame::take_images`].
+#[derive(Debug, Default)]
+pub struct FrameImages {
+    pub placements: Vec<kukka_frame::ImagePlacement>,
+    pub new: Vec<kukka_frame::ImageData>,
+    pub dropped: Vec<u64>,
+}
+
 /// A finished render update, read to build a frame.
 pub struct RenderFrame<'a> {
     snapshot: Snapshot<'static, 'a>,
@@ -266,6 +287,17 @@ impl RenderFrame<'_> {
 
     pub fn scrollbar(&self) -> Scrollbar {
         self.parts.overlays.scrollbar
+    }
+
+    /// The visible image placements, bottom to top, with the images the renderer does not
+    /// have yet and the ids of those it can free. Taken once per frame.
+    pub fn take_images(&mut self) -> FrameImages {
+        let images = std::mem::take(&mut self.parts.images);
+        FrameImages {
+            placements: images.placements,
+            new: images.uploads,
+            dropped: images.dropped,
+        }
     }
 
     /// Viewport rows where a prompt starts, with the exit code of the command run from it

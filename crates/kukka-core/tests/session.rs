@@ -817,6 +817,37 @@ fn reports_where_the_shell_runs_and_its_badge() {
     h.session.write(b"\n");
 }
 
+/// ConPTY re-renders its own screen and drops sequences it does not know, images among
+/// them, so this runs on Unix only; the engine's image handling is tested on Windows in
+/// kukka-vt.
+#[cfg(unix)]
+#[test]
+fn shows_inline_images() {
+    // A 1x1 PNG as an iTerm2 file, then a 16x12 sixel.
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033]1337;File=inline=1:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\\a'; \
+         printf 'after\\r\\n\\033Pq#1;2;100;0;0#1!16~-!16~\\033\\\\'; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for("both images", |h| h.frame.images.len() == 2);
+    h.wait_for_text("after");
+    let placements = h.frame.images.clone();
+    // Uploaded once, with the frame that first showed them.
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.new_images.is_empty());
+    assert_eq!(h.frame.images, placements);
+    let mut sizes: Vec<[u32; 2]> = placements.iter().map(|p| p.size).collect();
+    sizes.sort();
+    assert_eq!(sizes, vec![[1, 1], [16, 12]]);
+    // The PNG sits before "after", the sixel on the next row.
+    assert_eq!(h.lines()[0], " after");
+    assert!(placements.iter().any(|p| (p.col, p.row) == (0, 1)));
+    h.session.write(b"\n");
+}
+
 #[test]
 fn wheel_scrolls_the_viewport() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {

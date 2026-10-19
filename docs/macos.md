@@ -77,6 +77,10 @@ config. The Swift side mirrors it and does platform work only:
   font size changes (core `FONT_SIZE_CHANGED`, config reload) call
   `kukka_surface_set_font_size`. The view is flipped, so positions sent to the core are
   top-left pixels.
+- **Live resize.** While the window is in live resize the layer switches to
+  `presentsWithTransaction` and every size change draws synchronously on the main thread
+  (inside the resize transaction), so the grid never lags or stretches against the window
+  edge; the end of the resize flushes and returns to the render thread.
 - **Render threads + vsync.** Each pane has its own render thread with a run loop
   (`RenderThread`, `PaneRenderer`) on which its `NSView.displayLink(target:selector:)`
   (macOS 14+, follows the view's screen) fires, so heavy output or a slow drawable in one
@@ -99,9 +103,15 @@ config. The Swift side mirrors it and does platform work only:
   `performKeyEquivalent`. Command shortcuts go to the menu first; whatever it does not claim
   arrives in keyDown, where the core may still bind it (second chords such as cmd+shift+=).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
-- **IME preedit** is drawn as a native underlined label at the cursor cell
-  (`kukka_surface_metrics`); the candidate window is placed with `firstRect` from the same
-  cursor rectangle. The core's frame has no preedit yet.
+- **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
+  and the renderer draws it over the grid in the terminal font; the candidate window is
+  placed with `firstRect` from the cursor rectangle (`kukka_surface_metrics`).
+- **Links.** While Cmd is held, pointer moves and modifier changes call
+  `kukka_app_set_hover`: the core underlines the hyperlink or detected URL / path under the
+  pointer and `kukka_app_mouse_shape` turns the cursor into a pointing hand. Cmd-click runs
+  `kukka_app_open_link`; the core answers with `OPEN_URL` (opened with `NSWorkspace`) or
+  `OPEN_FILE` (`config.editor_command` with line and column, in a new tab when
+  `editor_in_terminal`, else the default app). Smoke runs only log what would open.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
   focus-on-click); an `IGNORED` right click shows the context menu (core actions). Scrolling
   goes to `kukka_app_scroll` in lines (trackpad points divided by the cell height, wheel
@@ -112,6 +122,9 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
   files become backslash-escaped paths plus a trailing space (`ShellEscape`, like
   Terminal.app).
+- **Clipboard reads** (OSC 52 query): `CLIPBOARD_READ` with confirmation shows an
+  Allow / Deny sheet naming the pane; the answer (pasteboard text or nothing) goes back
+  through `kukka_app_answer_clipboard_read`.
 - **Services as requestor**: the selection is offered to services (Look Up, Search with
   Google, ...) and service results are pasted.
 
@@ -155,11 +168,11 @@ config. The Swift side mirrors it and does platform work only:
   determinate panes, red on error).
 - **Accessibility** (`TerminalView+Accessibility.swift`). Each pane is an `AXTextArea`
   ("terminal") whose value is the visible screen, one line per row (built from the rendered
-  frame by `kukka_surface_text`); line ranges, insertion point (the cursor), selected
-  range (the core's selection located on screen), frames of ranges and hit testing come from
-  `AccessibleText` (KukkaModel). New output posts `valueChanged` at most four times a second
-  while VoiceOver runs. A core accessibility text API (exact selection range, scrollback)
-  is requested.
+  core by `kukka_app_accessibility_text`: text, UTF-16 line starts, cursor and the exact
+  selection range); line ranges, frames of ranges and hit testing come from
+  `AccessibleText` (KukkaModel). `kukka_app_content_generation` tells whether the text
+  changed, so new output posts `valueChanged` (at most four times a second while VoiceOver
+  runs) only when it did.
 - **Translucent windows.** With `[window] opacity` below 1 the tab window becomes
   non-opaque and the renderer draws the background colour at that opacity; with
   `window.blur` an `NSVisualEffectView` (behind-window blending) under the terminal blurs
@@ -187,6 +200,41 @@ config. The Swift side mirrors it and does platform work only:
   The pane's badge (`kukka set-badge`, a profile's badge; `kukka_app_pane_badge`) is drawn
   as large translucent text at the top right of the pane and follows the same event.
   `ACTIVATE_WINDOW` (jump to a search match in another window) brings that window front.
+- **Dim inactive panes** (`window.dim_inactive_panes`, the frontend's job by design): a
+  veil layer of the pane's own background colour (`KukkaSurfaceMetrics.background`) at that
+  opacity over every pane that is not its tab's focused pane; tabs with one pane and zoomed
+  tabs never dim, and window focus does not matter. Recomputed after every event batch, so
+  layout changes and config reloads apply at once, without redrawing frames.
+- **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
+  (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts window
+  (`show_shortcuts`: every action with the shortcut bound now, searchable), Find in All
+  Panes, the command palette, or toggles the hotkey window. The menu shows the core's
+  shortcuts for all of them; nothing is overridden natively.
+- **Command palette** (`CommandPaletteController.swift`, `command_palette`, cmd+shift+p): a
+  Spotlight-style floating panel near the top of the window. Every keystroke asks
+  `kukka_app_palette_items` (the core ranks actions, tabs, profiles and colour schemes and
+  returns the matched character positions, drawn bold, plus the shortcut); the arrows move,
+  Return runs `kukka_app_run_palette_item`, Escape or losing focus closes it.
+- **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
+  search field, regex and case toggles and a list of panes with their matching lines
+  (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
+  choosing a match calls `kukka_app_reveal_match`, which focuses the pane, selects its tab
+  and scrolls to the line (`ACTIVATE_WINDOW` brings another window front).
+- **Tab status** (`TabIndicator.swift`). `STATUS_CHANGED` carries the pane's `attention()`
+  state (working, done, blocked, error, idle, set by OSC 21337 / 7501 and shell
+  integration); the tab shows it as a coloured dot or spinner in its `accessoryView`
+  (progress takes precedence). Notifications for finished long commands come from the core
+  (`NOTIFICATION`), the frontend times nothing itself.
+- **Closing with running programs** (`CloseGuard.swift`, `[window] confirm_close`): closing
+  a pane, tab or window and quitting ask `kukka_app_busy_panes` / `kukka_app_pane_busy` and
+  show "N programs are still running" with Close / Cancel when any pane runs something
+  besides its shell. Smoke runs log the question and close.
+- **Session restore** (`[restore]`, `enabled` defaults to true, `contents` to false). Every
+  window move and resize reports its frame (`kukka_app_set_window_frame`); quitting calls
+  `kukka_app_save_session` and launch calls `kukka_app_restore_session`, which recreates
+  windows, tabs, splits, working directories and (with `contents`) scrollback;
+  `kukka_app_window_frame` puts each window back where it was. Smoke runs use
+  `KUKKA_STATE_DIR` or a temp directory, never the real state.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
   right after the core is created, so every session gets `KUKKA_SOCKET`; requests run in the
   event poll. `kukka toggle-hotkey-window` and `kukka notify` arrive as
@@ -199,6 +247,8 @@ config. The Swift side mirrors it and does platform work only:
 - **Entitlements.** Not sandboxed. Hardened runtime with camera, microphone, contacts,
   calendars, location, photos and Apple Events entitlements plus usage strings: TCC attributes
   requests from programs run in the terminal to the app, and without these they are denied.
+- **Licenses.** `bundle.sh` copies `docs/licenses.md` to `Kukka.app/Contents/Resources`;
+  "Acknowledgements" in the Help menu opens it.
 
 ## Rust bridge (kukka-ffi)
 
@@ -208,7 +258,9 @@ config. The Swift side mirrors it and does platform work only:
   are valid during a callback or owned (`kukka_string_free`). A panic aborts instead of
   unwinding into Swift. `KUKKA_ABI_VERSION` is checked at launch.
 - cbindgen 0.29 (`crates/kukka-ffi/cbindgen.toml`) generates `include/kukka.h`; next to it,
-  `module.modulemap` declares the Clang module `KukkaCore`.
+  `module.modulemap` declares the Clang module `KukkaCore`. The crate is macOS only
+  (`#![cfg(target_os = "macos")]`): elsewhere it compiles to nothing, so
+  `cargo check --workspace` and `cargo xwin check --workspace` work on every platform.
 - `scripts/build-core.sh` builds the static library per target with
   `MACOSX_DEPLOYMENT_TARGET=14.0`, combines the slices with `lipo` and wraps the result with
   `xcodebuild -create-xcframework` into `apps/macos/Frameworks/KukkaCore.xcframework`
@@ -220,10 +272,8 @@ config. The Swift side mirrors it and does platform work only:
 
 - "New Kukka Window/Tab Here" Services and opening folders need a working-directory
   parameter for new windows and tabs; removed from Info.plist until then.
-- Close confirmation for running programs (`[window] confirm_close`) needs a "has a running
-  foreground program" query.
-- Long-command notifications, preedit drawn by the renderer, dimming inactive panes
-  (`window.dim_inactive_panes`; owner to be decided).
+- The renderer's `try_render` (skip the frame when no drawable is free) is not used:
+  per-pane render threads already keep a slow pane from delaying the others.
 
 ## Verifying (debug builds)
 
@@ -246,9 +296,11 @@ gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapsh
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
-`find:<pattern>` / `findregex:<pattern>`, `settings:<section>` (snapshots then capture the
+`find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
+`palette:<query>` (snapshots capture the palette), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `menu:<txt>`, `hotkey`, `quit`. `KUKKA_TRACE_EVENTS=1` logs every core event.
+banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `hotkey`, `quit`.
+`KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
 runs a script file (or stdin) against the debug app:

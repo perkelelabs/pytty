@@ -278,6 +278,7 @@ impl Renderer {
         self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
         grid::image_draws(frame, &metrics, &mut self.images);
         let bg = frame.background;
+        let contrast = self.fonts.text_contrast();
         let uniforms = Uniforms {
             viewport: [self.size.0 as f32, self.size.1 as f32],
             grid_origin: [left as f32, top as f32],
@@ -289,6 +290,8 @@ impl Renderer {
                 bg.b as f32 / 255.0,
                 frame.background_opacity.clamp(0.0, 1.0),
             ],
+            text_gamma: contrast.gamma_ratios,
+            text_contrast: [contrast.enhanced_contrast, 0.0, 0.0, 0.0],
         };
         self.atlas.flush(self.backend.as_mut());
         let row_lengths = self.grid.upload(self.backend.as_mut());

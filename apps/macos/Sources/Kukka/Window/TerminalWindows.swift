@@ -16,6 +16,9 @@ final class TerminalWindows: CoreDelegate {
     var pendingPanel: NSWindow?
     /// `kukka toggle-hotkey-window`, the `toggle_hotkey_window` action.
     var onToggleHotkeyWindow: (() -> Void)?
+    /// Find in All Panes, created on first use.
+    private(set) lazy var globalFind = GlobalFindController(windows: self)
+    private var globalFindNeedsRefresh = false
     /// App UI the core asks for (Settings, the shortcut list).
     var onShowUi: ((KukkaUi) -> Void)?
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
@@ -27,8 +30,9 @@ final class TerminalWindows: CoreDelegate {
     private var reloadWarnings: [String]?
 
     private(set) lazy var attention = Attention(windows: self)
-    /// OSC 9;4 progress per pane.
+    /// OSC 9;4 progress and program status per pane, for tab indicators.
     private var progress: [PaneID: PaneProgress] = [:]
+    private var status: [PaneID: PaneStatus] = [:]
     private var tabGroupObservations: [NSKeyValueObservation] = []
     private var reconcileScheduled = false
 
@@ -45,6 +49,10 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func view(for pane: PaneID) -> TerminalView? { paneViews[pane] }
+
+    func group(of pane: PaneID) -> WindowGroup? {
+        groups.values.first { $0.layout?.panes.contains(pane) == true }
+    }
 
     /// Some pane, for actions that need a target but no particular one (open_config).
     var anyPane: PaneID? { groups.values.lazy.compactMap(\.focusedPane).first }
@@ -154,11 +162,26 @@ final class TerminalWindows: CoreDelegate {
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
             paneViews[event.pane]?.findStatusChanged(total: Int(event.count), selected: event.index < 0 ? nil : Int(event.index))
+            globalFindNeedsRefresh = true
         case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
             paneViews[event.pane]?.showBadge(core.badge(event.pane))
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
+        case KUKKA_EVENT_KIND_STATUS_CHANGED:
+            let value = PaneStatus(state: KukkaProgramState(rawValue: UInt32(event.code)), app: event.title,
+                                   text: event.text, progress: event.index < 0 ? nil : Int(event.index))
+            status[event.pane] = value.urgency < 9 ? value : nil
+            showProgress()
+        case KUKKA_EVENT_KIND_OPEN_URL:
+            if let text = event.text, let url = URL(string: text) { open(url) }
+        case KUKKA_EVENT_KIND_OPEN_FILE:
+            guard let path = event.text else { return }
+            if !core.openFile(event.pane, path: path, line: Int(event.count), column: Int(event.index)) {
+                open(URL(filePath: path))
+            }
+        case KUKKA_EVENT_KIND_CLIPBOARD_READ:
+            paneViews[event.pane]?.answerClipboardRead(primary: event.primary, confirm: event.code != 0)
         case KUKKA_EVENT_KIND_SHOW_UI:
             let ui = KukkaUi(rawValue: UInt32(event.code))
             if ui == KUKKA_UI_TOGGLE_HOTKEY_WINDOW { onToggleHotkeyWindow?() } else { onShowUi?(ui) }
@@ -190,6 +213,10 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func coreDidHandleEvents(_ core: Core) {
+        if globalFindNeedsRefresh {
+            globalFindNeedsRefresh = false
+            globalFind.refresh()
+        }
         if let warnings = reloadWarnings {
             reloadWarnings = nil
             paneViews.values.forEach { $0.reloadFont() }
@@ -203,11 +230,13 @@ final class TerminalWindows: CoreDelegate {
         showProgress()
     }
 
-    /// Progress in each tab (its first pane that reports some) and in the Dock tile.
+    /// Each tab's indicator (most urgent program status, else progress) and the Dock tile.
     private func showProgress() {
         for group in groups.values {
             for tab in group.layout?.tabs ?? [] {
-                tabs[tab.id]?.showProgress(tab.root.panes.lazy.compactMap { self.progress[$0] }.first)
+                let panes = tab.root.panes
+                tabs[tab.id]?.showIndicator(TabIndicator.pick(
+                    statuses: panes.compactMap { status[$0] }, progress: panes.compactMap { progress[$0] }))
             }
         }
         attention.showProgress(Array(progress.values))
@@ -227,6 +256,7 @@ final class TerminalWindows: CoreDelegate {
         let liveTabs = Set(layouts.flatMap { $0.tabs.map(\.id) })
         for (pane, view) in paneViews where !livePanes.contains(pane) {
             progress[pane] = nil
+            status[pane] = nil
             view.teardown()
             view.removeFromSuperview()
             paneViews[pane] = nil
@@ -298,6 +328,15 @@ final class TerminalWindows: CoreDelegate {
                 return
             }
         }
+    }
+
+    /// URLs and files from links go to their default app (never in a smoke run).
+    private func open(_ url: URL) {
+        if FocusPolicy.isSmokeTest {
+            attention.smokeLog.append("open \(url.absoluteString)")
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     /// The `.toml` handler if there is one, else TextEdit.

@@ -53,9 +53,22 @@ final class WindowGroup {
         core.perform(action, pane: pane)
     }
 
+    func tab(of pane: PaneID) -> TabLayout? {
+        layout?.tabs.first { $0.root.panes.contains(pane) }
+    }
+
+    /// The tab's close button: asks first when programs run in it.
     func closeTab(_ tab: UInt64) {
         guard let pane = layout?.tabs.first(where: { $0.id == tab })?.focused else { return }
-        core.perform("close_tab", pane: pane)
+        let window = windows.tabs[tab]?.window
+        CloseGuard.confirm(core, busy: core.busyPanes(KUKKA_SCOPE_TAB, id: tab), what: "this tab", in: window) { [weak self] in
+            self?.core.perform("close_tab", pane: pane)
+        }
+    }
+
+    /// Remembers where the window is for session restore.
+    func windowDidMoveOrResize(_ window: NSWindow) {
+        core.setWindowFrame(id, window.frame)
     }
 
     func tabDidBecomeKey(_ controller: TabWindowController) {
@@ -146,8 +159,14 @@ final class WindowGroup {
         if let view = views[active.focused] { controller.focus(view) }
     }
 
-    /// Sizes a new window to the configured grid and cascades it from the key window.
+    /// Sizes a new window to the configured grid and cascades it from the key window; a
+    /// restored window goes back where it was.
     private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double) {
+        if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
+            window.setFrame(frame, display: false)
+            FocusPolicy.show(window)
+            return
+        }
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let grid = core.initialGrid(pane: firstPane, fontSize: fontSize, scale: scale)
         if grid.cols > 0 {

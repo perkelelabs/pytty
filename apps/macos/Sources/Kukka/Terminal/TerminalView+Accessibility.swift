@@ -2,23 +2,17 @@ import AppKit
 import KukkaCore
 import KukkaModel
 
-// VoiceOver: the pane is a read-only text area whose value is the visible screen. Lines are
-// terminal rows; the insertion point is the cursor; the selection is the core's selection
-// located on screen.
+// VoiceOver: the pane is a read-only text area whose value is the visible screen
+// (`accessibility_text` from the core: text, row starts, cursor and selection in UTF-16).
 
 extension TerminalView {
-    /// The visible screen as of the last frame.
-    var accessibleText: AccessibleText {
-        guard let surface, let raw = kukka_surface_text(surface) else { return AccessibleText("") }
-        defer { kukka_string_free(raw) }
-        return AccessibleText(String(cString: raw))
+    /// The visible screen now, with the core's cursor and selection.
+    private var screen: (text: AccessibleText, cursor: Int?, selection: NSRange?) {
+        let a = core.accessibilityText(pane)
+        return (AccessibleText(a.text), a.cursor, a.selection)
     }
 
-    /// The cursor cell from the surface metrics.
-    private var cursorCell: (row: Int, column: Int)? {
-        guard let m = metrics, m.cell_width > 0 else { return nil }
-        return (Int((m.cursor_y - m.padding) / m.cell_height), Int((m.cursor_x - m.padding) / m.cell_width))
-    }
+    var accessibleText: AccessibleText { screen.text }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
@@ -35,15 +29,14 @@ extension TerminalView {
     override func accessibilitySelectedText() -> String? { core.selectionText(pane) ?? "" }
 
     override func accessibilitySelectedTextRange() -> NSRange {
-        let text = accessibleText
-        if let selection = core.selectionText(pane), let range = text.range(of: selection) { return range }
+        let s = screen
         // No selection: an empty range at the cursor (the insertion point).
-        guard let cursor = cursorCell else { return NSRange(location: 0, length: 0) }
-        return NSRange(location: text.offset(row: cursor.row, column: cursor.column), length: 0)
+        return s.selection ?? NSRange(location: s.cursor ?? 0, length: 0)
     }
 
     override func accessibilityInsertionPointLineNumber() -> Int {
-        cursorCell?.row ?? 0
+        let s = screen
+        return s.text.line(for: s.cursor ?? 0)
     }
 
     override func accessibilityLine(for index: Int) -> Int { accessibleText.line(for: index) }
@@ -84,13 +77,17 @@ extension TerminalView {
         return NSRange(location: accessibleText.offset(row: row, column: column), length: 1)
     }
 
-    /// New output: let VoiceOver know (at most a few times a second). The time check comes
-    /// first; asking whether VoiceOver runs is not free.
+    /// New output: let VoiceOver know when the visible text changed (the core's content
+    /// generation), at most a few times a second; the time check comes first because asking
+    /// whether VoiceOver runs is not free.
     func announceOutputChanged() {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastAccessibilityAnnouncement > 0.25 else { return }
         lastAccessibilityAnnouncement = now
         guard NSWorkspace.shared.isVoiceOverEnabled else { return }
+        let generation = core.contentGeneration(pane)
+        guard generation != lastContentGeneration else { return }
+        lastContentGeneration = generation
         NSAccessibility.post(element: self, notification: .valueChanged)
     }
 }

@@ -93,39 +93,40 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// OSC 9;4 progress in the native tab: a small pie (determinate) or spinner, a warning
-    /// symbol for errors, nothing without progress.
-    func showProgress(_ progress: PaneProgress?) {
+    /// The tab's indicator (`accessoryView` of the native tab): what a program reports
+    /// (blocked, error, done, working) or OSC 9;4 progress; nothing otherwise.
+    func showIndicator(_ indicator: TabIndicator?) {
         guard let tab = window?.tab else { return }
-        guard let progress, progress.isActive else {
+        guard let indicator else {
             tab.accessoryView = nil
+            tab.toolTip = nil
             return
         }
-        if progress.state == KUKKA_PROGRESS_STATE_ERROR {
-            let image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Error")
+        tab.toolTip = indicator.tooltip
+        switch indicator.look {
+        case .symbol(let name, let color):
             let view = tab.accessoryView as? NSImageView ?? NSImageView()
-            view.image = image
-            view.contentTintColor = .systemRed
+            view.image = NSImage(systemSymbolName: name, accessibilityDescription: indicator.tooltip)
+            view.contentTintColor = color
             tab.accessoryView = view
-            return
+        case .progress(let percent):
+            let p = tab.accessoryView as? NSProgressIndicator ?? {
+                let p = NSProgressIndicator()
+                p.style = .spinning
+                p.controlSize = .small
+                p.minValue = 0
+                p.maxValue = 100
+                return p
+            }()
+            p.isIndeterminate = percent == nil
+            if let percent {
+                p.doubleValue = Double(percent)
+                p.stopAnimation(nil)
+            } else {
+                p.startAnimation(nil)
+            }
+            tab.accessoryView = p
         }
-        let indicator = tab.accessoryView as? NSProgressIndicator ?? {
-            let p = NSProgressIndicator()
-            p.style = .spinning
-            p.controlSize = .small
-            p.minValue = 0
-            p.maxValue = 100
-            return p
-        }()
-        let determinate = progress.percent != nil && progress.state != KUKKA_PROGRESS_STATE_INDETERMINATE
-        indicator.isIndeterminate = !determinate
-        if determinate {
-            indicator.doubleValue = Double(progress.percent ?? 0)
-            indicator.stopAnimation(nil)
-        } else {
-            indicator.startAnimation(nil)
-        }
-        tab.accessoryView = indicator
     }
 
     /// Puts keyboard focus on `pane`'s view.
@@ -147,6 +148,14 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         // Tab close button, red close button, Close Tab in the tab's context menu.
         group?.closeTab(tabID)
         return false
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if let window { group?.windowDidMoveOrResize(window) }
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        if let window { group?.windowDidMoveOrResize(window) }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

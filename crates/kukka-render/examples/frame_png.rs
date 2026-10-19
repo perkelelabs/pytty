@@ -5,7 +5,7 @@
 //!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
 //! ```
 //! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
-//! overlay, transparent, image, image_layers, image_kitty, icons, busy (200x60 of code). `--bench N` then times N
+//! overlay, transparent, image, image_layers, image_kitty, icons, parity, busy (200x60 of code). `--bench N` then times N
 //! full redraws, N one-row updates and N cursor-only frames (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
@@ -34,6 +34,7 @@ fn scene(name: &str, cell: (u32, u32)) -> Option<Frame> {
         "image_layers" => support::image_layers_scene(cell),
         "image_kitty" => support::image_kitty_scene(cell),
         "icons" => support::icons_scene(),
+        "parity" => support::parity_scene(),
         "busy" => support::busy_scene(200, 60),
         _ => return None,
     })

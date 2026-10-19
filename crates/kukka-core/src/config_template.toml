@@ -16,7 +16,11 @@
 # line_height = 1.0
 # cell_width = 1.0
 # builtin_box_drawing = true  # seamless box drawing and powerline symbols
-# thicken = false
+# thicken = true             # default: macOS follows the system's font smoothing; off elsewhere
+# bold_family = "JetBrains Mono"     # default: family (bold synthesized if needed)
+# italic_family = "Victor Mono"      # default: family
+# bold_italic_family = "Victor Mono" # default: italic_family, then bold_family
+# variations = ["wdth=87.5"]  # variable font axes, "tag=value"
 
 [window]
 # columns = 100
@@ -99,6 +103,10 @@
 # name = "jira"
 # regex = '\b[A-Z]+-\d+\b'
 # url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
+
+[shell_integration]
+# enabled = true              # zsh, bash 4.4+, fish, nushell, PowerShell: nothing to install
+# features = ["marks", "cwd", "host", "title"]
 
 [restore]
 # enabled = true              # reopen last session's windows, tabs and splits

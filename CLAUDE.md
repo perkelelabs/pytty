@@ -9,6 +9,8 @@
 - Never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init)
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config
 - No AI features
+- Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)
+- Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
 - GUI test runs on the dev Mac must never activate/steal focus (user is typing): accessory activation policy, no `activate()`, scripted input only
 - Verify every platform before calling work done: macOS native, Windows via `cargo xwin`, Linux via Docker `fedora:44`
 - Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)

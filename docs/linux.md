@@ -81,29 +81,39 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   `kukka-translucent`) so the renderer's translucent background shows through.
   `window.blur` is not available to GTK clients (KDE's blur protocol is not exposed; GNOME
   has none).
-- **Notifications** (`[notifications]`): OSC 9/777 and long-command notices (OSC 133 C to D
-  taking at least `long_command_seconds`) become a `GNotification` when the pane is not in
-  view (window inactive or another pane focused), a toast otherwise unless
-  `only_when_unfocused`. `bell` plays the system bell (`gtk_widget_error_bell`), flashes
-  the pane, both or neither; `bell_attention` sends a notification for bells in background
-  panes (GTK 4 has no urgency hint).
-- **Progress** (OSC 9;4): the pane's tab shows a spinner (`AdwTabPage:loading`), an error
-  icon on failure and the percentage as tooltip; the average determinate progress goes to
-  `com.canonical.Unity.LauncherEntry.Update` on the session bus (`application://dev.kukka.Kukka.desktop`),
-  which Dash to Dock, Ubuntu Dock and KDE's task manager show on the app icon.
-- **Clipboard** (`[clipboard]`): `osc52_write` gates OSC 52 writes; `copy_on_select` and
-  `confirm_paste` are applied by the core.
-
+- **Notifications** (`[notifications]`): OSC 9/777 notifications and the core's own
+  long-command notices (it times OSC 133 `C` to `D` and posts a `Notification`) become a
+  `GNotification` when the pane is not in view (window inactive or another pane focused), a
+  toast otherwise unless `only_when_unfocused`. `bell` plays the system bell
+  (`gtk_widget_error_bell`), flashes the pane, both or neither; `bell_attention` sends a
+  notification for bells in background panes (GTK 4 has no urgency hint).
+- **Tab status** (`StatusChanged`, `Progress`): each tab shows its most urgent pane status
+  from `session.status()`: blocked (question icon), error or failed progress (error icon),
+  done (check mark), working or OSC 9;4 progress (spinner, percentage as tooltip); the
+  record's app, title and message are the tooltip. Blocked, error and done tabs ask for
+  attention (`AdwTabPage:needs-attention`) until selected. The average determinate progress
+  also goes to `com.canonical.Unity.LauncherEntry.Update` on the session bus
+  (`application://dev.kukka.Kukka.desktop`), which Dash to Dock, Ubuntu Dock and KDE's
+  task manager show on the app icon.
+- **Clipboard** (`[clipboard]`): the core enforces `osc52_write`, `copy_on_select` and
+  `confirm_paste`. OSC 52 reads arrive as `ClipboardReadRequest { target, confirm }`; with
+  `confirm` (`osc52_read = "ask"`) an `AdwAlertDialog` asks first, then the clipboard text
+  (or nothing on Deny) goes back through `answer_clipboard_read`.
+- **Closing with programs running** (`window.confirm_close`): closing a window or a tab
+  (close button) and quitting ask with an `AdwAlertDialog` ("2 programs are still
+  running") when `busy_panes(Window / Tab / All)` is not empty.
+- **Session restore** (`[restore]`): the first activation calls `restore_session` on the
+  state directory and, if windows came back, sizes them from `window_frame` (Wayland gives
+  clients no position); otherwise it opens a new window. Window size changes go to
+  `set_window_frame`; `shutdown` calls `save_session(dir, restore.contents)`.
 ## Accessibility
 
-`TerminalWidget` has the `terminal` role and implements `GtkAccessibleText` (GTK 4.14+),
-so AT-SPI clients (Orca, Accerciser) read it like text: contents by range, character, word
-and line, and the caret at the core's cursor cell. Screen text comes from the frame (blank
-cells as spaces, wide-character spacers dropped, trailing blanks trimmed; `a11y_text.rs`,
-unit-tested). After output, at most every 250 ms, the widget reports one replaced range
-(the minimal diff, usually appended text) and caret moves, so screen readers hear only
-what changed. Interim: visible screen only and no selection; the core's
-`accessibility_text()` / `selection()` will replace the frame-derived text.
+`TerminalWidget` has the `terminal` role and implements `GtkAccessibleText` (GTK 4.14+)
+over the core's `Session::accessibility_text()`: the viewport text, the cursor and the
+selection as character offsets. AT-SPI clients (Orca, Accerciser) read it by range,
+character, word and line (`a11y_text.rs`, unit-tested). After frames, at most every 250 ms,
+the widget reports one replaced range (the minimal diff, usually appended output), caret
+moves and selection changes, so screen readers hear only what changed.
 
 ## Scripting socket
 
@@ -143,11 +153,24 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   core's cursor cell, which is also the IME candidate-window position.
 - **Menus** (`menus.rs`) list core action ids; items activate `win.do('<id>')` with the
   core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt
-  on `ConfigReloaded`. Frontend-only items: Preferences, Keyboard Shortcuts, About, Move to
+  on `ConfigReloaded`. Preferences (`ctrl+,`), Keyboard Shortcuts, Command Palette, Find in
+  All Panes and Toggle Hotkey Window are core actions that come back as
+  `WorkspaceEvent::Ui`; the frontend only shows the UI. Frontend-only items: About, Move to
   New Window, the tab overview button.
-
+- **Command palette** (`palette.rs`, Ctrl+Shift+P): the core's `palette_items(query)`
+  (enabled actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
+  `GtkListView`, re-queried on every keystroke. Matched characters (`matched`) are bold,
+  shortcuts are keycaps in the core's `shortcut_label` order (Ctrl+Shift+O); Up/Down move
+  the selection from the search field, Enter or a click runs `run_palette_item`.
+- **Find in All Panes** (`global_find.rs`): `search_all` on every edit (after the search
+  delay), one row per pane with its match count and the newest match in context (bold);
+  activating a row calls `reveal_match`. `SearchUpdated` refreshes the rows from
+  `search_results()` while panes search their history.
 ## Terminal pane
 
+- **Crash containment.** The frame tick runs rendering under `catch_unwind`: a panic there
+  (for example a wgpu validation error) would otherwise unwind into GTK and abort the whole
+  app. A failed pane logs, gets a fresh renderer (twice at most), then keeps its last frame.
 - **Rendering.** Each pane has a `Session` handle (`session_handle`) and its own
   `PaneRenderer`. `Notify::Pane` calls `queue_frame()`, which installs a one-shot frame
   clock tick; the tick resizes if needed, calls `fill_frame` only when `needs_render()`,
@@ -165,6 +188,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Mouse.** A legacy event controller forwards press, release and motion in surface
   pixels to `Workspace::mouse` (selection, click counting, reporting, focus). `Ignored`
   right clicks open the context menu, middle clicks paste the primary selection.
+- **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
+  `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
+  releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
+  `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
+  `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
+  `perform_with(NewTab, SpawnOptions { command })`), or `GtkFileLauncher` when no editor is
+  set. The pointer follows `session.mouse_shape()` (a hand over links, OSC 22 shapes).
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
   reporting, alternate-screen arrows).
@@ -259,6 +289,13 @@ scripts/linux.sh screenshot config-error     # broken config -> banner, old conf
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
+scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
+scripts/linux.sh screenshot palette          # command palette filtered by "split"
+scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
+scripts/linux.sh screenshot busy             # quit with a program running -> confirmation
+scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
+scripts/linux.sh screenshot status           # failed progress in a background tab
+scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
 ```
 
@@ -270,7 +307,8 @@ debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's ste
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
 `find` / `find-regex`, `resize w h`, `exec <shell command>`, `expect-windows <n>`,
-`windows`, `shot <name>`. Screenshots wait until no pane has a
+`windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `shot <name>`. A
+`<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
@@ -282,7 +320,9 @@ tab, and a window resize with reflow.
 
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
-- Close confirmation for running programs (`[window] confirm_close`) is not wired yet.
-- No hyperlink hover/open (OSC 8, Ctrl+click) or pointer shapes requested by programs yet.
+- Close confirmation covers the window close button, tab close buttons and `quit`; the
+  `close_pane` / `close_tab` / `close_window` shortcuts close immediately (the core performs
+  them without asking).
+- Session restore cannot place windows: Wayland lets clients choose only their size.
 - Fractional scaling follows `GdkSurface::scale()` but has only been verified at scale 1
   (headless weston).

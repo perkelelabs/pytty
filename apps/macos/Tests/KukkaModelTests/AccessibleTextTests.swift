@@ -20,8 +20,3 @@ private let screen = AccessibleText("$ ls\nfoo 你好\n\nlast")
     #expect(screen.position(of: offset) == (1, 5))
     #expect(screen.offset(row: 0, column: 99) == 4)
 }
-
-@Test func selectionIsFoundOnScreen() {
-    #expect(screen.range(of: "你好") == NSRange(location: 9, length: 2))
-    #expect(screen.range(of: "missing") == nil)
-}

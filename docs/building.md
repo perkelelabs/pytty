@@ -64,6 +64,7 @@ in about a second after the build.
 | Render a sample frame to PNG | `CARGO_TARGET_DIR=target/render cargo run -p kukka-render --example frame_png -- out.png [--scene NAME] [--test-font] [--font FAMILY] [--scale 2]` |
 | Frame timings (200x60 cells) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example frame_png -- /tmp/busy.png --scene busy --bench 50` |
 | Regenerate the Nerd Font icon rules and the built-in Symbols Nerd Font after a Nerd Fonts release (bump `VERSION`; downloads to `target/nerd-fonts`; check [licenses.md](licenses.md)) | `uv run crates/kukka-text/scripts/nerd_fonts.py` |
+| macOS: kukka's text weight against CoreText as Terminal.app draws it | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example text_parity -- /tmp/parity.png` |
 | macOS window: render time, present latency, live-resize gaps (opens a window that never takes focus; about 15 s) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]` |
 | Windows type check + lint | `CARGO_TARGET_DIR=target/render-win cargo xwin clippy -p kukka-text -p kukka-render --all-targets --target x86_64-pc-windows-msvc` |
 | Linux test + lint (Docker, includes dmabuf export) | `scripts/linux.sh cargo test -p kukka-text -p kukka-render --target-dir /target/render` (and `cargo clippy ... --all-targets`) |
@@ -72,7 +73,7 @@ in about a second after the build.
 Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
 `*.actual.png` and `*.diff.png` to the target dir and print the path. `frame_png` scenes:
 showcase (default), text, wide, presentation, preedit, box, decoration, cursor, overlay,
-transparent, image, image_layers, icons, busy.
+transparent, image, image_layers, image_kitty, icons, parity, busy.
 
 ## Windows
 
@@ -129,7 +130,8 @@ otherwise), bind-mounts the repo at `/src` and keeps the cargo registry, target 
 (`/target`) and Zig cache in named volumes `kukka-*`, so builds are incremental and nothing is
 written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev/udmabuf` and
 `/dev/dma_heap/system` (present in the colima VM) so lavapipe can export dmabufs;
-`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering.
+`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. Containers run
+with `--ulimit core=0`, so a crash never drops a core file into the repo.
 
 | Task | Command |
 |---|---|

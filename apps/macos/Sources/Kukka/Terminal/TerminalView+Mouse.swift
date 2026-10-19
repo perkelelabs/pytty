@@ -3,9 +3,13 @@ import KukkaCore
 
 extension TerminalView {
     @discardableResult
+    /// Surface pixels from the top-left corner (the view is flipped).
+    func pixelPosition(_ event: NSEvent) -> CGPoint {
+        convertToBacking(convert(event.locationInWindow, from: nil))
+    }
+
     private func sendMouse(_ event: NSEvent, _ action: KukkaMouseAction, _ button: KukkaMouseButton) -> KukkaMouseOutcome {
-        // Surface pixels from the top-left corner (the view is flipped).
-        let p = convertToBacking(convert(event.locationInWindow, from: nil))
+        let p = pixelPosition(event)
         var e = KukkaMouseEvent(action: action, button: button, mods: event.modifierFlags.kukkaMods,
                                 x: Float(p.x), y: Float(p.y))
         return kukka_app_mouse(core.handle, pane.raw, &e)
@@ -13,6 +17,8 @@ extension TerminalView {
 
     override func mouseDown(with event: NSEvent) {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        // Cmd-click opens the link under the pointer instead of starting a selection.
+        if event.modifierFlags.contains(.command), core.openLink(pane, at: pixelPosition(event)) { return }
         sendMouse(event, KUKKA_MOUSE_ACTION_PRESS, KUKKA_MOUSE_BUTTON_LEFT)
     }
 
@@ -37,7 +43,38 @@ extension TerminalView {
         }
     }
 
-    override func mouseMoved(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_NONE) }
+    override func mouseMoved(with event: NSEvent) {
+        lastPointer = pixelPosition(event)
+        updateHover(commandHeld: event.modifierFlags.contains(.command))
+        sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_NONE)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        lastPointer = nil
+        core.setHover(pane, at: .zero, held: false)
+    }
+
+    /// Links are underlined (and the pointer becomes a hand) only while Cmd is held.
+    func updateHover(commandHeld: Bool) {
+        guard let p = lastPointer else { return }
+        core.setHover(pane, at: p, held: commandHeld)
+        pointerShape().set()
+    }
+
+    /// The pointer the core asks for: hand over a link, the program's (OSC 22), else I-beam.
+    func pointerShape() -> NSCursor {
+        switch core.mouseShape(pane) {
+        case KUKKA_MOUSE_SHAPE_POINTER: .pointingHand
+        case KUKKA_MOUSE_SHAPE_DEFAULT, KUKKA_MOUSE_SHAPE_WAIT, KUKKA_MOUSE_SHAPE_PROGRESS, KUKKA_MOUSE_SHAPE_HELP: .arrow
+        case KUKKA_MOUSE_SHAPE_CROSSHAIR: .crosshair
+        case KUKKA_MOUSE_SHAPE_NOT_ALLOWED: .operationNotAllowed
+        case KUKKA_MOUSE_SHAPE_GRAB: .openHand
+        case KUKKA_MOUSE_SHAPE_GRABBING, KUKKA_MOUSE_SHAPE_MOVE: .closedHand
+        case KUKKA_MOUSE_SHAPE_COL_RESIZE: .resizeLeftRight
+        case KUKKA_MOUSE_SHAPE_ROW_RESIZE: .resizeUpDown
+        default: .iBeam
+        }
+    }
     override func mouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_LEFT) }
     override func rightMouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, KUKKA_MOUSE_BUTTON_RIGHT) }
     override func otherMouseDragged(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_MOTION, Self.button(event)) }

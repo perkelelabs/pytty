@@ -17,6 +17,7 @@ mod palette;
 mod render;
 mod settings;
 mod theme;
+mod uia;
 mod util;
 mod window;
 

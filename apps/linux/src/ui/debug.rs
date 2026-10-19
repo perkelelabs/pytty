@@ -107,7 +107,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let start = Instant::now();
                 loop {
                     let windows = app.kukka_windows();
-                    let drawn = windows.iter().flat_map(KukkaWindow::terminals).all(|t| t.has_texture());
+                    let drawn = windows.iter().flat_map(KukkaWindow::terminals).all(|t| !t.is_mapped() || t.has_texture());
                     if windows.len() >= want && drawn {
                         break;
                     }
@@ -225,13 +225,14 @@ fn select(win: &KukkaWindow, arg: &str) {
     term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
 }
 
-/// Waits until no pane (in any window) has a frame pending for a few polls in a row.
+/// Waits until no visible pane (in any window) has a frame pending for a few polls in a row
+/// (panes in hidden tabs get no frame clock ticks until shown).
 async fn settle(_win: &KukkaWindow) {
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
         glib::timeout_future(POLL).await;
         let windows = KukkaApplication::get().map(|app| app.kukka_windows()).unwrap_or_default();
-        let busy = windows.iter().flat_map(KukkaWindow::terminals).any(|t| t.frame_pending());
+        let busy = windows.iter().flat_map(KukkaWindow::terminals).any(|t| t.is_mapped() && t.frame_pending());
         quiet = if busy { 0 } else { quiet + 1 };
     }
 }

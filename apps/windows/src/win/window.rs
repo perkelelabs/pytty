@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
-    DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
+    CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
     PaneScope, SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
@@ -41,6 +41,8 @@ use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
 use super::paint::{self, ChromeView, Fonts};
 use super::findbar::FindBar;
 use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
+use super::uia;
+use windows::Win32::UI::Accessibility::{IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId};
 use super::notify;
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
@@ -248,6 +250,10 @@ pub struct Window {
     find_pane: Cell<Option<PaneId>>,
     /// Command palette / shortcut list / Find in All Panes (created on first use).
     palette: RefCell<Option<Rc<Palette>>>,
+    /// UI Automation root (created when a screen reader first asks) and the focused pane's
+    /// content generation it last announced.
+    uia: RefCell<Option<IRawElementProviderSimple>>,
+    uia_generation: Cell<u64>,
 }
 
 impl Window {
@@ -301,6 +307,8 @@ impl Window {
             find: RefCell::new(None),
             find_pane: Cell::new(None),
             palette: RefCell::new(None),
+            uia: RefCell::new(None),
+            uia_generation: Cell::new(0),
         });
 
         let (style, ex_style) = match kind {
@@ -743,6 +751,63 @@ impl Window {
         }
     }
 
+    // ---- accessibility (UI Automation, see uia.rs) ---------------------------------------------
+
+    /// The focused pane's visible text for screen readers.
+    pub fn accessibility_text(&self) -> Option<(PaneId, kukka_core::AccessibilityText)> {
+        let pane = self.focused_pane()?;
+        let text = self.app.ws().session(pane)?.accessibility_text();
+        Some((pane, text))
+    }
+
+    /// Screen position of a pane's grid and its cell size.
+    pub fn accessibility_geometry(&self, pane: PaneId) -> Option<uia::Geometry> {
+        let st = self.state.borrow();
+        let view = st.panes.get(&pane)?;
+        let shared = render::lock(&view.shared);
+        let (cw, ch) = shared.renderer.as_ref()?.cell_size();
+        let size = shared.session.size();
+        let mut origin = POINT {
+            x: (view.rect.x + size.padding_x as f32) as i32,
+            y: (st.chrome.height() + view.rect.y + size.padding_y as f32) as i32,
+        };
+        // SAFETY: coordinate conversion for our own window.
+        let _ = unsafe { ClientToScreen(self.hwnd(), &mut origin) };
+        Some(uia::Geometry { x: f64::from(origin.x), y: f64::from(origin.y), cell_w: f64::from(cw), cell_h: f64::from(ch) })
+    }
+
+    /// The viewport cell at a screen point, if it is over `pane`.
+    pub fn accessibility_cell_at(&self, pane: PaneId, x: f64, y: f64) -> Option<CellPoint> {
+        let mut pt = POINT { x: x as i32, y: y as i32 };
+        // SAFETY: coordinate conversion for our own window.
+        let _ = unsafe { ScreenToClient(self.hwnd(), &mut pt) };
+        let (px, py) = self.state.borrow().pane_point(pane, pt.x as f32, pt.y as f32)?;
+        Some(self.app.ws().session(pane)?.cell_at(px, py))
+    }
+
+    /// ITextRangeProvider::Select: select cells (inclusive), or clear for a caret range.
+    pub fn accessibility_select(&self, pane: PaneId, range: Option<(CellPoint, CellPoint)>) {
+        if let Some(session) = self.app.ws().session(pane) {
+            let result = match range {
+                Some((start, end)) => session.select(start, end, false),
+                None => session.clear_selection(),
+            };
+            if let Err(err) = result {
+                log!("accessibility selection failed: {err}");
+            }
+        }
+        self.app.wake_renderer();
+    }
+
+    /// After output or cursor movement in the focused pane: text-changed / caret events.
+    fn announce_text_change(&self, pane: PaneId) {
+        let provider = self.uia.borrow().clone();
+        let Some(provider) = provider else { return };
+        let generation = self.app.ws().session(pane).map_or(0, |s| s.content_generation());
+        let caret_only = self.uia_generation.replace(generation) == generation;
+        uia::raise_text_changed(&provider, caret_only);
+    }
+
     /// The render thread saw a pane's cursor cell or background change.
     fn pane_state_changed(&self, pane: PaneId) {
         let (focused, background) = {
@@ -753,6 +818,7 @@ impl Window {
         if !focused {
             return;
         }
+        self.announce_text_change(pane);
         let (bg_changed, composing) = {
             let mut st = self.state.borrow_mut();
             let changed = st.terminal_bg != background;
@@ -1276,7 +1342,8 @@ impl Window {
         }
         let entries = match mode {
             PaletteMode::FindGlobally => Vec::new(),
-            _ => self.action_entries(mode == PaletteMode::Shortcuts),
+            PaletteMode::Commands => self.palette_entries(""),
+            PaletteMode::Shortcuts => self.action_entries(true),
         };
         let (top, dark, dpi) = {
             let st = self.state.borrow();
@@ -1301,7 +1368,7 @@ impl Window {
             .map(|a| {
                 let labels: Vec<String> = a.shortcuts.iter().map(|c| c.label(platform)).collect();
                 let detail = if shortcuts_only { labels.join(", ") } else { labels.first().cloned().unwrap_or_default() };
-                PaletteEntry { title: a.title, detail, action: EntryAction::Perform(a.id) }
+                PaletteEntry { title: a.title, matched: Vec::new(), detail, action: EntryAction::Perform(a.id) }
             })
             .collect();
         if shortcuts_only {
@@ -1310,8 +1377,38 @@ impl Window {
         entries
     }
 
+    /// The core's command palette: actions, open tabs, profiles and colour schemes, ranked
+    /// by its fuzzy matcher, with the matched characters to embolden.
+    fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        self.app
+            .ws()
+            .palette_items(query)
+            .into_iter()
+            .map(|item| PaletteEntry {
+                detail: item.shortcut_label.clone().unwrap_or_else(|| item.subtitle.clone()),
+                title: item.title,
+                matched: item.matched,
+                action: EntryAction::PaletteItem(item.id),
+            })
+            .collect()
+    }
+
+    /// The palette's field changed: re-rank the command palette, or search all panes.
+    pub fn palette_query(&self, mode: PaletteMode, text: &str) {
+        match mode {
+            PaletteMode::Commands => {
+                let entries = self.palette_entries(text);
+                if let Some(palette) = self.palette.borrow().clone() {
+                    palette.set_entries(entries);
+                }
+            }
+            PaletteMode::FindGlobally => self.palette_search(text),
+            PaletteMode::Shortcuts => {}
+        }
+    }
+
     /// Find in All Panes: the field changed.
-    pub fn palette_search(&self, text: &str) {
+    fn palette_search(&self, text: &str) {
         let result = self.app.ws().search_all(&SearchQuery::literal(text));
         if let Err(err) = result {
             log!("find in all panes: {err}");
@@ -1334,6 +1431,7 @@ impl Window {
                     let plural = if m.match_count == 1 { "match" } else { "matches" };
                     PaletteEntry {
                         title: format!("{} ({}{more} {plural})", ws.pane_title(m.pane), m.match_count),
+                        matched: Vec::new(),
                         detail: m.first_match_preview.map(|p| p.text).unwrap_or_default(),
                         action: EntryAction::Reveal(m.pane),
                     }
@@ -1346,6 +1444,14 @@ impl Window {
     pub fn palette_chose(&self, _mode: PaletteMode, action: EntryAction) {
         match action {
             EntryAction::Perform(id) => self.perform(&id, None),
+            EntryAction::PaletteItem(id) => {
+                let result = self.app.ws().run_palette_item(&id);
+                if let Err(err) = result {
+                    log!("palette item {id}: {err}");
+                }
+                self.app.wake_renderer();
+                self.app.pump();
+            }
             EntryAction::Reveal(pane) => {
                 let result = self.app.ws().reveal_match(pane, 0);
                 if let Err(err) = result {
@@ -2328,6 +2434,15 @@ impl Window {
                 self.toast_clicked(PaneId::from_raw(wp.0 as u64));
                 Some(LRESULT(0))
             }
+            WM_GETOBJECT if lp.0 as i32 == UiaRootObjectId => {
+                let provider = self.uia.borrow().clone().unwrap_or_else(|| {
+                    let provider = uia::TerminalProvider::create(hwnd, self);
+                    *self.uia.borrow_mut() = Some(provider.clone());
+                    provider
+                });
+                // SAFETY: answering UIA for our own window with our provider.
+                Some(unsafe { UiaReturnRawElementProvider(hwnd, wp, lp, &provider) })
+            }
             WM_APP_PANE_STATE => {
                 self.pane_state_changed(PaneId::from_raw(wp.0 as u64));
                 Some(LRESULT(0))
@@ -2396,6 +2511,11 @@ impl Window {
             }
             WM_DESTROY => {
                 self.destroying.set(true);
+                if self.uia.borrow_mut().take().is_some() {
+                    // Disconnect UIA clients from this window's providers.
+                    // SAFETY: documented WM_DESTROY call with a null provider.
+                    let _ = unsafe { UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None::<&IRawElementProviderSimple>) };
+                }
                 if let Some(bar) = self.find.borrow_mut().take() {
                     // SAFETY: our own popup.
                     let _ = unsafe { DestroyWindow(bar.hwnd()) };

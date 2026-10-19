@@ -1,0 +1,509 @@
+//! Links, IME preedit, OSC 52 reads, accessibility text, closing with busy panes, session
+//! restore and Find in All Panes.
+
+use std::ffi::{CString, c_char, c_void};
+use std::path::PathBuf;
+
+use kukka_core::workspace::{PaneScope, WindowFrame};
+use kukka_core::{
+    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
+};
+
+use crate::app::{KukkaApp, app, pane};
+use crate::search::KukkaSearchCase;
+use crate::{c_string, log_err, owned_string, read_bytes, read_str};
+
+// ---- links --------------------------------------------------------------------------
+
+/// The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
+/// (OSC 22), else the I-beam.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaMouseShape {
+    Text,
+    Default,
+    Pointer,
+    Crosshair,
+    Wait,
+    Progress,
+    Help,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    Move,
+    ColResize,
+    RowResize,
+}
+
+/// Pointer motion over a pane: with the link modifier (Cmd) held, underlines the link at
+/// surface pixel (`x`, `y`); without it, removes the underline. Returns whether there is a
+/// link there.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_hover(app: *mut KukkaApp, pane: u64, x: f32, y: f32, held: bool) -> bool {
+    let app = unsafe { self::app(app) };
+    let pane = self::pane(pane);
+    let cell = held.then(|| app.ws.session(pane).map(|s| s.cell_at(x, y))).flatten();
+    app.ws.set_hover(pane, cell).is_some_and(|hit| hit.target.is_some())
+}
+
+/// A click with the link modifier held: opens the link at (`x`, `y`) (`OPEN_URL` /
+/// `OPEN_FILE` follow). Returns false when there is none; then the click is a normal one.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_link(app: *mut KukkaApp, pane: u64, x: f32, y: f32) -> bool {
+    let app = unsafe { self::app(app) };
+    let pane = self::pane(pane);
+    let Some(cell) = app.ws.session(pane).map(|s| s.cell_at(x, y)) else { return false };
+    app.ws.open_link(pane, Some(cell))
+}
+
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_mouse_shape(app: *mut KukkaApp, pane: u64) -> KukkaMouseShape {
+    let shape = unsafe { self::app(app) }.ws.session(self::pane(pane)).map(|s| s.mouse_shape());
+    match shape {
+        Some(MouseShape::Default) | Some(MouseShape::Other) => KukkaMouseShape::Default,
+        Some(MouseShape::Pointer) => KukkaMouseShape::Pointer,
+        Some(MouseShape::Crosshair) => KukkaMouseShape::Crosshair,
+        Some(MouseShape::Wait) => KukkaMouseShape::Wait,
+        Some(MouseShape::Progress) => KukkaMouseShape::Progress,
+        Some(MouseShape::Help) => KukkaMouseShape::Help,
+        Some(MouseShape::NotAllowed) => KukkaMouseShape::NotAllowed,
+        Some(MouseShape::Grab) => KukkaMouseShape::Grab,
+        Some(MouseShape::Grabbing) => KukkaMouseShape::Grabbing,
+        Some(MouseShape::Move) => KukkaMouseShape::Move,
+        Some(MouseShape::ColResize) => KukkaMouseShape::ColResize,
+        Some(MouseShape::RowResize) => KukkaMouseShape::RowResize,
+        _ => KukkaMouseShape::Text,
+    }
+}
+
+/// Opens a file from `OPEN_FILE` with `links.editor` (in a new tab with
+/// `links.editor_in_terminal`, else as a detached process). Returns false when no editor is
+/// configured: open it with the system's handler.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `path` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_file(app: *mut KukkaApp, pane: u64, path: *const c_char, line: u32, column: u32) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(path) = (unsafe { read_str(path) }).map(PathBuf::from) else { return false };
+    let config = app.ws.config();
+    let Some(command) = config.editor_command(&path, (line > 0).then_some(line), (column > 0).then_some(column)) else {
+        return false;
+    };
+    if config.links.editor_in_terminal {
+        let spawn = SpawnOptions { command: Some(command), ..SpawnOptions::default() };
+        return log_err("editor", app.ws.perform_with(Action::NewTab, self::pane(pane), &spawn)).unwrap_or(false);
+    }
+    let Some((program, args)) = command.split_first() else { return false };
+    // std spawns with posix_spawn on macOS (never fork from this multithreaded app).
+    log_err("editor", std::process::Command::new(program).args(args).spawn()).is_some()
+}
+
+// ---- input method -------------------------------------------------------------------
+
+/// The IME composition, drawn by the renderer at the cursor: `text` with the caret at byte
+/// `caret`; NULL ends it.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_preedit(app: *mut KukkaApp, pane: u64, text: *const c_char, caret: usize) {
+    let app = unsafe { self::app(app) };
+    if let Some(session) = app.ws.session(self::pane(pane)) {
+        let text = unsafe { read_str(text) }.filter(|t| !t.is_empty());
+        session.set_preedit(text.map(|t| (t, caret.min(t.len()))));
+    }
+}
+
+// ---- OSC 52 reads -------------------------------------------------------------------
+
+/// Answers a `CLIPBOARD_READ` request: the clipboard's text, or NULL to refuse.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` is NULL or points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_answer_clipboard_read(
+    app: *mut KukkaApp,
+    pane: u64,
+    primary: bool,
+    text: *const c_char,
+    len: usize,
+) {
+    let app = unsafe { self::app(app) };
+    let target = if primary { ClipboardTarget::Primary } else { ClipboardTarget::Standard };
+    let text = (!text.is_null()).then(|| unsafe { read_bytes(text, len) });
+    if let Some(session) = app.ws.session(self::pane(pane)) {
+        session.answer_clipboard_read(target, text.as_deref());
+    }
+}
+
+// ---- accessibility ------------------------------------------------------------------
+
+/// The viewport as text for VoiceOver, offsets in UTF-16 units. Free with
+/// `kukka_accessibility_text_free`.
+#[repr(C)]
+pub struct KukkaAccessibilityText {
+    /// UTF-8, one line per row.
+    pub text: *const c_char,
+    pub line_starts: *const usize,
+    pub line_count: usize,
+    /// -1 when the cursor is not in view.
+    pub cursor: i64,
+    /// -1 without a visible selection.
+    pub selection_start: i64,
+    pub selection_length: i64,
+}
+
+#[repr(C)]
+struct OwnedText {
+    c: KukkaAccessibilityText,
+    text: CString,
+    line_starts: Vec<usize>,
+}
+
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_accessibility_text(app: *mut KukkaApp, pane: u64) -> *mut KukkaAccessibilityText {
+    let app = unsafe { self::app(app) };
+    let Some(session) = app.ws.session(self::pane(pane)) else { return std::ptr::null_mut() };
+    let a = session.accessibility_text();
+    let text = c_string(&a.text);
+    let line_starts = a.line_starts_utf16;
+    let (selection_start, selection_length) = a
+        .selection_utf16
+        .map_or((-1, -1), |r| (r.start as i64, (r.end - r.start) as i64));
+    let mut owned = Box::new(OwnedText {
+        c: KukkaAccessibilityText {
+            text: std::ptr::null(),
+            line_starts: std::ptr::null(),
+            line_count: line_starts.len(),
+            cursor: a.cursor_utf16.map_or(-1, |c| c as i64),
+            selection_start,
+            selection_length,
+        },
+        text,
+        line_starts,
+    });
+    owned.c.text = owned.text.as_ptr();
+    owned.c.line_starts = owned.line_starts.as_ptr();
+    Box::into_raw(owned).cast()
+}
+
+/// # Safety
+/// `text` comes from `kukka_app_accessibility_text` (or is NULL).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_accessibility_text_free(text: *mut KukkaAccessibilityText) {
+    if !text.is_null() {
+        // SAFETY: `c` is the first field of a boxed `OwnedText`.
+        drop(unsafe { Box::from_raw(text.cast::<OwnedText>()) });
+    }
+}
+
+/// Changes whenever the visible text may have changed: compare after frames to post
+/// accessibility value-changed notifications.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_content_generation(app: *mut KukkaApp, pane: u64) -> u64 {
+    unsafe { self::app(app) }.ws.session(self::pane(pane)).map_or(0, |s| s.content_generation())
+}
+
+// ---- closing, session restore -------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaScope {
+    All,
+    Window,
+    Tab,
+}
+
+/// How many panes in `scope` (`id` is the window or tab) run a program other than their
+/// shell: "2 programs are still running" before closing or quitting.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_busy_panes(app: *mut KukkaApp, scope: KukkaScope, id: u64) -> u32 {
+    let scope = match scope {
+        KukkaScope::All => PaneScope::All,
+        KukkaScope::Window => PaneScope::Window(WindowId::from_raw(id)),
+        KukkaScope::Tab => PaneScope::Tab(TabId::from_raw(id)),
+    };
+    unsafe { self::app(app) }.ws.busy_panes(scope).len() as u32
+}
+
+/// Whether a program other than its shell runs in `pane`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pane_busy(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.busy_panes(PaneScope::All).contains(&self::pane(pane))
+}
+
+/// Remembers where a window is (points, screen coordinates) for session restore.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_frame(app: *mut KukkaApp, window: u64, x: f64, y: f64, width: f64, height: f64) {
+    unsafe { self::app(app) }.ws.set_window_frame(WindowId::from_raw(window), WindowFrame { x, y, width, height });
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KukkaWindowFrame {
+    pub valid: bool,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Where a restored window was.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_frame(app: *mut KukkaApp, window: u64) -> KukkaWindowFrame {
+    unsafe { self::app(app) }
+        .ws
+        .window_frame(WindowId::from_raw(window))
+        .map_or(KukkaWindowFrame::default(), |f| KukkaWindowFrame {
+            valid: true,
+            x: f.x,
+            y: f.y,
+            width: f.width,
+            height: f.height,
+        })
+}
+
+fn state_dir(dir: *const c_char) -> Option<PathBuf> {
+    // SAFETY: callers pass NULL or a valid string.
+    unsafe { read_str(dir) }.map(PathBuf::from).or_else(kukka_core::workspace::default_state_dir)
+}
+
+/// With `[restore] enabled`, reopens the last session from `state_dir` (NULL: the default
+/// state directory). Returns how many windows came back (`WINDOW_OPENED` follows for each);
+/// 0 means open a fresh window.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_restore_session(app: *mut KukkaApp, state_dir: *const c_char) -> u32 {
+    let app = unsafe { self::app(app) };
+    if !app.ws.config().restore.enabled {
+        return 0;
+    }
+    let Some(dir) = self::state_dir(state_dir) else { return 0 };
+    log_err("restore session", app.ws.restore_session(&dir)).map_or(0, |w| w.len() as u32)
+}
+
+/// Saves the session for the next launch (with terminal contents per `[restore] contents`);
+/// does nothing with `[restore] enabled` off.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_save_session(app: *mut KukkaApp, state_dir: *const c_char) {
+    let app = unsafe { self::app(app) };
+    let restore = &app.ws.config().restore;
+    if !restore.enabled {
+        return;
+    }
+    let contents = restore.contents;
+    if let Some(dir) = self::state_dir(state_dir) {
+        log_err("save session", app.ws.save_session(&dir, contents));
+    }
+}
+
+// ---- Find in All Panes --------------------------------------------------------------
+
+/// One pane's matches. Strings valid during the callback.
+#[repr(C)]
+pub struct KukkaPaneMatches {
+    pub pane: u64,
+    pub tab: u64,
+    pub window: u64,
+    pub match_count: u64,
+    /// The pane's whole history has been searched.
+    pub complete: bool,
+    /// The newest match's line (cut to some context), NULL without matches.
+    pub preview: *const c_char,
+    /// The match within `preview`, byte offsets.
+    pub preview_start: usize,
+    pub preview_end: usize,
+}
+
+pub type KukkaPaneMatchesCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, matches: *const KukkaPaneMatches)>;
+
+fn emit_matches(results: Vec<kukka_core::workspace::PaneMatches>, callback: KukkaPaneMatchesCallback, userdata: *mut c_void) {
+    let Some(callback) = callback else { return };
+    for m in results {
+        let preview = m.first_match_preview.as_ref().map(|p| c_string(&p.text));
+        let (start, end) = m.first_match_preview.as_ref().map_or((0, 0), |p| (p.range.start, p.range.end));
+        let c = KukkaPaneMatches {
+            pane: m.pane.get(),
+            tab: m.tab.get(),
+            window: m.window.get(),
+            match_count: m.match_count as u64,
+            complete: m.complete,
+            preview: preview.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            preview_start: start,
+            preview_end: end,
+        };
+        // SAFETY: guaranteed by the callers' callers.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// Starts `pattern` in every pane (empty ends every search) and reports each pane's
+/// matches so far; histories keep being searched in the background (`SEARCH_UPDATED`, then
+/// `kukka_app_search_results`). An invalid regex returns false with an owned message.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `pattern` is a valid string; `callback` valid;
+/// `error` NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_search_all(
+    app: *mut KukkaApp,
+    pattern: *const c_char,
+    regex: bool,
+    case: KukkaSearchCase,
+    callback: KukkaPaneMatchesCallback,
+    userdata: *mut c_void,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let query = SearchQuery {
+        pattern: unsafe { read_str(pattern) }.unwrap_or_default().to_owned(),
+        regex,
+        case: match case {
+            KukkaSearchCase::Smart => SearchCase::Smart,
+            KukkaSearchCase::Sensitive => SearchCase::Sensitive,
+            KukkaSearchCase::Insensitive => SearchCase::Insensitive,
+        },
+    };
+    match app.ws.search_all(&query) {
+        Ok(results) => {
+            emit_matches(results, callback, userdata);
+            true
+        }
+        Err(err) => {
+            if !error.is_null() {
+                // SAFETY: guaranteed by the caller.
+                unsafe { *error = owned_string(&err.to_string()) };
+            }
+            false
+        }
+    }
+}
+
+/// Every pane with an active search, as `kukka_app_search_all` reports them.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_search_results(app: *mut KukkaApp, callback: KukkaPaneMatchesCallback, userdata: *mut c_void) {
+    emit_matches(unsafe { self::app(app) }.ws.search_results(), callback, userdata);
+}
+
+/// Jumps to match `index` (0 is the newest) of a pane: selects its tab, focuses it,
+/// `ACTIVATE_WINDOW` follows.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reveal_match(app: *mut KukkaApp, pane: u64, index: usize) -> bool {
+    log_err("reveal match", unsafe { self::app(app) }.ws.reveal_match(self::pane(pane), index)).is_some()
+}
+
+// ---- command palette ----------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaPaletteKind {
+    Action,
+    /// Opens a new tab with the profile.
+    Profile,
+    /// Switches to an open tab.
+    Tab,
+    /// Makes it the scheme for its appearance.
+    ColorScheme,
+}
+
+/// One palette row. Strings and `matched` valid during the callback.
+#[repr(C)]
+pub struct KukkaPaletteItem {
+    /// Pass to `kukka_app_run_palette_item`.
+    pub id: *const c_char,
+    pub title: *const c_char,
+    pub subtitle: *const c_char,
+    /// `⇧⌘T`, NULL without a shortcut.
+    pub shortcut: *const c_char,
+    pub kind: KukkaPaletteKind,
+    /// Character (Unicode scalar) indices of `title` that matched, ascending.
+    pub matched: *const u32,
+    pub matched_count: usize,
+}
+
+pub type KukkaPaletteCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaPaletteItem)>;
+
+/// Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
+/// best first; empty lists everything). Cheap: call it on every keystroke.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_palette_items(
+    app: *mut KukkaApp,
+    query: *const c_char,
+    callback: KukkaPaletteCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    for item in app.ws.palette_items(query) {
+        let strings = [c_string(&item.id), c_string(&item.title), c_string(&item.subtitle)];
+        let shortcut = item.shortcut_label.as_deref().map(c_string);
+        let c = KukkaPaletteItem {
+            id: strings[0].as_ptr(),
+            title: strings[1].as_ptr(),
+            subtitle: strings[2].as_ptr(),
+            shortcut: shortcut.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            kind: match item.kind {
+                kukka_core::palette::PaletteKind::Action => KukkaPaletteKind::Action,
+                kukka_core::palette::PaletteKind::Profile => KukkaPaletteKind::Profile,
+                kukka_core::palette::PaletteKind::Tab => KukkaPaletteKind::Tab,
+                kukka_core::palette::PaletteKind::ColorScheme => KukkaPaletteKind::ColorScheme,
+            },
+            matched: item.matched.as_ptr(),
+            matched_count: item.matched.len(),
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// Runs a palette item on the focused pane. False (logged) for an unknown id.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `id` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_run_palette_item(app: *mut KukkaApp, id: *const c_char) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(id) = (unsafe { read_str(id) }) else { return false };
+    log_err("palette", app.ws.run_palette_item(id)).unwrap_or(false)
+}

@@ -19,6 +19,7 @@
 mod app;
 mod config;
 mod event;
+mod features;
 mod input;
 mod search;
 mod snapshot;
@@ -29,13 +30,14 @@ use std::ffi::{CStr, CString, c_char};
 pub use app::*;
 pub use config::*;
 pub use event::*;
+pub use features::*;
 pub use input::*;
 pub use search::*;
 pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 3;
+pub const KUKKA_ABI_VERSION: u32 = 4;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]

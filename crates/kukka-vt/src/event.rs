@@ -41,6 +41,9 @@ pub enum VtEvent {
     /// OSC 1337 SetBadgeFormat, decoded: the badge (iTerm2 format, `\(...)` interpolations
     /// left as they are); empty removes it.
     BadgeFormat(String),
+    /// OSC 1337 File with `inline=0`: the program sends a file to be saved (iTerm2's
+    /// `it2dl`). Ask the user before writing it anywhere.
+    Download { name: String, data: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

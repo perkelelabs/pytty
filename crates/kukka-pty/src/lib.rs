@@ -243,6 +243,13 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     sys::process_cwd(pid)
 }
 
+/// The program [`Command::default_shell`] runs: the user's login shell on Unix (`$SHELL`,
+/// else the password database, else `/bin/sh`), PowerShell on Windows (pwsh, else Windows
+/// PowerShell, else `%COMSPEC%`).
+pub fn default_shell_program() -> OsString {
+    sys::default_shell_program()
+}
+
 /// This machine's name, to tell local working directories (OSC 7 `file://host/...`) from
 /// remote ones.
 pub fn hostname() -> Option<String> {

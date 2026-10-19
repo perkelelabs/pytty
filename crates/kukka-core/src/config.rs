@@ -11,6 +11,7 @@ mod auto;
 mod diagnostic;
 mod file;
 mod link_rules;
+mod private_fs;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -31,6 +32,7 @@ pub use auto::{AutoProfiles, PaneContext, ProfileRule};
 pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
+pub use private_fs::{create_private_dir, write_private};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
@@ -67,6 +69,7 @@ pub struct Config {
     pub clipboard: ClipboardConfig,
     pub links: LinksConfig,
     pub restore: RestoreConfig,
+    pub shell_integration: ShellIntegrationConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -101,8 +104,16 @@ section! {
         cell_width: f32 = 1.0, "Cell width", float(0.5, 3.0);
         /// Draw box drawing, block, braille and powerline characters so they join seamlessly.
         builtin_box_drawing: bool = true, "Built-in box drawing";
-        /// Thicken glyph strokes (macOS font smoothing, emboldening elsewhere).
-        thicken: bool = false, "Thicken strokes";
+        /// Thicken glyph strokes (macOS font smoothing, emboldening elsewhere); unset follows the platform (macOS: the system's font smoothing setting; elsewhere off).
+        thicken: Option<bool> = None, "Thicken strokes";
+        /// Family for bold text; unset uses `family` (bold synthesized if it has none).
+        bold_family: Option<String> = None, "Bold family", OptionKind::FontFamily;
+        /// Family for italic text; unset uses `family`.
+        italic_family: Option<String> = None, "Italic family", OptionKind::FontFamily;
+        /// Family for bold italic text; unset uses `italic_family`, then `bold_family`.
+        bold_italic_family: Option<String> = None, "Bold italic family", OptionKind::FontFamily;
+        /// Variable font axes for every style, e.g. `"wdth=87.5"`, `"CASL=1"`; weights come from `weight` and `bold_weight`.
+        variations: Vec<String> = Vec::new(), "Font variations";
     }
 }
 
@@ -331,10 +342,20 @@ section! {
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
-        /// Reopen the windows, tabs, splits and directories of the last session at launch.
+        /// Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config).
         enabled: bool = true, "Restore windows";
-        /// Also restore each terminal's screen and scrollback (stored, unencrypted, in the state directory).
+        /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";
+    }
+}
+
+section! {
+    /// `[shell_integration]`: shells report prompts, commands and directories by themselves.
+    pub struct ShellIntegrationConfig {
+        /// Load kukka's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install).
+        enabled: bool = true, "Shell integration";
+        /// What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`.
+        features: Vec<String> = crate::shell_integration::FEATURES.iter().map(|f| (*f).to_owned()).collect(), "Features";
     }
 }
 
@@ -550,6 +571,7 @@ impl Config {
             clipboard,
             links,
             restore,
+            shell_integration,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -603,6 +625,11 @@ impl Config {
         restore.collect_options(
             &defaults.restore,
             section("restore", "Session Restore"),
+            &mut out,
+        );
+        shell_integration.collect_options(
+            &defaults.shell_integration,
+            section("shell_integration", "Shell Integration"),
             &mut out,
         );
         out
@@ -666,6 +693,10 @@ impl Config {
             cell_width: font.cell_width,
             builtin_sprites: font.builtin_box_drawing,
             thicken: font.thicken,
+            bold_family: font.bold_family.clone(),
+            italic_family: font.italic_family.clone(),
+            bold_italic_family: font.bold_italic_family.clone(),
+            variations: font.variations.clone(),
         }
     }
 
@@ -796,6 +827,17 @@ impl Config {
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
         out.extend(self.trigger_diagnostics());
+        for (index, feature) in self.shell_integration.features.iter().enumerate() {
+            if !crate::shell_integration::FEATURES.contains(&feature.as_str()) {
+                out.push(self.diagnostic(
+                    &["shell_integration", "features", &index.to_string()],
+                    format!(
+                        "unknown feature `{feature}`; use {}",
+                        crate::shell_integration::FEATURES.join(", ")
+                    ),
+                ));
+            }
+        }
         let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
         for profile in profiles {
             for system in [Appearance::Dark, Appearance::Light] {
@@ -899,6 +941,7 @@ impl Config {
             notify_only_unfocused: self.notifications.only_when_unfocused,
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,
+            image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
         }
     }
 

@@ -255,7 +255,7 @@ shows exactly the configured colour at 50 %.
 
 | Concern | Implementation |
 |---|---|
-| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic. Variable fonts get explicit values for every axis; faces without bold or italic are synthesized. |
+| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic. Variable fonts get explicit values for every axis; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
 | Per-codepoint fallback | First the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
 | Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts. ZWJ in other scripts (Indic, Arabic) stays with the text font. |
 | Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Default ignorables (variation selectors, ZWJ) are removed after shaping, so they never draw on their own. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells, and scaled down to them when wider. Shaped runs are cached by content. |
@@ -263,6 +263,30 @@ shows exactly the configured colour at 50 %.
 | Metrics | `skrifa`: cell width = widest printable ASCII advance, height = ascent + descent + line gap, rounded to integers; baseline centred. Underline and strikethrough from `post`/`OS/2`, never thinner than about the stem width (size / 15), so lines are not hairlines on HiDPI. |
 | Rasterization | `Rasterizer` trait. CoreText (macOS): grayscale coverage, optional font smoothing, colour glyphs in sRGB. DirectWrite (Windows): grayscale `CreateGlyphRunAnalysis`; colour glyphs through Direct2D `DrawGlyphRunWithColorSupport` (Windows 11; older systems fall back to monochrome outlines). swash (Linux): hinted outlines and CBDT/sbix bitmaps; COLR v0 and v1 glyphs (current Noto Color Emoji is COLRv1 only) are painted through skrifa's `ColorPainter` on tiny-skia (gradients, composite modes, clips). Colour glyphs are scaled down to fit their cells and centred. |
 | Sprites | Drawn at exactly the cell size so lines join without seams: box drawing U+2500-257F (light, heavy, double, dashes, rounded corners, diagonals), block elements U+2580-259F, braille U+2800-28FF, legacy computing U+1FB00-1FB9B (sextants, wedges, triangles, eighths, shades), octants U+1CD00-1CDE5, powerline U+E0B0-E0BF, and the underline styles (single, double, curly, dotted, dashed), strikethrough and overline. Axis-aligned parts are pixel-exact; curves and diagonals are anti-aliased with tiny-skia. |
+
+## Text compared with native terminals
+
+Measured with `text_parity` (macOS) and DirectWrite's published formulas (Windows), with the
+same glyph coverage on both sides.
+
+| Platform | Native reference | kukka |
+|---|---|---|
+| macOS | Terminal.app draws with CoreText into the window with the system's font smoothing, which is on unless `AppleFontSmoothing` is set to 0. | Default: CoreText coverage without font smoothing, blended to match gamma-space blending; within 2-3 % of the ink of CoreText drawing without smoothing. Terminal.app's default draws 25-35 % more ink. `thicken = true` matches it on dark backgrounds (within 1 %) and is 6-14 % heavier on light ones. The thin default is deliberate (crisp on Retina, like Ghostty and iTerm2's thin strokes); `thicken` gives Terminal.app's weight. |
+| Windows | Windows Terminal defaults to grayscale antialiasing and applies DirectWrite's grayscale enhanced contrast and gamma-dependent alpha correction from the system's ClearType settings (`IDWriteRenderingParams1`). | The same correction, ported from Windows Terminal's `dwrite_helpers` (MIT) and fed the same system parameters, on DirectWrite coverage. Without it, text on dark backgrounds was 11-19 % lighter than in Windows Terminal (0-6 % on light backgrounds). ClearType (subpixel) antialiasing is not offered: it cannot be composited over translucent backgrounds, and Windows Terminal's default is grayscale too. |
+| Linux | VTE (GNOME Terminal) blends grayscale FreeType coverage in gamma space without contrast enhancement. | swash coverage blended to match gamma-space blending; `thicken` adds slight emboldening. |
+
+`cargo run --release -p kukka-render --example text_parity` (macOS; options `--font`,
+`--font-file`, `--size`, `--scale`) prints the comparison and writes the renderings stacked.
+SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
+
+| Colours | CoreText without smoothing | kukka | kukka `thicken` |
+|---|---|---|---|
+| #c5c8c6 on #1d1f21 | 0.75 | 0.74 | 1.01 |
+| #ffffff on #000000 | 0.74 | 0.72 | 0.99 |
+| #000000 on #ffffff | 0.85 | 0.83 | 1.14 |
+| #383a42 on #fafafa | 0.85 | 0.83 | 1.13 |
+| #b5bd68 on #1d1f21 | 0.75 | 0.74 | 1.01 |
+| #4271ae on #ffffff | 0.80 | 0.77 | 1.06 |
 
 ## Tests
 

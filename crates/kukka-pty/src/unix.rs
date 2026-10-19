@@ -268,6 +268,10 @@ fn login_argv0(shell: &OsStr) -> OsString {
     argv0
 }
 
+pub(crate) fn default_shell_program() -> OsString {
+    user_shell()
+}
+
 /// `$SHELL`, else the login shell from the password database, else `/bin/sh`.
 fn user_shell() -> OsString {
     std::env::var_os("SHELL")

@@ -3,7 +3,7 @@
 use std::ffi::{CString, c_char, c_void};
 
 use kukka_core::workspace::AppUi;
-use kukka_core::{ClipboardTarget, Event, PaneId, Progress, WindowId, WorkspaceEvent};
+use kukka_core::{ClipboardTarget, Event, PaneId, ProgramState, Progress, WindowId, WorkspaceEvent};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
@@ -62,6 +62,31 @@ pub enum KukkaEventKind {
     AppNotification,
     /// Show a piece of app UI for `window`: `code` is a `KukkaUi`.
     ShowUi,
+    /// Open `text` (a URL) with the system's handler.
+    OpenUrl,
+    /// Open the file `text` at line `count` / column `index` (0 / -1 when not given):
+    /// `kukka_app_open_file`, else the system's handler.
+    OpenFile,
+    /// What `pane`'s programs report changed (OSC 7501 / 21337 / 9;4): `code` is the
+    /// `KukkaProgramState` of the record that needs the user most, `title` its program,
+    /// `text` its title or message, `index` its progress (-1: none).
+    StatusChanged,
+    /// A program asks to read the clipboard (OSC 52): ask the user when `code` is 1, then
+    /// `kukka_app_answer_clipboard_read`.
+    ClipboardRead,
+}
+
+/// The state a tab indicator shows (`StatusChanged`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaProgramState {
+    /// Nothing reported.
+    None,
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
 }
 
 /// The app UI a `SHOW_UI` event asks for.
@@ -169,6 +194,46 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                     Event::ClipboardWrite { target, text } => {
                         let mut e = b(KukkaEventKind::CopyToClipboard).text(&text);
                         e.primary = target == ClipboardTarget::Primary;
+                        e
+                    }
+                    Event::OpenUrl(url) => b(KukkaEventKind::OpenUrl).text(&url),
+                    Event::OpenFile { path, line, column } => {
+                        let mut e = b(KukkaEventKind::OpenFile).text(&path.to_string_lossy());
+                        e.count = u64::from(line.unwrap_or(0));
+                        e.index = column.map_or(-1, i64::from);
+                        e
+                    }
+                    Event::StatusChanged(status) => {
+                        let mut e = b(KukkaEventKind::StatusChanged);
+                        let record = status.attention();
+                        e.code = record.map_or(KukkaProgramState::None, |r| match r.state {
+                            ProgramState::Working => KukkaProgramState::Working,
+                            ProgramState::Done => KukkaProgramState::Done,
+                            ProgramState::Blocked => KukkaProgramState::Blocked,
+                            ProgramState::Error => KukkaProgramState::Error,
+                            _ => KukkaProgramState::Idle,
+                        }) as i32;
+                        if let Some(r) = record {
+                            e.title = r.app.as_deref().map(c_string);
+                            if let Some(text) = r.title.as_deref().or(r.msg.as_deref()) {
+                                e = e.text(text);
+                            }
+                            e.index = r.progress.map_or(-1, i64::from);
+                        } else if let Some(label) = status.label.as_deref() {
+                            e = e.text(label);
+                        }
+                        e
+                    }
+                    Event::ClipboardReadRequest { target, confirm } => {
+                        let mut e = b(KukkaEventKind::ClipboardRead);
+                        e.primary = target == ClipboardTarget::Primary;
+                        e.code = i32::from(confirm);
+                        e
+                    }
+                    Event::SearchUpdated(status) => {
+                        let mut e = b(KukkaEventKind::SearchUpdated);
+                        e.count = status.total_matches as u64;
+                        e.index = status.selected.map_or(-1, |i| i as i64);
                         e
                     }
                     Event::ChildExited(status) => {

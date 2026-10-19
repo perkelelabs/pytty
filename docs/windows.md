@@ -57,9 +57,9 @@ Mica too; no `DwmExtendFrameIntoClientArea` needed).
 ```text
 root visual (IDCompositionTarget for the HWND)
 ├── content      terminal background (config opacity) + split dividers (D2D surface)
-│   ├── panes    container
-│   │   └── pane visual per pane: kukka-render's composition swap chain
-│   └── overlay  IME preedit at the cursor (D2D surface)
+│   └── panes    container
+│       └── pane visual per pane: kukka-render's composition swap chain
+│           └── overlay  inactive-pane dimming and the badge (D2D surface)
 └── chrome       tab strip + caption buttons (D2D surface; selected tab uses the pane background)
 ```
 
@@ -113,13 +113,20 @@ tab.
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` lights the tab strip for 120 ms, `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
-| `ClipboardWrite` (OSC 52) | Written only with `clipboard.osc52_write` |
+| `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
+| `ClipboardReadRequest` (OSC 52 read) | With `confirm` a Yes/No box asks first; then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
+| `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
+| `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent; OSC 9;4 / OSC 7501 progress on the taskbar button |
+| `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
+| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
 | `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) and `pane_badge(pane)` |
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
 | Native close (`WM_CLOSE`) | `close_window`, which answers with `WindowClosed` |
+| Closing with programs running | With `window.confirm_close`: `busy_panes(Window)` before closing a window, `busy_panes(Tab)` for the tab close button and middle click, and before the `close_pane` / `close_tab` / `close_window` shortcuts run (`lookup_key`), `busy_panes(All)` on `Quit`; an OK/Cancel box lists the foreground programs |
+| Session restore (`[restore]`) | At launch `restore_session(default_state_dir())`, else one new window; restored windows go back to `window_frame` (physical pixels, kept current with `set_window_frame` on `WM_WINDOWPOSCHANGED` while not maximized or full screen). `save_session(dir, restore.contents)` on `Quit`, before the last window closes, and at logoff (`WM_QUERYENDSESSION`). Debug-script runs never restore |
 
 ## Input
 
@@ -131,7 +138,8 @@ tab.
 | AltGr | Windows reports it as LeftCtrl + RightAlt; detected and both dropped from `mods`, so AltGr characters are plain text and never match a shortcut |
 | Alt as Meta | `Alt+x` arrives as `WM_SYSKEYDOWN` + `WM_SYSCHAR`; delivered with `ALT`, the core encodes ESC-prefix / kitty. Lone Alt and F10 never enter menu mode. `Alt+F4` and `Alt+Space` stay native |
 | Text without keys | `WM_CHAR` (surrogate pairs joined), `WM_UNICHAR` (answers `UNICODE_NOCHAR` with TRUE): emoji panel, `SendInput` unicode; sent as `KeyEvent::text(KeyCode::Unidentified, ..)` |
-| IME | IMM32 (see decision below). `WM_IME_SETCONTEXT` clears `ISC_SHOWUICOMPOSITIONWINDOW`; the preedit is drawn by us in the overlay visual at the cursor cell (terminal font via DirectWrite, underline, IME caret); commit text goes to the terminal; composition and candidate windows are placed at the cursor cell from the last frame (`CFS_EXCLUDE`), and an open composition is cancelled when focus moves to another pane or tab |
+| IME | IMM32 (see decision below). `WM_IME_SETCONTEXT` clears `ISC_SHOWUICOMPOSITIONWINDOW`; the preedit goes to the focused pane with `Session::set_preedit(text, caret byte offset)` (the IME's caret is converted from UTF-16 units) and the renderer draws `Frame::preedit` at the cursor; commit text goes to the terminal; composition and candidate windows are placed at the cursor cell from the last frame (`CFS_EXCLUDE`), and an open composition is cancelled (and cleared in the old pane) when focus moves to another pane or tab |
+| Links | While Ctrl (`ws.link_modifier()`) is held, pointer motion and Ctrl going down or up call `set_hover(pane, cell)` so the link under the pointer is underlined; Ctrl-click calls `open_link` instead of selecting (`OpenUrl` / `OpenFile` follow). The pointer follows `Session::mouse_shape()`: a hand over links, else the program's OSC 22 shape mapped to the system cursors, else the I-beam |
 | Mouse | `SetCapture` while a button is held so drags keep reporting; motion is sent with the held button; I-beam over panes, size cursors over dividers |
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
@@ -222,9 +230,41 @@ except the focused one; `ConfigFailed` shows the file's problem with line and co
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
 `DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
 
-Opened from the window menu ("Settings", Alt+Space or right-click on the tab strip) and Ctrl+,
-(a frontend check until the core has an `open_settings` action, requested). Debug-script steps:
+Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
+the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
+
+## Command palette, shortcuts, Find in All Panes
+
+One popup (`src/win/palette.rs`, filtering in `src/palette_model.rs`, unit-tested): a search
+field over an owner-drawn list, centred under the tab strip, closed by Esc or by clicking
+elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it.
+
+- **Command palette** (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`,
+  re-queried on every keystroke (actions with their shortcut labels, open tabs, profiles,
+  colour schemes, ranked by the core's fuzzy matcher); the `matched` characters of each title
+  are drawn bold; Enter runs `run_palette_item(id)`.
+- **Keyboard shortcuts** (`show_shortcuts`): every bound action with all its shortcuts, sorted,
+  filtered locally by a fuzzy subsequence match that prefers word starts (`palette_model.rs`).
+- **Find in All Panes** (`find_globally`): each edit calls `search_all` (literal, smart case);
+  rows are panes with matches (title, count, `+` while history is still searched, the
+  newest match's preview line), refreshed on every `SearchUpdated` from `search_results()`;
+  Enter calls `reveal_match(pane, 0)` (the core activates that window); Esc ends every
+  search.
+
+## Accessibility (UI Automation)
+
+`WM_GETOBJECT(UiaRootObjectId)` returns a non-agile `IRawElementProviderSimple` +
+`ITextProvider` (`src/win/uia.rs`): a Document element named "Terminal" over the focused
+pane's visible text (`Session::accessibility_text`, UTF-16 offsets). `ITextRangeProvider`
+ranges are offsets into that text; character, word (with trailing spaces, as UIA expects),
+line and document units come from `src/a11y_model.rs` (unit-tested); bounding rectangles
+come from the grid position and cell size; `Select` calls `Session::select` (or clears for a
+caret range); `GetSelection` returns the selection or the caret. When the render thread
+reports a changed cursor or text in the focused pane, the window raises
+`Text_TextChanged` (only if `content_generation()` moved) and `Text_TextSelectionChanged`,
+and only while `UiaClientsAreListening()`. The tab strip and the other panes are not exposed
+yet.
 
 ## Toast notifications
 
@@ -249,12 +289,10 @@ committed.
 
 ## Not done yet
 
-- `confirm_close` and UI Automation (both wait for core APIs: busy-pane detection, selection
-  range get/set), tooltips on the find bar's buttons, a shortcut recorder and colour list
-  editing in Settings, mouse
-  pointer shapes requested by programs (OSC 22), a drag image while a tab is dragged out,
-  toast clicks after kukka exited (needs a COM `CustomActivator`).
-- The IME preedit overlay goes away once `Frame::preedit` lands (the renderer will draw it).
+- Tooltips on the find bar's buttons; a shortcut recorder and colour list editing in
+  Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
+  COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
+  `hotkey.profile`, `all_workspaces`.
 
 ## Source map
 
@@ -263,16 +301,17 @@ committed.
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
-| `src/win/paint.rs` | Tab strip, caption buttons, dividers, IME preedit (Direct2D/DirectWrite) |
+| `src/win/paint.rs` | Tab strip (with status dots), caption buttons, dividers, pane overlays (Direct2D/DirectWrite) |
 | `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
 | `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
+| `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes; UI Automation text provider |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
 
 ## Scripted self-test and CI

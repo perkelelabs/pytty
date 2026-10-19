@@ -294,7 +294,7 @@ fn answers_queries() {
     vt.feed(b"hello\x1b[6n\x1b[c\x1b[>q");
     let replies = String::from_utf8(vt.take_replies()).unwrap();
     assert!(replies.contains("\x1b[1;6R"), "{replies:?}");
-    assert!(replies.contains("\x1b[?62;22;52c"), "{replies:?}");
+    assert!(replies.contains("\x1b[?62;4;22;52c"), "{replies:?}");
     assert!(replies.contains("kukka"), "{replies:?}");
 }
 

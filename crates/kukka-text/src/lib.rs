@@ -23,7 +23,7 @@ pub use face::FaceId;
 pub use icons::{is_symbol, symbol_cols};
 pub use metrics::CellMetrics;
 use platform::PlatformRasterizer;
-pub use raster::{BitmapFormat, GlyphBitmap, unpremultiply};
+pub use raster::{BitmapFormat, GlyphBitmap, TextContrast, unpremultiply};
 use raster::{RasterOptions, Rasterizer};
 use shape::Shaper;
 pub use shape::{Fit, RunCell, ShapedGlyph};
@@ -77,6 +77,8 @@ pub struct Fonts {
     size: f32,
     metrics: CellMetrics,
     icon_metrics: IconMetrics,
+    /// [`FontConfig::thickens`], resolved once.
+    thicken: bool,
     faces: FaceSet<PlatformRasterizer>,
     rasterizer: PlatformRasterizer,
     shaper: Shaper,
@@ -92,7 +94,8 @@ impl Fonts {
         let metrics = CellMetrics::new(&face_metrics, size, config.line_height, config.cell_width);
         let icon_metrics = IconMetrics::new(&face_metrics, &metrics);
         let shaper = Shaper::new(&config.features);
-        Ok(Self { config: config.clone(), size, metrics, icon_metrics, faces, rasterizer, shaper })
+        let thicken = config.thickens();
+        Ok(Self { config: config.clone(), size, metrics, icon_metrics, thicken, faces, rasterizer, shaper })
     }
 
     pub fn config(&self) -> &FontConfig {
@@ -128,7 +131,7 @@ impl Fonts {
     pub fn rasterize(&mut self, face: FaceId, glyph: u32, fit: Option<Fit>) -> Option<GlyphBitmap> {
         let face = &self.faces.faces[face.index()];
         let color = face.is_color_glyph(glyph, self.size);
-        let options = RasterOptions::new(color, self.config.thicken);
+        let options = RasterOptions::new(color, self.thicken);
         let m = self.metrics;
         if let Some(Fit { rule: Some(rule), room, .. }) = fit
             && !color
@@ -175,6 +178,12 @@ impl Fonts {
             bitmap.top = m.baseline as i32 - ((height - bitmap.height as f32) / 2.0).round() as i32;
         }
         Some(bitmap)
+    }
+
+    /// How the platform's text rendering weights coverage beyond gamma-space blending, for the
+    /// renderer to match it (DirectWrite on Windows; nothing elsewhere).
+    pub fn text_contrast(&self) -> TextContrast {
+        self.rasterizer.text_contrast()
     }
 
     /// Draws `sprite` at the current cell size.

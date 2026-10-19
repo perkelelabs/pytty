@@ -77,6 +77,10 @@ pub(crate) struct Uniforms {
     /// sRGB colour and opacity of the padding around the grid, which is the frame's
     /// background. An opacity below 1 makes the surface translucent.
     pub padding_color: [f32; 4],
+    /// The platform's text contrast (`kukka_text::TextContrast`): alpha correction ratios,
+    /// then the enhanced contrast and padding.
+    pub text_gamma: [f32; 4],
+    pub text_contrast: [f32; 4],
 }
 
 /// Everything one frame draws, in order: backgrounds, images below text, `under` quads,

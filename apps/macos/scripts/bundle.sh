@@ -46,6 +46,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Kukka" "$app/Contents/MacOS/Kukka"
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+# Third-party licences (bundled fonts and crates) ship with every package.
+cp "$repo/docs/licenses.md" "$app/Contents/Resources/licenses.md"
 # The scripting CLI (docs/scripting.md), built by build-core.sh.
 cli=${CARGO_TARGET_DIR:-$repo/target/macos}/xcframework/$config/kukka
 if [[ -f $cli ]]; then

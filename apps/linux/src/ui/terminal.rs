@@ -29,6 +29,7 @@ const A11Y_THROTTLE_MS: u64 = 250;
 
 const BLINK_INTERVAL_MS: u64 = 600;
 const FLASH_MS: u64 = 120;
+const MAX_RENDERER_FAILURES: u32 = 2;
 
 mod imp {
     use super::*;
@@ -54,6 +55,8 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
+        /// Renderer panics so far (see `recover_renderer`).
+        pub renderer_failures: Cell<u32>,
         /// Visual bell in progress.
         pub flash: Cell<bool>,
         /// Badge text (profile or OSC 1337 SetBadgeFormat), drawn large in the top-right.
@@ -304,7 +307,12 @@ impl TerminalWidget {
         }
         let id = self.add_tick_callback(|term, _clock| {
             term.imp().tick.borrow_mut().take();
-            term.render_frame();
+            // A panic must not unwind into GTK (that aborts the whole app): contain it to
+            // this pane. The default hook has already printed the message.
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.render_frame()));
+            if rendered.is_err() {
+                term.recover_renderer();
+            }
             glib::ControlFlow::Break
         });
         imp.tick.replace(Some(id));
@@ -511,6 +519,23 @@ impl TerminalWidget {
         let scale = imp.scale.get();
         let (cw, ch) = imp.renderer.borrow().as_ref().map_or((8, 16), PaneRenderer::cell_size);
         (f64::from(cw) / scale, f64::from(ch) / scale)
+    }
+
+    /// After a renderer panic: start a fresh renderer, at most `MAX_RENDERER_FAILURES` times;
+    /// then keep showing the last frame.
+    fn recover_renderer(&self) {
+        let imp = self.imp();
+        let failures = imp.renderer_failures.get() + 1;
+        imp.renderer_failures.set(failures);
+        imp.renderer.replace(None);
+        if failures > MAX_RENDERER_FAILURES {
+            glib::g_critical!("kukka", "pane renderer failed {failures} times; this pane stops drawing");
+            return;
+        }
+        glib::g_critical!("kukka", "pane renderer failed; starting a new one");
+        self.create_renderer();
+        imp.needs_resize.set(true);
+        self.queue_frame();
     }
 
     fn create_renderer(&self) {

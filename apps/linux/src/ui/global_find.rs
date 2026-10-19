@@ -25,7 +25,12 @@ pub fn present(win: &KukkaWindow) {
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
     content.append(&status);
     content.append(&list);
-    let dialog = super::palette::search_dialog("Find in All Panes", &entry, &content);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&adw::Clamp::builder().maximum_size(560).margin_top(6).margin_bottom(12).margin_start(12).margin_end(12).child(&content).build())
+        .build();
+    let dialog = super::palette::search_dialog("Find in All Panes", &entry, &scrolled);
     OPEN.with(|open| open.replace(Some((list.downgrade(), status.downgrade()))));
 
     entry.connect_search_changed(|entry| {

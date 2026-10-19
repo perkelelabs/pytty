@@ -75,6 +75,17 @@ impl RasterOptions {
     }
 }
 
+/// How the platform's own text rendering turns coverage into weight beyond blending in gamma
+/// space: DirectWrite's grayscale enhanced contrast and gamma-dependent alpha correction,
+/// which Windows Terminal applies too. Zero values (CoreText, swash) change nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextContrast {
+    /// Alpha correction ratios for the display gamma (see `DWrite_GetGammaRatios`).
+    pub gamma_ratios: [f32; 4],
+    /// Grayscale enhanced contrast, applied in full to dark text and fading out for light.
+    pub enhanced_contrast: f32,
+}
+
 /// Platform glyph rasterizer: CoreText on macOS, DirectWrite on Windows, swash elsewhere.
 pub(crate) trait Rasterizer: Sized {
     /// Platform font object for one [`FaceSource`], independent of size.
@@ -92,6 +103,11 @@ pub(crate) trait Rasterizer: Sized {
         size: f32,
         options: RasterOptions,
     ) -> Option<GlyphBitmap>;
+
+    /// How the platform blends text beyond gamma-space blending (see [`TextContrast`]).
+    fn text_contrast(&self) -> TextContrast {
+        TextContrast::default()
+    }
 }
 
 /// Synthetic italic shear (x offset per unit of height), about 12 degrees.

@@ -1,0 +1,3 @@
+# A program asks to read the clipboard (OSC 52 "?"): with osc52_read = "ask" a prompt shows.
+type printf '\\e]52;c;?\\a'; echo asked\n
+expect asked

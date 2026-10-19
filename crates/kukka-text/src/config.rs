@@ -1,5 +1,10 @@
 use std::path::PathBuf;
 
+use skrifa::Tag;
+
+use crate::FontStyle;
+use crate::face::WGHT;
+
 /// Pixels per point before display scaling. macOS treats a point as one logical pixel;
 /// Windows and Linux use 96 dpi.
 pub const PX_PER_PT: f32 = if cfg!(target_os = "macos") { 1.0 } else { 96.0 / 72.0 };
@@ -39,8 +44,21 @@ pub struct FontConfig {
     /// Draw box drawing, block elements, braille, legacy computing and powerline symbols
     /// procedurally so they join seamlessly, instead of using the font's glyphs.
     pub builtin_sprites: bool,
-    /// Thicken glyph strokes (macOS font smoothing; emboldening elsewhere).
-    pub thicken: bool,
+    /// Thicken glyph strokes (macOS font smoothing; emboldening elsewhere). `None` follows the
+    /// platform: on macOS the system's font smoothing setting (`AppleFontSmoothing`, on unless
+    /// set to 0), so text weighs what it does in Terminal.app; elsewhere off.
+    pub thicken: Option<bool>,
+    /// Family for bold text instead of the first of `families`; `None` keeps that one, bold
+    /// synthesized if it has none.
+    pub bold_family: Option<String>,
+    /// Family for italic text; `None` keeps the first of `families`.
+    pub italic_family: Option<String>,
+    /// Family for bold italic text; `None` takes `italic_family`, then `bold_family`.
+    pub bold_italic_family: Option<String>,
+    /// Variable font axes for every style of the configured families, `"tag=value"`
+    /// (`"wdth=87.5"`, `"CASL=1"`). Weight comes from `weight` and `bold_weight` instead;
+    /// invalid entries are logged and skipped.
+    pub variations: Vec<String>,
 }
 
 impl Default for FontConfig {
@@ -55,7 +73,11 @@ impl Default for FontConfig {
             line_height: 1.0,
             cell_width: 1.0,
             builtin_sprites: true,
-            thicken: false,
+            thicken: None,
+            bold_family: None,
+            italic_family: None,
+            bold_italic_family: None,
+            variations: Vec::new(),
         }
     }
 }
@@ -65,4 +87,56 @@ impl FontConfig {
     pub fn pixel_size(&self, scale_factor: f32) -> f32 {
         (self.size * PX_PER_PT * scale_factor).max(1.0)
     }
+
+    /// Whether strokes are thickened: `thicken`, else the platform's setting.
+    pub fn thickens(&self) -> bool {
+        self.thicken.unwrap_or_else(system_font_smoothing)
+    }
+
+    /// The family `style` draws with before the others in `families`, if one is set.
+    pub(crate) fn style_family(&self, style: FontStyle) -> Option<&str> {
+        match style {
+            FontStyle::Regular => None,
+            FontStyle::Bold => self.bold_family.as_deref(),
+            FontStyle::Italic => self.italic_family.as_deref(),
+            FontStyle::BoldItalic => self.bold_italic_family.as_deref().or(self.italic_family.as_deref()).or(self.bold_family.as_deref()),
+        }
+    }
+
+    /// `variations` as axis values, without `wght` (set by `weight` and `bold_weight`).
+    pub(crate) fn axis_values(&self) -> Vec<(Tag, f32)> {
+        self.variations
+            .iter()
+            .filter_map(|entry| {
+                let parsed = entry.split_once('=').and_then(|(tag, value)| {
+                    let tag = tag.trim();
+                    let tag = Tag::new_checked(tag.as_bytes()).ok().filter(|_| tag.len() == 4)?;
+                    Some((tag, value.trim().parse::<f32>().ok()?))
+                });
+                match parsed {
+                    Some((tag, _)) if tag == WGHT => log::warn!("font variation {entry:?}: set weight and bold_weight instead"),
+                    None => log::warn!("ignoring invalid font variation {entry:?} (expected \"tag=value\")"),
+                    Some(_) => {}
+                }
+                parsed.filter(|(tag, _)| *tag != WGHT)
+            })
+            .collect()
+    }
+}
+
+/// macOS draws text with font smoothing unless `AppleFontSmoothing` is 0.
+#[cfg(target_os = "macos")]
+fn system_font_smoothing() -> bool {
+    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesAnyApplication};
+    let mut set = 0;
+    // SAFETY: plain preference lookup; `set` outlives the call.
+    let value = unsafe {
+        CFPreferencesGetAppIntegerValue(&CFString::from_static_str("AppleFontSmoothing"), kCFPreferencesAnyApplication, &mut set)
+    };
+    set == 0 || value != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_font_smoothing() -> bool {
+    false
 }
