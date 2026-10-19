@@ -81,10 +81,15 @@ pub(crate) struct Uniforms {
     /// then the enhanced contrast and padding.
     pub text_gamma: [f32; 4],
     pub text_contrast: [f32; 4],
+    /// The background image's rectangle in surface px (one tile when it repeats).
+    pub background_rect: [f32; 4],
+    /// The background image's opacity (0 without one), then 1 when it repeats.
+    pub background_image: [f32; 4],
 }
 
-/// Everything one frame draws, in order: backgrounds, images below text, `under` quads,
-/// the cached row quads, images above text, `over` quads.
+/// Everything one frame draws, in order: backgrounds (with the background image), the
+/// badge, images below text, `under` quads, the cached row quads, images above text, `over`
+/// quads.
 pub(crate) struct DrawList<'a> {
     pub uniforms: Uniforms,
     /// Quad count of each row slot.
@@ -93,6 +98,10 @@ pub(crate) struct DrawList<'a> {
     pub over: &'a [Quad],
     /// Images per [`ImageLayer`], each in drawing order.
     pub images: [&'a [ImageDraw]; 3],
+    /// The background image's id and whether it repeats.
+    pub background_image: Option<(u64, bool)>,
+    /// Where the badge texture goes, px relative to the grid origin: x, y, width, height.
+    pub badge: Option<[f32; 4]>,
 }
 
 pub(crate) trait Backend: Send {
@@ -119,9 +128,17 @@ pub(crate) trait Backend: Send {
     /// Writes the quads of one row slot (at most `row_capacity`).
     fn upload_row(&mut self, row: u16, quads: &[Quad]);
 
-    fn upload_image(&mut self, image: &ImageData);
+    /// Uploads an image; `mipmapped` prepares it for drawing much smaller than its size
+    /// (background images).
+    fn upload_image(&mut self, image: &ImageData, mipmapped: bool);
 
     fn remove_image(&mut self, id: u64);
+
+    /// Size in px of an uploaded image.
+    fn image_size(&self, id: u64) -> Option<[u32; 2]>;
+
+    /// Replaces the badge texture (sRGB RGBA8, straight alpha, `size` px), or removes it.
+    fn set_badge(&mut self, badge: Option<([u32; 2], &[u8])>);
 
     /// Draws and presents a frame; `false` when it was skipped (occluded, or with `wait`
     /// false, no drawable free right now).

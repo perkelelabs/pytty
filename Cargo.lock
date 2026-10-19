@@ -1526,6 +1526,7 @@ name = "kukka-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "kukka-core",
  "kukka-ipc",
  "serde_json",
  "windows-sys 0.61.2",
@@ -1542,13 +1543,16 @@ dependencies = [
  "kukka-pty",
  "kukka-text",
  "kukka-vt",
+ "memchr",
  "notify-debouncer-mini",
  "parking_lot",
  "percent-encoding",
  "plist",
  "regex",
  "serde",
+ "serde_json",
  "shlex",
+ "similar",
  "thiserror",
  "toml",
  "toml_edit",
@@ -2768,6 +2772,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "similar"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f66ca1f7aca2474dc10c942eb22feffc897735f54cd1db90138c2fddb490987"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "skrifa"

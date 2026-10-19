@@ -66,7 +66,8 @@ Rules:
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane's title again. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
-| `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). |
+| `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). These never ask; the `close_*` actions and `quit` do (below). |
+| `close_request(id) -> Option<&CloseRequest { action, pane, busy }>`, `confirm_close(id, proceed)` | With `window.confirm_close` (default on), `close_pane`, `close_tab`, `close_window` and `quit` on panes where programs still run (`busy_panes`) emit `Ui { window, ui: AppUi::ConfirmClose(id) }` instead of closing. Ask ("2 programs are still running": name them with each busy pane's `foreground_process()`), then answer once with `confirm_close(id, true)` to close (a confirmed `quit` emits `Quit`, which needs no more asking) or `false` to keep everything. Unanswered requests beyond 16 are forgotten. |
 | `busy_panes(PaneScope::All / Window(id) / Tab(id)) -> Vec<PaneId>` | Panes where a program other than the shell runs ("2 programs are still running" before closing a window, a tab or quitting). |
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
@@ -166,7 +167,7 @@ tab for `select_tab:N`).
 | `new_window` | New Window | `WindowOpened`, new session |
 | `new_tab` | New Tab | `LayoutChanged`; starts in the source pane's directory (OSC 7) |
 | `split:right` `split:down` `split:left` `split:up` | Split Right... | `LayoutChanged`; new pane gets focus |
-| `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed` |
+| `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed`; asks first (`Ui { ui: AppUi::ConfirmClose(id) }`) when programs would end |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:8`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
@@ -191,7 +192,7 @@ tab for `select_tab:N`).
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
-| `quit` | Quit | `Quit` (the frontend confirms and exits) |
+| `quit` | Quit | `Quit` (the frontend exits); asks first (`AppUi::ConfirmClose`) when programs still run anywhere |
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`) and Ctrl+Shift-based on
@@ -213,7 +214,7 @@ the config overrides them.
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
-| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. |
@@ -254,6 +255,26 @@ OSC 2 titles (the directory at the prompt, the command while it runs), each per
 written once per process to `<state dir>/shell-integration/<content hash>/` (private to the
 user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never touched.
 
+## Importing from iTerm2
+
+```rust
+use kukka_core::import::iterm2;
+let sources = iterm2::Sources::detect();          // iTerm2's plist and dynamic profiles, if present
+if !sources.is_empty() { /* offer "Import from iTerm2" (e.g. on first launch) */ }
+let plan = iterm2::plan(&sources, ws.config_path().unwrap())?;   // reads only; writes nothing
+plan.diff();            // unified diff of config.toml + scheme files to be written
+plan.skipped_table();   // what was not imported and why
+plan.skipped;           // the same as data: Vec<Skipped { profile, setting, reason }>
+plan.apply()?;          // writes themes/*.toml and config.toml; the watcher reloads it
+```
+
+`plan` maps every iTerm2 profile to `[profiles.<name>]` (font, colours as scheme files,
+command, directory, badge, switching rules), global settings from the default profile and
+iTerm2's preferences, triggers, the default profile's smart selection rules and the hotkey
+window; see config.md "Importing from iTerm2". Existing kukka profiles with the same name
+are left alone, and the result is validated before anything is written. The CLI is
+`kukka import iterm2 [--dry-run]`.
+
 ## Command palette
 
 ```rust
@@ -261,15 +282,18 @@ ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label
 ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
 ```
 
-One flat list of every enabled action (with its shortcut label), open tab, profile ("new
-tab with this profile") and colour scheme (makes it `theme.dark` or `theme.light`, per the
-scheme's background), so frontends only draw a native list. An empty query lists
-everything in that order; otherwise items are ranked by the frizbee fuzzy matcher (fzf-like
-scoring, one typo allowed per four query characters, space-separated words must all match,
-`'exact` `^prefix` `suffix$` `!not`) over title and subtitle. `matched` holds the character
-indices of `title` to embolden. Actions run on the focused pane of the focused window; ids
-are `action:<id>`, `tab:<id>`, `profile:<name>`, `scheme:<name>`. Re-query on every
-keystroke; it is cheap (microseconds for the few hundred items).
+One flat list of every enabled action (with its shortcut label), open tab, profile (opens a
+new tab with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
+background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
+`Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
+actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
+An empty query lists everything in that order; otherwise titles are ranked by the frizbee
+fuzzy matcher (fzf-like scoring; space-separated words must all match; `'exact`, `^prefix`,
+`suffix$`, `!not`). Typo-tolerant matches (one typo per four query characters) are added,
+below the others, only when fewer than three items match exactly. `matched` holds the
+character indices of `title` to embolden and is never empty for a non-empty query. Actions
+run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
+`profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.
 
 ## Search
 
@@ -430,16 +454,19 @@ config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, b
 `~/.local/state/kukka`, on macOS and Linux; `%LOCALAPPDATA%\kukka` on Windows):
 
 ```rust
-// launch
-let dir = kukka_core::default_state_dir();
-let restored = dir.as_deref().map(|d| ws.restore_session(d)).transpose()?.unwrap_or_default();
+// launch: the last session when `[restore] enabled` (default on)
+let restored = ws.restore_on_launch()?;
 if restored.is_empty() { ws.open_window(None)?; }
 for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
 // whenever a window moves or resizes
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
-// quit
-ws.save_session(&dir, true)?;   // true: with each terminal's screen and scrollback
+// quit: with each terminal's screen and scrollback when `[restore] contents` (default off);
+// with restore off, a saved session is removed instead
+ws.save_on_quit()?;
 ```
+
+`save_session(dir, contents)` and `restore_session(dir)` do the same for any directory,
+without looking at the config.
 
 - `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
   and each tab's split tree in pre-order with every pane's directory
@@ -465,7 +492,7 @@ Programs can show images with any of the three common protocols. Frames carry th
 |---|---|---|
 | kitty graphics | `ESC _ G ... ESC \` | The engine's implementation: transmission (direct, file, temporary file, shared memory; PNG, RGB, RGBA, gray, zlib), placement at the cursor or relative to another, deletion, queries, `z`, source rectangles, `c`/`r` scaling, sub-cell offsets. |
 | iTerm2 files | `OSC 1337 ; File=args : base64 ST`, or `MultipartFile=args`, `FilePart=base64`..., `FileEnd` | `inline=1` shows PNG, JPEG, GIF (first frame), WebP, BMP, TIFF and ICO. `width`/`height` in cells, `Npx`, `N%` of the grid or `auto`; given both ways with `preserveAspectRatio` (default) the image fits inside that box. Too wide for the rest of the row, it is scaled down to fit. The cursor ends right of the image on its last row, as in iTerm2. `inline=0` (`it2dl`) sends `Event::Download { name, data }`: ask before saving it. |
-| sixel | `DCS P1;P2;P3 q ... ST` | Square pixels, `P2=1` keeps undrawn pixels transparent. The screen scrolls far enough to show the whole image and the cursor ends on the row of the last sixel band at the image's left edge (VT340). DA1 reports sixel support (feature 4). |
+| sixel | `DCS P1;P2;P3 q ... ST` | Square pixels, `P2=1` keeps undrawn pixels transparent. The screen scrolls far enough to show the whole image and the cursor ends on the row of the last sixel band at the image's left edge (VT340). DA1 reports sixel support (feature 4); XTSMGRAPHICS answers 256 colour registers and the screen's size in pixels (at most 10000 a side). |
 
 - All three live in the engine's kitty image storage, one per screen (primary and
   alternate). A placement is pinned to its rows: it scrolls with the text, keeps its
@@ -479,7 +506,7 @@ Programs can show images with any of the three common protocols. Frames carry th
   those protocols replaces the image, and a new one deletes the earlier iTerm2 or sixel
   images it overlaps (a sixel animation drawn in place, a preview redrawn).
 - The PTY reader decodes iTerm2 files and sixel data without holding the terminal lock:
-  `Vt::feed_until_image` stops after the sequence, `InlineImage::prepare()` decodes and
+  `Vt::feed_until` stops after the sequence (`Stop::Image`), `InlineImage::prepare()` decodes and
   scales (downscaling with Lanczos3 to the drawn size, which also keeps less in memory;
   larger than natural size is left to the renderer, over whole cells), and
   `Vt::place_image` hands the pixels to the engine as a kitty image and moves the cursor.
@@ -494,7 +521,7 @@ Programs can show images with any of the three common protocols. Frames carry th
   beyond 128 MiB of uploads per pane the ones off screen are dropped (and sent again when
   they come back). A new `Frame` (a new renderer) gets every visible image again.
 - Not yet: kitty Unicode placeholders (`U=1`) and animation playback, animated GIFs (the
-  first frame shows), sixel display mode (DECSDM) and XTSMGRAPHICS queries. Text written
+  first frame shows), sixel display mode (DECSDM). Text written
   over an image does not erase it; programs that need that use kitty deletion or clear the
   screen. Whether image sequences from Windows console programs get through ConPTY is not
   tested yet.

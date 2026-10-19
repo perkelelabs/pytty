@@ -109,9 +109,7 @@ impl FontConfig {
             .iter()
             .filter_map(|entry| {
                 let parsed = entry.split_once('=').and_then(|(tag, value)| {
-                    let tag = tag.trim();
-                    let tag = Tag::new_checked(tag.as_bytes()).ok().filter(|_| tag.len() == 4)?;
-                    Some((tag, value.trim().parse::<f32>().ok()?))
+                    Some((Tag::new_checked(tag.trim().as_bytes()).ok()?, value.trim().parse::<f32>().ok()?))
                 });
                 match parsed {
                     Some((tag, _)) if tag == WGHT => log::warn!("font variation {entry:?}: set weight and bold_weight instead"),
@@ -124,14 +122,16 @@ impl FontConfig {
     }
 }
 
-/// macOS draws text with font smoothing unless `AppleFontSmoothing` is 0.
+/// macOS draws text with font smoothing unless `AppleFontSmoothing` is 0, looked up like
+/// AppKit does: the app's own defaults first (`defaults write <app> AppleFontSmoothing -int 0`
+/// turns it off for one app), then the global ones.
 #[cfg(target_os = "macos")]
 fn system_font_smoothing() -> bool {
-    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesAnyApplication};
+    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesCurrentApplication};
     let mut set = 0;
     // SAFETY: plain preference lookup; `set` outlives the call.
     let value = unsafe {
-        CFPreferencesGetAppIntegerValue(&CFString::from_static_str("AppleFontSmoothing"), kCFPreferencesAnyApplication, &mut set)
+        CFPreferencesGetAppIntegerValue(&CFString::from_static_str("AppleFontSmoothing"), kCFPreferencesCurrentApplication, &mut set)
     };
     set == 0 || value != 0
 }
@@ -139,4 +139,30 @@ fn system_font_smoothing() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn system_font_smoothing() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variations_parse_like_harfbuzz_without_weight() {
+        let entries = ["wdth=87.5", " CASL = 1 ", "XOP=-3", "wght=700", "slnt", "toolong=1", "opsz=big"];
+        let config = FontConfig { variations: entries.map(String::from).to_vec(), ..FontConfig::default() };
+        let expected = [(Tag::new(b"wdth"), 87.5), (Tag::new(b"CASL"), 1.0), (Tag::new(b"XOP "), -3.0)];
+        assert_eq!(config.axis_values(), expected);
+    }
+
+    #[test]
+    fn bold_italic_family_falls_back_to_italic_then_bold() {
+        let mut config = FontConfig { bold_family: Some("B".into()), ..FontConfig::default() };
+        assert_eq!(config.style_family(FontStyle::Regular), None);
+        assert_eq!(config.style_family(FontStyle::Italic), None);
+        assert_eq!(config.style_family(FontStyle::BoldItalic), Some("B"));
+        config.italic_family = Some("I".into());
+        assert_eq!(config.style_family(FontStyle::BoldItalic), Some("I"));
+        config.bold_italic_family = Some("BI".into());
+        assert_eq!(config.style_family(FontStyle::BoldItalic), Some("BI"));
+        assert_eq!((config.style_family(FontStyle::Bold), config.style_family(FontStyle::Italic)), (Some("B"), Some("I")));
+    }
 }

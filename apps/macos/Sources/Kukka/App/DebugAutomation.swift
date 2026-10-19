@@ -9,9 +9,12 @@ import KukkaCore
 ///   action:<selector>   send an action through the responder chain (action:toggleTabBar:)
 ///   type:<text>         key events for each character, typed literally
 ///   enter               press Return
+///   ctrl:<letter>       a control key through the real key path (ctrl:c interrupts)
 ///   ime:<text>          set IME marked text (preedit), as an input method would
 ///   commit:<text>       commit IME text (insertText), ending the composition
 ///   drag:<x1>,<y1>,<x2>,<y2>  left-drag in the focused pane (view points, top-left)
+///   hover:<x>,<y>       move the pointer there with Cmd held (link hover, view points)
+///   cmdclick:<x>,<y>    Cmd-click there (opens the link; smoke runs log it)
 ///   native:<what>       a native tab bar gesture on the focused tab's window: tabout (Move
 ///                       Tab to New Window), merge (Merge All Windows), tofront (drag the
 ///                       focused tab to the first position)
@@ -108,6 +111,8 @@ enum DebugAutomation {
             type(arg)
         case "enter":
             type("\n")
+        case "ctrl":
+            ctrl(arg)
         case "ime":
             focusedView?.setMarkedText(arg, selectedRange: NSRange(location: arg.utf16.count, length: 0),
                                        replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -116,6 +121,24 @@ enum DebugAutomation {
         case "drag":
             let v = arg.split(separator: ",").compactMap { Double($0) }
             if v.count == 4, let view = focusedView { drag(view, from: NSPoint(x: v[0], y: v[1]), to: NSPoint(x: v[2], y: v[3])) }
+        case "hover":
+            let v = arg.split(separator: ",").compactMap { Double($0) }
+            guard v.count == 2, let view = focusedView else { break }
+            let p = view.pixelPosition(of: NSPoint(x: v[0], y: v[1]))
+            view.lastPointer = p
+            view.updateHover(commandHeld: true)
+            let link = AppDelegate.shared.core.setHover(view.pane, at: p, held: true)
+            windows.attention.smokeLog.append("hover \(p) link \(link) pointer \(view.pointerShape() == .pointingHand ? "hand" : "other")")
+        case "cmdclick":
+            let v = arg.split(separator: ",").compactMap { Double($0) }
+            guard v.count == 2, let view = focusedView, let window = view.window else { break }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(
+                    with: type, location: view.convert(NSPoint(x: v[0], y: v[1]), to: nil), modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+                window.sendEvent(event)
+            }
         case "wheel":
             guard let view = focusedView, let window = view.window, let lines = Int32(arg),
                   let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
@@ -273,6 +296,23 @@ enum DebugAutomation {
                     keyCode: isReturn ? 0x24 : 0xFFFF) else { continue }
                 window.sendEvent(event)
             }
+        }
+    }
+
+    /// Control plus a letter, with the letter's US-layout keycode as a keyboard sends it.
+    private static func ctrl(_ letter: String) {
+        let codes: [Character: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8,
+                                          "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
+                                          "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46]
+        guard let window = targetWindow, let ch = letter.lowercased().first, let code = codes[ch],
+              let ascii = ch.asciiValue else { return }
+        let control = String(UnicodeScalar(ascii - 96))
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: .control, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: control,
+                charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: code) else { continue }
+            window.sendEvent(event)
         }
     }
 

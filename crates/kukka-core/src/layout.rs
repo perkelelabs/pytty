@@ -483,6 +483,18 @@ impl Tab {
         self.id
     }
 
+    /// Replace the split tree (tmux laid the panes out anew); focus stays if its pane is
+    /// still there.
+    pub fn set_root(&mut self, root: Node) {
+        let mut panes = Vec::new();
+        root.panes(&mut panes);
+        if !panes.contains(&self.focused) {
+            self.focused = panes[0];
+        }
+        self.zoomed &= panes.len() > 1;
+        self.root = root;
+    }
+
     pub fn root(&self) -> &Node {
         &self.root
     }

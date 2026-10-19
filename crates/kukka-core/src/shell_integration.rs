@@ -308,6 +308,14 @@ mod tests {
         }
     }
 
+    /// A path under the test's scripts directory, with the platform's separators.
+    fn si(parts: &[&str]) -> String {
+        let path = parts
+            .iter()
+            .fold(PathBuf::from("/si"), |p, part| p.join(part));
+        path.to_string_lossy().into_owned()
+    }
+
     fn env<'a>(s: &'a SessionConfig, key: &str) -> Option<&'a str> {
         s.env
             .iter()
@@ -331,7 +339,7 @@ mod tests {
         let (shell, s) = inject(&[], "/bin/zsh");
         assert_eq!(shell, Some(Shell::Zsh));
         assert!(s.command.is_empty(), "the login shell starts as before");
-        assert_eq!(env(&s, "ZDOTDIR"), Some("/si/zsh"));
+        assert_eq!(env(&s, "ZDOTDIR"), Some(si(&["zsh"]).as_str()));
         assert_eq!(
             env(&s, "KUKKA_SHELL_FEATURES"),
             Some("marks,cwd,host,title")
@@ -340,7 +348,11 @@ mod tests {
         let (shell, s) = inject(&["/usr/bin/fish", "-l"], "/bin/zsh");
         assert_eq!(shell, Some(Shell::Fish));
         assert_eq!(s.command, ["/usr/bin/fish", "-l"]);
-        assert!(env(&s, "XDG_DATA_DIRS").unwrap().starts_with("/si/fish:"));
+        assert!(
+            env(&s, "XDG_DATA_DIRS")
+                .unwrap()
+                .starts_with(&format!("{}:", si(&["fish"])))
+        );
         assert!(env(&s, "KUKKA_XDG_DATA_DIRS").is_some());
     }
 
@@ -349,20 +361,28 @@ mod tests {
         let (shell, s) = inject(&["/usr/local/bin/bash", "-l"], "");
         assert_eq!(shell, Some(Shell::Bash));
         assert_eq!(s.command, ["/usr/local/bin/bash", "--posix"]);
-        assert_eq!(env(&s, "ENV"), Some("/si/bash/kukka.bash"));
+        assert_eq!(env(&s, "ENV"), Some(si(&["bash", "kukka.bash"]).as_str()));
         assert_eq!(env(&s, "KUKKA_BASH_INJECT"), Some("login"));
 
         let (_, s) = inject(&["nu"], "");
         assert_eq!(
             s.command,
-            ["nu", "--execute", "source r#'/si/nushell/kukka.nu'#"]
+            [
+                "nu".to_owned(),
+                "--execute".to_owned(),
+                format!("source r#'{}'#", si(&["nushell", "kukka.nu"])),
+            ]
         );
 
         let (shell, s) = inject(&[], "C:\\Program Files\\PowerShell\\7\\pwsh.exe");
         assert_eq!(shell, Some(Shell::PowerShell));
         assert_eq!(
             &s.command[s.command.len() - 3..],
-            ["-NoExit", "-Command", ". '/si/powershell/kukka.ps1'"]
+            [
+                "-NoExit".to_owned(),
+                "-Command".to_owned(),
+                format!(". '{}'", si(&["powershell", "kukka.ps1"])),
+            ]
         );
     }
 

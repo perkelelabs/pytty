@@ -84,9 +84,13 @@ jobs:
           & (Join-Path $dir "zig.exe") version
 
       # Zig's global cache (package downloads, compiled build runner); setup-zig does this
-      # for the native job.
-      - uses: actions/cache@v6
+      # for the native job. Saved explicitly after "Build tests": actions/cache only saves
+      # when the whole job passes, so a failing test would make every run re-fetch Ghostty's
+      # dependencies (and hit their servers' hiccups).
+      - name: Restore Zig global cache
         if: matrix.zig == 'x64-emulated'
+        id: zig-global
+        uses: actions/cache/restore@v6
         with:
           path: ~\AppData\Local\zig
           key: zig-global-${{ matrix.target }}-${{ env.ZIG_VERSION }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
@@ -95,16 +99,31 @@ jobs:
       # The libghostty-vt build (git fetch of the pinned Ghostty commit, Zig's local
       # .zig-cache passed as --cache-dir) lives in the vendored path crate's OUT_DIR, so
       # workspace crates must be cached too: that is what makes later runs skip the
-      # 6-10 minute engine build.
+      # 6-10 minute engine build. Saved on failure too, for the same reason as the Zig cache.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
           cache-workspace-crates: "true"
+          cache-on-failure: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # kukka-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
+      # The shell-integration tests skip shells that are missing: make sure pwsh (preinstalled
+      # on both images) is the one on PATH, so its test really runs.
+      - name: Check pwsh
+        run: |
+          (Get-Command pwsh).Source
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
       - name: Build tests
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --no-run
+
+      - name: Save Zig global cache
+        if: always() && matrix.zig == 'x64-emulated' && steps.zig-global.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~\AppData\Local\zig
+          key: ${{ steps.zig-global.outputs.cache-primary-key }}
 
       # kukka-render has no Windows goldens until someone commits the ones generated below.
       - name: Test (workspace except render goldens)
@@ -139,25 +158,38 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
           $shots = (Resolve-Path artifacts).Path
-          $env:KUKKA_DEBUG_SCRIPT = @"
+          # Single-quoted: pwsh must not expand the $ and ` the typed commands contain.
+          # The image step prints the app icon (written to %LOCALAPPDATA%\kukka at start)
+          # inline with OSC 1337 File, to see whether it survives ConPTY. The default shell is
+          # pwsh with automatic shell integration: prompt marks (OSC 133) must arrive, and a
+          # command exiting 3 must be reported as CommandFinished(3).
+          $script = @'
           type echo ('hel' + 'lo')\n
           expect hello
           settle
-          shot $shots\kukka.png
+          shot SHOTS/kukka.png
+          type $p = Join-Path $env:LOCALAPPDATA 'kukka/kukka.png'; $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); Write-Host -NoNewline ("`e]1337;File=inline=1;width=16;height=8:" + $b + "`a"); Write-Host ''; echo ('ima' + 'ge-done')\n
+          expect image-done
+          settle
+          shot SHOTS/kukka-image.png
+          expectlog mark PromptStart
+          type cd C:\\; pwsh -NoProfile -Command 'exit 3'\n
+          expectlog command finished: exit Some(3)
           do split:right
           type echo ('wor' + 'ld')\n
           expect world
           settle
-          shot $shots\kukka-split.png
+          shot SHOTS/kukka-split.png
           find world
           settle
-          shot $shots\kukka-find.png
+          shot SHOTS/kukka-find.png
           findclose
           settings
           settle
-          shotsettings $shots\kukka-settings.png
+          shotsettings SHOTS/kukka-settings.png
           quit
-          "@
+          '@
+          $env:KUKKA_DEBUG_SCRIPT = $script.Replace('SHOTS', $shots)
           $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"
           & $exe 2>&1 | Tee-Object -FilePath artifacts\kukka.log
           if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }

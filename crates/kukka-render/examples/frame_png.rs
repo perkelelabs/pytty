@@ -5,7 +5,8 @@
 //!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
 //! ```
 //! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
-//! overlay, transparent, image, image_layers, image_kitty, icons, parity, busy (200x60 of code). `--bench N` then times N
+//! overlay, contrast, badge, flash, cursor_guide, background, transparent, image,
+//! image_layers, image_kitty, icons, parity, busy (200x60 of code). `--bench N` then times N
 //! full redraws, N one-row updates and N cursor-only frames (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
@@ -14,7 +15,7 @@ mod support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kukka_frame::{CursorShape, Frame};
+use kukka_frame::{CursorShape, Frame, ImageFit};
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget};
 
 /// Scene `name` for cells of `cell` px.
@@ -29,6 +30,11 @@ fn scene(name: &str, cell: (u32, u32)) -> Option<Frame> {
         "decoration" => support::decoration_scene(),
         "cursor" => support::cursor_scene(CursorShape::Block),
         "overlay" => support::overlay_scene(),
+        "contrast" => support::contrast_scene(),
+        "badge" => support::badge_scene(),
+        "flash" => support::flash_scene(),
+        "cursor_guide" => support::cursor_guide_scene(),
+        "background" => support::background_scene(1, ImageFit::Cover),
         "transparent" => support::transparent_scene(),
         "image" => support::image_scene(cell),
         "image_layers" => support::image_layers_scene(cell),

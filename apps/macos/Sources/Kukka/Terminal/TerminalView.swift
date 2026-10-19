@@ -307,18 +307,8 @@ final class TerminalView: NSView {
 
     @IBAction func performCoreAction(_ sender: Any?) {
         guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        // Closing a running program asks first (quit asks in applicationShouldTerminate).
-        let group = AppDelegate.shared.windows.group(of: pane)
-        let (busy, what): (Int, String) = switch id {
-        case "close_pane": (core.paneBusy(pane) ? 1 : 0, "this pane")
-        case "close_tab": (group?.tab(of: pane).map { core.busyPanes(KUKKA_SCOPE_TAB, id: $0.id) } ?? 0, "this tab")
-        case "close_window": (group.map { core.busyPanes(KUKKA_SCOPE_WINDOW, id: $0.id) } ?? 0, "this window")
-        default: (0, "")
-        }
-        CloseGuard.confirm(core, busy: busy, what: what, in: window) { [weak self] in
-            guard let self else { return }
-            self.core.perform(id, pane: self.pane)
-        }
+        // Closing running programs asks first: the core sends KUKKA_UI_CONFIRM_CLOSE.
+        core.perform(id, pane: pane)
     }
 }
 

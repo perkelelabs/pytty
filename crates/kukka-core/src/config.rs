@@ -9,13 +9,13 @@
 
 mod auto;
 mod diagnostic;
-mod file;
+pub(crate) mod file;
 mod link_rules;
 mod private_fs;
 #[cfg(test)]
 mod reference;
 pub mod schema;
-mod schemes;
+pub(crate) mod schemes;
 mod triggers;
 
 use std::collections::BTreeMap;
@@ -70,6 +70,7 @@ pub struct Config {
     pub links: LinksConfig,
     pub restore: RestoreConfig,
     pub shell_integration: ShellIntegrationConfig,
+    pub images: ImagesConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -359,6 +360,24 @@ section! {
     }
 }
 
+choice! {
+    /// What happens when a program sends a file to download (iTerm2 `it2dl`, OSC 1337 File).
+    pub enum DownloadPolicy {
+        Ask => "ask", "Ask";
+        Deny => "deny", "Never";
+    }
+}
+
+section! {
+    /// `[images]`: inline images (kitty graphics, iTerm2 images, sixel).
+    pub struct ImagesConfig {
+        /// Memory for inline images per screen, in MiB; the oldest are dropped when it runs out. 0 turns inline images off.
+        memory_limit_mb: u32 = u32::try_from(kukka_vt::DEFAULT_IMAGE_MEMORY >> 20).unwrap_or(320), "Image memory (MiB)", int(0, 65_536);
+        /// Files programs send to download: `ask` before saving, or `deny` them.
+        downloads: DownloadPolicy = DownloadPolicy::Ask, "Downloads";
+    }
+}
+
 /// A named set of overrides for new sessions.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -572,6 +591,7 @@ impl Config {
             links,
             restore,
             shell_integration,
+            images,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -632,6 +652,7 @@ impl Config {
             section("shell_integration", "Shell Integration"),
             &mut out,
         );
+        images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         out
     }
 
@@ -941,8 +962,13 @@ impl Config {
             notify_only_unfocused: self.notifications.only_when_unfocused,
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,
-            image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
+            image_memory: self.image_memory(),
         }
+    }
+
+    /// The inline image budget per screen in bytes (`[images] memory_limit_mb`; 0 is off).
+    pub fn image_memory(&self) -> u64 {
+        u64::from(self.images.memory_limit_mb) << 20
     }
 
     /// How long a command must run before its end is notified (`None`: never).

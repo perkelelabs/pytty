@@ -37,7 +37,7 @@ pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 4;
+pub const KUKKA_ABI_VERSION: u32 = 6;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]

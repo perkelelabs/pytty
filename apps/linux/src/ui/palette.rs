@@ -106,7 +106,7 @@ fn row_factory() -> gtk::SignalListItemFactory {
         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
         text.append(&title);
         text.append(&subtitle);
-        let keys = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).build();
+        let keys = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).css_classes(["kukka-keys"]).build();
         let row = gtk::Box::builder().spacing(12).margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).build();
         row.append(&text);
         row.append(&keys);

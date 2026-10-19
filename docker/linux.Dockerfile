@@ -47,3 +47,11 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         gtk4-layer-shell-devel sway at-spi2-core python3-pyatspi dbus-tools \
         zsh fish nushell \
     && dnf clean all
+
+# Packaging (`scripts/linux.sh package`): RPM via cargo-generate-rpm (find-requires from
+# rpm-build for the runtime dependencies), icons rendered with rsvg-convert, Flatpak tooling.
+RUN dnf -y install --setopt=install_weak_deps=False rpm-build librsvg2-tools flatpak flatpak-builder \
+        python3-aiohttp python3-tomlkit \
+    && dnf clean all \
+    && cargo install --locked cargo-generate-rpm@0.21.1 \
+    && rm -rf /usr/local/cargo/registry

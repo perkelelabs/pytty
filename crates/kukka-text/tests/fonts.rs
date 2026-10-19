@@ -7,11 +7,13 @@ fn test_font_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/fonts")
 }
 
+/// JetBrains Mono at `size` pt, without stroke thickening whatever the system's setting.
 fn jetbrains_mono(size: f32) -> Fonts {
     let config = FontConfig {
         families: vec!["JetBrains Mono".into()],
         font_files: vec![test_font_dir()],
         size,
+        thicken: Some(false),
         ..FontConfig::default()
     };
     Fonts::new(&config, 1.0).expect("test font loads")

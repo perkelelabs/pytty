@@ -17,9 +17,12 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev]
 opt-level = 1
+# Line tables keep file:line backtraces; full DWARF made each agent's target dir 10-30 GB.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 lto = "thin"

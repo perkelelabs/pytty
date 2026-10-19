@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=dev.kukka.Kukka
+Exec=/usr/bin/kukka --gapplication-service

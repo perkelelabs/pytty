@@ -77,7 +77,12 @@ Cascadia Mono, Consolas on Windows, fontconfig's `monospace` on Linux),
 `bold_weight`, `features` (HarfBuzz syntax: `"-calt"` disables ligatures, `"ss01"`,
 `"cv05=2"`), `font_files` (extra font files or directories, registered once per process),
 `line_height` and `cell_width` multipliers, `builtin_sprites` (procedural box drawing and
-friends, default on), `thicken` (macOS font smoothing; slight emboldening on Linux).
+friends, default on), `thicken` (macOS font smoothing, slight emboldening on Linux; `None`
+follows the platform: on macOS the system's font smoothing setting, elsewhere off),
+`bold_family`, `italic_family` and `bold_italic_family` (drawn instead of the first of
+`families` for that style; bold italic falls back to the italic, then the bold family), and
+`variations` (variable font axes for the configured families, `"wdth=87.5"`; weight comes
+from `weight` and `bold_weight`).
 
 ## Surface targets
 
@@ -201,8 +206,29 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
 - Cursor: `Block` draws below text and recolours the glyph under it with `text_color`;
   `HollowBlock`, `Bar` and `Underline` draw above text. `None` hides it; ligatures keep
   splitting at the last cursor position so they do not flicker while the cursor blinks.
-- Overlays: search matches and trigger highlights are translucent fills below text (the core
-  picks colours); prompt marks are a bar in the left padding (column 0 without padding).
+- Overlays: search matches, trigger highlights and the cursor guide are translucent fills
+  below text (the core picks colours, `OverlayKind::fill_alpha` gives the opacity, and
+  `Rgb::over` the colour left under the text, which the core raises the text's minimum
+  contrast against). The cursor guide (`OverlayKind::CursorGuide`, iTerm2's) spans the whole
+  pane width, padding included. Prompt marks are a bar in the left padding (column 0 without
+  padding).
+- Badge (`Frame::badge`, iTerm2's): the text in the terminal font's bold face (emoji and
+  icons through the usual fallback), as large as fits half the pane's width and a fifth of
+  its height (4 to 100 pt), 10 px from the edges of its corner, lines aligned to that side,
+  in `color` at `alpha`, over the backgrounds and under the text. It is rasterized into a
+  texture 10 % larger than needed and drawn scaled down until the size it should have leaves
+  that band, so live resizing redraws the texture only every ~10-20 %.
+- Visual bell (`Frame::flash`, animated by the core): the whole pane, padding included, under
+  white (black on light backgrounds) at `flash` x 10 %, over everything else. Fills blend in
+  linear light, so on dark backgrounds that is about as bright as a 25 % white flash blended
+  in sRGB (the frontends' earlier flashes).
+- Background image (`Frame::background_image`): drawn by the background pass over the default
+  background colour at `opacity`, in the padding and in cells with the default background,
+  never under cells with a background of their own; `background_opacity` applies to the
+  mixed result. `Contain` and `Cover` centre the image, `Stretch` fills the pane, `Tile`
+  repeats it from the top-left at its size in logical pixels. Its pixels arrive like inline
+  images'; when they arrive in the frame that names them as the background, they get
+  mipmaps (filtered in linear light), so large images shrink without aliasing.
 - Decorations: `Underline` styles, `STRIKETHROUGH`, `OVERLINE`; `HOVERED_LINK` without an
   explicit underline gets a single underline.
 - Images: `new_images` are uploaded once (sRGB RGBA8, straight alpha; converted to alpha
@@ -212,6 +238,9 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
   are the cell grid's device pixels. Images are clipped to the grid, never drawn over the
   padding, and may start above or left of it (negative `row`/`col`, scrolled partly off).
   Samples stay inside the source rectangle, so a crop shows none of its surroundings.
+  Renderers on the same GPU share an uploaded image when its id and pixel buffer (the
+  `rgba` allocation) are the same, so an image every pane shows, such as the background
+  image, is uploaded once.
 - Image stacking follows kitty's `z`: at or above 0 over text (but under the hollow, bar and
   underline cursors, prompt marks and the preedit); below 0 under text, the block cursor and
   search and trigger highlights but over cell backgrounds; below `Z_BELOW_BACKGROUNDS`
@@ -228,13 +257,16 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
 One render pass per frame on an sRGB target (blending in linear space, premultiplied alpha):
 
 1. **Backgrounds**: one full-screen triangle; each pixel looks up its cell in a per-cell
-   `Rgba8UnormSrgb` texture (dirty rows only are re-uploaded). Outside the grid: padding colour.
-2. **Images below text**.
-3. **Under quads**: block cursor, search and trigger highlights.
-4. **Row quads**: glyphs, sprites and decorations; one instanced draw per row from that row's
+   `Rgba8UnormSrgb` texture (dirty rows only are re-uploaded). Outside the grid, and in cells
+   with the default background: the padding colour with the background image over it.
+2. **Badge**, from its texture.
+3. **Images below text**.
+4. **Under quads**: search and trigger highlights, the cursor guide, the block cursor.
+5. **Row quads**: glyphs, sprites and decorations; one instanced draw per row from that row's
    slot of a single vertex buffer (slots grow on demand).
-5. **Images above text**.
-6. **Over quads**: hollow, bar and underline cursors, prompt marks, IME preedit.
+6. **Images above text**.
+7. **Over quads**: hollow, bar and underline cursors, prompt marks, IME preedit, the visual
+   bell's flash.
 
 Quads are 24-byte instances (`pos`, `size`, atlas `uv`, sRGB `color`, sRGB `bg` under the
 glyph, `kind`). Glyphs are read with `textureLoad` (pixel-exact, no filtering) from an R8
@@ -255,8 +287,8 @@ shows exactly the configured colour at 50 %.
 
 | Concern | Implementation |
 |---|---|
-| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic. Variable fonts get explicit values for every axis; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
-| Per-codepoint fallback | First the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
+| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic, the style's own family first when one is configured. Variable fonts get explicit values for every axis: the configured `variations`, otherwise the weight and slant asked for (fontique asks for italic as `slnt=14`, which leans left, so it is negated) or the default; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
+| Per-codepoint fallback | First the regular family for a style with a family of its own, then the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
 | Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts. ZWJ in other scripts (Indic, Arabic) stays with the text font. |
 | Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Default ignorables (variation selectors, ZWJ) are removed after shaping, so they never draw on their own. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells, and scaled down to them when wider. Shaped runs are cached by content. |
 | Nerd Font icons | Work out of the box: Symbols Nerd Font 3.5.1 (the non-Mono variant Ghostty bundles, 2.5 MB; licenses in [licenses.md](licenses.md)) is compiled in with `include_bytes!` and parsed only when a character falls back to it; a configured or patched Nerd Font still wins. Every codepoint the Nerd Fonts patcher places (10 624 in Nerd Fonts 3.5.1: private use icons, powerline extras, a few symbols) gets the patcher's rule, from whichever font draws it: sized to the cell width or the icon height (between cap and line height), centred, or stretched to the full cell for powerline shapes, with icon groups keeping their relative sizes. The rules are generated into `kukka-text/src/icons/table.rs` by `scripts/nerd_fonts.py` from font-patcher and Symbols Nerd Font, the way Ghostty does (identical to Ghostty's table for Nerd Fonts 3.4.0), and applied with a port of Ghostty's constraint code: the glyph's exact outline bounds map to their place in the cell, rasterized at that scale (horizontally stretched if need be) from a fractional pen position. A one-cell symbol (private use, arrows, dingbats, emoticons and other symbol blocks) followed by a blank cell may draw into it, unless the previous cell holds a symbol too (Ghostty's rule); other symbols are only scaled down to fit that room. |
@@ -271,7 +303,7 @@ same glyph coverage on both sides.
 
 | Platform | Native reference | kukka |
 |---|---|---|
-| macOS | Terminal.app draws with CoreText into the window with the system's font smoothing, which is on unless `AppleFontSmoothing` is set to 0. | Default: CoreText coverage without font smoothing, blended to match gamma-space blending; within 2-3 % of the ink of CoreText drawing without smoothing. Terminal.app's default draws 25-35 % more ink. `thicken = true` matches it on dark backgrounds (within 1 %) and is 6-14 % heavier on light ones. The thin default is deliberate (crisp on Retina, like Ghostty and iTerm2's thin strokes); `thicken` gives Terminal.app's weight. |
+| macOS | Terminal.app draws with CoreText into the window with the system's font smoothing, which is on unless `AppleFontSmoothing` is set to 0. | CoreText coverage blended to match gamma-space blending. `thicken` follows the same setting by default, looked up as AppKit does (the app's defaults, then the global ones), so text weighs what it does in Terminal.app: within 1 % of its ink on dark backgrounds, 6-14 % heavier on light ones. Without it (`thicken = false`, or smoothing turned off) text is within 2-3 % of CoreText drawing without smoothing, which has 25-35 % less ink: the thin strokes Ghostty draws by default. |
 | Windows | Windows Terminal defaults to grayscale antialiasing and applies DirectWrite's grayscale enhanced contrast and gamma-dependent alpha correction from the system's ClearType settings (`IDWriteRenderingParams1`). | The same correction, ported from Windows Terminal's `dwrite_helpers` (MIT) and fed the same system parameters, on DirectWrite coverage. Without it, text on dark backgrounds was 11-19 % lighter than in Windows Terminal (0-6 % on light backgrounds). ClearType (subpixel) antialiasing is not offered: it cannot be composited over translucent backgrounds, and Windows Terminal's default is grayscale too. |
 | Linux | VTE (GNOME Terminal) blends grayscale FreeType coverage in gamma space without contrast enhancement. | swash coverage blended to match gamma-space blending; `thicken` adds slight emboldening. |
 
@@ -293,8 +325,10 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | Test | Covers |
 |---|---|
 | `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, ignorables (VS15, ZWJ) never drawing on their own, fallback glyphs staying inside their cells, every sprite codepoint draws, Nerd Font icons from the built-in fallback filling and centred in their cell, growing into a blank cell, powerline extras stretched to the full height. |
-| `kukka-text` unit tests | Icon rule lookup and constraint math, the two-cell symbol rule, and every rasterizer moving glyphs by fractional pen offsets and stretching them alike. |
-| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again. |
+| `kukka-text` `tests/style_families.rs` | A bold family drawing bold and bold italic text, and the regular family supplying what it lacks before the platform fallback. A process of its own, as it registers a second font file. |
+| `kukka-text` unit tests | Icon rule lookup and constraint math, the two-cell symbol rule, every rasterizer moving glyphs by fractional pen offsets and stretching them alike, parsing `variations`, configured axes over synthesized ones, and bold italic's family fallback. |
+| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
+| `kukka-frame` unit tests | WCAG contrast, raising text to a minimum contrast, sRGB mixing and linear-light blending of fills. |
 | `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, `try_render`, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |

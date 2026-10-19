@@ -30,12 +30,25 @@ struct Pane {
 
 impl Pane {
     fn start(name: &str, shell: &str) -> Option<Self> {
+        Self::start_with(name, shell, &[])
+    }
+
+    /// Start `shell` with an empty home holding `files` (name, contents).
+    fn start_with(name: &str, shell: &str, files: &[(&str, &str)]) -> Option<Self> {
         let program = find(shell)?;
         let home = std::env::temp_dir().join(format!("kukka-si-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        // An empty .zshrc keeps zsh's new-user wizard away.
+        // Empty startup files keep first-run wizards away (zsh's new-user menu, nushell's
+        // "create a default config?" question).
         std::fs::write(home.join(".zshrc"), "").unwrap();
+        let nu = home.join(".config").join("nushell");
+        std::fs::create_dir_all(&nu).unwrap();
+        std::fs::write(nu.join("config.nu"), "").unwrap();
+        std::fs::write(nu.join("env.nu"), "").unwrap();
+        for (file, text) in files {
+            std::fs::write(home.join(file), text).unwrap();
+        }
         let mut config = Config::default();
         config.terminal.command = vec![program.to_string_lossy().into_owned()];
         config
@@ -64,13 +77,18 @@ impl Pane {
         })
     }
 
-    /// Wait until an event matches and consume it; panics with what arrived after 20 seconds.
-    fn wait(&mut self, what: &str, matches: impl Fn(&Event) -> bool) {
+    /// Wait until every predicate has matched an event (in any order: what a shell reports
+    /// around one prompt varies), then consume everything up to the last of them. Panics
+    /// with what arrived after 20 seconds.
+    fn wait(&mut self, what: &str, all: &[&dyn Fn(&Event) -> bool]) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(i) = self.events.iter().position(&matches) {
-                // Only the match: reports of one prompt arrive in any order.
-                self.events.remove(i);
+            let found: Option<Vec<usize>> = all
+                .iter()
+                .map(|matches| self.events.iter().position(matches))
+                .collect();
+            if let Some(last) = found.and_then(|found| found.into_iter().max()) {
+                self.events.drain(..=last);
                 return;
             }
             assert!(
@@ -103,49 +121,70 @@ impl Drop for Pane {
     }
 }
 
-fn check(name: &str, shell: &str) {
+/// `fail` exits with status 1 in that shell; `cd_root` moves to `/` and succeeds.
+fn check(name: &str, shell: &str, fail: &str, cd_root: &str) {
     let Some(mut pane) = Pane::start(name, shell) else {
         eprintln!("skipped: {shell} is not installed");
         return;
     };
     let prompt = |e: &Event| matches!(e, Event::Semantic(SemanticMark::PromptStart { .. }));
-    pane.wait("prompt mark", prompt);
-    pane.wait("input mark", |e| {
-        matches!(e, Event::Semantic(SemanticMark::CommandStart))
-    });
-    pane.wait("directory", |e| matches!(e, Event::CwdChanged(_)));
-    pane.run("false");
-    pane.wait("output mark", |e| {
-        matches!(e, Event::Semantic(SemanticMark::CommandExecuted))
-    });
-    pane.wait("failed command", |e| {
-        matches!(
-            e,
-            Event::CommandFinished {
-                exit_code: Some(1),
-                ..
-            }
-        )
-    });
-    pane.wait("prompt mark", prompt);
-    pane.run("cd / && true");
-    pane.wait("successful command", |e| {
-        matches!(
-            e,
-            Event::CommandFinished {
-                exit_code: Some(0),
-                ..
-            }
-        )
-    });
-    let cwd =
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    let output = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandExecuted));
+    let directory = |e: &Event| matches!(e, Event::CwdChanged(_));
+    let finished = |code: i32| move |e: &Event| matches!(e, Event::CommandFinished { exit_code: Some(c), .. } if *c == code);
+    let root =
         |e: &Event| matches!(e, Event::CwdChanged(cwd) if cwd.path == std::path::Path::new("/"));
-    pane.wait("new directory", cwd);
+
+    pane.wait("first prompt", &[&prompt, &input, &directory]);
+    pane.run(fail);
+    pane.wait("failed command", &[&output, &finished(1)]);
+    pane.wait("second prompt", &[&prompt, &input]);
+    pane.run(cd_root);
+    pane.wait("successful command in /", &[&finished(0), &root]);
+}
+
+/// A theme that rebuilds its prompt before every prompt (like powerlevel10k or starship)
+/// keeps it, and the marks still arrive.
+fn check_theme(name: &str, shell: &str, rc: &str, rc_text: &str) {
+    let Some(mut pane) = Pane::start_with(name, shell, &[(rc, rc_text)]) else {
+        eprintln!("skipped: {shell} is not installed");
+        return;
+    };
+    let prompt = |e: &Event| matches!(e, Event::Semantic(SemanticMark::PromptStart { .. }));
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    pane.wait("themed prompt", &[&prompt, &input]);
+    let text = pane.ws.session(pane.pane).unwrap().text(false).unwrap();
+    assert!(text.contains("kukka-theme>"), "prompt changed: {text:?}");
+}
+
+#[test]
+fn zsh_theme() {
+    check_theme(
+        "zsh-theme",
+        "zsh",
+        ".zshrc",
+        "precmd() { PS1='kukka-theme> ' }\n",
+    );
+}
+
+#[test]
+fn bash_theme() {
+    if cfg!(target_os = "macos")
+        && find("bash").as_deref() == Some(std::path::Path::new("/bin/bash"))
+    {
+        return;
+    }
+    check_theme(
+        "bash-theme",
+        "bash",
+        ".bashrc",
+        "PROMPT_COMMAND='PS1=\"kukka-theme> \"'\n",
+    );
 }
 
 #[test]
 fn zsh() {
-    check("zsh", "zsh");
+    check("zsh", "zsh", "false", "cd /");
 }
 
 #[test]
@@ -157,22 +196,28 @@ fn bash() {
         eprintln!("skipped: macOS system bash 3.2 has no integration");
         return;
     }
-    check("bash", "bash");
+    check("bash", "bash", "false", "cd /");
 }
 
 #[test]
 fn fish() {
-    check("fish", "fish");
+    check("fish", "fish", "false", "cd /");
 }
 
 #[test]
 fn nushell() {
-    check("nu", "nu");
+    // `false` is a boolean in nushell; `^` runs the external command.
+    check("nu", "nu", "^false", "cd /");
 }
 
 #[test]
 fn pwsh() {
-    check("pwsh", "pwsh");
+    check(
+        "pwsh",
+        "pwsh",
+        "if ($IsWindows) { cmd /c exit 1 } else { & false }",
+        "Set-Location /",
+    );
 }
 
 #[test]

@@ -29,8 +29,9 @@ cache="$target_dir/conpty/$VERSION"
 pkg="$cache/conpty.nupkg"
 out="$target_dir/$triple/$profile"
 
+# Hash via stdin: Git Bash's sha256sum prefixes the line with '\' when the path has backslashes.
 sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+  if command -v sha256sum >/dev/null; then sha256sum < "$1" | cut -d' ' -f1; else shasum -a 256 < "$1" | cut -d' ' -f1; fi
 }
 
 mkdir -p "$cache" "$out"

@@ -200,12 +200,26 @@ pub fn import_itermcolors(data: &[u8]) -> Result<ColorScheme, String> {
     let value = plist::Value::from_reader(Cursor::new(data))
         .map_err(|err| format!("not a property list: {err}"))?;
     let dict = value.as_dictionary().ok_or("not an iTerm2 colour preset")?;
+    iterm2_colors(dict, true).ok_or_else(|| "no colours found in the preset".to_owned())
+}
+
+/// The colours in an iTerm2 colour dictionary (a preset or a profile). With `variants`,
+/// "(Light)" and "(Dark)" colours make a dual scheme; without, they are ignored (a profile
+/// that does not use separate light and dark colours still stores them). `None` without
+/// colours.
+pub(crate) fn iterm2_colors(dict: &plist::Dictionary, variants: bool) -> Option<ColorScheme> {
     // Our key (`foreground`, `palette.3`...) to colour, per variant.
     let (mut base, mut dark, mut light) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for (key, entry) in dict {
         let (name, variant) = if let Some(name) = key.strip_suffix(" (Dark)") {
+            if !variants {
+                continue;
+            }
             (name, &mut dark)
         } else if let Some(name) = key.strip_suffix(" (Light)") {
+            if !variants {
+                continue;
+            }
             (name, &mut light)
         } else {
             (key.as_str(), &mut base)
@@ -236,7 +250,7 @@ pub fn import_itermcolors(data: &[u8]) -> Result<ColorScheme, String> {
         );
     }
     if base.is_empty() && dark.is_empty() && light.is_empty() {
-        return Err("no colours found in the preset".into());
+        return None;
     }
     let layer = |over: &BTreeMap<String, String>| {
         let mut merged = base.clone();
@@ -244,7 +258,7 @@ pub fn import_itermcolors(data: &[u8]) -> Result<ColorScheme, String> {
         layer_from(&merged)
     };
     let has_variants = !dark.is_empty() || !light.is_empty();
-    Ok(ColorScheme {
+    Some(ColorScheme {
         colors: layer(&dark),
         light: has_variants.then(|| layer(&light)),
     })

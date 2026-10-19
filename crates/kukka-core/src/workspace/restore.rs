@@ -76,6 +76,43 @@ pub fn default_state_dir() -> Option<PathBuf> {
 }
 
 impl Workspace {
+    /// At launch: the last session's windows from the state directory when
+    /// `[restore] enabled` (see [`Workspace::restore_session`]); none otherwise. When none
+    /// come back, open a window as usual.
+    pub fn restore_on_launch(&mut self) -> Result<Vec<WindowId>> {
+        self.restore_from(default_state_dir().as_deref())
+    }
+
+    /// On quit: save the session to the state directory for
+    /// [`Workspace::restore_on_launch`], with each terminal's contents when
+    /// `[restore] contents`. With `[restore] enabled` off, a saved session is removed
+    /// instead, so an old one cannot come back when it is turned on again.
+    pub fn save_on_quit(&self) -> io::Result<()> {
+        self.save_to(default_state_dir().as_deref())
+    }
+
+    pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
+        match dir {
+            Some(dir) if self.config().restore.enabled => self.restore_session(dir),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
+        let Some(dir) = dir else {
+            return Ok(());
+        };
+        let restore = &self.config().restore;
+        if restore.enabled {
+            return self.save_session(dir, restore.contents);
+        }
+        match std::fs::remove_file(dir.join(STATE_FILE)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        remove_snapshots(dir, |_| false)
+    }
+
     /// Save every window to `dir` for [`Workspace::restore_session`] at the next launch
     /// (typically on quit): tabs, splits, each pane's directory and profile, and with
     /// `contents` each terminal's screen and scrollback.
@@ -121,14 +158,7 @@ impl Workspace {
         crate::config::write_private(&temporary, text.as_bytes())?;
         std::fs::rename(&temporary, dir.join(STATE_FILE))?;
         // Snapshots of panes that are gone.
-        for entry in std::fs::read_dir(dir)?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let ours = name.starts_with(SNAPSHOT_PREFIX) && name.ends_with(SNAPSHOT_SUFFIX);
-            if ours && !snapshots.iter().any(|(saved, _)| *saved == name) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
+        remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
     }
 
     fn save_pane(
@@ -283,6 +313,22 @@ fn save_tree(
 }
 
 /// A file name this module wrote, not a path somewhere else.
+/// Remove the snapshot files in `dir` that `keep` does not want.
+fn remove_snapshots(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_snapshot_name(&name) && !keep(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
 fn is_snapshot_name(name: &str) -> bool {
     name.starts_with(SNAPSHOT_PREFIX)
         && name.ends_with(SNAPSHOT_SUFFIX)

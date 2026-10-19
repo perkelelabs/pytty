@@ -44,7 +44,7 @@ mod macos {
 
     pub fn run() {
         let mut out = PathBuf::from("text-parity.png");
-        let mut font = FontConfig { families: vec!["SF Mono".into()], ..FontConfig::default() };
+        let mut font = FontConfig { families: vec!["SF Mono".into()], thicken: Some(false), ..FontConfig::default() };
         let mut file = Some(PathBuf::from("/System/Library/Fonts/SFNSMono.ttf"));
         let mut scale = 2.0f32;
         let mut args = std::env::args().skip(1);
@@ -63,7 +63,7 @@ mod macos {
         }
         let frame = support::parity_scene();
         let ours = render(&frame, &font, scale);
-        let thick = render(&frame, &FontConfig { thicken: true, ..font.clone() }, scale);
+        let thick = render(&frame, &FontConfig { thicken: Some(true), ..font.clone() }, scale);
         let family = font.families[0].clone();
         let descriptor = descriptor(&family, file.as_deref());
         let smooth = coretext(&frame, &ours, &descriptor, font.pixel_size(scale), true);

@@ -18,9 +18,12 @@ enum FocusPolicy {
         isSmokeTest ? .accessory : .regular
     }
 
-    /// Shows a window; makes it key only outside smoke runs.
+    /// Shows a window; makes it key only outside smoke runs. There the app is never
+    /// active, so panels must not hide on deactivation or they would never be seen.
     static func show(_ window: NSWindow) {
-        if isSmokeTest { window.orderFrontRegardless() } else { window.makeKeyAndOrderFront(nil) }
+        guard isSmokeTest else { return window.makeKeyAndOrderFront(nil) }
+        (window as? NSPanel)?.hidesOnDeactivate = false
+        window.orderFrontRegardless()
     }
 
     static func activate(_ app: NSRunningApplication? = nil) {

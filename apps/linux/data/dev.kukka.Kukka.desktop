@@ -10,13 +10,14 @@ Categories=System;TerminalEmulator;GTK;
 Keywords=shell;prompt;command;commandline;cmd;terminal;console;
 StartupNotify=true
 StartupWMClass=dev.kukka.Kukka
+DBusActivatable=true
 X-GNOME-UsesNotifications=true
-Actions=new-window;quick-terminal;
+Actions=new-window;toggle-quick-terminal;
 
 [Desktop Action new-window]
 Name=New Window
 Exec=kukka
 
-[Desktop Action quick-terminal]
+[Desktop Action toggle-quick-terminal]
 Name=Show or Hide Quick Terminal
 Exec=kukka --toggle-quick-terminal

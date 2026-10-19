@@ -14,7 +14,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle};
 use kukka_core::session::Event;
-use kukka_core::workspace::{AppUi, PaneScope, SpawnOptions};
+use kukka_core::workspace::{AppUi, SpawnOptions};
 use kukka_core::{
     Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, WindowId, Workspace,
     WorkspaceEvent,
@@ -222,8 +222,14 @@ impl KukkaApplication {
     fn load_css(&self) {
         let Some(display) = gdk::Display::default() else { return };
         let provider = gtk::CssProvider::new();
-        // Translucent windows (`window.opacity`): the panes draw their own background.
-        provider.load_from_string("window.kukka-translucent { background: transparent; }");
+        provider.load_from_string(concat!(
+            // Translucent windows (`window.opacity`): the panes draw their own background.
+            "window.kukka-translucent { background: transparent; }\n",
+            // Palette keycaps in the core's key order, styled like AdwShortcutLabel's.
+            ".kukka-keys > .keycap { background: color-mix(in srgb, currentColor 10%, transparent); ",
+            "box-shadow: inset 0 -2px var(--card-shade-color); border-radius: 6px; padding: 2px 6px; ",
+            "min-width: 12px; font-size: smaller; }\n",
+        ));
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
@@ -432,7 +438,8 @@ impl KukkaApplication {
             }
             // The previous config stays in effect; say what is wrong with the file.
             WorkspaceEvent::ConfigFailed(diagnostic) => self.set_diagnostics(vec![diagnostic.to_string()]),
-            WorkspaceEvent::Quit => self.request_quit(),
+            // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
+            WorkspaceEvent::Quit => self.quit(),
             WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
             // TODO(linux): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
             // Profile switch (font, badge) of one pane.
@@ -551,6 +558,7 @@ impl KukkaApplication {
             }
             Event::OpenFile { path, line, column } => self.open_file(pane, &path, line, column),
             Event::ClipboardReadRequest { target, confirm } => self.answer_clipboard_read(pane, target, confirm),
+            Event::Download { name, data } => self.offer_download(pane, name, data),
             Event::Notification { title, body } => {
                 if with_ws(|ws| ws.config().notifications.desktop) {
                     self.notify(pane, &title, &body);
@@ -575,6 +583,7 @@ impl KukkaApplication {
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
+            AppUi::ConfirmClose(id) => self.ask_close(win, id),
             _ => {}
         }
     }
@@ -642,60 +651,56 @@ impl KukkaApplication {
         dialog.present(self.window_of(pane).as_ref());
     }
 
-    /// Closing `scope` may go ahead now: `true` when no program other than a shell runs
-    /// there (or `window.confirm_close` is off). Otherwise asks with an `AdwAlertDialog`,
-    /// returns `false`, and runs `then` if the user confirms.
-    pub fn confirm_close(&self, scope: PaneScope, parent: Option<&KukkaWindow>, then: impl FnOnce() + 'static) -> bool {
-        let busy = with_ws(|ws| if ws.config().window.confirm_close { ws.busy_panes(scope).len() } else { 0 });
-        if busy == 0 {
-            return true;
-        }
-        let (heading, body) = match scope {
-            PaneScope::All => ("Quit kukka?", "Quitting stops them."),
-            PaneScope::Window(_) => ("Close Window?", "Closing the window stops them."),
-            PaneScope::Tab(_) => ("Close Tab?", "Closing the tab stops them."),
+    /// `AppUi::ConfirmClose`: programs would end. Name them, ask, and answer the core once;
+    /// it closes (or emits `Quit`) only when the user agrees.
+    fn ask_close(&self, window: Option<KukkaWindow>, id: kukka_core::CloseRequestId) {
+        let Some((action, names)) = with_ws(|ws| {
+            let request = ws.close_request(id)?;
+            let names: Vec<String> = request
+                .busy
+                .iter()
+                .map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map_or_else(|| ws.pane_title(*p), |f| f.name))
+                .collect();
+            Some((request.action, names))
+        }) else {
+            return;
         };
-        let programs = if busy == 1 { "1 program is".to_owned() } else { format!("{busy} programs are") };
+        let (heading, consequence, verb) = match action {
+            kukka_core::Action::Quit => ("Quit kukka?", "Quitting stops", "_Quit"),
+            kukka_core::Action::CloseWindow => ("Close Window?", "Closing the window stops", "_Close"),
+            kukka_core::Action::CloseTab => ("Close Tab?", "Closing the tab stops", "_Close"),
+            _ => ("Close Pane?", "Closing the pane stops", "_Close"),
+        };
+        let running = match names.len() {
+            1 => "1 program is still running".to_owned(),
+            n => format!("{n} programs are still running"),
+        };
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
-            .body(format!("{programs} still running. {body}"))
+            .body(format!("{running}: {}. {consequence} {}.", names.join(", "), if names.len() == 1 { "it" } else { "them" }))
             .close_response("cancel")
             .default_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
+        dialog.add_responses(&[("cancel", "_Cancel"), ("close", verb)]);
         dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
-        let then = std::cell::Cell::new(Some(then));
-        dialog.connect_response(None, move |_, response| {
-            if response == "close"
-                && let Some(then) = then.take()
-            {
-                then();
-            }
-        });
-        dialog.present(parent);
-        false
-    }
-
-    /// The `quit` action: confirm running programs, then quit (which saves the session).
-    fn request_quit(&self) {
-        let parent = self.main_window();
-        let quit = glib::clone!(
-            #[weak(rename_to = app)]
-            self,
-            move || app.quit()
+        dialog.connect_response(
+            None,
+            glib::clone!(
+                #[weak(rename_to = app)]
+                self,
+                move |_, response| {
+                    with_ws(|ws| ws.confirm_close(id, response == "close"));
+                    app.pump();
+                }
+            ),
         );
-        if self.confirm_close(PaneScope::All, parent.as_ref(), quit.clone()) {
-            quit();
-        }
+        dialog.present(window.or_else(|| self.main_window()).as_ref());
     }
 
-    /// Reopens the last session's windows (`[restore] enabled`). Returns whether any came back.
+    /// Reopens the last session's windows (the core checks `[restore]`). Returns whether any
+    /// came back.
     fn restore_session(&self) -> bool {
-        let Some(dir) = kukka_core::workspace::default_state_dir() else { return false };
-        if !with_ws(|ws| ws.config().restore.enabled) {
-            return false;
-        }
-        match with_ws(|ws| ws.restore_session(&dir)) {
+        match with_ws(|ws| ws.restore_on_launch()) {
             Ok(windows) if !windows.is_empty() => {
                 self.pump();
                 for id in windows {
@@ -715,14 +720,32 @@ impl KukkaApplication {
     }
 
     fn save_session(&self) {
-        let Some(dir) = kukka_core::workspace::default_state_dir() else { return };
         let Some(ws) = self.imp().workspace.get() else { return };
-        let ws = ws.borrow();
-        if ws.config().restore.enabled
-            && let Err(err) = ws.save_session(&dir, ws.config().restore.contents)
-        {
+        if let Err(err) = ws.borrow().save_on_quit() {
             glib::g_warning!("kukka", "session save: {err}");
         }
+    }
+
+    /// A program sent a file (OSC 1337 File `inline=0`): never save silently; a save dialog
+    /// in Downloads, named as the program suggested, is the user's yes or no.
+    fn offer_download(&self, pane: PaneId, name: String, data: Vec<u8>) {
+        glib::g_info!("kukka", "download offered: {name} ({} bytes)", data.len());
+        let dialog = gtk::FileDialog::builder().title("Save Download").modal(true).build();
+        // Only the last path component: a program must not pick the directory.
+        let name = std::path::Path::new(&name).file_name().map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
+        dialog.set_initial_name(Some(&name));
+        if let Some(dir) = glib::user_special_dir(glib::UserDirectory::Downloads) {
+            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+        }
+        let parent = self.window_of(pane);
+        dialog.save(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+            let Ok(file) = result else { return };
+            if let Some(path) = file.path()
+                && let Err(err) = std::fs::write(&path, &data)
+            {
+                glib::g_warning!("kukka", "saving {}: {err}", path.display());
+            }
+        });
     }
 
     /// Whether the user is looking at `pane`: its window is active and it is the focused pane.
@@ -859,6 +882,8 @@ impl KukkaApplication {
         type Entry = gio::ActionEntry<KukkaApplication>;
         self.add_action_entries([
             Entry::builder("about").activate(|app: &Self, _, _| app.show_about()).build(),
+            // Desktop file actions (DBusActivatable): `new-window` and `toggle-quick-terminal`.
+            Entry::builder("new-window").activate(|app: &Self, _, _| app.open_window()).build(),
             Entry::builder(TOGGLE_QUICK)
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))
                 .build(),

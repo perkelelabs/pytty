@@ -14,6 +14,8 @@ struct CoreEvent {
     var count: UInt64
     var index: Int64
     var code: Int32
+    /// Binary payload (`DOWNLOAD`).
+    var data: Data?
 
     init(_ e: KukkaEvent) {
         kind = e.kind
@@ -26,6 +28,7 @@ struct CoreEvent {
         count = e.count
         index = e.index
         code = e.code
+        data = e.data.map { Data(bytes: $0, count: e.data_len) }
     }
 }
 
@@ -424,10 +427,30 @@ extension Core {
 
     func contentGeneration(_ pane: PaneID) -> UInt64 { kukka_app_content_generation(handle, pane.raw) }
 
-    func paneBusy(_ pane: PaneID) -> Bool { kukka_app_pane_busy(handle, pane.raw) }
+    /// A close the core waits to have confirmed (`KUKKA_UI_CONFIRM_CLOSE`).
+    struct CloseRequest {
+        var action: KukkaCloseAction
+        var pane: PaneID
+        var busyCount: Int
+        /// The running programs' names, without duplicates.
+        var programs: [String]
+    }
 
-    /// Panes running a program other than their shell.
-    func busyPanes(_ scope: KukkaScope, id: UInt64 = 0) -> Int { Int(kukka_app_busy_panes(handle, scope, id)) }
+    func closeRequest(_ id: UInt64) -> CloseRequest? {
+        var result: CloseRequest?
+        withUnsafeMutablePointer(to: &result) { sink in
+            _ = kukka_app_close_request(handle, id, { userdata, request in
+                guard let userdata, let r = request?.pointee else { return }
+                let programs = String(cString: r.programs).split(separator: "\n").map(String.init)
+                userdata.assumingMemoryBound(to: CloseRequest?.self).pointee = CloseRequest(
+                    action: r.action, pane: PaneID(r.pane), busyCount: Int(r.busy_count), programs: programs)
+            }, sink)
+        }
+        return result
+    }
+
+    /// Answers a close request: close after all, or keep everything.
+    func confirmClose(_ id: UInt64, proceed: Bool) { _ = kukka_app_confirm_close(handle, id, proceed) }
 
     func setWindowFrame(_ window: UInt64, _ frame: NSRect) {
         kukka_app_set_window_frame(handle, window, frame.minX, frame.minY, frame.width, frame.height)
@@ -439,8 +462,8 @@ extension Core {
     }
 
     /// Reopens the last session (`[restore]`); how many windows came back.
-    func restoreSession(stateDir: String?) -> Int { Int(kukka_app_restore_session(handle, stateDir)) }
-    func saveSession(stateDir: String?) { kukka_app_save_session(handle, stateDir) }
+    func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
+    func saveOnQuit() { kukka_app_save_on_quit(handle) }
 
     /// Starts (or with an empty pattern ends) Find in All Panes.
     func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {

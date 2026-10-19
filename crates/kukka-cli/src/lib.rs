@@ -133,6 +133,30 @@ enum Cmd {
     },
     /// Print the running kukka's version and protocol
     Status,
+    /// Import settings from another terminal into the config file (works without kukka running)
+    Import {
+        #[command(subcommand)]
+        from: ImportFrom,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ImportFrom {
+    /// iTerm2 profiles, colours, triggers, hotkey window and more (iTerm2's files are only read)
+    Iterm2 {
+        /// iTerm2's preferences [default: ~/Library/Preferences/com.googlecode.iterm2.plist]
+        #[arg(long)]
+        plist: Option<PathBuf>,
+        /// Dynamic profiles directory [default: ~/Library/Application Support/iTerm2/DynamicProfiles]
+        #[arg(long)]
+        dynamic_profiles: Option<PathBuf>,
+        /// Print the changes as a diff and write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// The kukka config file [default: the platform location]
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -221,6 +245,7 @@ pub fn usage() -> ExitCode {
 
 fn execute(cmd: Cmd) -> Result<(), ClientError> {
     let request = match cmd {
+        Cmd::Import { from } => return import(from).map_err(ClientError::Failed),
         Cmd::List { json } => {
             let value = Client::connect()?.call(Command::List)?;
             if json {
@@ -312,6 +337,41 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
     if !value.is_null() {
         print_json(&value);
     }
+    Ok(())
+}
+
+fn import(from: ImportFrom) -> Result<(), String> {
+    use kukka_core::import::iterm2;
+    let ImportFrom::Iterm2 {
+        plist,
+        dynamic_profiles,
+        dry_run,
+        config,
+    } = from;
+    let detected = iterm2::Sources::detect();
+    let sources = iterm2::Sources {
+        plist: plist.or(detected.plist),
+        dynamic_profiles: dynamic_profiles.or(detected.dynamic_profiles),
+    };
+    let config = config
+        .or_else(kukka_core::Config::default_path)
+        .ok_or("no config file location; pass --config")?;
+    let plan = iterm2::plan(&sources, &config).map_err(|e| e.to_string())?;
+    if dry_run {
+        print!("{}", plan.diff());
+    } else {
+        plan.apply().map_err(|e| e.to_string())?;
+        println!(
+            "Imported {} profiles ({}), {} triggers and {} link rules into {}.",
+            plan.profiles.len(),
+            plan.profiles.join(", "),
+            plan.triggers,
+            plan.link_rules,
+            config.display()
+        );
+    }
+    println!();
+    print!("{}", plan.skipped_table());
     Ok(())
 }
 

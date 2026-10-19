@@ -1,0 +1,6 @@
+# OSC 1337 File inline=0: a save dialog (Downloads, suggested name) instead of a silent save.
+# Run with COMPOSITOR=sway: grim captures the dialog window.
+type printf '\\e]1337;File=name=%s;size=11;inline=0:%s\\a' "$(printf hello.txt | base64)" "$(printf 'downloaded!' | base64)"; echo sent\n
+expect sent
+expect-windows 1
+exec for i in $(seq 40); do grim /src/build/linux/download-output.png && break; sleep 0.05; done

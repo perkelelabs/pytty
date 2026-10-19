@@ -32,6 +32,8 @@ pub struct TriggerConfig {
     pub action: TriggerActionName,
     /// `highlight`: background colour of the match (default: the search match colour).
     pub color: Option<String>,
+    /// `highlight`: text colour of the match (default: unchanged).
+    pub text_color: Option<String>,
     /// `notify`: body; `send_text`: what is written; `set_user_var`: the value. `$0` is the
     /// match, `$1`... its groups.
     pub text: Option<String>,
@@ -54,7 +56,7 @@ pub struct Trigger {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TriggerAction {
-    Highlight { color: Rgb },
+    Highlight { color: Rgb, text_color: Option<Rgb> },
     Notify { body: String },
     SendText(String),
     SetUserVar { name: String, value: String },
@@ -88,13 +90,14 @@ impl CompiledTriggers {
             };
             // Fields the action does not use are probably mistakes.
             let uses = |field: &str| match t.action {
-                TriggerActionName::Highlight => field == "color",
+                TriggerActionName::Highlight => field == "color" || field == "text_color",
                 TriggerActionName::Notify | TriggerActionName::SendText => field == "text",
                 TriggerActionName::SetUserVar => field == "text" || field == "var",
                 TriggerActionName::Mark => false,
             };
             for (field, set) in [
                 ("color", t.color.is_some()),
+                ("text_color", t.text_color.is_some()),
                 ("text", t.text.is_some()),
                 ("var", t.var.is_some()),
             ] {
@@ -122,7 +125,17 @@ impl CompiledTriggers {
                         );
                         continue;
                     };
-                    TriggerAction::Highlight { color }
+                    let text_color = match t.text_color.as_deref() {
+                        None => None,
+                        Some(value) => match kukka_vt::parse_color(value) {
+                            Some(c) => Some(c),
+                            None => {
+                                problem("text_color", format!("invalid colour `{value}`"));
+                                continue;
+                            }
+                        },
+                    };
+                    TriggerAction::Highlight { color, text_color }
                 }
                 TriggerActionName::Notify => TriggerAction::Notify { body: text() },
                 TriggerActionName::SendText => match &t.text {
@@ -205,6 +218,7 @@ mod tests {
 regex = 'error: (.*)'
 action = "highlight"
 color = "#ff5555"
+text_color = "white"
 
 [[triggers]]
 regex = 'build finished'
@@ -241,7 +255,8 @@ action = "mark"
         assert_eq!(
             triggers[0].action,
             TriggerAction::Highlight {
-                color: Rgb::new(0xff, 0x55, 0x55)
+                color: Rgb::new(0xff, 0x55, 0x55),
+                text_color: Some(Rgb::new(0xff, 0xff, 0xff)),
             }
         );
         assert_eq!(

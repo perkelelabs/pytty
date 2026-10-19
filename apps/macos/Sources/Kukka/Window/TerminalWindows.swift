@@ -21,6 +21,8 @@ final class TerminalWindows: CoreDelegate {
     private var globalFindNeedsRefresh = false
     /// App UI the core asks for (Settings, the shortcut list).
     var onShowUi: ((KukkaUi) -> Void)?
+    /// The core said quit (after asking about running programs, if any).
+    private(set) var quitting = false
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
     var onConfigChanged: (() -> Void)?
     /// What the config banner shows: the file failed to load, or entries were skipped. Nil
@@ -182,9 +184,17 @@ final class TerminalWindows: CoreDelegate {
             }
         case KUKKA_EVENT_KIND_CLIPBOARD_READ:
             paneViews[event.pane]?.answerClipboardRead(primary: event.primary, confirm: event.code != 0)
+        case KUKKA_EVENT_KIND_DOWNLOAD:
+            download(event.text ?? "", event.data ?? Data(), from: event.pane)
         case KUKKA_EVENT_KIND_SHOW_UI:
             let ui = KukkaUi(rawValue: UInt32(event.code))
-            if ui == KUKKA_UI_TOGGLE_HOTKEY_WINDOW { onToggleHotkeyWindow?() } else { onShowUi?(ui) }
+            switch ui {
+            case KUKKA_UI_TOGGLE_HOTKEY_WINDOW: onToggleHotkeyWindow?()
+            case KUKKA_UI_CONFIRM_CLOSE:
+                let window = core.closeRequest(event.count).flatMap { paneViews[$0.pane]?.window }
+                CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
+            default: onShowUi?(ui)
+            }
         case KUKKA_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
@@ -192,6 +202,8 @@ final class TerminalWindows: CoreDelegate {
             FocusPolicy.show(window)
             FocusPolicy.activate()
         case KUKKA_EVENT_KIND_QUIT:
+            // The core already asked about running programs.
+            quitting = true
             NSApp.terminate(nil)
         default:
             // Cwd, notifications, exits (the core closes exited panes itself), search updates.
@@ -337,6 +349,28 @@ final class TerminalWindows: CoreDelegate {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    /// A file a program sent (OSC 1337 File, `inline=0`): a save panel in ~/Downloads, as a
+    /// sheet on the pane's window. Nothing is written without the user choosing to.
+    private func download(_ name: String, _ data: Data, from pane: PaneID) {
+        // Only the last path component: the name comes from the program.
+        let suggested = URL(fileURLWithPath: name).lastPathComponent
+        if FocusPolicy.isSmokeTest {
+            attention.smokeLog.append("download \(suggested) \(data.count) bytes")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.message = "A program in the terminal sent \"\(suggested)\" (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))."
+        panel.nameFieldStringValue = suggested.isEmpty ? "download" : suggested
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.canCreateDirectories = true
+        let save = { (response: NSApplication.ModalResponse) in
+            guard response == .OK, let url = panel.url else { return }
+            do { try data.write(to: url) } catch { NSAlert(error: error).runModal() }
+        }
+        if let window = paneViews[pane]?.window { panel.beginSheetModal(for: window, completionHandler: save) }
+        else { save(panel.runModal()) }
     }
 
     /// The `.toml` handler if there is one, else TextEdit.

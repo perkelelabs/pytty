@@ -118,15 +118,16 @@ tab.
 | `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent; OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
-| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; anything newer is logged |
+| `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
+| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
 | `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) and `pane_badge(pane)` |
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
 | Native close (`WM_CLOSE`) | `close_window`, which answers with `WindowClosed` |
-| Closing with programs running | With `window.confirm_close`: `busy_panes(Window)` before closing a window, `busy_panes(Tab)` for the tab close button and middle click, and before the `close_pane` / `close_tab` / `close_window` shortcuts run (`lookup_key`), `busy_panes(All)` on `Quit`; an OK/Cancel box lists the foreground programs |
-| Session restore (`[restore]`) | At launch `restore_session(default_state_dir())`, else one new window; restored windows go back to `window_frame` (physical pixels, kept current with `set_window_frame` on `WM_WINDOWPOSCHANGED` while not maximized or full screen). `save_session(dir, restore.contents)` on `Quit`, before the last window closes, and at logoff (`WM_QUERYENDSESSION`). Debug-script runs never restore |
+| Closing with programs running | The core decides (`window.confirm_close`): its `close_pane` / `close_tab` / `close_window` / `quit` on busy targets emit `Ui { ui: ConfirmClose(id) }` instead of closing. The window shows a task dialog (warning icon, "Close <window>?", the foreground programs from `close_request(id).busy`, Cancel as default) and answers `confirm_close(id, proceed)`. Native closes go through the same path: the close button and Alt+F4 perform `close_window`, the tab close button and middle click `close_tab`; a confirmed quit arrives as `Quit` and is not asked again |
+| Session restore (`[restore]`) | At launch `restore_on_launch()`, else one new window; restored windows go back to `window_frame` (physical pixels, kept current with `set_window_frame` on `WM_WINDOWPOSCHANGED` while not maximized or full screen). `save_on_quit()` on `Quit`, before the last window closes, and at logoff (`WM_QUERYENDSESSION`); both apply `[restore]` in the core. Debug-script runs never restore |
 
 ## Input
 
@@ -318,8 +319,8 @@ committed.
 
 Every build accepts `KUKKA_DEBUG_SCRIPT` (one step per line, `src/win/window/debug.rs`), the
 Windows counterpart of the macOS and Linux hooks: `do <action id>`, `type <text>` (`\n` Enter,
-`\t` Tab, `\e` Escape), `expect <text>` (waits up to 20 s for the focused pane to show it, else
-the run fails), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
+`\t` Tab, `\e` Escape, `\\` a backslash), `expect <text>` (waits up to 20 s for the focused
+pane to show it, else the run fails), `expectlog <text>` (the same for a log line), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
 (DIPs), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
@@ -332,7 +333,13 @@ libghostty-vt build lives in a path crate's `OUT_DIR`), `cargo test --workspace`
 PTY tests use real ConPTY), the render goldens (generated and uploaded as an artifact while no
 Windows goldens are committed), `kukka.exe`, `fetch-conpty.sh`, then a self-test that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
-find bar, opens Settings, and uploads the captures and the log. Prerequisites in core, reported: the headless session harness
+find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
+inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
+Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
+integration) and waits with `expectlog` for an OSC 133 prompt mark and `CommandFinished` with
+exit status 3 (scripts log shell-integration marks and finished commands). A "Check pwsh"
+step prints which `pwsh` is on PATH, so the core's skip-if-missing pwsh integration test runs.
+The app-level steps run even when the test step failed. Prerequisites in core, reported: the headless session harness
 is `#![cfg(unix)]`, and libghostty-vt-sys does not pass `-Dtarget=*-windows-msvc` on native
 Windows hosts.
 

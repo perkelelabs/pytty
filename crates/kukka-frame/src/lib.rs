@@ -1,8 +1,9 @@
 //! The contract between `kukka-core` (producer) and `kukka-render` (consumer).
 //!
 //! A [`Frame`] is a fully resolved, render-ready snapshot of one terminal surface:
-//! colours are final (palette, inverse, faint and selection already applied by the core),
-//! so the renderer never needs to know terminal semantics. Plain data, no locks, no GPU types.
+//! colours are final (palette, inverse, faint, selection and minimum contrast already
+//! applied by the core), so the renderer never needs to know terminal semantics. Plain data,
+//! no locks, no GPU types.
 
 use bitflags::bitflags;
 pub use compact_str::CompactString;
@@ -15,9 +16,85 @@ pub struct Rgb {
 }
 
 impl Rgb {
+    pub const BLACK: Rgb = Rgb::new(0, 0, 0);
+    pub const WHITE: Rgb = Rgb::new(255, 255, 255);
+
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
+
+    /// WCAG relative luminance, 0.0 (black) to 1.0 (white).
+    pub fn luminance(self) -> f32 {
+        let [r, g, b] = self.linear();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// WCAG contrast ratio with `other`, 1.0 to 21.0.
+    pub fn contrast(self, other: Rgb) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Moved towards `to` by `t` (0.0 keeps `self`), in sRGB like other terminals dim faint
+    /// text.
+    pub fn mix(self, to: Rgb, t: f32) -> Rgb {
+        let t = t.clamp(0.0, 1.0);
+        // In 0..=255 after clamping, so the casts are exact.
+        let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+        Rgb::new(lerp(self.r, to.r), lerp(self.g, to.g), lerp(self.b, to.b))
+    }
+
+    /// Drawn over `under` with opacity `alpha`, as the renderer composites translucent fills
+    /// (in linear light): what an [`Overlay`] with a [`fill_alpha`](OverlayKind::fill_alpha)
+    /// leaves under the text.
+    pub fn over(self, under: Rgb, alpha: u8) -> Rgb {
+        let a = f32::from(alpha) / 255.0;
+        let (top, bottom) = (self.linear(), under.linear());
+        let channel = |i: usize| encode(top[i] * a + bottom[i] * (1.0 - a));
+        Rgb::new(channel(0), channel(1), channel(2))
+    }
+
+    /// Moved towards black or white, whichever reaches it, until it has at least `min_ratio`
+    /// contrast with `bg`. Keeps the hue as long as possible (like iTerm2).
+    pub fn ensure_contrast(self, bg: Rgb, min_ratio: f32) -> Rgb {
+        if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
+            return self;
+        }
+        let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) { Rgb::WHITE } else { Rgb::BLACK };
+        if target.contrast(bg) < min_ratio {
+            return target;
+        }
+        // Contrast only falls while the blend passes `bg`'s luminance, where it is too low
+        // anyway, then grows: bisect for the smallest step that reaches the ratio.
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            if self.mix(target, mid).contrast(bg) >= min_ratio {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        self.mix(target, hi)
+    }
+
+    /// Channels in linear light, 0.0 to 1.0.
+    fn linear(self) -> [f32; 3] {
+        [decode(self.r), decode(self.g), decode(self.b)]
+    }
+}
+
+/// sRGB channel to linear light.
+fn decode(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear light to an sRGB channel.
+fn encode(v: f32) -> u8 {
+    let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    // In 0..=255 after clamping, so the cast is exact.
+    (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -121,6 +198,21 @@ pub enum OverlayKind {
     /// Shell-integration prompt mark in the left gutter.
     PromptMark { success: Option<bool> },
     TriggerHighlight,
+    /// The cursor's row (iTerm2's cursor guide), filled across the whole pane width.
+    CursorGuide,
+}
+
+impl OverlayKind {
+    /// Opacity of the fill drawn under the text of the overlay's cells, blended as
+    /// [`Rgb::over`]; `None` for marks drawn beside the text.
+    pub const fn fill_alpha(self) -> Option<u8> {
+        match self {
+            OverlayKind::SearchMatch | OverlayKind::TriggerHighlight => Some(0x60),
+            OverlayKind::ActiveSearchMatch => Some(0xA0),
+            OverlayKind::CursorGuide => Some(0x20),
+            OverlayKind::PromptMark { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,7 +251,7 @@ pub struct ImagePlacement {
     pub source: Option<[u32; 4]>,
     /// Stacking, kitty's `z`: at or above 0 over text, below 0 under text, below
     /// [`Z_BELOW_BACKGROUNDS`] also under cells with a non-default background. Higher draws
-    /// over lower; equal `z` keeps the order of [`Frame::images`]. iTerm2 and sixel images: 0.
+    /// over lower; equal `z` keeps the order of [`Frame::images`]. iTerm2 and sixel images: -1.
     pub z: i32,
 }
 
@@ -202,10 +294,99 @@ pub struct Frame {
     pub full_redraw: bool,
     /// Active IME composition; `None` when not composing.
     pub preedit: Option<Preedit>,
+    /// The pane's badge; `None` without one.
+    pub badge: Option<Badge>,
+    /// Visual bell: how strongly the whole pane flashes, 0.0 (not at all) to 1.0. The core
+    /// animates it after a bell, reporting a change every frame until it is back at 0.
+    pub flash: f32,
+    /// Image over the default background, under everything else.
+    pub background_image: Option<BackgroundImage>,
+}
+
+/// A pane badge (iTerm2's): text in the terminal font's bold face, as large as fits half the
+/// pane's width and a fifth of its height, in a corner of the pane, under the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    /// One or more lines, split at `\n`.
+    pub text: String,
+    pub color: Rgb,
+    /// Opacity, 0.0 to 1.0.
+    pub alpha: f32,
+    pub position: BadgePosition,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BadgePosition {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// An image under the cells with the default background and in the padding. Its pixels come
+/// like those of inline images, in [`Frame::new_images`] until its id is dropped; send them
+/// in the frame that first names the id here, so the renderer prepares them for scaling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundImage {
+    pub image_id: u64,
+    /// How much the image covers the background colour, 0.0 to 1.0; `background_opacity`
+    /// then applies to the result.
+    pub opacity: f32,
+    pub fit: ImageFit,
+}
+
+/// How a background image fills the pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageFit {
+    /// Scaled to fit inside the pane, centred; the background colour shows around it.
+    Contain,
+    /// Scaled to cover the pane, centred and cropped.
+    Cover,
+    /// Stretched to the pane's size.
+    Stretch,
+    /// Repeated from the top-left corner at its size in logical pixels.
+    Tile,
 }
 
 impl Frame {
     pub fn row_count(&self) -> u16 {
         u16::try_from(self.rows.len()).unwrap_or(u16::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_extremes() {
+        assert!((Rgb::BLACK.contrast(Rgb::WHITE) - 21.0).abs() < 0.01);
+        assert!((Rgb::WHITE.contrast(Rgb::WHITE) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn raises_contrast_only_when_needed() {
+        let bg = Rgb::new(30, 30, 30);
+        let dim = Rgb::new(50, 50, 50);
+        let fixed = dim.ensure_contrast(bg, 4.5);
+        assert!(fixed.contrast(bg) >= 4.5);
+        assert!(fixed.contrast(bg) < 5.0, "moves no further than needed");
+        let fine = Rgb::new(220, 220, 220);
+        assert_eq!(fine.ensure_contrast(bg, 4.5), fine);
+        assert_eq!(dim.ensure_contrast(bg, 1.0), dim);
+        // Darker than a dark background: through its luminance towards white.
+        let below = Rgb::new(10, 10, 10).ensure_contrast(Rgb::new(60, 60, 60), 4.5);
+        assert!(below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2, "{below:?}");
+    }
+
+    #[test]
+    fn fills_blend_in_linear_light() {
+        let (red, blue) = (Rgb::new(255, 0, 0), Rgb::new(0, 0, 255));
+        assert_eq!(red.over(blue, 255), red);
+        assert_eq!(red.over(blue, 0), blue);
+        // Half of white over black is 0.5 in linear light: 188 in sRGB, not 128.
+        assert_eq!(Rgb::WHITE.over(Rgb::BLACK, 128), Rgb::new(188, 188, 188));
+        assert_eq!(Rgb::new(0x81, 0xa2, 0xbe).mix(Rgb::BLACK, 0.5), Rgb::new(0x41, 0x51, 0x5f));
     }
 }

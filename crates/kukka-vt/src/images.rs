@@ -33,7 +33,10 @@ pub const DEFAULT_IMAGE_MEMORY: u64 = 320 * 1024 * 1024;
 const FIRST_INLINE_ID: u32 = 0xF000_0000;
 
 /// Largest width or height of an image the engine stores.
-const MAX_DIMENSION: u32 = 10_000;
+pub(crate) const MAX_DIMENSION: u32 = 10_000;
+
+/// Sixel colour registers (the decoder's palette).
+pub(crate) const SIXEL_REGISTERS: u16 = 256;
 
 /// Largest width or height of a file decoded before scaling.
 const MAX_SOURCE_DIMENSION: u32 = 20_000;

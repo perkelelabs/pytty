@@ -1,13 +1,14 @@
 //! GPU renderer for kukka terminal surfaces: consumes [`kukka_frame::Frame`] and draws it
 //! with wgpu (Metal, DirectX 12, Vulkan, GL) behind a narrow backend trait.
 //!
-//! Per frame: backgrounds come from a per-cell texture drawn by one full-screen triangle;
-//! glyphs, sprites, decorations, cursor and overlays are instanced quads sampling a coverage
-//! atlas and a colour atlas; inline images are textured quads. Rows are cached and only
-//! rebuilt and re-uploaded when dirty.
+//! Per frame: backgrounds (with the background image) come from a per-cell texture drawn by
+//! one full-screen triangle; glyphs, sprites, decorations, cursor and overlays are instanced
+//! quads sampling a coverage atlas and a colour atlas; inline images and the badge are
+//! textured quads. Rows are cached and only rebuilt and re-uploaded when dirty.
 
 mod atlas;
 mod backend;
+mod badge;
 mod grid;
 
 #[cfg(any(target_os = "macos", windows))]
@@ -17,8 +18,9 @@ use std::ptr::NonNull;
 
 use atlas::GlyphAtlas;
 use backend::{Backend, DrawList, ImageDraw, Quad, Uniforms};
+use badge::BadgeCache;
 use grid::Grid;
-use kukka_frame::Frame;
+use kukka_frame::{Frame, ImageFit};
 pub use kukka_text::{CellMetrics, FontConfig};
 use kukka_text::Fonts;
 
@@ -135,6 +137,23 @@ impl Padding {
     }
 }
 
+/// Where a background image of `image` px goes on a surface of `surface` px: its
+/// rectangle (one tile when it repeats) and whether it repeats.
+fn background_rect(fit: ImageFit, image: [u32; 2], surface: (u32, u32), scale_factor: f32) -> ([f32; 4], bool) {
+    let [iw, ih] = image.map(|v| v.max(1) as f32);
+    let (sw, sh) = (surface.0 as f32, surface.1 as f32);
+    let centred = |scale: f32| {
+        let (w, h) = (iw * scale, ih * scale);
+        [(sw - w) / 2.0, (sh - h) / 2.0, w, h]
+    };
+    match fit {
+        ImageFit::Contain => (centred((sw / iw).min(sh / ih)), false),
+        ImageFit::Cover => (centred((sw / iw).max(sh / ih)), false),
+        ImageFit::Stretch => ([0.0, 0.0, sw, sh], false),
+        ImageFit::Tile => ([0.0, 0.0, iw * scale_factor, ih * scale_factor], true),
+    }
+}
+
 /// Pixels read back from an offscreen target: sRGB RGBA8, straight alpha, rows top down.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -160,6 +179,7 @@ pub struct Renderer {
     under: Vec<Quad>,
     over: Vec<Quad>,
     images: [Vec<ImageDraw>; 3],
+    badge: BadgeCache,
 }
 
 impl Renderer {
@@ -179,6 +199,7 @@ impl Renderer {
             under: Vec::new(),
             over: Vec::new(),
             images: Default::default(),
+            badge: BadgeCache::default(),
         })
     }
 
@@ -253,8 +274,9 @@ impl Renderer {
         for &id in &frame.dropped_images {
             self.backend.remove_image(id);
         }
+        let background_id = frame.background_image.map(|b| b.image_id);
         for image in &frame.new_images {
-            self.backend.upload_image(image);
+            self.backend.upload_image(image, Some(image.id) == background_id);
         }
         let (cols, rows) = (frame.cols, frame.row_count());
         if self.grid.size() != (cols, rows) {
@@ -274,9 +296,16 @@ impl Renderer {
         }
         let metrics = *self.fonts.metrics();
         let [left, top, ..] = self.padding_px();
-        grid::overlay_quads(frame, &metrics, left, &mut self.under, &mut self.over);
+        let surface = [-left, -top, self.size.0 as i32, self.size.1 as i32];
+        grid::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
         self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
+        self.over.extend(grid::flash_quad(frame, surface));
         grid::image_draws(frame, &metrics, &mut self.images);
+        let badge = self.badge.update(frame.badge.as_ref(), &self.fonts, self.scale_factor, self.size, self.backend.as_mut());
+        let background = frame
+            .background_image
+            .and_then(|image| Some((image, self.backend.image_size(image.image_id)?)))
+            .map(|(image, size)| (image, background_rect(image.fit, size, self.size, self.scale_factor)));
         let bg = frame.background;
         let contrast = self.fonts.text_contrast();
         let uniforms = Uniforms {
@@ -292,6 +321,10 @@ impl Renderer {
             ],
             text_gamma: contrast.gamma_ratios,
             text_contrast: [contrast.enhanced_contrast, 0.0, 0.0, 0.0],
+            // A valid rectangle without an image too: the transparent texel is still sampled.
+            background_rect: background.map_or([0.0, 0.0, 1.0, 1.0], |(_, (rect, _))| rect),
+            background_image: background
+                .map_or([0.0; 4], |(image, (_, repeat))| [image.opacity.clamp(0.0, 1.0), f32::from(u8::from(repeat)), 0.0, 0.0]),
         };
         self.atlas.flush(self.backend.as_mut());
         let row_lengths = self.grid.upload(self.backend.as_mut());
@@ -301,6 +334,8 @@ impl Renderer {
             under: &self.under,
             over: &self.over,
             images: [&self.images[0], &self.images[1], &self.images[2]],
+            background_image: background.map(|(image, (_, repeat))| (image.image_id, repeat)),
+            badge: badge.map(|[x, y, w, h]| [x - left as f32, y - top as f32, w, h]),
         };
         self.backend.draw(&list, wait)
     }

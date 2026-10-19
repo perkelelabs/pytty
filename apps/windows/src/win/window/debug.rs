@@ -6,6 +6,7 @@
 //! | `do <core action id>` | Perform a core action on the focused pane (`split:right`, `new_tab`) |
 //! | `type <text>` | Type into the focused pane (`\n` Enter, `\t` Tab, `\e` Escape, `\\`) |
 //! | `expect <text>` | Wait (up to 20 s) until the focused pane shows `text`; fails the run otherwise |
+//! | `expectlog <text>` | Wait (up to 20 s) until a log line contains `text` (shell-integration marks and finished commands are logged during scripts) |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `preedit <text>` / `commit <text>` | Simulate an input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
@@ -45,6 +46,7 @@ const SETTLE_TICKS: u32 = 6;
 enum Waiting {
     None,
     Expect { text: String, since: Instant },
+    ExpectLog { text: String, since: Instant },
     Settle { quiet: u32, since: Instant },
 }
 
@@ -79,6 +81,7 @@ impl Script {
 
 impl Window {
     pub(super) fn start_script(&self, script: Script) {
+        super::super::util::capture_logs();
         log!("debug script: {} steps", script.steps.len());
         *self.script.borrow_mut() = Some(script);
         // SAFETY: timer on our own window.
@@ -116,6 +119,17 @@ impl Window {
                     return false;
                 }
             }
+            Waiting::ExpectLog { text, since } => {
+                if super::super::util::logged(text) {
+                    script.waiting = Waiting::None;
+                } else if since.elapsed() > EXPECT_TIMEOUT {
+                    log!("debug script: no log line contains {text:?}");
+                    script.failed = true;
+                    return true;
+                } else {
+                    return false;
+                }
+            }
             Waiting::Settle { quiet, since } => {
                 *quiet = if self.panes_busy() { 0 } else { *quiet + 1 };
                 if *quiet < SETTLE_TICKS && since.elapsed() < SETTLE_TIMEOUT {
@@ -132,6 +146,7 @@ impl Window {
             "do" => self.perform(arg, None),
             "type" => self.script_type(arg),
             "expect" => script.waiting = Waiting::Expect { text: arg.to_owned(), since: Instant::now() },
+            "expectlog" => script.waiting = Waiting::ExpectLog { text: arg.to_owned(), since: Instant::now() },
             "settle" => script.waiting = Waiting::Settle { quiet: 0, since: Instant::now() },
             "select" => self.script_select(arg),
             "preedit" => {

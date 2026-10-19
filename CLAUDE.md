@@ -5,6 +5,7 @@
 - Everything that is not platform UI belongs in `crates/` (core); frontends in `apps/` stay thin
 - `kukka-frame` is the core <-> renderer contract; change it deliberately, update both sides
 - Frontends: macOS = Swift 6 + AppKit via `kukka-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
+- Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
 - Never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init)
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config

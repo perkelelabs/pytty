@@ -138,6 +138,17 @@ fn shows_sixel_images() {
 }
 
 #[test]
+fn answers_sixel_graphics_queries() {
+    let mut vt = vt(80, 24);
+    vt.feed(b"\x1b[?1;1;0S\x1b[?2;1;0S\x1b[?2;4;0S\x1b[?3;1;0S");
+    let replies = String::from_utf8(vt.take_replies()).unwrap();
+    assert_eq!(
+        replies,
+        "\x1b[?1;0;256S\x1b[?2;0;800;480S\x1b[?2;0;10000;10000S\x1b[?3;1;0S"
+    );
+}
+
+#[test]
 fn a_tall_sixel_scrolls_the_screen() {
     let mut vt = vt(20, 4);
     let mut view = RenderView::new().unwrap();

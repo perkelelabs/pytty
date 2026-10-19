@@ -62,44 +62,36 @@ impl fmt::Display for PaletteKind {
 impl Workspace {
     /// Palette rows for `query`, best match first; an empty query lists everything (actions,
     /// then tabs, profiles and colour schemes). Space-separated words must all match
-    /// (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Titles and subtitles are
-    /// searched; `matched` marks the title's characters.
+    /// (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Titles are searched; typo-tolerant
+    /// matches are added below the others only when there are fewer than three. `matched`
+    /// marks the title's characters (never empty for a non-empty query).
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
         let items = self.all_palette_items();
         let query = query.trim();
         if query.is_empty() {
             return items;
         }
-        let haystacks: Vec<String> = items
-            .iter()
-            .map(|i| format!("{} {}", i.title, i.subtitle))
-            .collect();
-        let patterns: Vec<Pattern> = Pattern::parse_query(query)
-            .into_iter()
-            .map(|pattern| {
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        let patterns = Pattern::parse_query(query);
+        let mut found = match_titles(&titles, patterns.iter().cloned());
+        // Typo-tolerant matches only when exact ones are scarce, and always below them.
+        if found.len() < MIN_EXACT_MATCHES {
+            let typo_tolerant = patterns.into_iter().map(|pattern| {
                 // One typo per four characters, so short queries stay exact.
                 let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
                 pattern.max_typos(Some(typos))
-            })
-            .collect();
-        let mut matcher = Matcher::from_patterns(&patterns, &MatchConfig::default());
+            });
+            for (index, matched) in match_titles(&titles, typo_tolerant) {
+                if !found.iter().any(|(i, _)| *i == index) {
+                    found.push((index, matched));
+                }
+            }
+        }
         let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
-        matcher
-            .match_list_indices(&haystacks)
+        found
             .into_iter()
-            .filter_map(|m| {
-                let index = usize::try_from(m.index).ok()?;
+            .filter_map(|(index, matched)| {
                 let mut item = slots.get_mut(index)?.take()?;
-                let haystack = &haystacks[index];
-                let title_chars = u32::try_from(item.title.chars().count()).unwrap_or(u32::MAX);
-                let mut matched: Vec<u32> = m
-                    .indices
-                    .iter()
-                    .filter_map(|&byte| char_index(haystack, byte))
-                    .filter(|&c| c < title_chars)
-                    .collect();
-                matched.sort_unstable();
-                matched.dedup();
                 item.matched = matched;
                 Some(item)
             })
@@ -193,10 +185,11 @@ impl Workspace {
         if let Some(target) = self.palette_target() {
             let platform = self.platform();
             for info in self.actions(target).into_iter().filter(|a| a.enabled) {
+                let category = action_category(&info.id).to_owned();
                 let mut row = item(
                     format!("action:{}", info.id),
                     info.title,
-                    info.id,
+                    category,
                     PaletteKind::Action,
                 );
                 row.shortcut_label = info.shortcuts.first().map(|c| c.label(platform));
@@ -229,7 +222,7 @@ impl Workspace {
             items.push(item(
                 format!("profile:{name}"),
                 name.clone(),
-                "New tab with this profile".into(),
+                "Profile".into(),
                 PaletteKind::Profile,
             ));
         }
@@ -240,7 +233,7 @@ impl Workspace {
                 Appearance::Dark => ("dark", &theme.dark),
                 Appearance::Light => ("light", &theme.light),
             };
-            let mut subtitle = format!("Colour scheme for {mode} mode");
+            let mut subtitle = format!("Colour scheme, {mode}");
             if *current == scheme.name {
                 subtitle.push_str(" (current)");
             }
@@ -252,6 +245,58 @@ impl Workspace {
             ));
         }
         items
+    }
+}
+
+/// Below this many exact matches, typo-tolerant ones are added after them.
+const MIN_EXACT_MATCHES: usize = 3;
+
+/// Rank `titles` against `patterns`, best first: `(index, matched character indices)`.
+/// Matches that highlight nothing (only negated words) are left out.
+fn match_titles(
+    titles: &[&str],
+    patterns: impl Iterator<Item = Pattern>,
+) -> Vec<(usize, Vec<u32>)> {
+    let patterns: Vec<Pattern> = patterns.collect();
+    let mut matcher = Matcher::from_patterns(&patterns, &MatchConfig::default());
+    matcher
+        .match_list_indices(titles)
+        .into_iter()
+        .filter_map(|m| {
+            let index = usize::try_from(m.index).ok()?;
+            let title = titles.get(index)?;
+            let mut matched: Vec<u32> = m
+                .indices
+                .iter()
+                .filter_map(|&byte| char_index(title, byte))
+                .collect();
+            matched.sort_unstable();
+            matched.dedup();
+            (!matched.is_empty()).then_some((index, matched))
+        })
+        .collect()
+}
+
+/// The palette category of an action, as its subtitle.
+fn action_category(id: &str) -> &'static str {
+    let name = id.split(':').next().unwrap_or(id);
+    match name {
+        "split"
+        | "close_pane"
+        | "focus_pane"
+        | "focus_next_pane"
+        | "focus_previous_pane"
+        | "resize_pane"
+        | "equalize_panes"
+        | "toggle_zoom" => "Pane",
+        "new_tab" | "close_tab" | "next_tab" | "previous_tab" | "select_tab" | "move_tab" => "Tab",
+        "new_window" | "close_window" | "toggle_fullscreen" => "Window",
+        "increase_font_size" | "decrease_font_size" | "reset_font_size" => "View",
+        "copy" | "paste" | "paste_selection" | "select_all" | "open_link" => "Edit",
+        "find" | "find_next" | "find_previous" => "Find",
+        "open_config" | "reload_config" => "Configuration",
+        "quit" => "Application",
+        _ => "Terminal",
     }
 }
 
@@ -347,6 +392,44 @@ mod tests {
             .collect();
         chars.sort_unstable();
         assert_eq!(chars, [3, 4]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_matches_come_without_typo_noise() {
+        let mut ws = workspace("");
+        ws.open_window(None).unwrap();
+        let split = ws.palette_items("split");
+        let titles: Vec<&str> = split.iter().map(|i| i.title.as_str()).collect();
+        assert!(split.len() >= 3, "{titles:?}");
+        for noise in ["Focus Pane Left", "Kukka Light", "Catppuccin Latte"] {
+            assert!(!titles.contains(&noise), "{noise} in {titles:?}");
+        }
+        assert!(
+            split
+                .iter()
+                .filter(|i| i.kind == PaletteKind::Action)
+                .all(|i| i.subtitle == "Pane")
+        );
+        assert!(
+            split.iter().all(|i| !i.subtitle.contains(':')),
+            "no raw ids"
+        );
+
+        let tab = ws.palette_items("tab");
+        let new_tab = tab.iter().find(|i| i.id == "action:new_tab").unwrap();
+        assert_eq!(new_tab.matched, [4, 5, 6], "bolds \"Tab\" in \"New Tab\"");
+        for query in [
+            "split", "tab", "new", "sol", "drac", "zoom", "copy", "N T", "fnd",
+        ] {
+            for item in ws.palette_items(query) {
+                assert!(
+                    !item.matched.is_empty(),
+                    "{query}: {} has nothing to bold",
+                    item.title
+                );
+            }
+        }
     }
 
     #[test]

@@ -193,6 +193,7 @@ mod tests {
             families: vec!["JetBrains Mono".into()],
             font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
             size: 24.0,
+            thicken: Some(false),
             ..FontConfig::default()
         };
         Fonts::new(&config, 1.0).unwrap()

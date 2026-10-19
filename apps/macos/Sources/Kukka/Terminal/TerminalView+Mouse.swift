@@ -2,12 +2,19 @@ import AppKit
 import KukkaCore
 
 extension TerminalView {
-    @discardableResult
-    /// Surface pixels from the top-left corner (the view is flipped).
+    /// Surface pixels from the top-left corner of the event's position.
     func pixelPosition(_ event: NSEvent) -> CGPoint {
-        convertToBacking(convert(event.locationInWindow, from: nil))
+        pixelPosition(of: convert(event.locationInWindow, from: nil))
     }
 
+    /// Surface pixels from the top-left corner. Not `convertToBacking`: backing
+    /// coordinates are never flipped, the view is.
+    func pixelPosition(of point: NSPoint) -> CGPoint {
+        let scale = window?.backingScaleFactor ?? layer?.contentsScale ?? 1
+        return CGPoint(x: point.x * scale, y: point.y * scale)
+    }
+
+    @discardableResult
     private func sendMouse(_ event: NSEvent, _ action: KukkaMouseAction, _ button: KukkaMouseButton) -> KukkaMouseOutcome {
         let p = pixelPosition(event)
         var e = KukkaMouseEvent(action: action, button: button, mods: event.modifierFlags.kukkaMods,

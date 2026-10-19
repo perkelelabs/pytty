@@ -1,4 +1,5 @@
 import AppKit
+import KukkaCore
 import KukkaModel
 
 /// The native side of one core window: its tabs as NSWindows in one native tab group (or
@@ -57,13 +58,10 @@ final class WindowGroup {
         layout?.tabs.first { $0.root.panes.contains(pane) }
     }
 
-    /// The tab's close button: asks first when programs run in it.
+    /// The tab's close button (the core asks first when programs run in it).
     func closeTab(_ tab: UInt64) {
         guard let pane = layout?.tabs.first(where: { $0.id == tab })?.focused else { return }
-        let window = windows.tabs[tab]?.window
-        CloseGuard.confirm(core, busy: core.busyPanes(KUKKA_SCOPE_TAB, id: tab), what: "this tab", in: window) { [weak self] in
-            self?.core.perform("close_tab", pane: pane)
-        }
+        core.perform("close_tab", pane: pane)
     }
 
     /// Remembers where the window is for session restore.

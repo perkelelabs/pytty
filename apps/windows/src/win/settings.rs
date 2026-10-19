@@ -113,8 +113,9 @@ struct Row {
     extra: Option<HWND>,
     /// Scheme names behind a colour-scheme combo's entries.
     schemes: Vec<String>,
-    /// Text last committed, so focus changes without edits write nothing.
-    committed: String,
+    /// Text last committed, so focus changes without edits write nothing. A cell so control
+    /// updates (which send notifications back into `handle_page`) need only a shared borrow.
+    committed: RefCell<String>,
 }
 
 #[derive(Default)]
@@ -477,7 +478,9 @@ impl Settings {
     /// Recreate the page's controls for the current section.
     fn build_rows(&self) {
         let page = self.page.get();
-        for row in self.rows.borrow_mut().drain(..) {
+        // Taken out first: destroying a focused edit sends EN_KILLFOCUS, which reads the rows.
+        let old = std::mem::take(&mut *self.rows.borrow_mut());
+        for row in old {
             // SAFETY: destroying controls this page created.
             unsafe {
                 for h in [Some(row.title), Some(row.help), Some(row.control), row.extra].into_iter().flatten() {
@@ -589,14 +592,12 @@ impl Settings {
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         let config = app.ws().config().clone();
-        let mut rows = self.rows.borrow_mut();
-        for row in rows.iter_mut() {
+        for row in self.rows.borrow_mut().iter_mut() {
             if let Some(fresh) = config.option(&row.option.key) {
                 row.option = fresh;
             }
-            if row.control == focus {
-                continue;
-            }
+        }
+        for row in self.rows.borrow().iter().filter(|r| r.control != focus) {
             set_control_value(row);
         }
     }
@@ -636,7 +637,7 @@ impl Settings {
             Err(err) => {
                 self.set_status(&err.to_string(), true);
                 // Show what is really in effect again.
-                if let Some(row) = self.rows.borrow_mut().get_mut(index) {
+                if let Some(row) = self.rows.borrow().get(index) {
                     set_control_value(row);
                 }
             }
@@ -650,13 +651,13 @@ impl Settings {
             let rows = self.rows.borrow();
             let Some(row) = rows.get(index) else { return };
             let text = window_text(row.control);
-            (row.option.kind, text.clone(), text != row.committed)
+            (row.option.kind, text.clone(), text != *row.committed.borrow())
         };
         if !changed {
             return;
         }
-        if let Some(row) = self.rows.borrow_mut().get_mut(index) {
-            row.committed = text.clone();
+        if let Some(row) = self.rows.borrow().get(index) {
+            *row.committed.borrow_mut() = text.clone();
         }
         match settings_model::parse_text(kind, &text) {
             Ok(value) => self.commit(index, value),
@@ -690,8 +691,8 @@ impl Settings {
             }
             (OptionKind::FontFamily, CBN_SELCHANGE) => {
                 if let Some(text) = combo_selection(control).map(|i| combo_item_text(control, i)) {
-                    if let Some(row) = self.rows.borrow_mut().get_mut(index) {
-                        row.committed = text.clone();
+                    if let Some(row) = self.rows.borrow().get(index) {
+                        *row.committed.borrow_mut() = text.clone();
                     }
                     self.commit(index, ConfigValue::Text(text));
                 }
@@ -1121,14 +1122,15 @@ fn make_row(
             let cue = wide(&settings_model::default_hint(&option));
             SendMessageW(control, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
         }
-        Ok(Row { option, title, help, control, extra, schemes, committed: String::new() })
+        Ok(Row { option, title, help, control, extra, schemes, committed: RefCell::default() })
     }
 }
 
 /// Put an option's current value into its control.
-fn set_control_value(row: &mut Row) {
+/// Edits notify the page (EN_CHANGE), so callers must not hold `rows` mutably borrowed.
+fn set_control_value(row: &Row) {
     let control = row.control;
-    // SAFETY: setting state of our own controls (none of these send change notifications).
+    // SAFETY: setting state of our own controls.
     unsafe {
         match row.option.kind {
             OptionKind::Bool => {
@@ -1150,8 +1152,8 @@ fn set_control_value(row: &mut Row) {
             OptionKind::ColorList | OptionKind::Table => {}
             _ => {
                 let text = settings_model::value_text(&row.option.value);
-                row.committed = text.clone();
                 let w = wide(&text);
+                *row.committed.borrow_mut() = text;
                 let _ = SetWindowTextW(control, pcwstr(&w));
                 if let Some(extra) = row.extra {
                     if let (OptionKind::Integer { .. }, ConfigValue::Integer(v)) = (row.option.kind, &row.option.value) {

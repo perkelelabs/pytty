@@ -30,8 +30,27 @@ pub fn wparam_hiword_signed(wp: WPARAM) -> i16 {
     hiword(wp.0) as i16
 }
 
+/// Log lines kept while a debug script runs, for its `expectlog` step.
+static CAPTURED: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+pub fn capture_logs() {
+    *CAPTURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+}
+
+pub fn capturing_logs() -> bool {
+    CAPTURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+}
+
+/// Whether a captured log line contains `text`.
+pub fn logged(text: &str) -> bool {
+    CAPTURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|lines| lines.iter().any(|l| l.contains(text)))
+}
+
 /// Debug output to the debugger (DebugView, VS, `WINEDEBUG=+debugstr`) and stderr.
 pub fn log_line(msg: &str) {
+    if let Some(lines) = CAPTURED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+        lines.push(msg.to_owned());
+    }
     let line = wide(&format!("kukka: {msg}\n"));
     // SAFETY: `line` is NUL-terminated and outlives the call.
     unsafe { OutputDebugStringW(pcwstr(&line)) };

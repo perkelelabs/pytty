@@ -8,7 +8,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::workspace::PaneScope;
 use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -38,8 +37,6 @@ mod imp {
         pub syncing: Cell<bool>,
         /// The core already closed this window (or was told to).
         pub core_closed: Cell<bool>,
-        /// The user confirmed closing despite running programs.
-        pub close_confirmed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
         pub menu_page: RefCell<Option<adw::TabPage>>,
     }
@@ -78,28 +75,27 @@ impl KukkaWindow {
         let win: Self = glib::Object::builder().property("application", app).property("title", "kukka").build();
         win.build_ui();
         win.setup_actions();
+        // The close button is the `close_window` action: the core closes the window (asking
+        // first, `AppUi::ConfirmClose`, when programs still run) and `WindowClosed` destroys it.
         win.connect_close_request(|win| {
             let imp = win.imp();
-            let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get()) else {
-                return glib::Propagation::Proceed;
-            };
-            if win.hides_on_close() || imp.core_closed.get() {
+            if win.hides_on_close() || imp.core_closed.get() || imp.id.get().is_none() {
                 return glib::Propagation::Proceed;
             }
-            // Programs still running: ask, and close for real once confirmed.
-            let confirmed = glib::clone!(
-                #[weak]
-                win,
-                move || {
-                    win.close_and_forget();
-                    win.close();
+            match win.focused_pane() {
+                Some(pane) => {
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        win,
+                        move || win.perform("close_window", Some(pane))
+                    ));
+                    glib::Propagation::Stop
                 }
-            );
-            if !imp.close_confirmed.get() && !app.confirm_close(PaneScope::Window(id), Some(win), confirmed) {
-                return glib::Propagation::Stop;
+                None => {
+                    win.close_and_forget();
+                    glib::Propagation::Proceed
+                }
             }
-            win.close_and_forget();
-            glib::Propagation::Proceed
         });
         // Remember the size for session restore (Wayland gives clients no position).
         let track = |win: &Self| {
@@ -124,10 +120,9 @@ impl KukkaWindow {
         self.imp().id.get()
     }
 
-    /// The user closes this window: tell the core and forget the mapping.
+    /// A window without panes closes: tell the core and forget the mapping.
     fn close_and_forget(&self) {
         let imp = self.imp();
-        imp.close_confirmed.set(true);
         if !imp.core_closed.replace(true)
             && let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get())
         {
@@ -459,24 +454,15 @@ impl KukkaWindow {
                 if win.imp().syncing.get() {
                     view.close_page_finish(page, true);
                 } else {
-                    // Ask the core (after confirming running programs); the next sync removes the page.
+                    // `close_tab` in the core (which asks first when programs still run); the
+                    // next sync removes the page.
                     view.close_page_finish(page, false);
-                    let content = page.child().downcast::<TabContent>().ok();
-                    let pane = content.as_ref().and_then(TabContent::focused_pane);
-                    let close = glib::clone!(
+                    let pane = page.child().downcast::<TabContent>().ok().and_then(|c| c.focused_pane());
+                    glib::idle_add_local_once(glib::clone!(
                         #[weak]
                         win,
-                        move || {
-                            glib::idle_add_local_once(move || win.perform("close_tab", pane));
-                        }
-                    );
-                    let tab = content.and_then(|c| c.tab());
-                    let app = KukkaApplication::get();
-                    if let (Some(tab), Some(app)) = (tab, app)
-                        && app.confirm_close(PaneScope::Tab(tab), Some(&win), close.clone())
-                    {
-                        close();
-                    }
+                        move || win.perform("close_tab", pane)
+                    ));
                 }
                 glib::Propagation::Stop
             }

@@ -38,11 +38,12 @@ fn script<'a>(unix: &'a str, windows: &'a str) -> Vec<&'a str> {
     }
 }
 
-/// Prints `row 0` to `row 59`, then waits for input.
+/// Prints `row 0` to `row 59`, then waits for input behind a `$ ` prompt. Wait for the
+/// prompt: ConPTY scrolls for the line after `row 59` only once something is printed there.
 fn sixty_rows() -> Vec<&'static str> {
     script(
-        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x",
-        "(for /l %i in (0,1,59) do @echo row %i)& pause>nul",
+        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; printf '$ '; read x",
+        "(for /l %i in (0,1,59) do @echo row %i)& set /p \"x=$ \"",
     )
 }
 
@@ -281,17 +282,21 @@ fn resize_reaches_the_program() {
 
 #[test]
 fn reports_title_cwd_notification_and_exit() {
-    // ConPTY's console host keeps OSC 7 and OSC 9 to itself; the title it reports.
+    // ConPTY's console host keeps OSC 7 and OSC 9 to itself and reports the title on its
+    // own schedule, so the program waits for a key before it exits.
     let Some(mut h) = Harness::spawn(&script(
-        "printf '\\033]2;my title\\007\\033]7;file://host/tmp/a%%20b\\007\\033]9;done\\007'; exit 7",
-        "title my title& exit 7",
+        "printf '\\033]2;my title\\007\\033]7;file://host/tmp/a%%20b\\007\\033]9;done\\007'; read x; exit 7",
+        "title my title& pause>nul& exit 7",
     )) else {
         return;
     };
+    h.wait_for("the title", |h| {
+        h.events.contains(&Event::TitleChanged("my title".into()))
+    });
+    h.session.write(b"\n");
     h.wait_for("the exit event", |h| {
         h.events.iter().any(|e| matches!(e, Event::ChildExited(_)))
     });
-    assert!(h.events.contains(&Event::TitleChanged("my title".into())));
     if cfg!(unix) {
         assert!(h.events.iter().any(|e| matches!(
             e,
@@ -646,7 +651,7 @@ fn exposes_the_screen_to_screen_readers() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {
         return;
     };
-    h.wait_for_text("row 59");
+    h.wait_for_text("$");
     let a11y = h.session.accessibility_text();
     assert_eq!(a11y.line_starts.len(), 24);
     let line = |a11y: &kukka_core::AccessibilityText, row: usize| {
@@ -853,7 +858,7 @@ fn wheel_scrolls_the_viewport() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {
         return;
     };
-    h.wait_for_text("row 59");
+    h.wait_for_text("$");
     let wheel = MouseEvent {
         action: MouseAction::Press,
         button: Some(MouseButton::WheelUp),
@@ -900,7 +905,7 @@ fn precise_scrolling_accumulates_fractions() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {
         return;
     };
-    h.wait_for_text("row 59");
+    h.wait_for_text("$");
     assert_eq!(h.session.scroll_lines(-0.6).unwrap(), MouseOutcome::Ignored);
     assert_eq!(
         h.session.scroll_lines(-0.6).unwrap(),

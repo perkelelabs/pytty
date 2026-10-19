@@ -10,7 +10,7 @@ out="$1"
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
 # Software Vulkan (lavapipe) only; accessibility off unless GTK_A11Y=atspi is passed in.
-export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json)"
+export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -1)"
 export GTK_A11Y="${GTK_A11Y:-none}"
 log="$XDG_RUNTIME_DIR/compositor.log"
 
@@ -41,7 +41,7 @@ for _ in $(seq 250); do
 done
 [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || { cat "$log"; exit 1; }
 
-app="${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux"
+app="${KUKKA_APP:-${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux}"
 KUKKA_SCREENSHOT="$out" timeout 90 dbus-run-session -- "$app"
 test -s "$out"
 # A second launch in the same container (same state directory): session restore checks.

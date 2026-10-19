@@ -1,0 +1,6 @@
+# Inline images: an iTerm2 OSC 1337 PNG (12x4 cells) and a kitty graphics PNG, both through Frame.
+exec python3 -I /src/apps/linux/screenshots/make-png.py /tmp/grad.png 48 24
+type clear; printf '\\e]1337;File=inline=1;width=12;height=4:%s\\a' "$(base64 -w0 /tmp/grad.png)"; echo ' <- iterm2'\n
+expect <- iterm2
+type printf '\\e_Ga=T,f=100,c=12,r=4;%s\\e\\\\' "$(base64 -w0 /tmp/grad.png)"; echo ' <- kitty'\n
+expect <- kitty

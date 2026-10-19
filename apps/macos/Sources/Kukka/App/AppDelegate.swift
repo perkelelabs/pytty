@@ -14,6 +14,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Smoke runs keep the saved session (and everything else in the state directory)
+        // private: `KUKKA_STATE_DIR` to test restore across runs, else a temp directory.
+        if FocusPolicy.isSmokeTest {
+            let env = ProcessInfo.processInfo.environment
+            let dir = env["KUKKA_STATE_DIR"] ?? NSTemporaryDirectory() + "kukka-smoke-state-\(ProcessInfo.processInfo.processIdentifier)"
+            setenv("XDG_STATE_HOME", dir, 1)
+        }
         core = Core()
         // Before the first window, so every session gets KUKKA_SOCKET. Smoke runs use a
         // private socket and never take over the real one.
@@ -35,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followAppearance()
         registerHotKey()
         // The last session comes back with `[restore] enabled`; otherwise a fresh window.
-        if core.restoreSession(stateDir: stateDir) == 0 { newWindow() }
+        if core.restoreOnLaunch() == 0 { newWindow() }
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
         #endif
@@ -46,25 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// Quitting with programs running asks first.
+    /// Quitting goes through the core's `quit`, which asks first when programs still run
+    /// and then sends QUIT (Dock menu, logout and the menu all end up here).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let busy = core.busyPanes(KUKKA_SCOPE_ALL)
-        guard busy > 0, core.configBool("window.confirm_close") != false, !FocusPolicy.isSmokeTest else {
-            return .terminateNow
-        }
-        CloseGuard.confirm(core, busy: busy, what: "Kukka", in: nil) { NSApp.reply(toApplicationShouldTerminate: true) }
-        return busy > 0 && NSApp.modalWindow == nil ? .terminateLater : .terminateNow
-    }
-
-    /// Where the session is saved: the state directory, or a private one in smoke runs
-    /// (`KUKKA_STATE_DIR` to test restore across runs).
-    private var stateDir: String? {
-        if let dir = ProcessInfo.processInfo.environment["KUKKA_STATE_DIR"] { return dir }
-        return FocusPolicy.isSmokeTest ? NSTemporaryDirectory() + "kukka-smoke-state-\(ProcessInfo.processInfo.processIdentifier)" : nil
+        guard !windows.quitting, let pane = windows.anyPane else { return .terminateNow }
+        core.perform("quit", pane: pane)
+        return .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        core.saveSession(stateDir: stateDir)
+        core.saveOnQuit()
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()

@@ -8,6 +8,9 @@
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
+#   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
+#                                             into build/linux/packages, install-tested
+#   scripts/linux.sh flatpak-sources          regenerate the Flatpak's offline cargo/zig sources
 #
 # The repo is bind-mounted at /src; cargo registry, target dir and zig cache live in named
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
@@ -20,6 +23,9 @@ image() {
     docker build -q -f "$ROOT/docker/linux.Dockerfile" -t "$IMAGE" "$ROOT/docker" >/dev/null
 }
 
+# Image and target volume for `run`; the deb packaging run switches both.
+TARGET_VOLUME=kukka-target
+
 run() {
     local tty=() devices=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
@@ -31,7 +37,7 @@ run() {
         -v "$ROOT":/src \
         -v kukka-cargo-registry:/usr/local/cargo/registry \
         -v kukka-cargo-git:/usr/local/cargo/git \
-        -v kukka-target:/target \
+        -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always \
         -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e G_MESSAGES_DEBUG \
@@ -50,6 +56,33 @@ case "$cmd" in
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
     shell) run bash ;;
+    flatpak-sources) run docker/flatpak-sources.sh ;;
+    package)
+        # Native packages into build/linux/packages, then install each into a clean
+        # container and screenshot the installed app (KUKKA_NO_PACKAGE_TEST=1 skips that).
+        for kind in ${1:-rpm deb}; do
+            case "$kind" in
+                rpm) run docker/package.sh rpm ;;
+                deb)
+                    docker build -q -f "$ROOT/docker/linux-deb.Dockerfile" -t kukka-linux-deb:dev "$ROOT/docker" >/dev/null
+                    IMAGE=kukka-linux-deb:dev TARGET_VOLUME=kukka-target-deb run docker/package.sh deb
+                    ;;
+                flatpak)
+                    docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v kukka-flatpak:/flatpak \
+                        -w /src "$IMAGE" docker/flatpak-build.sh
+                    continue
+                    ;;
+                *) echo "package: rpm, deb or flatpak" >&2; exit 2 ;;
+            esac
+            if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
+                local base=fedora:44
+                [[ "$kind" == deb ]] && base=ubuntu:26.04
+                docker run --rm --ulimit core=0 --device /dev/udmabuf --device /dev/dma_heap/system \
+                    -v "$ROOT":/src -w /src "$base" bash docker/package-test.sh "$kind"
+            fi
+        done
+        (cd "$ROOT" && ls build/linux/packages/ build/linux/package-*.png 2>/dev/null)
+        ;;
     screenshot)
         name="${1:-window}"
         # Presets (apps/linux/screenshots/<name>.steps) keep the standard checks reproducible;
@@ -78,7 +111,7 @@ case "$cmd" in
         (cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png 2>/dev/null)
         ;;
     *)
-        sed -n '2,13p' "$0"
+        sed -n '2,16p' "$0"
         exit 2
         ;;
 esac

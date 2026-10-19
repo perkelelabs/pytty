@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
-    PaneScope, SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
+    SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -1555,11 +1555,6 @@ impl Window {
 
     fn send_key(&self, ev: &KeyEvent) {
         let Some(pane) = self.focused_pane() else { return };
-        if !self.confirm_close_key(ev, pane) {
-            // Cancelled: its release must not reach the terminal either.
-            self.state.borrow_mut().pressed_keys.remove(&ev.code);
-            return;
-        }
         let result = self.app.ws().key(pane, ev);
         if let Err(err) = result {
             log!("key failed: {err}");
@@ -1936,38 +1931,12 @@ impl Window {
         st.chrome.tabs.iter().position(|t| x < t.rect.x + t.rect.w / 2.0).unwrap_or(count)
     }
 
+    /// The core asks first (`AppUi::ConfirmClose`) when programs still run in the tab.
     fn close_tab(&self, index: usize) {
-        let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| (t.id, t.focused)));
-        let Some((tab, pane)) = tab else { return };
-        let busy = self.app.ws().busy_panes(PaneScope::Tab(tab));
-        if self.app.confirm_close(&busy, "tab", Some(self.hwnd())) {
-            self.perform("close_tab", Some(pane));
+        let pane = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| t.focused));
+        if pane.is_some() {
+            self.perform("close_tab", pane);
         }
-    }
-
-    /// Before a close shortcut runs: confirm when programs still run there. False cancels.
-    fn confirm_close_key(&self, ev: &KeyEvent, pane: PaneId) -> bool {
-        use kukka_core::Action;
-        if ev.action == kukka_core::KeyAction::Release {
-            return true;
-        }
-        let action = self.app.ws().lookup_key(ev);
-        let (busy, what) = {
-            let ws = self.app.ws();
-            match action {
-                Some(Action::ClosePane) => {
-                    let busy = ws.session(pane).is_some_and(|s| s.is_busy());
-                    (if busy { vec![pane] } else { Vec::new() }, "pane")
-                }
-                Some(Action::CloseTab) => {
-                    let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(s.active_tab).map(|t| t.id));
-                    (tab.map(|t| ws.busy_panes(PaneScope::Tab(t))).unwrap_or_default(), "tab")
-                }
-                Some(Action::CloseWindow) => (ws.busy_panes(PaneScope::Window(self.core)), "window"),
-                _ => return true,
-            }
-        };
-        self.app.confirm_close(&busy, what, Some(self.hwnd()))
     }
 
     /// Where the window is, for session restore (physical pixels; not while maximized,
@@ -2487,17 +2456,19 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
-                let busy = self.app.ws().busy_panes(PaneScope::Window(self.core));
-                if !self.app.confirm_close(&busy, "window", Some(hwnd)) {
-                    return Some(LRESULT(0));
-                }
                 // Closing the last window quits: keep it for the next launch first.
                 if self.app.normal_window_count() <= 1 {
                     self.app.save_session();
                 }
-                // The core closes its sessions and answers with WindowClosed -> destroy().
-                self.app.ws().close_window(self.core);
-                self.app.pump();
+                // The core's close_window asks first when programs still run
+                // (`AppUi::ConfirmClose`), then answers with WindowClosed -> destroy().
+                match self.focused_pane() {
+                    Some(pane) => self.perform("close_window", Some(pane)),
+                    None => {
+                        self.app.ws().close_window(self.core);
+                        self.app.pump();
+                    }
+                }
                 Some(LRESULT(0))
             }
             WM_QUERYENDSESSION | WM_ENDSESSION => {

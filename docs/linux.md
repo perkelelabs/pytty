@@ -99,13 +99,22 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   `confirm_paste`. OSC 52 reads arrive as `ClipboardReadRequest { target, confirm }`; with
   `confirm` (`osc52_read = "ask"`) an `AdwAlertDialog` asks first, then the clipboard text
   (or nothing on Deny) goes back through `answer_clipboard_read`.
-- **Closing with programs running** (`window.confirm_close`): closing a window or a tab
-  (close button) and quitting ask with an `AdwAlertDialog` ("2 programs are still
-  running") when `busy_panes(Window / Tab / All)` is not empty.
-- **Session restore** (`[restore]`): the first activation calls `restore_session` on the
-  state directory and, if windows came back, sizes them from `window_frame` (Wayland gives
+- **Closing with programs running** (`window.confirm_close`): every close goes through the
+  core: the `close_pane` / `close_tab` / `close_window` / `quit` actions, the window close
+  button (`close_window`) and tab close buttons (`close_tab`). On busy targets the core emits
+  `AppUi::ConfirmClose(id)`; the app reads `close_request(id)`, names the programs
+  (`foreground_process`), asks with an `AdwAlertDialog` ("2 programs are still running:
+  sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
+  and is not asked again.
+- **Session restore**: the first activation calls the core's `restore_on_launch()` (it
+  checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
   clients no position); otherwise it opens a new window. Window size changes go to
-  `set_window_frame`; `shutdown` calls `save_session(dir, restore.contents)`.
+  `set_window_frame`; `shutdown` calls `save_on_quit()`.
+- **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
+  silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
+  (last path component only); cancelling discards the data.
+- **Inline images** (OSC 1337 `inline=1`, kitty graphics, sixel) arrive in the `Frame` and
+  are drawn by the renderer; the frontend has no image code.
 ## Accessibility
 
 `TerminalWidget` has the `terminal` role and implements `GtkAccessibleText` (GTK 4.14+)
@@ -292,10 +301,13 @@ COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick termina
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
 scripts/linux.sh screenshot palette          # command palette filtered by "split"
 scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
-scripts/linux.sh screenshot busy             # quit with a program running -> confirmation
+scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask.png, then closed
+scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
+COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
 ```
 
@@ -307,7 +319,8 @@ debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's ste
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
 `find` / `find-regex`, `resize w h`, `exec <shell command>`, `expect-windows <n>`,
-`windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `shot <name>`. A
+`windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
+`shot <name>`. A
 `<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
@@ -320,9 +333,6 @@ tab, and a window resize with reflow.
 
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
-- Close confirmation covers the window close button, tab close buttons and `quit`; the
-  `close_pane` / `close_tab` / `close_window` shortcuts close immediately (the core performs
-  them without asking).
 - Session restore cannot place windows: Wayland lets clients choose only their size.
 - Fractional scaling follows `GdkSurface::scale()` but has only been verified at scale 1
   (headless weston).

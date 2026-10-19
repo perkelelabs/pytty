@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kukka_frame::{
-    Attrs, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame, ImageData, ImagePlacement, Overlay,
-    OverlayKind, Preedit, Rgb, Row, Style, Underline, Z_BELOW_BACKGROUNDS,
+    Attrs, BackgroundImage, Badge, BadgePosition, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame,
+    ImageData, ImageFit, ImagePlacement, Overlay, OverlayKind, Preedit, Rgb, Row, Style, Underline, Z_BELOW_BACKGROUNDS,
 };
 use kukka_render::{FontConfig, Image};
 use unicode_segmentation::UnicodeSegmentation;
@@ -54,15 +54,10 @@ impl FrameBuilder {
         let frame = Frame {
             cols,
             rows: (0..rows).map(|_| Row { cells: vec![blank.clone(); cols as usize], dirty: true, wrapped: false }).collect(),
-            cursor: None,
             background: bg,
             background_opacity: 1.0,
-            overlays: Vec::new(),
-            images: Vec::new(),
-            new_images: Vec::new(),
-            dropped_images: Vec::new(),
             full_redraw: true,
-            preedit: None,
+            ..Frame::default()
         };
         Self { frame, default }
     }
@@ -111,13 +106,15 @@ impl FrameBuilder {
 }
 
 /// Fonts for golden tests: the bundled JetBrains Mono, so results do not depend on the
-/// installed fonts (CJK and emoji still come from the system fallback).
+/// installed fonts (CJK and emoji still come from the system fallback) or on the system's
+/// font smoothing setting.
 pub fn test_font() -> FontConfig {
     FontConfig {
         families: vec!["JetBrains Mono".into()],
         font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
         // 13 px at scale 1 on every platform.
         size: 13.0 / kukka_text::PX_PER_PT,
+        thicken: Some(false),
         ..FontConfig::default()
     }
 }
@@ -261,6 +258,95 @@ pub fn overlay_scene() -> Frame {
             color: GREEN,
         },
     ];
+    b.finish()
+}
+
+/// Minimum contrast (4.5, WCAG AA) as the core applies it: each sample as given, then
+/// raised against its background, or against the search match fill blended over it. Dark
+/// grey on dark, a colour on a similar one, light on light, and the theme's text under the
+/// two search match fills.
+pub fn contrast_scene() -> Frame {
+    use theme::*;
+    const MIN: f32 = 4.5;
+    const SAMPLE: &str = " low contrast ";
+    let width = SAMPLE.len() as u16;
+    let samples = [
+        (Rgb::new(0x40, 0x42, 0x44), BG, None),
+        (BLUE, Rgb::new(0x50, 0x70, 0x90), None),
+        (YELLOW, PAPER, None),
+        (FG, BG, Some((OverlayKind::SearchMatch, YELLOW))),
+        (FG, BG, Some((OverlayKind::ActiveSearchMatch, ORANGE))),
+    ];
+    let mut b = FrameBuilder::new(2 * width, samples.len() as u16);
+    for (row, (fg, bg, fill)) in samples.into_iter().enumerate() {
+        let row = row as u16;
+        b.fill_bg(row, 0..2 * width, bg);
+        let mut under = bg;
+        if let Some((kind, color)) = fill {
+            b.frame.overlays.push(Overlay { kind, rect: CellRect { col: 0, row, cols: 2 * width, rows: 1 }, color });
+            under = color.over(bg, kind.fill_alpha().expect("search matches fill their cells"));
+        }
+        b.put(row, 0, SAMPLE, Style { fg, bg, ..Style::default() });
+        b.put(row, width, SAMPLE, Style { fg: fg.ensure_contrast(under, MIN), bg, ..Style::default() });
+    }
+    b.finish()
+}
+
+/// A shell session with a two-line badge (one emoji) in the top right corner.
+pub fn badge_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(36, 14);
+    b.put_fg(0, 0, "$ ssh db-1.prod", FG);
+    b.put_fg(1, 0, "Last login: Mon Oct 19 10:00:00 2026", COMMENT);
+    b.put_fg(2, 0, "db-1:~$ psql -c 'select now()'", FG);
+    b.cursor(8, 3, CursorShape::Block);
+    b.frame.badge = Some(Badge {
+        text: "PROD\ndb-1 \u{1F680}".into(),
+        color: RED,
+        alpha: 0.5,
+        position: BadgePosition::TopRight,
+    });
+    b.finish()
+}
+
+/// The visual bell at its brightest over the text scene.
+pub fn flash_scene() -> Frame {
+    let mut frame = text_scene();
+    frame.flash = 1.0;
+    frame
+}
+
+/// The cursor guide on the cursor's row, across the padding too.
+pub fn cursor_guide_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(24, 4);
+    b.put_fg(0, 0, "$ make", FG);
+    b.put_fg(1, 0, "cc -o kukka main.c", COMMENT);
+    b.put_fg(2, 0, "$ ", FG);
+    b.cursor(2, 2, CursorShape::Block);
+    let row = CellRect { col: 0, row: 2, cols: 24, rows: 1 };
+    b.frame.overlays.push(Overlay { kind: OverlayKind::CursorGuide, rect: row, color: Rgb::new(0xa6, 0xe8, 0xff) });
+    b.finish()
+}
+
+/// A background image (a gradient in a dark frame) at 60 % over the default background,
+/// in the padding too, not under the blue cells; text over it.
+pub fn background_scene(id: u64, fit: ImageFit) -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(24, 5);
+    b.put_fg(0, 0, "background image", FG);
+    b.fill_bg(2, 4..14, BLUE);
+    b.put(2, 4, " own colour", Style { fg: BLACK, bg: BLUE, ..Style::default() });
+    b.put_fg(4, 0, "text stays readable", FG);
+    let (width, height) = (40, 24);
+    b.frame.new_images = vec![image(id, width, height, |x, y| {
+        if x < 3 || y < 3 || x >= width - 3 || y >= height - 3 {
+            [0x10, 0x10, 0x18, 255]
+        } else {
+            [(x * 255 / width) as u8, 0x60, (y * 255 / height) as u8, 255]
+        }
+    })];
+    b.frame.background_image = Some(BackgroundImage { image_id: id, opacity: 0.6, fit });
     b.finish()
 }
 

@@ -1,0 +1,11 @@
+{
+  "Profiles": [
+    {
+      "Name": "Dyn",
+      "Guid": "X-1",
+      "Dynamic Profile Parent Name": "Prod",
+      "Badge Text": "DYN",
+      "Custom Command": "No"
+    }
+  ]
+}

@@ -13,6 +13,10 @@ struct Uniforms {
     // correction ratios for the display gamma, and the grayscale enhanced contrast in x.
     text_gamma: vec4<f32>,
     text_contrast: vec4<f32>,
+    // The background image's rectangle in px (one tile when it repeats), then its opacity
+    // (0 without one) in x and 1 in y when it repeats.
+    background_rect: vec4<f32>,
+    background_image: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -23,6 +27,7 @@ struct Uniforms {
 // sRGB RGBA, straight alpha.
 @group(0) @binding(3) var color_atlas: texture_2d<f32>;
 
+// An inline image or the badge; for backgrounds, the background image.
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var image_sampler: sampler;
 
@@ -61,24 +66,42 @@ fn vs_background(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> 
 
 @fragment
 fn fs_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // Sampled first: textures need uniform control flow for their mip level.
+    let default_bg = default_background(pos.xy);
     let cell = floor((pos.xy - u.grid_origin) / u.cell_size);
     if (any(cell < vec2<f32>(0.0)) || any(cell >= vec2<f32>(u.grid_size))) {
-        return default_background();
+        return default_bg;
     }
     let c = textureLoad(backgrounds, vec2<i32>(cell), 0);
+    if (u.background_image.x > 0.0 && is_default(c.rgb)) {
+        return default_bg;
+    }
     return translucent(c.rgb, c.a);
 }
 
-fn default_background() -> vec4<f32> {
-    return translucent(srgb_to_linear(u.padding_color.rgb), u.padding_color.a);
+// The default background with the background image over it at its opacity (texels are
+// premultiplied in linear light); outside a non-repeating image, the colour alone.
+fn default_background(pos: vec2<f32>) -> vec4<f32> {
+    let uv = (pos - u.background_rect.xy) / u.background_rect.zw;
+    let texel = textureSample(image, image_sampler, uv);
+    let inside = u.background_image.y > 0.5 || (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)));
+    let k = select(0.0, u.background_image.x, inside);
+    let c = srgb_to_linear(u.padding_color.rgb) * (1.0 - texel.a * k) + texel.rgb * k;
+    return translucent(c, u.padding_color.a);
+}
+
+// Whether a cell's background is the default one, compared as 8-bit sRGB, the precision
+// both colours came in.
+fn is_default(c: vec3<f32>) -> bool {
+    return all(round(linear_to_srgb(c) * 255.0) == round(u.padding_color.rgb * 255.0));
 }
 
 // With images under non-default cell backgrounds (kitty z below INT32_MIN / 2): first the
 // default background everywhere, then the images, then the cells whose background differs.
 
 @fragment
-fn fs_default_background() -> @location(0) vec4<f32> {
-    return default_background();
+fn fs_default_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return default_background(pos.xy);
 }
 
 @fragment
@@ -88,8 +111,7 @@ fn fs_cell_background(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
         discard;
     }
     let c = textureLoad(backgrounds, vec2<i32>(cell), 0);
-    // Compared as 8-bit sRGB, the precision both colours came in.
-    if (all(round(linear_to_srgb(c.rgb) * 255.0) == round(u.padding_color.rgb * 255.0))) {
+    if (is_default(c.rgb)) {
         discard;
     }
     return translucent(c.rgb, c.a);

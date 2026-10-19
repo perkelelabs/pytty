@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod restore;
+mod tmux;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -142,7 +143,30 @@ pub enum AppUi {
     FindGlobally,
     /// Show or hide the hotkey window (`toggle_hotkey_window`).
     ToggleHotkeyWindow,
+    /// Ask before closing: `close_pane`, `close_tab`, `close_window` or `quit` would end
+    /// programs that still run (`window.confirm_close`). [`Workspace::close_request`] says
+    /// which; answer with [`Workspace::confirm_close`].
+    ConfirmClose(CloseRequestId),
 }
+
+/// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloseRequest {
+    /// `ClosePane`, `CloseTab`, `CloseWindow` or `Quit`.
+    pub action: Action,
+    /// The pane it was performed on.
+    pub pane: PaneId,
+    /// The panes where programs would end, in layout order ([`Workspace::busy_panes`]);
+    /// their [`Session::foreground_process`] names them.
+    pub busy: Vec<PaneId>,
+}
+
+/// Names a [`CloseRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CloseRequestId(u64);
+
+/// Unanswered close requests kept; older ones are forgotten (not closed).
+const MAX_CLOSE_REQUESTS: usize = 16;
 
 /// Which panes [`Workspace::busy_panes`] looks at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -196,6 +220,8 @@ struct Pane {
     profile: Option<String>,
     /// Set by scripting; wins over the profile's badge.
     badge: Option<String>,
+    /// The tmux pane it shows, for panes of a tmux client.
+    tmux: Option<tmux::TmuxPane>,
 }
 
 struct Window {
@@ -243,6 +269,10 @@ pub struct Workspace {
     auto_profiles: AutoProfiles,
     /// Extra environment for new sessions (e.g. `KUKKA_SOCKET`).
     session_env: Vec<(String, String)>,
+    close_requests: Vec<(CloseRequestId, CloseRequest)>,
+    next_close_request: u64,
+    /// tmux clients in control mode (`tmux -CC`).
+    tmux: Vec<tmux::TmuxClient>,
 }
 
 impl Workspace {
@@ -268,6 +298,9 @@ impl Workspace {
             _watcher: None,
             auto_profiles: AutoProfiles::default(),
             session_env: Vec::new(),
+            close_requests: Vec::new(),
+            next_close_request: 0,
+            tmux: Vec::new(),
         };
         (workspace, warnings)
     }
@@ -570,8 +603,14 @@ impl Workspace {
         })
     }
 
-    /// Set a tab's title; `None` follows the focused pane's title again.
+    /// Set a tab's title; `None` follows the focused pane's title again. A tab of a tmux
+    /// client renames its tmux window.
     pub fn set_tab_title(&mut self, tab: TabId, title: Option<String>) -> bool {
+        self.rename_tmux_window(tab, title.as_deref());
+        self.title_tab(tab, title)
+    }
+
+    fn title_tab(&mut self, tab: TabId, title: Option<String>) -> bool {
         let Some(window) = self.window_of_tab(tab) else {
             return false;
         };
@@ -647,14 +686,16 @@ impl Workspace {
     /// Move a divider: set its split's ratio (0..1, clamped away from the edges). Use
     /// [`crate::DividerRect::ratio_at`] to turn a pointer position into a ratio.
     pub fn set_split_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
-        let Some(window) = self
-            .windows
-            .iter()
-            .find(|w| w.layout.tabs().iter().any(|t| t.has_split(split)))
-            .map(|w| w.id)
-        else {
+        let Some((window, tab)) = self.windows.iter().find_map(|w| {
+            let tab = w.layout.tabs().iter().find(|t| t.has_split(split))?;
+            Some((w.id, tab.id()))
+        }) else {
             return false;
         };
+        // tmux lays out its windows.
+        if self.is_tmux_tab(tab) {
+            return false;
+        }
         self.change_layout(window, |layout| {
             let index = layout.tabs().iter().position(|t| t.has_split(split));
             index
@@ -665,6 +706,10 @@ impl Workspace {
 
     /// Close a pane (its tab and window too if it was the last).
     pub fn close_pane(&mut self, pane: PaneId) {
+        // tmux closes its panes; the layout it sends then drops this one.
+        if self.close_tmux(Action::ClosePane, pane) {
+            return;
+        }
         let Some(window) = self.window_of(pane) else {
             return;
         };
@@ -890,6 +935,102 @@ impl Workspace {
             .collect()
     }
 
+    /// The close [`AppUi::ConfirmClose`] asks about, while it waits for an answer.
+    pub fn close_request(&self, id: CloseRequestId) -> Option<&CloseRequest> {
+        self.close_requests
+            .iter()
+            .find(|(pending, _)| *pending == id)
+            .map(|(_, request)| request)
+    }
+
+    /// Answer an [`AppUi::ConfirmClose`]: close after all (`proceed`) or leave things as
+    /// they are. A `quit` that goes ahead emits [`WorkspaceEvent::Quit`], which needs no
+    /// further confirmation. Returns whether the request was waiting.
+    pub fn confirm_close(&mut self, id: CloseRequestId, proceed: bool) -> bool {
+        let Some(index) = self.close_requests.iter().position(|(pending, _)| *pending == id)
+        else {
+            return false;
+        };
+        let (_, request) = self.close_requests.remove(index);
+        if proceed {
+            self.close(request.action, request.pane);
+        }
+        true
+    }
+
+    /// With `window.confirm_close`, a close that would end running programs asks first
+    /// ([`AppUi::ConfirmClose`]) instead. Returns whether it asked.
+    fn ask_before_closing(&mut self, action: Action, target: PaneId, window: WindowId) -> bool {
+        if !self.config.window.confirm_close {
+            return false;
+        }
+        let scope = match action {
+            Action::CloseTab => self
+                .window(window)
+                .and_then(|w| w.layout.tab_of(target).map(|i| w.layout.tabs()[i].id()))
+                .map(PaneScope::Tab),
+            Action::CloseWindow => Some(PaneScope::Window(window)),
+            Action::Quit => Some(PaneScope::All),
+            _ => None,
+        };
+        let busy = match scope {
+            Some(scope) => self.busy_panes(scope),
+            None => self
+                .session(target)
+                .is_some_and(Session::is_busy)
+                .then_some(target)
+                .into_iter()
+                .collect(),
+        };
+        if busy.is_empty() {
+            return false;
+        }
+        let id = CloseRequestId(self.next_close_request);
+        self.next_close_request += 1;
+        if self.close_requests.len() >= MAX_CLOSE_REQUESTS {
+            self.close_requests.remove(0);
+        }
+        let request = CloseRequest {
+            action,
+            pane: target,
+            busy,
+        };
+        self.close_requests.push((id, request));
+        self.push(WorkspaceEvent::Ui {
+            window,
+            ui: AppUi::ConfirmClose(id),
+        });
+        true
+    }
+
+    /// Close what `action` (`ClosePane`, `CloseTab`, `CloseWindow`, `Quit`) closes for
+    /// `target`, without asking.
+    fn close(&mut self, action: Action, target: PaneId) {
+        if self.close_tmux(action, target) {
+            return;
+        }
+        let window = self.window_of(target);
+        match action {
+            Action::ClosePane => self.close_pane(target),
+            Action::CloseTab => {
+                let panes = window
+                    .and_then(|window| self.window(window))
+                    .and_then(|w| w.layout.tab_of(target).map(|i| w.layout.tabs()[i].panes()))
+                    .unwrap_or_default();
+                for pane in panes {
+                    self.close_pane(pane);
+                }
+            }
+            Action::CloseWindow => {
+                if let Some(window) = window {
+                    self.close_window(window);
+                }
+            }
+            Action::Quit => self.push(WorkspaceEvent::Quit),
+            _ => {}
+        }
+    }
+
     fn panes_in_order(&self) -> Vec<PaneId> {
         self.windows
             .iter()
@@ -984,6 +1125,9 @@ impl Workspace {
         let Some(window) = self.window_of(target) else {
             return Ok(false);
         };
+        if self.perform_tmux(action, target) {
+            return Ok(true);
+        }
         let Some(session) = self.session(target) else {
             return Ok(false);
         };
@@ -1008,17 +1152,11 @@ impl Workspace {
                         .is_some_and(|tab| tab.split(target, dir, pane))
                 });
             }
-            Action::ClosePane => self.close_pane(target),
-            Action::CloseTab => {
-                let panes = self
-                    .window(window)
-                    .and_then(|w| w.layout.tab_of(target).map(|i| w.layout.tabs()[i].panes()))
-                    .unwrap_or_default();
-                for pane in panes {
-                    self.close_pane(pane);
+            Action::ClosePane | Action::CloseTab | Action::CloseWindow | Action::Quit => {
+                if !self.ask_before_closing(action, target, window) {
+                    self.close(action, target);
                 }
             }
-            Action::CloseWindow => self.close_window(window),
             Action::FocusPane(dir) => {
                 return Ok(self.change_tab(target, |tab| tab.focus_direction(dir).is_some()));
             }
@@ -1144,7 +1282,6 @@ impl Workspace {
                 let result = file.load();
                 self.apply_config(result);
             }
-            Action::Quit => self.push(WorkspaceEvent::Quit),
             Action::Preferences => self.push(WorkspaceEvent::Ui {
                 window,
                 ui: AppUi::Preferences,
@@ -1219,6 +1356,7 @@ impl Workspace {
                 self.close_pane(pane);
             }
         }
+        self.poll_tmux();
         std::mem::take(&mut self.events)
     }
 
@@ -1368,6 +1506,7 @@ impl Workspace {
                 window,
                 profile: spawn.profile.clone(),
                 badge: None,
+                tmux: None,
             },
         );
         Ok(pane)
@@ -1448,9 +1587,12 @@ impl Workspace {
                 let only_unfocused = self.config.notifications.only_when_unfocused;
                 let clipboard_read = self.config.clipboard.osc52_read;
                 let clipboard_write = self.config.clipboard.osc52_write;
+                let image_memory = self.config.image_memory();
                 for state in self.panes.values() {
                     state.session.set_clipboard_read(clipboard_read);
                     state.session.set_clipboard_write(clipboard_write);
+                    // Only fails on engine allocation errors; the old budget stays then.
+                    let _ = state.session.set_image_memory(image_memory);
                     state.session.set_link_rules(link_rules.clone());
                     state
                         .session
@@ -1874,6 +2016,44 @@ mod tests {
         assert_eq!(ws.busy_panes(PaneScope::Tab(tabs[1].id)), [second]);
         assert_eq!(ws.busy_panes(PaneScope::Window(window)).len(), 2);
         assert!(ws.busy_panes(PaneScope::Window(WindowId::new())).is_empty());
+
+        // Closing them asks first.
+        let asked = |ws: &mut Workspace| {
+            ws.poll_events().into_iter().find_map(|event| match event {
+                WorkspaceEvent::Ui {
+                    ui: AppUi::ConfirmClose(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+        };
+        assert!(ws.perform(Action::ClosePane, second).unwrap());
+        let id = asked(&mut ws).expect("a confirmation");
+        assert_eq!(
+            ws.close_request(id),
+            Some(&CloseRequest {
+                action: Action::ClosePane,
+                pane: second,
+                busy: vec![second],
+            })
+        );
+        assert!(ws.confirm_close(id, false));
+        assert!(ws.session(second).is_some(), "kept");
+        assert!(!ws.confirm_close(id, true), "answered once");
+        assert!(ws.perform(Action::Quit, first).unwrap());
+        let quit = asked(&mut ws).expect("a confirmation");
+        assert_eq!(ws.close_request(quit).unwrap().busy, [first, second]);
+        assert!(ws.confirm_close(quit, true));
+        assert!(ws.poll_events().contains(&WorkspaceEvent::Quit));
+        assert!(ws.perform(Action::CloseTab, second).unwrap());
+        let id = asked(&mut ws).expect("a confirmation");
+        assert!(ws.confirm_close(id, true));
+        assert!(ws.session(second).is_none(), "closed");
+        // Without `window.confirm_close` nothing is asked.
+        ws.config.window.confirm_close = false;
+        assert!(ws.perform(Action::ClosePane, first).unwrap());
+        assert!(asked(&mut ws).is_none());
+        assert!(ws.session(first).is_none());
     }
 
     #[test]
@@ -1947,6 +2127,29 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_on_quit_only_while_restore_is_on() {
+        let dir = std::env::temp_dir().join(format!("kukka-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut ws, _) = workspace_running("read x");
+        ws.open_window(None).unwrap();
+        ws.save_to(Some(&dir)).unwrap();
+        let saved = |name: &str| dir.join(name).exists();
+        assert!(saved("session.toml"));
+        assert!(!saved("pane-0.snapshot"), "contents are off by default");
+        let (mut next, _) = workspace_running("read x");
+        assert_eq!(next.restore_from(Some(&dir)).unwrap().len(), 1);
+
+        // Turned off: nothing comes back, and quitting removes the old session.
+        let mut config = Config::default();
+        config.restore.enabled = false;
+        let (mut off, _) = Workspace::new(config, Arc::new(|_| {}));
+        assert!(off.restore_from(Some(&dir)).unwrap().is_empty());
+        off.save_to(Some(&dir)).unwrap();
+        assert!(!saved("session.toml"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

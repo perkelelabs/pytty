@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PaneScope, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
+use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -249,16 +249,13 @@ impl App {
         }
     }
 
-    /// Restore the windows saved at the last quit when `restore.enabled`; whether any came back.
+    /// Restore the last session's windows (`Workspace::restore_on_launch` applies
+    /// `[restore]`); whether any came back. Debug-script runs always start fresh.
     fn restore_session(&self) -> bool {
-        let (enabled, dir) = {
-            let ws = self.ws();
-            (ws.config().restore.enabled, kukka_core::workspace::default_state_dir())
-        };
-        let Some(dir) = dir.filter(|_| enabled && std::env::var_os("KUKKA_DEBUG_SCRIPT").is_none()) else {
+        if std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some() {
             return false;
-        };
-        let restored = self.ws().restore_session(&dir);
+        }
+        let restored = self.ws().restore_on_launch();
         match restored {
             Ok(windows) => !windows.is_empty(),
             Err(err) => {
@@ -268,14 +265,14 @@ impl App {
         }
     }
 
-    /// Save the open windows for the next launch (on quit, and before the last window closes).
+    /// Save the open windows for the next launch (on quit, before the last window closes,
+    /// at logoff); `Workspace::save_on_quit` applies `[restore]`.
     pub fn save_session(&self) {
         let ws = self.ws();
-        let Some(dir) = kukka_core::workspace::default_state_dir() else { return };
-        if !ws.config().restore.enabled || ws.windows().is_empty() {
+        if ws.windows().is_empty() {
             return;
         }
-        if let Err(err) = ws.save_session(&dir, ws.config().restore.contents) {
+        if let Err(err) = ws.save_on_quit() {
             log!("saving the session failed: {err}");
         }
     }
@@ -285,26 +282,32 @@ impl App {
         self.live_windows().iter().filter(|w| w.kind() == WindowKind::Normal).count()
     }
 
-    /// Ask before closing panes where programs still run (`window.confirm_close`). True to go on.
-    pub fn confirm_close(&self, busy: &[PaneId], what: &str, owner: Option<HWND>) -> bool {
-        if busy.is_empty() || !self.ws().config().window.confirm_close {
-            return true;
-        }
-        let names: Vec<String> = {
+    /// The core held a close because programs still run there (`window.confirm_close`):
+    /// ask with a task dialog, then let the core close or keep them.
+    fn confirm_close_request(self: &Rc<Self>, window: WindowId, id: kukka_core::workspace::CloseRequestId) {
+        use kukka_core::Action;
+        let request = {
             let ws = self.ws();
-            busy.iter()
-                .filter_map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map(|f| f.name))
-                .collect()
+            ws.close_request(id).map(|request| {
+                let what = match request.action {
+                    Action::ClosePane => "pane",
+                    Action::CloseTab => "tab",
+                    Action::CloseWindow => "window",
+                    _ => "kukka",
+                };
+                let names: Vec<String> = request
+                    .busy
+                    .iter()
+                    .filter_map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map(|f| f.name))
+                    .collect();
+                (what, request.busy.len(), names)
+            })
         };
-        let count = busy.len();
-        let programs = if count == 1 { "A program is".to_owned() } else { format!("{count} programs are") };
-        let list = if names.is_empty() { String::new() } else { format!("\n\n{}", names.join(", ")) };
-        let message = wide(&format!("{programs} still running in this {what}.{list}\n\nClose anyway?"));
-        // SAFETY: modal message box; no borrows are held.
-        let answer = unsafe {
-            MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2)
-        };
-        answer == IDOK
+        let Some((what, count, names)) = request else { return };
+        let owner = self.window(window).map(|w| w.hwnd());
+        let proceed = super::dialogs::confirm_close(owner, what, count, &names);
+        self.ws().confirm_close(id, proceed);
+        self.pump();
     }
 
     pub fn take_debug_script(&self) -> Option<window::Script> {
@@ -411,6 +414,7 @@ impl App {
         let mode = match ui {
             AppUi::Preferences => return self.open_settings(),
             AppUi::ToggleHotkeyWindow => return self.toggle_dropdown(),
+            AppUi::ConfirmClose(id) => return self.confirm_close_request(window, id),
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
             AppUi::FindGlobally => Mode::FindGlobally,
@@ -517,12 +521,10 @@ impl App {
                     settings.config_failed(&problem.to_string());
                 }
             }
+            // The core already asked (`AppUi::ConfirmClose`) when programs were running.
             WorkspaceEvent::Quit => {
-                let busy = self.ws().busy_panes(PaneScope::All);
-                if self.confirm_close(&busy, "app", None) {
-                    self.save_session();
-                    self.quit(0);
-                }
+                self.save_session();
+                self.quit(0);
             }
             // TODO(windows): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
@@ -584,7 +586,24 @@ impl App {
                 }
             }
             Event::ChildExited(status) => log!("pane {} exited: {status:?}", pane.get()),
+            // Shell integration, logged for debug scripts (`expectlog`).
+            Event::Semantic(mark) if super::util::capturing_logs() => log!("pane {} mark {mark:?}", pane.get()),
+            Event::CommandFinished { exit_code, duration, command_line } if super::util::capturing_logs() => {
+                log!("pane {} command finished: exit {exit_code:?} after {duration:?}: {command_line:?}", pane.get());
+            }
             Event::OpenUrl(url) => shell_open(&url, None),
+            Event::Download { name, data } => {
+                let owner = window.as_ref().map(|w| w.hwnd());
+                match super::download::ask_save_path(owner, &name) {
+                    Ok(Some(path)) => {
+                        if let Err(err) = std::fs::write(&path, &data) {
+                            log!("saving {} failed: {err}", path.display());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => log!("save dialog failed: {err}"),
+                }
+            }
             Event::OpenFile { path, line, column } => self.open_file_at(pane, &path, line, column),
             Event::ClipboardReadRequest { target, confirm } => self.clipboard_read(pane, target, confirm),
             Event::StatusChanged(status) => {

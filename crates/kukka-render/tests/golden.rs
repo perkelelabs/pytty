@@ -6,7 +6,7 @@ mod support;
 
 use std::path::PathBuf;
 
-use kukka_frame::{CursorShape, Frame};
+use kukka_frame::{BackgroundImage, Badge, BadgePosition, CellRect, CursorShape, Frame, ImageFit, Overlay, OverlayKind, Rgb};
 use kukka_render::{Image, Padding, Renderer, SurfaceTarget};
 
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -37,11 +37,18 @@ fn cases(cell: (u32, u32)) -> Vec<(&'static str, Frame)> {
         ("cursor_bar", support::cursor_scene(CursorShape::Bar)),
         ("cursor_underline", support::cursor_scene(CursorShape::Underline)),
         ("overlay", support::overlay_scene()),
+        ("min_contrast", support::contrast_scene()),
         ("transparent", support::transparent_scene()),
         ("image", support::image_scene(cell)),
         ("image_layers", support::image_layers_scene(cell)),
         ("image_kitty", support::image_kitty_scene(cell)),
         ("icons", support::icons_scene()),
+        ("badge", support::badge_scene()),
+        ("flash", support::flash_scene()),
+        ("cursor_guide", support::cursor_guide_scene()),
+        ("background_cover", support::background_scene(40, ImageFit::Cover)),
+        ("background_contain", support::background_scene(41, ImageFit::Contain)),
+        ("background_tile", support::background_scene(42, ImageFit::Tile)),
     ]
 }
 
@@ -177,4 +184,124 @@ fn images_are_cached_until_dropped() {
     assert!(render(&mut renderer, &dropped) == without, "a dropped image no longer draws");
     assert!(render(&mut renderer, &cached) == without, "nor in later frames");
     assert!(render(&mut renderer, &frame) == with_image, "uploading the id again brings it back");
+}
+
+/// Overlay fills look as [`Rgb::over`] says, so the core raises text to the minimum contrast
+/// against what is really drawn under it.
+#[test]
+fn overlay_fills_blend_like_rgb_over() {
+    use support::theme::*;
+    let backgrounds = [BG, PAPER, Rgb::new(0x20, 0x40, 0x80)];
+    let fills = [
+        (OverlayKind::SearchMatch, YELLOW),
+        (OverlayKind::ActiveSearchMatch, ORANGE),
+        (OverlayKind::TriggerHighlight, Rgb::new(0x20, 0xc0, 0x60)),
+    ];
+    let mut b = support::FrameBuilder::new(fills.len() as u16, backgrounds.len() as u16);
+    for (row, bg) in (0..).zip(backgrounds) {
+        b.fill_bg(row, 0..fills.len() as u16, bg);
+        for (col, (kind, color)) in (0..).zip(fills) {
+            b.frame.overlays.push(Overlay { kind, rect: CellRect { col, row, cols: 1, rows: 1 }, color });
+        }
+    }
+    let frame = b.finish();
+    let mut renderer = renderer();
+    let image = render(&mut renderer, &frame);
+    let ((cw, ch), pad) = (renderer.cell_size(), (PADDING * SCALE) as u32);
+    for overlay in &frame.overlays {
+        let CellRect { col, row, .. } = overlay.rect;
+        let bg = backgrounds[usize::from(row)];
+        let expected = overlay.color.over(bg, overlay.kind.fill_alpha().unwrap());
+        let (x, y) = (pad + u32::from(col) * cw + cw / 2, pad + u32::from(row) * ch + ch / 2);
+        let i = (y * image.width + x) as usize * 4;
+        let drawn = &image.rgba[i..i + 3];
+        let close = [expected.r, expected.g, expected.b].iter().zip(drawn).all(|(e, d)| e.abs_diff(*d) <= 1);
+        assert!(close, "{:?} {:?} over {bg:?}: drawn {drawn:?}, Rgb::over says {expected:?}", overlay.kind, overlay.color);
+    }
+}
+
+/// The rectangle (x0, y0, x1, y1) where two renderings differ.
+fn changed(a: &Image, b: &Image) -> Option<[u32; 4]> {
+    let mut bounds: Option<[u32; 4]> = None;
+    for (i, (pa, pb)) in a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0).enumerate() {
+        if pa != pb {
+            let (x, y) = (i as u32 % a.width, i as u32 / a.width);
+            let r = bounds.get_or_insert([x, y, x + 1, y + 1]);
+            *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
+        }
+    }
+    bounds
+}
+
+/// Badges are as large as fit half the pane's width and a fifth of its height, 10 px
+/// (logical) from the edges of their corner.
+#[test]
+fn badges_fill_their_share_of_the_pane_in_their_corner() {
+    let mut renderer = renderer();
+    let plain = support::FrameBuilder::new(40, 16).finish();
+    let without = render(&mut renderer, &plain);
+    let (w, h) = (without.width, without.height);
+    let margin = (10.0 * SCALE) as u32;
+    for (text, position) in [("WIDE BADGE TEXT", BadgePosition::TopRight), ("TALL\nBADGE", BadgePosition::BottomLeft)] {
+        let mut frame = plain.clone();
+        frame.badge = Some(Badge { text: text.into(), color: Rgb::WHITE, alpha: 1.0, position });
+        let [x0, y0, x1, y1] = changed(&render(&mut renderer, &frame), &without).expect("the badge draws");
+        let (bw, bh) = (x1 - x0, y1 - y0);
+        assert!(bw <= w / 2 && bh <= h / 5, "{text:?}: {bw}x{bh} exceeds half x a fifth of {w}x{h}");
+        assert!(bw * 10 >= w / 2 * 8 || bh * 10 >= h / 5 * 7, "{text:?}: {bw}x{bh} does not fill its share of {w}x{h}");
+        // Ink stops a little inside the text's box.
+        let near = |edge: u32, expected: u32| edge.abs_diff(expected) <= margin;
+        match position {
+            BadgePosition::TopRight => assert!(near(x1, w - margin) && near(y0, margin), "{text:?} at {x0},{y0}-{x1},{y1}"),
+            _ => assert!(near(x0, margin) && near(y1, h - margin), "{text:?} at {x0},{y0}-{x1},{y1}"),
+        }
+    }
+    frame_without_badge_removes_it(&mut renderer, &plain, &without);
+}
+
+/// Taking the badge away draws the pane as before.
+fn frame_without_badge_removes_it(renderer: &mut Renderer, plain: &Frame, without: &Image) {
+    assert!(render(renderer, plain) == *without, "the badge is gone");
+}
+
+/// The background image mixes into the default background (padding and default cells) at
+/// its opacity, in linear light, and leaves cells with their own background alone.
+#[test]
+fn background_image_mixes_into_the_default_background_only() {
+    use support::theme::BLUE;
+    let mut b = support::FrameBuilder::with_colors(6, 2, Rgb::WHITE, Rgb::BLACK);
+    b.fill_bg(0, 0..3, BLUE);
+    b.frame.new_images = vec![support::image(50, 4, 4, |_, _| [255, 0, 0, 255])];
+    b.frame.background_image = Some(BackgroundImage { image_id: 50, opacity: 0.5, fit: ImageFit::Stretch });
+    let frame = b.finish();
+    let mut renderer = renderer();
+    let image = render(&mut renderer, &frame);
+    let ((cw, ch), pad) = (renderer.cell_size(), (PADDING * SCALE) as u32);
+    let pixel = |x: u32, y: u32| {
+        let i = (y * image.width + x) as usize * 4;
+        Rgb::new(image.rgba[i], image.rgba[i + 1], image.rgba[i + 2])
+    };
+    let red = Rgb::new(255, 0, 0).over(Rgb::BLACK, 128);
+    let close = |a: Rgb, b: Rgb| a.r.abs_diff(b.r) <= 1 && a.g.abs_diff(b.g) <= 1 && a.b.abs_diff(b.b) <= 1;
+    for (what, x, y, expected) in [
+        ("padding", 1, 1, red),
+        ("a default cell", pad + 4 * cw + cw / 2, pad + ch / 2, red),
+        ("a blue cell", pad + cw / 2, pad + ch / 2, BLUE),
+        ("a default cell below", pad + cw / 2, pad + ch + ch / 2, red),
+    ] {
+        assert!(close(pixel(x, y), expected), "{what}: {:?}, expected {expected:?}", pixel(x, y));
+    }
+}
+
+/// Background images are mipmapped, so a fine pattern shrunk a few times averages out
+/// instead of aliasing.
+#[test]
+fn background_images_shrink_smoothly() {
+    let mut b = support::FrameBuilder::with_colors(4, 2, Rgb::WHITE, Rgb::BLACK);
+    b.frame.new_images = vec![support::image(51, 512, 512, |x, y| if (x + y) % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] })];
+    b.frame.background_image = Some(BackgroundImage { image_id: 51, opacity: 1.0, fit: ImageFit::Cover });
+    let image = render(&mut renderer(), &b.finish());
+    // Half the light everywhere: sRGB 188.
+    let worst = image.rgba.as_chunks::<4>().0.iter().map(|p| p[0].abs_diff(188)).max().unwrap();
+    assert!(worst <= 8, "a pixel strays {worst} from the average grey");
 }

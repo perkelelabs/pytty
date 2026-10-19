@@ -22,6 +22,9 @@ pub struct KukkaApp {
     pub(crate) startup_warnings: Vec<String>,
     /// The scripting socket (`kukka` CLI), once started.
     pub(crate) ipc: Option<kukka_ipc::Server>,
+    /// Close confirmations waiting for an answer, by the number Swift sees.
+    pub(crate) close_requests: Vec<(u64, kukka_core::workspace::CloseRequestId)>,
+    pub(crate) next_close_request: u64,
 }
 
 /// `userdata` is the caller's; it is only handed back to the callback.
@@ -66,7 +69,13 @@ pub unsafe extern "C" fn kukka_app_new(
     });
     let (ws, startup_warnings) = Workspace::load(path, notifier);
     let startup_warnings = startup_warnings.iter().map(ToString::to_string).collect();
-    Box::into_raw(Box::new(KukkaApp { ws, startup_warnings, ipc: None }))
+    Box::into_raw(Box::new(KukkaApp {
+        ws,
+        startup_warnings,
+        ipc: None,
+        close_requests: Vec::new(),
+        next_close_request: 1,
+    }))
 }
 
 /// Starts the scripting server for the `kukka` CLI (docs/scripting.md) at `socket_path`,
@@ -263,15 +272,6 @@ pub unsafe extern "C" fn kukka_app_window_opacity(app: *mut KukkaApp) -> f32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_blur(app: *mut KukkaApp) -> bool {
     unsafe { self::app(app) }.ws.config().window.blur
-}
-
-/// Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
-///
-/// # Safety
-/// `app` is a live `KukkaApp` (main thread).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_confirm_close(app: *mut KukkaApp) -> bool {
-    unsafe { self::app(app) }.ws.config().window.confirm_close
 }
 
 // ---- actions ------------------------------------------------------------------------

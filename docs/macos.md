@@ -76,7 +76,8 @@ config. The Swift side mirrors it and does platform work only:
   fits the terminal grid to the view. Size and scale changes call `kukka_surface_resize`;
   font size changes (core `FONT_SIZE_CHANGED`, config reload) call
   `kukka_surface_set_font_size`. The view is flipped, so positions sent to the core are
-  top-left pixels.
+  top-left pixels (view points times `backingScaleFactor`; not `convertToBacking`, whose
+  backing coordinates are never flipped).
 - **Live resize.** While the window is in live resize the layer switches to
   `presentsWithTransaction` and every size change draws synchronously on the main thread
   (inside the resize transaction), so the grid never lags or stretches against the window
@@ -122,6 +123,11 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
   files become backslash-escaped paths plus a trailing space (`ShellEscape`, like
   Terminal.app).
+- **Inline images** (imgcat / OSC 1337, kitty graphics, sixel) arrive in the core's frames
+  and the renderer draws them; nothing in the frontend. **Downloads** (OSC 1337 File with
+  `inline=0`, `it2dl`) arrive as `DOWNLOAD` with the name and bytes: a save panel opens as a
+  sheet in ~/Downloads with the program's file name (last path component only); nothing is
+  written unless the user saves. Smoke runs only log it.
 - **Clipboard reads** (OSC 52 query): `CLIPBOARD_READ` with confirmation shows an
   Allow / Deny sheet naming the pane; the answer (pasteboard text or nothing) goes back
   through `kukka_app_answer_clipboard_read`.
@@ -161,7 +167,7 @@ config. The Swift side mirrors it and does platform work only:
   `bell_attention`. Permission is requested on the first post, not at launch. While the app
   is inactive each notification bumps the Dock badge (cleared on activation) and bounces
   the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
-  the window front. Long-command notifications wait for a core event.
+  the window front. Long-command notifications come from the core as ordinary notifications.
 - **Progress** (OSC 9;4): each native tab shows its pane's progress as the tab's
   `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
   symbol on error); the Dock tile draws the app icon with a progress bar (average of the
@@ -225,16 +231,23 @@ config. The Swift side mirrors it and does platform work only:
   integration); the tab shows it as a coloured dot or spinner in its `accessoryView`
   (progress takes precedence). Notifications for finished long commands come from the core
   (`NOTIFICATION`), the frontend times nothing itself.
-- **Closing with running programs** (`CloseGuard.swift`, `[window] confirm_close`): closing
-  a pane, tab or window and quitting ask `kukka_app_busy_panes` / `kukka_app_pane_busy` and
-  show "N programs are still running" with Close / Cancel when any pane runs something
-  besides its shell. Smoke runs log the question and close.
+- **Closing with running programs** (`CloseGuard.swift`, `[window] confirm_close`). The
+  core decides: `close_pane`, `close_tab`, `close_window` and `quit` on panes that still run
+  programs emit `SHOW_UI` / `KUKKA_UI_CONFIRM_CLOSE` instead of closing. The frontend reads
+  the request (`kukka_app_close_request`: which action, how many panes, the foreground
+  programs' names), shows "Close this pane? vim is still running." with Close / Cancel as a
+  sheet on the pane's window, and answers with `kukka_app_confirm_close`. Every close goes
+  through the core: shortcuts, menus, the tab close button and the red close button.
+  Quitting from anywhere (Dock, logout) runs the core's `quit`; the app terminates on
+  `QUIT`, which is never asked again. Smoke runs log the question and close.
 - **Session restore** (`[restore]`, `enabled` defaults to true, `contents` to false). Every
   window move and resize reports its frame (`kukka_app_set_window_frame`); quitting calls
-  `kukka_app_save_session` and launch calls `kukka_app_restore_session`, which recreates
+  `kukka_app_save_on_quit` and launch calls `kukka_app_restore_on_launch` (the core's
+  `save_on_quit` / `restore_on_launch`, which read `[restore]` themselves), which recreates
   windows, tabs, splits, working directories and (with `contents`) scrollback;
-  `kukka_app_window_frame` puts each window back where it was. Smoke runs use
-  `KUKKA_STATE_DIR` or a temp directory, never the real state.
+  `kukka_app_window_frame` puts each window back where it was. Smoke runs set
+  `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
+  before the core starts, so they never read or write the real state.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
   right after the core is created, so every session gets `KUKKA_SOCKET`; requests run in the
   event poll. `kukka toggle-hotkey-window` and `kukka notify` arrive as
@@ -290,8 +303,9 @@ goes through `FocusPolicy`; never launch test runs with `open`.
 The agent environment has no Screen Recording permission, so `screencapture` fails. Debug
 builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`): `core:<id>`
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
-`ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
-`drag:x1,y1,x2,y2`, `wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
+`ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
+`drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
+`wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
@@ -315,6 +329,10 @@ snapshot:/tmp/kukka.png
 quit
 EOF
 ```
+
+`scripts/checks.sh` runs smoke scripts with assertions (a private config and state
+directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
+interrupting `sleep`.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.

@@ -28,8 +28,11 @@ case $config in
                 -Xswiftc -DKUKKA_AUTOMATION) ;;
   *) echo "usage: $0 [debug|release|bench]" >&2; exit 2 ;;
 esac
-"${build[@]}"
 bin=$("${build[@]}" --show-bin-path)
+# SwiftPM does not relink when only the xcframework's library changed: drop a stale binary.
+lib=$(find "$pkg/Frameworks/KukkaCore.xcframework" -name libkukka.a | head -1)
+if [[ -f $bin/Kukka && $lib -nt $bin/Kukka ]]; then rm -f "$bin/Kukka"; fi
+"${build[@]}"
 
 icon=$pkg/Resources/AppIcon.icns
 if [[ ! -f $icon ]]; then

@@ -6,3 +6,5 @@ target/
 /core
 core.[0-9]*
 *.dmp
+# Linux packaging: hicolor PNGs rendered from the SVG by `scripts/linux.sh package`
+/apps/linux/data/icons/hicolor/*x*/

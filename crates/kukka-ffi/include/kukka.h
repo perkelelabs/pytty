@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 4
+#define KUKKA_ABI_VERSION 6
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -203,6 +203,12 @@ typedef enum {
    * `kukka_app_answer_clipboard_read`.
    */
   KUKKA_EVENT_KIND_CLIPBOARD_READ,
+  /**
+   * A program sent a file to save (OSC 1337 File, `inline=0`): `text` is its suggested
+   * name, `data` / `data_len` its bytes. Ask the user where to save it; never save
+   * silently.
+   */
+  KUKKA_EVENT_KIND_DOWNLOAD,
 } KukkaEventKind;
 
 /**
@@ -224,12 +230,6 @@ typedef enum {
   KUKKA_MOUSE_SHAPE_COL_RESIZE,
   KUKKA_MOUSE_SHAPE_ROW_RESIZE,
 } KukkaMouseShape;
-
-typedef enum {
-  KUKKA_SCOPE_ALL,
-  KUKKA_SCOPE_WINDOW,
-  KUKKA_SCOPE_TAB,
-} KukkaScope;
 
 typedef enum {
   /**
@@ -255,6 +255,16 @@ typedef enum {
    */
   KUKKA_PALETTE_KIND_COLOR_SCHEME,
 } KukkaPaletteKind;
+
+/**
+ * What a confirmed close does.
+ */
+typedef enum {
+  KUKKA_CLOSE_ACTION_PANE,
+  KUKKA_CLOSE_ACTION_TAB,
+  KUKKA_CLOSE_ACTION_WINDOW,
+  KUKKA_CLOSE_ACTION_QUIT,
+} KukkaCloseAction;
 
 typedef enum {
   KUKKA_KEY_ACTION_PRESS,
@@ -340,6 +350,11 @@ typedef enum {
    */
   KUKKA_UI_FIND_GLOBALLY,
   KUKKA_UI_TOGGLE_HOTKEY_WINDOW,
+  /**
+   * Ask before closing: `count` is the request for `kukka_app_close_request` and
+   * `kukka_app_confirm_close`.
+   */
+  KUKKA_UI_CONFIRM_CLOSE,
   /**
    * Something newer than this library knows.
    */
@@ -500,6 +515,11 @@ typedef struct {
   uint64_t count;
   int64_t index;
   int32_t code;
+  /**
+   * Binary payload (`Download`), NULL otherwise.
+   */
+  const uint8_t *data;
+  size_t data_len;
 } KukkaEvent;
 
 typedef void (*KukkaEventCallback)(void *userdata, const KukkaEvent *event);
@@ -582,6 +602,29 @@ typedef struct {
 } KukkaPaletteItem;
 
 typedef void (*KukkaPaletteCallback)(void *userdata, const KukkaPaletteItem *item);
+
+/**
+ * A close waiting for the user (`SHOW_UI` with `KUKKA_UI_CONFIRM_CLOSE`). Strings valid
+ * during the callback.
+ */
+typedef struct {
+  KukkaCloseAction action;
+  /**
+   * The pane the close was performed on.
+   */
+  uint64_t pane;
+  /**
+   * How many panes run programs that would end.
+   */
+  uint32_t busy_count;
+  /**
+   * Their foreground programs' names (`vim`), one per line, without duplicates; empty
+   * when none could be read.
+   */
+  const char *programs;
+} KukkaCloseRequest;
+
+typedef void (*KukkaCloseRequestCallback)(void *userdata, const KukkaCloseRequest *request);
 
 typedef struct {
   KukkaKeyAction action;
@@ -885,14 +928,6 @@ float kukka_app_window_opacity(KukkaApp *app);
 bool kukka_app_window_blur(KukkaApp *app);
 
 /**
- * Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
- *
- * # Safety
- * `app` is a live `KukkaApp` (main thread).
- */
-bool kukka_app_confirm_close(KukkaApp *app);
-
-/**
  * Calls `callback` for every action, with its state for `pane` (0: no pane, everything
  * pane-related disabled). Used to build menus.
  *
@@ -1119,23 +1154,6 @@ void kukka_accessibility_text_free(KukkaAccessibilityText *text);
 uint64_t kukka_app_content_generation(KukkaApp *app, uint64_t pane);
 
 /**
- * How many panes in `scope` (`id` is the window or tab) run a program other than their
- * shell: "2 programs are still running" before closing or quitting.
- *
- * # Safety
- * `app` is a live `KukkaApp` (main thread).
- */
-uint32_t kukka_app_busy_panes(KukkaApp *app, KukkaScope scope, uint64_t id);
-
-/**
- * Whether a program other than its shell runs in `pane`.
- *
- * # Safety
- * `app` is a live `KukkaApp` (main thread).
- */
-bool kukka_app_pane_busy(KukkaApp *app, uint64_t pane);
-
-/**
  * Remembers where a window is (points, screen coordinates) for session restore.
  *
  * # Safety
@@ -1157,23 +1175,23 @@ void kukka_app_set_window_frame(KukkaApp *app,
 KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
 
 /**
- * With `[restore] enabled`, reopens the last session from `state_dir` (NULL: the default
- * state directory). Returns how many windows came back (`WINDOW_OPENED` follows for each);
- * 0 means open a fresh window.
+ * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
+ * when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
+ * for each); 0 means open a fresh window.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+ * `app` is a live `KukkaApp` (main thread).
  */
-uint32_t kukka_app_restore_session(KukkaApp *app, const char *state_dir);
+uint32_t kukka_app_restore_on_launch(KukkaApp *app);
 
 /**
- * Saves the session for the next launch (with terminal contents per `[restore] contents`);
- * does nothing with `[restore] enabled` off.
+ * On quit: saves the session for the next launch per `[restore]` (or removes the saved
+ * one when restoring is off).
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+ * `app` is a live `KukkaApp` (main thread).
  */
-void kukka_app_save_session(KukkaApp *app, const char *state_dir);
+void kukka_app_save_on_quit(KukkaApp *app);
 
 /**
  * Starts `pattern` in every pane (empty ends every search) and reports each pane's
@@ -1228,6 +1246,27 @@ void kukka_app_palette_items(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
  */
 bool kukka_app_run_palette_item(KukkaApp *app, const char *id);
+
+/**
+ * Calls `callback` with close request `request` while it waits for an answer; returns
+ * false (no call) when it is unknown or answered.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+bool kukka_app_close_request(KukkaApp *app,
+                             uint64_t request,
+                             KukkaCloseRequestCallback callback,
+                             void *userdata);
+
+/**
+ * Answers close request `request`: close after all (`proceed`) or keep everything. A
+ * confirmed quit emits `QUIT`, which needs no more asking. False when it is unknown.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_confirm_close(KukkaApp *app, uint64_t request, bool proceed);
 
 /**
  * A key for `pane`: a bound shortcut performs its action, anything else is encoded for the

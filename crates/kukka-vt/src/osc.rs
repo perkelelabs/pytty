@@ -34,6 +34,10 @@ enum State {
     Sixel,
     /// Another DCS, SOS, PM or APC payload.
     Skip,
+    /// After `CSI`: only `CSI ?` sequences can be graphics queries.
+    CsiEntry,
+    /// `CSI ?` parameters, an XTSMGRAPHICS query if `S` ends them.
+    CsiPrivate,
 }
 
 /// What the sniffer found.
@@ -44,6 +48,13 @@ pub(crate) enum Sniffed {
     /// sequence (or after a BEL), so whatever places the image comes before the terminator
     /// and never splits an escape sequence.
     Image(Capture),
+    /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`), which the engine does not answer: the item
+    /// (1 colour registers, 2 sixel geometry, 3 ReGIS geometry) and the action (1 read,
+    /// 2 reset, 3 set, 4 read the maximum).
+    GraphicsQuery { item: u16, action: u16 },
+    /// `DCS 1000 p`: tmux started control mode (`tmux -CC`). Everything after it is tmux's
+    /// control protocol until the ST that ends the DCS.
+    TmuxControl,
 }
 
 #[derive(Debug)]
@@ -121,19 +132,21 @@ impl OscSniffer {
                     }
                     i += run;
                 }
-                State::Escape | State::DcsEntry => {}
+                State::Escape | State::DcsEntry | State::CsiEntry | State::CsiPrivate => {}
             }
             let Some(&byte) = bytes.get(i) else {
                 break;
             };
             i += 1;
             match (self.state, byte) {
-                (State::Sixel, ESC) => {
-                    self.state = State::Ground;
-                    if let Some(image) = self.finish_sixel() {
+                (State::Sixel, ESC) => match self.finish_sixel() {
+                    Some(image) => {
+                        self.state = State::Ground;
                         return (i - 1, Some(Sniffed::Image(image)));
                     }
-                }
+                    // Too large: the ESC starts the next escape, as for other strings.
+                    None => self.state = State::Escape,
+                },
                 (_, CAN | SUB) => {
                     self.state = State::Ground;
                     self.capturing = false;
@@ -169,6 +182,7 @@ impl OscSniffer {
                     self.params.clear();
                 }
                 (State::Escape, b'X' | b'^' | b'_') => self.state = State::Skip,
+                (State::Escape, b'[') => self.state = State::CsiEntry,
                 (State::Escape, _) => self.state = State::Ground,
                 (State::DcsEntry, b'0'..=b'9' | b';') if self.params.len() < MAX_DCS_PARAMS => {
                     self.params.push(byte);
@@ -180,11 +194,37 @@ impl OscSniffer {
                         self.capturing = true;
                     } else {
                         self.state = State::Skip;
+                        if byte == b'p' && self.params == b"1000" {
+                            return (i, Some(Sniffed::TmuxControl));
+                        }
                     }
                 }
-                // Intermediates, private markers, long parameters: not a sixel image.
-                (State::DcsEntry, 0x20..=0x3f | 0x80..) => self.sixel = false,
+                // Intermediates, private markers, long parameters: not a sixel image (and
+                // kept, so the parameters match nothing else either).
+                (State::DcsEntry, 0x20..=0x3f | 0x80..) => {
+                    self.sixel = false;
+                    if self.params.len() < MAX_DCS_PARAMS {
+                        self.params.push(byte);
+                    }
+                }
                 (State::DcsEntry, _) => {}
+                (State::CsiEntry, b'?') => {
+                    self.state = State::CsiPrivate;
+                    self.params.clear();
+                }
+                (State::CsiPrivate, b'0'..=b'9' | b';') if self.params.len() < MAX_DCS_PARAMS => {
+                    self.params.push(byte);
+                }
+                (State::CsiPrivate, b'S') => {
+                    self.state = State::Ground;
+                    let mut values = self.params.split(|&b| b == b';').map(|value| {
+                        std::str::from_utf8(value).ok()?.parse::<u16>().ok()
+                    });
+                    if let (Some(Some(item)), Some(Some(action))) = (values.next(), values.next()) {
+                        return (i, Some(Sniffed::GraphicsQuery { item, action }));
+                    }
+                }
+                (State::CsiEntry | State::CsiPrivate, _) => self.state = State::Ground,
                 (State::Ground | State::Sixel | State::Skip, _) => {
                     unreachable!("payload runs stop at controls only")
                 }
@@ -420,7 +460,7 @@ mod tests {
             .into_iter()
             .map(|found| match found {
                 Sniffed::Event(event) => event,
-                Sniffed::Image(image) => panic!("unexpected image {image:?}"),
+                other => panic!("unexpected {other:?}"),
             })
             .collect()
     }
@@ -432,7 +472,7 @@ mod tests {
             .into_iter()
             .filter_map(|found| match found {
                 Sniffed::Image(image) => Some(image),
-                Sniffed::Event(_) => None,
+                _ => None,
             })
             .collect()
     }
@@ -492,6 +532,34 @@ mod tests {
         assert!(images(&[b"\x1bPq#0~~\x18\x1b]1337;File=inline=1:QQ==\x1a"]).is_empty());
         let mut off = OscSniffer::default();
         assert!(sniff(&mut off, &[b"\x1bPq#0~\x1b\\\x1b]1337;File=inline=1:QQ==\x07"]).is_empty());
+    }
+
+    #[test]
+    fn finds_tmux_control_mode() {
+        let mut sniffer = OscSniffer::default();
+        let stream = b"$ tmux -CC\r\n\x1bP1000p%begin 1 1 0\n";
+        let (used, found) = sniffer.next(stream);
+        assert_eq!(&stream[..used], b"$ tmux -CC\r\n\x1bP1000p");
+        assert!(matches!(found, Some(Sniffed::TmuxControl)));
+        // Other DCS ending in `p` are not it.
+        assert!(sniff(&mut OscSniffer::default(), &[b"\x1bP100p\x1b\\\x1bP$p\x1b\\"]).is_empty());
+    }
+
+    #[test]
+    fn finds_graphics_queries() {
+        let mut sniffer = OscSniffer::default();
+        let found = sniff(
+            &mut sniffer,
+            &[b"\x1b[?25h\x1b[31m\x1b[?1;1;0S\x1b[", b"?2;4S\x1b[?2S\x1b[1;2S"],
+        );
+        let queries: Vec<(u16, u16)> = found
+            .into_iter()
+            .map(|found| match found {
+                Sniffed::GraphicsQuery { item, action } => (item, action),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(queries, vec![(1, 1), (2, 4)]);
     }
 
     #[test]

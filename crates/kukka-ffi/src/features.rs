@@ -1,12 +1,12 @@
-//! Links, IME preedit, OSC 52 reads, accessibility text, closing with busy panes, session
-//! restore and Find in All Panes.
+//! Links, IME preedit, OSC 52 reads, accessibility text, session restore, Find in All
+//! Panes, the command palette and close confirmation.
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 
-use kukka_core::workspace::{PaneScope, WindowFrame};
+use kukka_core::workspace::WindowFrame;
 use kukka_core::{
-    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
+    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, WindowId,
 };
 
 use crate::app::{KukkaApp, app, pane};
@@ -218,39 +218,7 @@ pub unsafe extern "C" fn kukka_app_content_generation(app: *mut KukkaApp, pane: 
     unsafe { self::app(app) }.ws.session(self::pane(pane)).map_or(0, |s| s.content_generation())
 }
 
-// ---- closing, session restore -------------------------------------------------------
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KukkaScope {
-    All,
-    Window,
-    Tab,
-}
-
-/// How many panes in `scope` (`id` is the window or tab) run a program other than their
-/// shell: "2 programs are still running" before closing or quitting.
-///
-/// # Safety
-/// `app` is a live `KukkaApp` (main thread).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_busy_panes(app: *mut KukkaApp, scope: KukkaScope, id: u64) -> u32 {
-    let scope = match scope {
-        KukkaScope::All => PaneScope::All,
-        KukkaScope::Window => PaneScope::Window(WindowId::from_raw(id)),
-        KukkaScope::Tab => PaneScope::Tab(TabId::from_raw(id)),
-    };
-    unsafe { self::app(app) }.ws.busy_panes(scope).len() as u32
-}
-
-/// Whether a program other than its shell runs in `pane`.
-///
-/// # Safety
-/// `app` is a live `KukkaApp` (main thread).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_pane_busy(app: *mut KukkaApp, pane: u64) -> bool {
-    unsafe { self::app(app) }.ws.busy_panes(PaneScope::All).contains(&self::pane(pane))
-}
+// ---- session restore ---------------------------------------------------------------
 
 /// Remembers where a window is (points, screen coordinates) for session restore.
 ///
@@ -289,43 +257,27 @@ pub unsafe extern "C" fn kukka_app_window_frame(app: *mut KukkaApp, window: u64)
         })
 }
 
-fn state_dir(dir: *const c_char) -> Option<PathBuf> {
-    // SAFETY: callers pass NULL or a valid string.
-    unsafe { read_str(dir) }.map(PathBuf::from).or_else(kukka_core::workspace::default_state_dir)
-}
-
-/// With `[restore] enabled`, reopens the last session from `state_dir` (NULL: the default
-/// state directory). Returns how many windows came back (`WINDOW_OPENED` follows for each);
-/// 0 means open a fresh window.
+/// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
+/// when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
+/// for each); 0 means open a fresh window.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+/// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_restore_session(app: *mut KukkaApp, state_dir: *const c_char) -> u32 {
+pub unsafe extern "C" fn kukka_app_restore_on_launch(app: *mut KukkaApp) -> u32 {
     let app = unsafe { self::app(app) };
-    if !app.ws.config().restore.enabled {
-        return 0;
-    }
-    let Some(dir) = self::state_dir(state_dir) else { return 0 };
-    log_err("restore session", app.ws.restore_session(&dir)).map_or(0, |w| w.len() as u32)
+    log_err("restore session", app.ws.restore_on_launch()).map_or(0, |w| w.len() as u32)
 }
 
-/// Saves the session for the next launch (with terminal contents per `[restore] contents`);
-/// does nothing with `[restore] enabled` off.
+/// On quit: saves the session for the next launch per `[restore]` (or removes the saved
+/// one when restoring is off).
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `state_dir` is NULL or a valid string.
+/// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_save_session(app: *mut KukkaApp, state_dir: *const c_char) {
+pub unsafe extern "C" fn kukka_app_save_on_quit(app: *mut KukkaApp) {
     let app = unsafe { self::app(app) };
-    let restore = &app.ws.config().restore;
-    if !restore.enabled {
-        return;
-    }
-    let contents = restore.contents;
-    if let Some(dir) = self::state_dir(state_dir) {
-        log_err("save session", app.ws.save_session(&dir, contents));
-    }
+    log_err("save session", app.ws.save_on_quit());
 }
 
 // ---- Find in All Panes --------------------------------------------------------------
@@ -506,4 +458,105 @@ pub unsafe extern "C" fn kukka_app_run_palette_item(app: *mut KukkaApp, id: *con
     let app = unsafe { self::app(app) };
     let Some(id) = (unsafe { read_str(id) }) else { return false };
     log_err("palette", app.ws.run_palette_item(id)).unwrap_or(false)
+}
+
+// ---- Close confirmation -----------------------------------------------------------------
+
+/// What a confirmed close does.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaCloseAction {
+    Pane,
+    Tab,
+    Window,
+    Quit,
+}
+
+/// A close waiting for the user (`SHOW_UI` with `KUKKA_UI_CONFIRM_CLOSE`). Strings valid
+/// during the callback.
+#[repr(C)]
+pub struct KukkaCloseRequest {
+    pub action: KukkaCloseAction,
+    /// The pane the close was performed on.
+    pub pane: u64,
+    /// How many panes run programs that would end.
+    pub busy_count: u32,
+    /// Their foreground programs' names (`vim`), one per line, without duplicates; empty
+    /// when none could be read.
+    pub programs: *const c_char,
+}
+
+pub type KukkaCloseRequestCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, request: *const KukkaCloseRequest)>;
+
+/// Remembers a core close request under a number for Swift (the core's id is opaque).
+pub(crate) fn register_close_request(
+    pending: &mut Vec<(u64, kukka_core::workspace::CloseRequestId)>,
+    next: &mut u64,
+    id: kukka_core::workspace::CloseRequestId,
+) -> u64 {
+    let number = *next;
+    *next += 1;
+    // The core forgets unanswered requests beyond 16; so do we.
+    if pending.len() >= 16 {
+        pending.remove(0);
+    }
+    pending.push((number, id));
+    number
+}
+
+fn close_request_id(app: &KukkaApp, request: u64) -> Option<kukka_core::workspace::CloseRequestId> {
+    app.close_requests.iter().find(|(n, _)| *n == request).map(|&(_, id)| id)
+}
+
+/// Calls `callback` with close request `request` while it waits for an answer; returns
+/// false (no call) when it is unknown or answered.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_close_request(
+    app: *mut KukkaApp,
+    request: u64,
+    callback: KukkaCloseRequestCallback,
+    userdata: *mut c_void,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return false };
+    let Some(r) = close_request_id(app, request).and_then(|id| app.ws.close_request(id)) else { return false };
+    let action = match r.action {
+        Action::CloseTab => KukkaCloseAction::Tab,
+        Action::CloseWindow => KukkaCloseAction::Window,
+        Action::Quit => KukkaCloseAction::Quit,
+        _ => KukkaCloseAction::Pane,
+    };
+    let mut names: Vec<String> = Vec::new();
+    for pane in &r.busy {
+        let name = app.ws.session(*pane).and_then(|s| s.foreground_process()).map(|p| p.name);
+        if let Some(name) = name.filter(|n| !names.contains(n)) {
+            names.push(name);
+        }
+    }
+    let programs = c_string(&names.join("\n"));
+    let c = KukkaCloseRequest {
+        action,
+        pane: r.pane.get(),
+        busy_count: r.busy.len() as u32,
+        programs: programs.as_ptr(),
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { callback(userdata, &c) };
+    true
+}
+
+/// Answers close request `request`: close after all (`proceed`) or keep everything. A
+/// confirmed quit emits `QUIT`, which needs no more asking. False when it is unknown.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_confirm_close(app: *mut KukkaApp, request: u64, proceed: bool) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(id) = close_request_id(app, request) else { return false };
+    app.close_requests.retain(|(n, _)| *n != request);
+    app.ws.confirm_close(id, proceed)
 }

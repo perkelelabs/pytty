@@ -1,3 +1,8 @@
-# Quit with a program running: "1 program is still running".
+# Closing busy panes goes through the core's ConfirmClose. busy-ask: close_pane on a running
+# `sleep` names it; busy.png: after "Close" only the left pane is left.
+do split:right
 type sleep 600\n
-do quit
+do close_pane
+shot ask
+dialog-response close
+expect-windows 1

@@ -74,6 +74,10 @@ pub enum KukkaEventKind {
     /// A program asks to read the clipboard (OSC 52): ask the user when `code` is 1, then
     /// `kukka_app_answer_clipboard_read`.
     ClipboardRead,
+    /// A program sent a file to save (OSC 1337 File, `inline=0`): `text` is its suggested
+    /// name, `data` / `data_len` its bytes. Ask the user where to save it; never save
+    /// silently.
+    Download,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -101,6 +105,9 @@ pub enum KukkaUi {
     /// A find field over every pane.
     FindGlobally,
     ToggleHotkeyWindow,
+    /// Ask before closing: `count` is the request for `kukka_app_close_request` and
+    /// `kukka_app_confirm_close`.
+    ConfirmClose,
     /// Something newer than this library knows.
     Other,
 }
@@ -131,6 +138,9 @@ pub struct KukkaEvent {
     pub count: u64,
     pub index: i64,
     pub code: i32,
+    /// Binary payload (`Download`), NULL otherwise.
+    pub data: *const u8,
+    pub data_len: usize,
 }
 
 pub type KukkaEventCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, event: *const KukkaEvent)>;
@@ -230,6 +240,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                         e.code = i32::from(confirm);
                         e
                     }
+                    Event::Download { name, data } => {
+                        let mut e = b(KukkaEventKind::Download).text(&name);
+                        e.data = data;
+                        e
+                    }
                     Event::SearchUpdated(status) => {
                         let mut e = b(KukkaEventKind::SearchUpdated);
                         e.count = status.total_matches as u64;
@@ -315,6 +330,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                     AppUi::CommandPalette => KukkaUi::CommandPalette,
                     AppUi::FindGlobally => KukkaUi::FindGlobally,
                     AppUi::ToggleHotkeyWindow => KukkaUi::ToggleHotkeyWindow,
+                    AppUi::ConfirmClose(id) => {
+                        e.count = crate::features::register_close_request(&mut app.close_requests, &mut app.next_close_request, id);
+                        KukkaUi::ConfirmClose
+                    }
                     _ => KukkaUi::Other,
                 } as i32;
                 e
@@ -338,6 +357,7 @@ struct Builder {
     count: u64,
     index: i64,
     code: i32,
+    data: Vec<u8>,
 }
 
 impl Builder {
@@ -354,6 +374,7 @@ impl Builder {
             count: 0,
             index: -1,
             code: 0,
+            data: Vec::new(),
         }
     }
 
@@ -382,6 +403,8 @@ impl Builder {
             count: self.count,
             index: self.index,
             code: self.code,
+            data: if self.data.is_empty() { std::ptr::null() } else { self.data.as_ptr() },
+            data_len: self.data.len(),
         }
     }
 }

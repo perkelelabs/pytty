@@ -13,6 +13,7 @@
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
+//! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...) |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
@@ -143,6 +144,13 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 app.pump();
             }
+            "dialog-response" => match win.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                Some(dialog) => {
+                    dialog.emit_by_name::<()>("response", &[&arg]);
+                    dialog.close();
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no alert dialog open"),
+            },
             "dialog-text" => match gtk::prelude::RootExt::focus(win).and_downcast::<gtk::Text>() {
                 Some(text) => {
                     text.set_text(arg);

@@ -73,7 +73,8 @@ in about a second after the build.
 Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
 `*.actual.png` and `*.diff.png` to the target dir and print the path. `frame_png` scenes:
 showcase (default), text, wide, presentation, preedit, box, decoration, cursor, overlay,
-transparent, image, image_layers, image_kitty, icons, parity, busy.
+contrast, badge, flash, cursor_guide, background, transparent, image, image_layers,
+image_kitty, icons, parity, busy.
 
 ## Windows
 
@@ -110,6 +111,7 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |
 | Run | `open target/macos/app/debug/Kukka.app` |
 | Scripted smoke test + screenshots | `apps/macos/scripts/smoke.sh steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
+| macOS behaviour checks with assertions (Ctrl-C interrupts the foreground program, ...) | `apps/macos/scripts/checks.sh` |
 | Performance benchmark (bench build, no focus) | `apps/macos/scripts/bench.sh`, see [performance.md](performance.md) |
 
 `bundle.sh` runs `build-core.sh` first: cargo builds `kukka-ffi` into `target/macos`, then

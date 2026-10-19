@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 
 use kukka_frame::Frame;
 use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::tmux::{self, Gateway};
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode,
     KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape, OptionAsAlt,
-    Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus, SemanticMark, TermColors,
-    Vt, VtEvent,
+    Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus, SemanticMark, Stop,
+    TermColors, Vt, VtEvent,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
@@ -357,6 +358,8 @@ struct Shared {
     remote: Mutex<HostTracker>,
     /// When the program last wrote output, for compressing the scrollback of idle sessions.
     last_output: Mutex<Instant>,
+    /// tmux control mode runs on this session's PTY ([`crate::tmux`]).
+    tmux: Mutex<Option<Arc<Gateway>>>,
 }
 
 /// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
@@ -405,6 +408,7 @@ impl Shared {
             }),
             last_output: Mutex::new(Instant::now()),
             remote: Mutex::new(HostTracker::default()),
+            tmux: Mutex::new(None),
         }
     }
 
@@ -646,10 +650,39 @@ pub struct Session {
     pointer: Mutex<InputSide>,
     cursor_blinking: AtomicBool,
     input: Sender<Vec<u8>>,
-    master: PtyMaster,
-    child: Arc<Child>,
+    program: Program,
+    /// A tmux pane's view size: what its tmux client should make room for.
+    tmux_view: Mutex<Option<(u16, u16)>>,
     epoch: Instant,
     double_click: Duration,
+}
+
+/// Where a session's program runs.
+enum Program {
+    /// Its own process on a PTY.
+    Pty { master: PtyMaster, child: Arc<Child> },
+    /// A tmux pane, reached through the session running `tmux -CC` ([`crate::tmux`]).
+    Tmux,
+}
+
+/// Feeds output into a session's terminal from another thread: a tmux pane's output,
+/// arriving through its gateway.
+#[derive(Clone)]
+pub(crate) struct OutputSink(Weak<Shared>);
+
+impl OutputSink {
+    /// Parse `bytes` as the session's own reader would. Queries are not answered: tmux
+    /// answers its panes'.
+    pub(crate) fn feed(&self, mut bytes: &[u8]) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        *shared.last_output.lock() = Instant::now();
+        while !bytes.is_empty() {
+            let (used, _) = process_output(&shared, bytes, None);
+            bytes = &bytes[used..];
+        }
+    }
 }
 
 impl Session {
@@ -666,26 +699,8 @@ impl Session {
     }
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
-        let size = GridSize {
-            cols: config.size.cols.max(1),
-            rows: config.size.rows.max(1),
-            ..config.size
-        };
-        let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
-            Some(vt) => vt,
-            None => Vt::new(size.cols, size.rows)?,
-        };
-        vt.resize(size)?;
-        vt.set_colors(&config.theme.term_colors())?;
-        vt.set_color_scheme(config.theme.color_scheme());
-        vt.set_scrollback_limit(config.scrollback_bytes)?;
-        vt.set_cursor_defaults(config.cursor_style, config.cursor_blink)?;
-        vt.set_option_as_alt(config.option_as_alt);
-        vt.set_grapheme_clustering(config.grapheme_clustering)?;
-        vt.set_image_memory(config.image_memory)?;
-        // ConPTY keeps its own screen buffer without scrollback.
-        vt.set_resize_pulls_scrollback(!cfg!(windows))?;
-
+        let size = grid_size(&config);
+        let vt = configured_vt(&config, snapshot)?;
         let mut command = match config.command.split_first() {
             Some((program, args)) => kukka_pty::Command::new(program).args(args),
             None => kukka_pty::Command::default_shell(),
@@ -698,18 +713,7 @@ impl Session {
         }
         let pty = kukka_pty::spawn(&command, pty_size(size))?;
 
-        let shared = Arc::new(Shared::new(vt, Some(wakeup)));
-        compress_when_idle(&shared);
-        {
-            let mut commands = shared.commands.lock();
-            commands.notify_after = config.notify_long_commands;
-            commands.notify_only_unfocused = config.notify_only_unfocused;
-        }
-        {
-            let mut clipboard = shared.clipboard.lock();
-            clipboard.policy = config.clipboard_read;
-            clipboard.writes = config.clipboard_write;
-        }
+        let shared = configured_shared(vt, wakeup, &config);
         let (input, input_rx) = mpsc::channel::<Vec<u8>>();
         let child = Arc::new(pty.child);
         spawn_thread("kukka-pty-reader", {
@@ -737,6 +741,41 @@ impl Session {
             }
         })?;
 
+        let program = Program::Pty {
+            master: pty.master,
+            child,
+        };
+        Self::assemble(config, shared, input, program)
+    }
+
+    /// A session showing tmux pane `pane` of the client behind `gateway`: no process of its
+    /// own. Output arrives through the gateway ([`Session::output_sink`]), keys go to tmux
+    /// as `send-keys`, and tmux decides its size ([`Session::set_tmux_size`]).
+    pub(crate) fn spawn_tmux_pane(
+        config: SessionConfig,
+        wakeup: Wakeup,
+        gateway: Arc<Gateway>,
+        pane: u32,
+    ) -> Result<Self> {
+        let vt = configured_vt(&config, None)?;
+        let shared = configured_shared(vt, wakeup, &config);
+        // Nothing to wait for: output comes from the gateway.
+        shared.finish_reading();
+        let (input, input_rx) = mpsc::channel::<Vec<u8>>();
+        spawn_thread("kukka-tmux-keys", move || {
+            for bytes in input_rx {
+                gateway.send_keys(pane, &bytes);
+            }
+        })?;
+        Self::assemble(config, shared, input, Program::Tmux)
+    }
+
+    fn assemble(
+        config: SessionConfig,
+        shared: Arc<Shared>,
+        input: Sender<Vec<u8>>,
+        program: Program,
+    ) -> Result<Self> {
         Ok(Self {
             render: Mutex::new(RenderSide {
                 view: RenderView::new()?,
@@ -761,16 +800,48 @@ impl Session {
             cursor_blinking: AtomicBool::new(false),
             shared,
             input,
-            master: pty.master,
-            child,
+            program,
+            tmux_view: Mutex::new(None),
             epoch: Instant::now(),
             double_click: config.double_click,
         })
     }
 
-    /// Send raw bytes to the child.
+    /// Where a tmux pane's output goes ([`crate::tmux::Gateway::open_pane`]).
+    pub(crate) fn output_sink(&self) -> OutputSink {
+        OutputSink(Arc::downgrade(&self.shared))
+    }
+
+    /// The tmux client running on this session's PTY, while control mode is on.
+    pub(crate) fn tmux_gateway(&self) -> Option<Arc<Gateway>> {
+        self.shared.tmux.lock().clone()
+    }
+
+    /// A tmux pane's view size, once the frontend sized it.
+    pub(crate) fn tmux_view_size(&self) -> Option<(u16, u16)> {
+        *self.tmux_view.lock()
+    }
+
+    /// A tmux pane's grid, as tmux lays it out.
+    pub(crate) fn set_tmux_size(&self, cols: u16, rows: u16) {
+        let mut vt = self.shared.vt.lock();
+        let size = vt.size();
+        if (size.cols, size.rows) == (cols.max(1), rows.max(1)) {
+            return;
+        }
+        let _ = vt.resize(GridSize {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            ..size
+        });
+        drop(vt);
+        self.shared.mark_dirty();
+    }
+
+    /// Send raw bytes to the child. Not while it runs tmux control mode, where input is
+    /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
-        if !bytes.is_empty() {
+        if !bytes.is_empty() && self.shared.tmux.lock().is_none() {
             let _ = self.input.send(bytes.to_vec());
         }
     }
@@ -778,6 +849,13 @@ impl Session {
     /// Encode and send a key event (when no keybinding claimed it). Returns whether
     /// anything was sent. Typing scrolls the viewport back to the bottom.
     pub fn key(&self, event: &KeyEvent) -> Result<bool> {
+        // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
+        if let Some(gateway) = self.tmux_gateway() {
+            if event.code == KeyCode::Escape && event.action == KeyAction::Press {
+                gateway.send("detach-client", crate::tmux::Request::Ignore);
+            }
+            return Ok(true);
+        }
         let mut bytes = Vec::new();
         {
             let mut vt = self.shared.vt.lock();
@@ -789,7 +867,7 @@ impl Session {
         if bytes.is_empty() {
             return Ok(false);
         }
-        let _ = self.input.send(bytes);
+        self.write(&bytes);
         self.shared.update_status(StatusTracker::seen);
         self.shared.mark_dirty();
         Ok(true)
@@ -1017,8 +1095,24 @@ impl Session {
             rows: size.rows.max(1),
             ..size
         };
-        self.shared.vt.lock().resize(size)?;
-        self.master.resize(pty_size(size))?;
+        match &self.program {
+            Program::Pty { master, .. } => {
+                self.shared.vt.lock().resize(size)?;
+                master.resize(pty_size(size))?;
+            }
+            // tmux decides the grid: the view's size is for the tmux client to make room for,
+            // the cell metrics apply here.
+            Program::Tmux => {
+                *self.tmux_view.lock() = Some((size.cols, size.rows));
+                let mut vt = self.shared.vt.lock();
+                let grid = vt.size();
+                vt.resize(GridSize {
+                    cols: grid.cols,
+                    rows: grid.rows,
+                    ..size
+                })?;
+            }
+        }
         self.shared.mark_dirty();
         Ok(())
     }
@@ -1399,19 +1493,27 @@ impl Session {
     /// The program in the foreground: the shell itself when nothing else runs. `None`
     /// when it cannot be told.
     pub fn foreground_process(&self) -> Option<ProcessInfo> {
-        self.master.foreground_process(&self.child)
+        match &self.program {
+            Program::Pty { master, child } => master.foreground_process(child),
+            Program::Tmux => None,
+        }
     }
 
     /// A program other than the shell runs in the pane (ask before closing it): one in the
     /// terminal's foreground, or a command the shell reported started (OSC 133 `C`) and
     /// not finished.
     pub fn is_busy(&self) -> bool {
-        if self.child.exit_status().is_some() {
-            return false;
+        let running = self.shared.commands.lock().running.is_some();
+        match &self.program {
+            Program::Pty { child, .. } if child.exit_status().is_some() => false,
+            Program::Pty { child, .. } => {
+                running
+                    || self
+                        .foreground_process()
+                        .is_some_and(|process| process.pid != child.pid())
+            }
+            Program::Tmux => running,
         }
-        self.foreground_process()
-            .is_some_and(|process| process.pid != self.child.pid())
-            || self.shared.commands.lock().running.is_some()
     }
 
     /// Where the pane is: the directory the shell reported (OSC 7) when it is on this
@@ -1424,24 +1526,36 @@ impl Session {
             .map(|cwd| cwd.path)
             .filter(|path| path.is_dir());
         reported.or_else(|| {
-            let shell = self.child.pid();
+            let Program::Pty { child, .. } = &self.program else {
+                return None;
+            };
             self.foreground_process()
                 .and_then(|process| kukka_pty::process_cwd(process.pid))
-                .or_else(|| kukka_pty::process_cwd(shell))
+                .or_else(|| kukka_pty::process_cwd(child.pid()))
         })
     }
 
+    /// The child's process id; 0 for a tmux pane, which has none here.
     pub fn child_pid(&self) -> u32 {
-        self.child.pid()
+        match &self.program {
+            Program::Pty { child, .. } => child.pid(),
+            Program::Tmux => 0,
+        }
     }
 
     pub fn exit_status(&self) -> Option<ExitStatus> {
-        self.child.exit_status()
+        match &self.program {
+            Program::Pty { child, .. } => child.exit_status(),
+            Program::Tmux => None,
+        }
     }
 
     /// Hang up the child, as when its window is closed. Dropping the session does this too.
+    /// A tmux pane is left to tmux.
     pub fn hangup(&self) {
-        let _ = self.child.hangup();
+        if let Program::Pty { child, .. } = &self.program {
+            let _ = child.hangup();
+        }
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
@@ -1649,8 +1763,10 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Resul
         .map(drop)
 }
 
-fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) {
+fn read_loop(mut reader: PtyReader, shared: &Shared, input: &Sender<Vec<u8>>) {
     let mut buf = vec![0u8; READ_BUFFER];
+    // While tmux control mode runs on the PTY: its protocol, and the link to its client.
+    let mut control: Option<(tmux::protocol::Reader, Arc<Gateway>)> = None;
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
@@ -1660,32 +1776,122 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) 
         };
         *shared.last_output.lock() = Instant::now();
         let mut output = &buf[..n];
-        let mut prepared = None;
-        loop {
-            let (reply, events, held, image) = {
-                let mut vt = shared.vt.lock();
-                if let Some(prepared) = prepared.take() {
-                    vt.place_image(prepared);
-                }
-                let (used, image) = vt.feed_until_image(output);
+        while !output.is_empty() {
+            if let Some((protocol, gateway)) = &mut control {
+                let mut news = false;
+                let used = protocol.feed(output, |message| news |= gateway.handle(message));
                 output = &output[used..];
-                (vt.take_replies(), vt.take_events(), vt.render_held(), image)
-            };
-            if !reply.is_empty() {
-                let _ = replies.send(reply);
+                if protocol.ended() {
+                    control = None;
+                    *shared.tmux.lock() = None;
+                }
+                if news {
+                    shared.notify();
+                }
+                continue;
             }
-            shared.vt_events(events);
-            if shared.update_hold(held) {
+            let (used, tmux) = process_output(shared, output, Some(input));
+            output = &output[used..];
+            if tmux {
+                let gateway = Arc::new(Gateway::new(input.clone()));
+                *shared.tmux.lock() = Some(gateway.clone());
+                // End the DCS for the terminal (tmux's own ST comes at the end, harmlessly)
+                // and say what happened in the pane.
+                shared.vt.lock().feed(TMUX_BANNER);
                 shared.mark_dirty();
-            }
-            // An image stopped the feed: decode it without the lock, so frames and input
-            // carry on meanwhile, then place it and feed the rest.
-            match image {
-                Some(image) => prepared = Some(image.prepare()),
-                None => break,
+                control = Some((tmux::protocol::Reader::default(), gateway));
             }
         }
     }
+}
+
+/// Shown in a pane that started tmux control mode.
+const TMUX_BANNER: &[u8] =
+    b"\x1b\\\r\n\x1b[2m[tmux control mode: its windows are open in a window of their own; Esc detaches]\x1b[0m\r\n";
+
+/// Parse output into the terminal: images are decoded without the lock, then placed.
+/// Replies (query answers) go to `replies`, or nowhere without it. Returns how many bytes
+/// were used, all of them unless tmux control mode started (`true`).
+fn process_output(
+    shared: &Shared,
+    mut output: &[u8],
+    replies: Option<&Sender<Vec<u8>>>,
+) -> (usize, bool) {
+    let total = output.len();
+    let mut prepared = None;
+    loop {
+        let (reply, events, held, stop) = {
+            let mut vt = shared.vt.lock();
+            if let Some(prepared) = prepared.take() {
+                vt.place_image(prepared);
+            }
+            let (used, stop) = vt.feed_until(output);
+            output = &output[used..];
+            (vt.take_replies(), vt.take_events(), vt.render_held(), stop)
+        };
+        if let Some(replies) = replies
+            && !reply.is_empty()
+        {
+            let _ = replies.send(reply);
+        }
+        shared.vt_events(events);
+        if shared.update_hold(held) {
+            shared.mark_dirty();
+        }
+        match stop {
+            // Decode the image without the lock, so frames and input carry on meanwhile,
+            // then place it and feed the rest.
+            Some(Stop::Image(image)) => prepared = Some(image.prepare()),
+            Some(Stop::TmuxControl) => return (total - output.len(), true),
+            None => return (total, false),
+        }
+    }
+}
+
+/// The grid a session starts with.
+fn grid_size(config: &SessionConfig) -> GridSize {
+    GridSize {
+        cols: config.size.cols.max(1),
+        rows: config.size.rows.max(1),
+        ..config.size
+    }
+}
+
+/// A terminal set up as `config` says, with the contents of `snapshot` if it decodes.
+fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> {
+    let size = grid_size(config);
+    let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
+        Some(vt) => vt,
+        None => Vt::new(size.cols, size.rows)?,
+    };
+    vt.resize(size)?;
+    vt.set_colors(&config.theme.term_colors())?;
+    vt.set_color_scheme(config.theme.color_scheme());
+    vt.set_scrollback_limit(config.scrollback_bytes)?;
+    vt.set_cursor_defaults(config.cursor_style, config.cursor_blink)?;
+    vt.set_option_as_alt(config.option_as_alt);
+    vt.set_grapheme_clustering(config.grapheme_clustering)?;
+    vt.set_image_memory(config.image_memory)?;
+    // ConPTY keeps its own screen buffer without scrollback.
+    vt.set_resize_pulls_scrollback(!cfg!(windows))?;
+    Ok(vt)
+}
+
+/// The shared state around `vt`, with `config`'s notification and clipboard settings.
+fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shared> {
+    let shared = Arc::new(Shared::new(vt, Some(wakeup)));
+    compress_when_idle(&shared);
+    {
+        let mut commands = shared.commands.lock();
+        commands.notify_after = config.notify_long_commands;
+        commands.notify_only_unfocused = config.notify_only_unfocused;
+    }
+    {
+        let mut clipboard = shared.clipboard.lock();
+        clipboard.policy = config.clipboard_read;
+        clipboard.writes = config.clipboard_write;
+    }
+    shared
 }
 
 fn write_loop(mut writer: PtyWriter, input: &mpsc::Receiver<Vec<u8>>) {

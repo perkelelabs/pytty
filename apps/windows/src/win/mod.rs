@@ -4,6 +4,8 @@ mod app;
 mod capture;
 mod clipboard;
 mod compositor;
+mod dialogs;
+mod download;
 mod dragdrop;
 mod findbar;
 mod fonts;

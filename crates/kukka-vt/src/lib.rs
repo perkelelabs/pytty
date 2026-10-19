@@ -257,6 +257,19 @@ const FRESH_START: &[u8] = b"\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l
 /// Prompt marks kept per terminal; the oldest are dropped first.
 const MAX_PROMPT_MARKS: usize = 10_000;
 
+/// Why [`Vt::feed_until`] returned before using all of its output.
+#[derive(Debug)]
+pub enum Stop {
+    /// An iTerm2 file or sixel image: decode it with [`InlineImage::prepare`] (no `Vt`
+    /// needed, so without the lock) and give the result to [`Vt::place_image`], then feed
+    /// the rest.
+    Image(InlineImage),
+    /// The program started tmux control mode (`tmux -CC`, `DCS 1000 p`): what follows is
+    /// tmux's control protocol, not terminal output, until the ST that ends it (feed that
+    /// ST and everything after it to the terminal again).
+    TmuxControl,
+}
+
 /// The terminal state machine. See the [crate docs](crate).
 pub struct Vt {
     effects: Rc<RefCell<Effects>>,
@@ -396,22 +409,21 @@ impl Vt {
     }
 
     /// Process output from the child, images included. Decoding a large image takes a
-    /// while; to do that without holding the terminal, use [`Vt::feed_until_image`].
+    /// while; to do that without holding the terminal, use [`Vt::feed_until`]. tmux
+    /// control mode is not acted on here.
     pub fn feed(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
-            let (used, image) = self.feed_until_image(bytes);
+            let (used, stop) = self.feed_until(bytes);
             bytes = &bytes[used..];
-            if let Some(image) = image {
+            if let Some(Stop::Image(image)) = stop {
                 self.place_image(image.prepare());
             }
         }
     }
 
-    /// Process output from the child up to the next iTerm2 file or sixel image. Returns
-    /// how many bytes were used and the image, if one stopped the feed: decode it with
-    /// [`InlineImage::prepare`] (no `Vt` needed) and give the result to
-    /// [`Vt::place_image`] before feeding the rest.
-    pub fn feed_until_image(&mut self, bytes: &[u8]) -> (usize, Option<InlineImage>) {
+    /// Process output from the child up to the next point that needs the caller (see
+    /// [`Stop`]). Returns how many bytes were used and why it stopped early, if it did.
+    pub fn feed_until(&mut self, bytes: &[u8]) -> (usize, Option<Stop>) {
         images::install_png_decoder();
         self.touch();
         let mut used = 0;
@@ -444,12 +456,42 @@ impl Vt {
                     };
                     let id = self.images.next_id();
                     let image = InlineImage::new(capture, at, id, self.images.limit);
-                    return (used, Some(image));
+                    return (used, Some(Stop::Image(image)));
+                }
+                Some(Sniffed::TmuxControl) => return (used, Some(Stop::TmuxControl)),
+                Some(Sniffed::GraphicsQuery { item, action }) => {
+                    let reply = self.graphics_reply(item, action);
+                    self.effects
+                        .borrow_mut()
+                        .replies
+                        .extend_from_slice(reply.as_bytes());
                 }
                 Some(Sniffed::Image(_)) | None => {}
             }
         }
         (used, None)
+    }
+
+    /// The answer to XTSMGRAPHICS: sixel colour registers and geometry (the screen, at
+    /// most the largest image stored) while images are on. Nothing can be changed, so
+    /// setting and resetting answer what is.
+    fn graphics_reply(&self, item: u16, action: u16) -> String {
+        let on = self.images.limit > 0;
+        let size = self.size;
+        let screen = |cells: u16, cell: u32| (u32::from(cells) * cell).min(images::MAX_DIMENSION);
+        match (item, action) {
+            (1, 1..=4) if on => format!("\x1b[?1;0;{}S", images::SIXEL_REGISTERS),
+            (2, 1..=3) if on => format!(
+                "\x1b[?2;0;{};{}S",
+                screen(size.cols, size.cell_width),
+                screen(size.rows, size.cell_height)
+            ),
+            (2, 4) if on => format!("\x1b[?2;0;{0};{0}S", images::MAX_DIMENSION),
+            // Failure, error in the action, error in the item (ReGIS and others).
+            (1 | 2, 1..=4) => format!("\x1b[?{item};3;0S"),
+            (1 | 2, _) => format!("\x1b[?{item};2;0S"),
+            _ => format!("\x1b[?{item};1;0S"),
+        }
     }
 
     /// Put a decoded image at the cursor and move the cursor past it, as its protocol

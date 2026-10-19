@@ -66,6 +66,7 @@ line (soft wraps joined) and act on it. Triggers run off the output fast path.
 regex = 'error: (.*)'
 action = \"highlight\"        # highlight | notify | send_text | set_user_var | mark
 color = \"#5c1f1f\"           # highlight: background of the match (default: search colour)
+text_color = \"white\"        # highlight: text colour of the match (default: unchanged)
 text = \"$1\"                 # notify: body; send_text: text; set_user_var: value ($0, $1..)
 var = \"status\"              # set_user_var: variable name
 instant = false             # also match a line while it is still being printed
@@ -74,6 +75,28 @@ profile = \"prod\"            # only in panes using this profile (automatic swit
 
 Invalid regexes, colours and missing fields are warnings with the line and column; the
 trigger is skipped. Fields the action does not use are reported too.
+
+## Importing from iTerm2
+
+`kukka import iterm2` reads iTerm2's preferences
+(`~/Library/Preferences/com.googlecode.iterm2.plist`) and dynamic profiles
+(`~/Library/Application Support/iTerm2/DynamicProfiles`) and writes them into this file,
+keeping your comments; `--dry-run` prints the diff instead, `--plist`, `--dynamic-profiles`
+and `--config` pick other files. iTerm2's files are only read.
+
+- Every profile becomes `[profiles.<name>]`: font family and size, colours (a scheme file in
+  `themes/`, light and dark when the profile has both), command, working directory, badge
+  and automatic profile switching rules (`when`); the default profile becomes
+  `default_profile`.
+- From the default profile: cursor, Option-as-Alt, transparency and blur, window size,
+  ligatures and spacing, bell, closing on exit; its smart selection rules that open a URL or
+  file become `[[links.rules]]`.
+- Triggers (highlight, notification, send text, mark) become `[[triggers]]`, scoped to their
+  profile.
+- The hotkey window profile becomes `[hotkey]`; copy on select and confirm quit carry over.
+
+Everything else is listed at the end, with the reason. Fonts are stored by PostScript name
+in iTerm2; check the guessed family names the report mentions.
 
 ## Keybindings
 

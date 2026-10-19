@@ -99,6 +99,16 @@ impl ConfigFile {
         Ok(config)
     }
 
+    /// Replace the whole file with `text`, which must load; written atomically, and the
+    /// watcher skips it like [`ConfigFile::set`]. Returns the new config.
+    pub fn write_text(&self, text: &str) -> Result<Config, ConfigError> {
+        let config = self.parse(Some(text))?;
+        let mut seen = self.seen.lock();
+        write_atomically(&self.path, text)?;
+        *seen = Some(text.to_owned());
+        Ok(config)
+    }
+
     /// Watch the file and call `on_change` (on the watcher's thread) after its text
     /// changes, with the new config or the error (keep the old config then). Editors that
     /// save by writing a new file and renaming it over the old one are handled, and so is
@@ -204,7 +214,7 @@ fn parent(path: &Path) -> PathBuf {
 
 /// Set (or with `None` remove) `keys` in `doc`, creating tables on the way. A replaced
 /// value keeps its comments and spacing.
-fn edit(
+pub(crate) fn edit(
     doc: &mut toml_edit::DocumentMut,
     keys: &[&str],
     value: Option<toml_edit::Value>,
@@ -249,7 +259,40 @@ fn edit(
     if moved_trailing {
         doc.set_trailing("");
     }
+    if parents.is_empty() {
+        keep_header_on_top(doc, leaf);
+    }
     Ok(())
+}
+
+/// A top-level key is written above the first table. When it is the only one, move the
+/// comments that open the file (they sat above that table) above the key, so the file
+/// still starts with them.
+fn keep_header_on_top(doc: &mut toml_edit::DocumentMut, key: &str) {
+    let root = doc.as_table_mut();
+    if root.iter().filter(|(_, item)| item.is_value()).count() != 1 {
+        return;
+    }
+    let first = root
+        .iter_mut()
+        .filter_map(|(_, item)| item.as_table_mut())
+        .min_by_key(|table| table.position().unwrap_or(isize::MAX));
+    let Some(first) = first else { return };
+    let Some(header) = first
+        .decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if header.trim().is_empty() {
+        return;
+    }
+    first.decor_mut().set_prefix("\n");
+    if let Some(mut key) = root.key_mut(key) {
+        key.leaf_decor_mut().set_prefix(header);
+    }
 }
 
 /// Replace `path` with `text` without a window where it is missing or half-written: write

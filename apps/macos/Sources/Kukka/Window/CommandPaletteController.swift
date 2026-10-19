@@ -109,6 +109,7 @@ private struct PaletteView: View {
             }
         }
         .frame(width: 600, height: 380)
+        .ignoresSafeArea()
         .onAppear { focused = true }
     }
 

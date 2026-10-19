@@ -1,0 +1,5 @@
+# Quit with programs running in two panes: one confirmation naming both.
+type sleep 600\n
+do split:right
+type sleep 700\n
+do quit
