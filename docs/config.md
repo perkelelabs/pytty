@@ -1,0 +1,222 @@
+# Configuration reference
+
+<!-- Generated from the schema in crates/kukka-core/src/config.rs by the
+     `config_reference_is_current` test; edit the schema, then run
+     `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
+
+kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
+is reloaded when saved; a broken file keeps the previous configuration in effect and is
+reported with its line and column. Settings windows edit the same file through the core,
+keeping your comments and formatting.
+
+| Platform | Config file | Colour schemes | State (never in the config) |
+|---|---|---|---|
+| macOS, Linux | `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) |
+| Windows | `%APPDATA%\kukka\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\kukka` |
+
+Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
+environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
+
+Unknown keys are errors, so typos never pass silently. Invalid colours, shortcuts, scheme
+and profile names are warnings: the entry is skipped and the rest applies.
+
+## Top level
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `default_profile` | string | unset | Profile for new sessions; unset uses the top-level settings. |
+
+## `[font]` Font
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `family` | font family | unset | Font family; unset uses the platform's monospace font. |
+| `fallback` | list of strings | `[]` | Families tried in order for characters the main font lacks. |
+| `size` | number, 4 to 72 | `13` on macOS, `11` on Windows and Linux | Size in points. |
+| `weight` | integer, 100 to 900 | `400` | Weight of regular text, 100 (thin) to 900 (black); 400 is normal. |
+| `bold_weight` | integer, 100 to 900 | `700` | Weight of bold text. |
+| `ligatures` | bool | `true` | Use the font's programming ligatures. |
+| `features` | list of strings | `[]` | Extra OpenType features, e.g. `"ss01"`, `"cv05=2"`, `"-zero"`. |
+| `files` | list of strings | `[]` | Font files loaded before system fonts, so their families win; `~` is your home. |
+| `line_height` | number, 0.5 to 3 | `1.0` | Multiplier on the font's natural line height. |
+| `cell_width` | number, 0.5 to 3 | `1.0` | Multiplier on the cell width. |
+| `builtin_box_drawing` | bool | `true` | Draw box drawing, block, braille and powerline characters so they join seamlessly. |
+| `thicken` | bool | `false` | Thicken glyph strokes (macOS font smoothing, emboldening elsewhere). |
+
+## `[window]` Window
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `columns` | integer, 10 to 1000 | `100` | Initial width in cells. |
+| `rows` | integer, 4 to 500 | `30` | Initial height in cells. |
+| `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
+| `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
+| `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
+| `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
+
+## `[terminal]` Terminal
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `command` | list of strings | `[]` | Program and arguments; empty runs your login shell. |
+| `cwd` | string | unset | Starting directory; `~` is your home (the default). |
+| `env` | table | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
+| `scrollback_mb` | integer, 0 to 65536 | `64` | Scrollback memory budget per session, in MiB; 0 keeps no scrollback. |
+| `cursor_style` | `block`, `bar`, `underline` | `"block"` | Cursor shape. |
+| `cursor_blink` | bool | `false` | Blink the cursor. |
+| `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
+| `close_on_exit` | bool | `true` | Close a pane when its program exits. |
+| `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
+| `bold_is_bright` | bool | `false` | Bold text in colours 0-7 uses the bright variants. |
+| `minimum_contrast` | number, 1 to 21 | `1.0` | Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA. |
+| `double_click_ms` | integer, 100 to 2000 | `500` | Milliseconds within which clicks count as double and triple clicks. |
+
+## `[theme]` Theme
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `appearance` | `system`, `dark`, `light` | `"system"` | Follow the system's light/dark appearance, or always use one scheme. |
+| `dark` | scheme name | `"kukka-dark"` | Colour scheme in dark mode: a built-in name or a file in `themes/`. |
+| `light` | scheme name | `"kukka-light"` | Colour scheme in light mode. |
+
+## `[colors]` Colors
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `foreground` | colour | unset | Text colour. |
+| `background` | colour | unset | Background colour. |
+| `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
+| `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
+| `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
+| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
+| `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
+| `search_match` | colour | unset | Search matches. |
+| `search_match_active` | colour | unset | The selected search match. |
+
+## `[dark_colors]` Dark Colors
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `foreground` | colour | unset | Text colour. |
+| `background` | colour | unset | Background colour. |
+| `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
+| `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
+| `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
+| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
+| `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
+| `search_match` | colour | unset | Search matches. |
+| `search_match_active` | colour | unset | The selected search match. |
+
+## `[light_colors]` Light Colors
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `foreground` | colour | unset | Text colour. |
+| `background` | colour | unset | Background colour. |
+| `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
+| `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
+| `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
+| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
+| `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
+| `search_match` | colour | unset | Search matches. |
+| `search_match_active` | colour | unset | The selected search match. |
+
+## `[hotkey]` Hotkey Window
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `shortcut` | shortcut | `"ctrl+grave"` | Global shortcut that shows and hides the hotkey window; empty turns it off. |
+| `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
+| `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
+| `size` | integer, 10 to 100 | `40` | Percent of the screen it covers (height for top and bottom, width for left and right). |
+| `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 appears instantly. |
+| `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
+| `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
+| `profile` | string | unset | Profile for its sessions; unset uses the default profile. |
+
+## `[notifications]` Notifications
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `desktop` | bool | `true` | Show desktop notifications programs send (OSC 9, OSC 777). |
+| `long_command_seconds` | integer, 0 to 86400 | `10` | Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration. |
+| `only_when_unfocused` | bool | `true` | Only notify while the pane is not focused. |
+| `bell` | `sound`, `visual`, `both`, `none` | `"sound"` | What the bell does. |
+| `bell_attention` | bool | `true` | Ask for attention (bounce the Dock icon, flash the taskbar) when a background window rings. |
+
+## `[clipboard]` Clipboard
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
+| `confirm_paste` | bool | `true` | Ask before pasting text that could run commands (several lines, control characters). |
+| `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
+| `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
+
+## Profiles
+
+`[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
+the one new sessions use, `hotkey.profile` the one for the hotkey window.
+
+```toml
+[profiles.work]
+command = ["/bin/bash", "-l"]      # instead of terminal.command
+cwd = "~/work"
+env = { AWS_PROFILE = "work" }     # added to terminal.env
+dark_theme = "nord"                # instead of theme.dark
+light_theme = "nord-light"         # instead of theme.light
+colors = { background = "#101820" } # over all other colours
+font_family = "Iosevka"
+font_size = 14.0
+```
+
+## Keybindings
+
+`[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
+macOS, Ctrl+Shift elsewhere); `"unbind"` removes a default. Shortcut syntax and the action
+list are in [core-api.md](core-api.md#actions).
+
+```toml
+[keybindings]
+"cmd+shift+t" = "new_tab"
+"cmd+k" = "unbind"
+```
+
+## Colour schemes and appearance
+
+Colours are layered: the scheme for the current appearance (`theme.dark` or
+`theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
+profile's `colors`. With `theme.appearance = "system"` the terminal follows the OS
+light/dark setting and switches live.
+
+A scheme name is a built-in scheme or a file in the themes directory: `<name>.toml` with
+the keys of `[colors]`, or an iTerm2 `<name>.itermcolors` preset (presets with separate
+light and dark colours use the matching variant). A file named like a built-in scheme
+replaces it. Settings windows can import `.itermcolors` files, converting them to TOML.
+
+Built-in schemes:
+
+- `kukka-dark`: Kukka Dark (dark)
+- `kukka-light`: Kukka Light (light)
+- `catppuccin-mocha`: Catppuccin Mocha (dark)
+- `catppuccin-latte`: Catppuccin Latte (light)
+- `dracula`: Dracula (dark)
+- `github-dark`: GitHub Dark (dark)
+- `github-light`: GitHub Light (light)
+- `gruvbox-dark`: Gruvbox Dark (dark)
+- `gruvbox-light`: Gruvbox Light (light)
+- `nord`: Nord (dark)
+- `nord-light`: Nord Light (light)
+- `one-dark`: One Dark (dark)
+- `one-light`: One Light (light)
+- `rose-pine`: Rose Pine (dark)
+- `rose-pine-dawn`: Rose Pine Dawn (light)
+- `solarized-dark`: Solarized Dark (dark)
+- `solarized-light`: Solarized Light (light)
+- `tokyo-night`: Tokyo Night (dark)
+- `tokyo-night-day`: Tokyo Night Day (light)
+- `tomorrow-night`: Tomorrow Night (dark)
+- `tomorrow`: Tomorrow (light)

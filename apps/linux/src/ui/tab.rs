@@ -21,12 +21,12 @@ const GAP: f32 = 1.0;
 /// Extra grab area on each side of a divider line.
 const GRIP: f32 = 3.0;
 
-struct Pane {
+pub struct Pane {
     offload: gtk::GraphicsOffload,
     terminal: TerminalWidget,
 }
 
-struct Divider {
+pub struct Divider {
     split: SplitId,
     line: gtk::Separator,
     grip: gtk::Box,

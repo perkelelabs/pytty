@@ -154,6 +154,21 @@ pub struct ImagePlacement {
     pub below_text: bool,
 }
 
+/// IME composition text, drawn by the renderer over the grid at (`col`, `row`): shaped with
+/// the terminal font on opaque cells, underlined, with a caret in the cursor colour.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preedit {
+    pub text: String,
+    /// Caret position as a byte offset into `text`.
+    pub cursor_byte: usize,
+    /// Cell where the composition starts (normally the cursor).
+    pub col: u16,
+    pub row: u16,
+    /// Resolved colours (normally the theme's default foreground and background).
+    pub fg: Rgb,
+    pub bg: Rgb,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub cols: u16,
@@ -172,6 +187,8 @@ pub struct Frame {
     pub dropped_images: Vec<u64>,
     /// Every row is dirty (resize, palette change, scroll); renderer must redraw all.
     pub full_redraw: bool,
+    /// Active IME composition; `None` when not composing.
+    pub preedit: Option<Preedit>,
 }
 
 impl Frame {

@@ -1,0 +1,12 @@
+# Tomorrow. Colours from iTerm2-Color-Schemes ("Tomorrow"), MIT licence.
+
+foreground = "#4d4d4c"
+background = "#ffffff"
+cursor = "#4d4d4c"
+cursor_text = "#ffffff"
+selection_foreground = "#4d4d4c"
+selection_background = "#d6d6d6"
+palette = [
+    "#000000", "#c82829", "#718c00", "#eab700", "#4271ae", "#8959a8", "#3e999f", "#bfbfbf",
+    "#000000", "#c82829", "#718c00", "#eab700", "#4271ae", "#8959a8", "#3e999f", "#ffffff",
+]

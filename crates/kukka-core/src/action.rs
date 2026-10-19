@@ -343,6 +343,8 @@ const NAMED_KEYS: &[(&str, Key)] = &[
     ("backslash", Key::Char('\\')),
     ("bracket_left", Key::Char('[')),
     ("bracket_right", Key::Char(']')),
+    ("grave", Key::Char('`')),
+    ("backquote", Key::Char('`')),
 ];
 
 const MOD_NAMES: &[(&str, Mods)] = &[
@@ -803,6 +805,12 @@ mod tests {
         );
         assert!("hyper+x".parse::<KeyChord>().is_err());
         assert_eq!(chord.to_string(), "shift+super+t");
+        // Backtick is awkward in TOML strings and docs.
+        let grave: KeyChord = "ctrl+grave".parse().unwrap();
+        assert_eq!(grave.key, Key::Char('`'));
+        assert_eq!("ctrl+backquote".parse::<KeyChord>(), Ok(grave));
+        assert_eq!("ctrl+`".parse::<KeyChord>(), Ok(grave));
+        assert_eq!(grave.to_string(), "ctrl+grave");
     }
 
     #[test]

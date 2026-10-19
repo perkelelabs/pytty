@@ -23,7 +23,7 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | Item | Notes |
 |---|---|
 | `Renderer::new(target, size_px, scale_factor, font)` | Sizes are device pixels. The first renderer in a process pays the system font scan (about 100 ms) and GPU device creation (15-20 ms); later ones reuse both and take about 1 ms plus surface setup. |
-| `resize(w, h, scale)` | A new `scale` reloads fonts at the new pixel size. |
+| `resize(w, h, scale)` | Records the size; the surface is reconfigured at the next `render()`, so `resize` never waits for the GPU (call it freely during live resize). A new `scale` reloads fonts at the new pixel size. |
 | `set_font(FontConfig)` | Rebuilds fonts, clears the glyph atlases, redraws everything. |
 | `set_padding(Padding)`, `grid_size_for(w, h)` | Padding in logical px. The grid starts at the top-left padding; leftover pixels right and below take the padding colour. |
 | `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
@@ -31,8 +31,21 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
 
-`Renderer` is `Send`: create it on the UI thread, render from the display-link thread. Use one
-`Renderer` per terminal surface (pane); they share one GPU device per process.
+Use one `Renderer` per terminal surface (pane); they share one GPU device per process.
+
+**Threading contract.** `Renderer` is `Send` but not `Sync`:
+
+- One renderer is used by one thread at a time; move it to a render thread, or wrap it in
+  a mutex if two threads must reach it.
+- Different renderers may be used from different threads at the same time, for example the
+  UI thread resizing and drawing pane A during live resize while a render thread draws pane B.
+  Device-level work (surface configure, submit, present, GPU waits) is serialized inside the
+  shared device context; `render()` may wait for another pane's submission (microseconds),
+  never for its vsync, because drawables are acquired outside that lock.
+- `resize()` does no GPU work; the new size is applied by the next `render()` on whichever
+  thread renders. (wgpu's `Surface::configure` waits for the whole device to go idle and
+  panics if another thread submits meanwhile; this is why configuring is deferred and
+  serialized.)
 
 Measured on an M-series Mac (release build, 200x60 cells of syntax-coloured code at 2x,
 `frame_png --scene busy --bench 50`): full redraw 0.8 ms, one dirty row 0.13 ms, cursor move
@@ -128,6 +141,10 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
   explicit underline gets a single underline.
 - Images: `new_images` are uploaded once (sRGB RGBA8, straight alpha) and drawn scaled to their
   cell rectangle, below or above text, clipped to the grid. `dropped_images` frees them.
+- IME: `preedit` (text, caret byte offset, start cell, resolved `fg`/`bg`) is drawn over
+  everything: graphemes laid out like cells (wide ones take two) and shaped like a row, on an
+  opaque background, single-underlined, with a caret bar in the cursor colour. A composition
+  that would run past the last column shifts left. Frontends do not draw preedit themselves.
 
 ## Pipeline
 
@@ -140,7 +157,7 @@ One render pass per frame on an sRGB target (blending in linear space, premultip
 4. **Row quads**: glyphs, sprites and decorations; one instanced draw per row from that row's
    slot of a single vertex buffer (slots grow on demand).
 5. **Images above text**.
-6. **Over quads**: hollow, bar and underline cursors, prompt marks.
+6. **Over quads**: hollow, bar and underline cursors, prompt marks, IME preedit.
 
 Quads are 24-byte instances (`pos`, `size`, atlas `uv`, sRGB `color`, sRGB `bg` under the
 glyph, `kind`). Glyphs are read with `textureLoad` (pixel-exact, no filtering) from an R8
@@ -163,8 +180,8 @@ shows exactly the configured colour at 50 %.
 |---|---|
 | Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic. Variable fonts get explicit values for every axis; faces without bold or italic are synthesized. |
 | Per-codepoint fallback | macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
-| Presentation | VS16, ZWJ sequences, keycaps, skin tones and `Emoji_Presentation` characters ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `color=false`, CoreText's cascade list skipping colour fonts. |
-| Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells. Shaped runs are cached by content. |
+| Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts. ZWJ in other scripts (Indic, Arabic) stays with the text font. |
+| Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Default ignorables (variation selectors, ZWJ) are removed after shaping, so they never draw on their own. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells, and scaled down to them when wider. Shaped runs are cached by content. |
 | Metrics | `skrifa`: cell width = widest printable ASCII advance, height = ascent + descent + line gap, rounded to integers; baseline centred. Underline and strikethrough from `post`/`OS/2`, never thinner than about the stem width (size / 15), so lines are not hairlines on HiDPI. |
 | Rasterization | `Rasterizer` trait. CoreText (macOS): grayscale coverage, optional font smoothing, colour glyphs in sRGB. DirectWrite (Windows): grayscale `CreateGlyphRunAnalysis`; colour glyphs through Direct2D `DrawGlyphRunWithColorSupport` (Windows 11; older systems fall back to monochrome outlines). swash (Linux): hinted outlines and CBDT/sbix bitmaps; COLR v0 and v1 glyphs (current Noto Color Emoji is COLRv1 only) are painted through skrifa's `ColorPainter` on tiny-skia (gradients, composite modes, clips). Colour glyphs are scaled down to fit their cells and centred. |
 | Sprites | Drawn at exactly the cell size so lines join without seams: box drawing U+2500-257F (light, heavy, double, dashes, rounded corners, diagonals), block elements U+2580-259F, braille U+2800-28FF, legacy computing U+1FB00-1FB9B (sextants, wedges, triangles, eighths, shades), octants U+1CD00-1CDE5, powerline U+E0B0-E0BF, and the underline styles (single, double, curly, dotted, dashed), strikethrough and overline. Axis-aligned parts are pixel-exact; curves and diagonals are anti-aliased with tiny-skia. |
@@ -173,10 +190,11 @@ shows exactly the configured colour at 50 %.
 
 | Test | Covers |
 |---|---|
-| `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, every sprite codepoint draws. |
-| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, 50 % opacity, inline image. Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw. |
+| `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, ignorables (VS15, ZWJ) never drawing on their own, fallback glyphs staying inside their cells, every sprite codepoint draws. |
+| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, 50 % opacity, inline image. Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw. |
 | `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real surface path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, acquire and present, opaque switching, resize. |
+| `kukka-render` `tests/threads.rs` | Pane A rendering on one thread while pane B resizes and renders on another, offscreen everywhere and with real `CAMetalLayer` surfaces on macOS (the case that used to panic in `Surface::configure`). |
 | `kukka-render` atlas unit test | Growth to the limit, LRU eviction, clearing. |
 
 Goldens live per platform in `crates/kukka-render/tests/golden/{macos,linux}` because each

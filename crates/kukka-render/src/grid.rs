@@ -2,8 +2,10 @@
 //! dirty, gained or lost the cursor, or whose atlas positions went stale are rebuilt and
 //! re-uploaded.
 
-use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Underline};
+use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Style, Underline};
 use kukka_text::{CellMetrics, FaceId, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::atlas::{AtlasFull, AtlasGlyph, GlyphAtlas, GlyphKey};
 use crate::backend::{AtlasKind, Backend, ImageDraw, Quad, quad_kind};
@@ -136,6 +138,54 @@ impl Grid {
         Ok(())
     }
 
+    /// The IME composition, drawn over everything: its graphemes laid out and shaped like a
+    /// row of cells on an opaque background, underlined, with a caret. It shifts left if it
+    /// would run past the last column.
+    pub fn preedit_quads(&mut self, frame: &Frame, fonts: &mut Fonts, atlas: &mut GlyphAtlas, out: &mut Vec<Quad>) {
+        let Some(preedit) = frame.preedit.as_ref().filter(|p| !p.text.is_empty()) else { return };
+        if preedit.row as usize >= self.rows.len() {
+            return;
+        }
+        let (fg, bg) = (preedit.fg, preedit.bg);
+        let style = Style { fg, bg, underline: Underline::Single, ..Style::default() };
+        let mut cells = Vec::new();
+        let mut caret = None;
+        for (byte, grapheme) in preedit.text.grapheme_indices(true) {
+            if caret.is_none() && byte >= preedit.cursor_byte {
+                caret = Some(cells.len());
+            }
+            let wide = grapheme.width() >= 2;
+            let width = if wide { CellWidth::Wide } else { CellWidth::Narrow };
+            cells.push(Cell { text: grapheme.into(), width, style });
+            if wide {
+                cells.push(Cell { text: Default::default(), width: CellWidth::Spacer, style });
+            }
+        }
+        let caret = caret.unwrap_or(cells.len());
+        let len = cells.len();
+        let start = (preedit.col as usize).min((self.cols as usize).saturating_sub(len));
+        let mut cache = RowCache { cells: vec![Cell::default(); start], ..RowCache::default() };
+        cache.cells.extend(cells);
+        let mut builder = RowBuilder {
+            row: preedit.row,
+            cols: self.cols,
+            metrics: *fonts.metrics(),
+            key: RowKey { epoch: atlas.epoch, split: None, block: None },
+            background: self.background,
+            strict: false,
+            glyphs: &mut self.glyphs,
+        };
+        // Not strict: a full atlas skips glyphs instead of failing.
+        let _ = builder.build(&mut cache, fonts, atlas);
+        let m = fonts.metrics();
+        let (cw, ch, y) = (m.cell_width as i32, m.cell_height as i32, preedit.row as i32 * m.cell_height as i32);
+        out.push(solid(start as i32 * cw, y, len as i32 * cw, ch, bg, 255));
+        out.append(&mut cache.quads);
+        let caret_color = frame.cursor.map_or(fg, |cursor| cursor.color);
+        let caret_width = (m.box_thickness as i32).max(2);
+        out.push(solid((start + caret) as i32 * cw, y, caret_width, ch, caret_color, 255));
+    }
+
     /// Sends rebuilt rows to the GPU and returns the quad count of every row slot.
     pub fn upload(&mut self, backend: &mut dyn Backend) -> &[u32] {
         if self.resized {
@@ -248,7 +298,7 @@ impl RowBuilder<'_> {
         glyphs.clear();
         glyphs.extend_from_slice(fonts.shape(face, run));
         let result = glyphs.iter().try_for_each(|g| {
-            let key = GlyphKey::Glyph { face, glyph: g.glyph, cols: g.cols };
+            let key = GlyphKey::Glyph { face, glyph: g.glyph, fit: g.fit };
             self.glyph(quads, cells, key, start + g.col as usize, g.x, g.y, fonts, atlas)
         });
         *self.glyphs = glyphs;

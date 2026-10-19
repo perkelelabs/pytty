@@ -1,6 +1,7 @@
 //! Where frames are rendered to: a presentable surface, an offscreen texture, or (Linux)
 //! exportable dmabufs.
 
+use super::gpu::Gpu;
 use crate::{RenderError, SurfaceTarget};
 
 /// Render target format: sRGB, so blending happens in linear space.
@@ -80,8 +81,7 @@ impl Output {
     pub fn new(
         target: &SurfaceTarget,
         surface: Option<wgpu::Surface<'static>>,
-        adapter: &wgpu::Adapter,
-        device: &wgpu::Device,
+        gpu: &Gpu,
         width: u32,
         height: u32,
     ) -> Result<Self, RenderError> {
@@ -98,8 +98,7 @@ impl Output {
             let fixed_alpha = false;
             return Ok(Output::Surface(SurfaceOutput::new(
                 surface,
-                adapter,
-                device,
+                gpu,
                 width,
                 height,
                 fixed_alpha,
@@ -109,8 +108,8 @@ impl Output {
         }
         match target {
             #[cfg(target_os = "linux")]
-            SurfaceTarget::Dmabuf => Ok(Output::Dmabuf(super::dmabuf::Exporter::new(device, width, height)?)),
-            _ => Ok(Output::Offscreen(offscreen_texture(device, width, height))),
+            SurfaceTarget::Dmabuf => Ok(Output::Dmabuf(super::dmabuf::Exporter::new(&gpu.device, width, height)?)),
+            _ => Ok(Output::Offscreen(offscreen_texture(&gpu.device, width, height))),
         }
     }
 
@@ -124,14 +123,14 @@ impl Output {
         }
     }
 
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
         match self {
             Output::Surface(s) => {
                 s.config.width = width;
                 s.config.height = height;
-                s.configure(device);
+                s.configure(gpu);
             }
-            Output::Offscreen(texture) => *texture = offscreen_texture(device, width, height),
+            Output::Offscreen(texture) => *texture = offscreen_texture(&gpu.device, width, height),
             #[cfg(target_os = "linux")]
             Output::Dmabuf(exporter) => exporter.resize(width, height),
         }
@@ -139,15 +138,15 @@ impl Output {
 
     /// Acquires the texture for the next frame; `None` skips the frame (window occluded or
     /// the compositor timed out).
-    pub fn acquire(&mut self, device: &wgpu::Device, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
+    pub fn acquire(&mut self, gpu: &Gpu, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
         match self {
-            Output::Surface(s) => s.acquire(device, translucent),
+            Output::Surface(s) => s.acquire(gpu, translucent),
             Output::Offscreen(texture) => Ok(Some(FrameTarget {
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
                 present: None,
             })),
             #[cfg(target_os = "linux")]
-            Output::Dmabuf(exporter) => exporter.acquire(device).map(Some),
+            Output::Dmabuf(exporter) => exporter.acquire().map(Some),
         }
     }
 }
@@ -168,14 +167,13 @@ fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 impl SurfaceOutput {
     fn new(
         surface: wgpu::Surface<'static>,
-        adapter: &wgpu::Adapter,
-        device: &wgpu::Device,
+        gpu: &Gpu,
         width: u32,
         height: u32,
         fixed_alpha: bool,
         #[cfg(target_os = "macos")] layer: LayerPtr,
     ) -> Result<Self, RenderError> {
-        let caps = surface.get_capabilities(adapter);
+        let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
             .iter()
@@ -228,13 +226,14 @@ impl SurfaceOutput {
             #[cfg(target_os = "macos")]
             layer,
         };
-        output.configure(device);
+        output.configure(gpu);
         log::debug!("surface {format:?} {present_mode:?}, translucency via {translucent_mode:?}");
         Ok(output)
     }
 
-    fn configure(&self, device: &wgpu::Device) {
-        self.surface.configure(device, &self.config);
+    fn configure(&self, gpu: &Gpu) {
+        let _queue = gpu.lock_queue();
+        self.surface.configure(&gpu.device, &self.config);
         #[cfg(target_os = "macos")]
         self.set_srgb_colorspace();
     }
@@ -251,7 +250,7 @@ impl SurfaceOutput {
         layer.setColorspace(srgb.as_deref());
     }
 
-    fn acquire(&mut self, device: &wgpu::Device, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
+    fn acquire(&mut self, gpu: &Gpu, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
         let alpha_mode = match self.translucent_mode {
             Some(mode) if translucent => mode,
             _ => self.opaque_mode,
@@ -259,7 +258,7 @@ impl SurfaceOutput {
         if alpha_mode != self.config.alpha_mode || self.suboptimal {
             self.config.alpha_mode = alpha_mode;
             self.suboptimal = false;
-            self.configure(device);
+            self.configure(gpu);
         }
         for _ in 0..2 {
             let texture = match self.surface.get_current_texture() {
@@ -271,7 +270,7 @@ impl SurfaceOutput {
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    self.configure(device);
+                    self.configure(gpu);
                     continue;
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {

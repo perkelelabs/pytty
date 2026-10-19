@@ -108,31 +108,36 @@ impl Fonts {
 
     /// Shapes a run of cells that all use `face`. Results are cached by content.
     pub fn shape(&mut self, face: FaceId, cells: &[RunCell<'_>]) -> &[ShapedGlyph] {
-        let center = !self.faces.is_primary(face);
+        let fallback = !self.faces.is_primary(face);
         let width = self.metrics.cell_width;
-        self.shaper.shape(face, &mut self.faces.faces[face.index()], cells, self.size, width, center)
+        self.shaper.shape(face, &mut self.faces.faces[face.index()], cells, self.size, width, fallback)
     }
 
-    /// Rasterizes `glyph` of `face`. Colour glyphs (emoji) are scaled down to fit `cols`
-    /// cells and centred in them. `None` for glyphs without visible pixels.
-    pub fn rasterize(&mut self, face: FaceId, glyph: u32, cols: u8) -> Option<GlyphBitmap> {
+    /// Rasterizes `glyph` of `face`. With `fit` (from [`ShapedGlyph::fit`]) the glyph is
+    /// scaled down to that many cells and centred in them: colour glyphs (emoji) in both
+    /// directions, others to the width only, keeping their baseline. `None` for glyphs
+    /// without visible pixels.
+    pub fn rasterize(&mut self, face: FaceId, glyph: u32, fit: Option<u8>) -> Option<GlyphBitmap> {
         let face = &self.faces.faces[face.index()];
         let color = face.is_color_glyph(glyph, self.size);
         let options = RasterOptions { color, thicken: self.config.thicken };
         let bitmap = self.rasterizer.rasterize(&face.raster, glyph, self.size, options)?;
-        if !color {
-            return Some(bitmap);
-        }
+        let Some(cols) = fit else { return Some(bitmap) };
         let m = self.metrics;
         let (span, height) = ((m.cell_width * cols.max(1) as u32) as f32, m.cell_height as f32);
-        let fit = (span / bitmap.width as f32).min(height / bitmap.height as f32);
-        let mut bitmap = if fit < 1.0 {
-            self.rasterizer.rasterize(&face.raster, glyph, self.size * fit, options)?
+        let mut scale = span / bitmap.width as f32;
+        if color {
+            scale = scale.min(height / bitmap.height as f32);
+        }
+        let mut bitmap = if scale < 1.0 {
+            self.rasterizer.rasterize(&face.raster, glyph, self.size * scale, options)?
         } else {
             bitmap
         };
         bitmap.left = ((span - bitmap.width as f32) / 2.0).round() as i32;
-        bitmap.top = m.baseline as i32 - ((height - bitmap.height as f32) / 2.0).round() as i32;
+        if color {
+            bitmap.top = m.baseline as i32 - ((height - bitmap.height as f32) / 2.0).round() as i32;
+        }
         Some(bitmap)
     }
 

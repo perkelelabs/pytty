@@ -2,106 +2,126 @@
 
 `apps/linux` (crate `kukka-linux`, installed binary `kukka`, app id `dev.kukka.Kukka`, same as
 the macOS bundle id). Rust + `gtk4` 0.11 + `libadwaita` 0.9, targeting GTK 4.22 and
-libadwaita 1.9 (Fedora 44 / GNOME 50). Build and verify with `scripts/linux.sh`; see
-[building.md](building.md#linux-docker).
+libadwaita 1.9 (Fedora 44 / GNOME 50), driving `kukka-core` and `kukka-render`. Build and
+verify with `scripts/linux.sh`; see [building.md](building.md#linux-docker).
 
-Status: phase 1 (native shell around a placeholder terminal). Phase 2 wires a real
-`kukka-core` session and `kukka-render` renderer into each pane.
+## Principle: the core is the only model
+
+The frontend keeps no layout, action or keybinding state of its own. `kukka_core::Workspace`
+(owned by `KukkaApplication`) holds windows, tabs, splits, focus, actions, shortcuts and
+config; GTK mirrors it:
+
+- Every user gesture goes to the core (`key`, `mouse`, `scroll`, `perform_id`,
+  `select_tab`, `move_tab_to`, `set_split_ratio`, `close_window`...).
+- The core's notifier hops to the main loop (`MainContext::spawn_with_priority`, never
+  synchronous), marks the pane dirty and drains `poll_events`; `LayoutChanged` re-reads
+  `snapshot(window)` and `KukkaWindow::sync` reconciles pages and panes.
+- Workspace access goes through `app::with_ws(|ws| ...)` (a `RefCell` borrow). Never call
+  GTK inside it: GTK can re-enter our handlers. Collect, return, then act.
 
 ## Source layout
 
 | File | What |
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
-| `src/layout.rs` | Split tree of one tab (pure Rust, unit-tested anywhere). Interim until `kukka-core` ships the shared layout model |
-| `src/bindings.rs` | Default shortcuts table (action, accels, title, section); feeds accels and the shortcuts dialog |
 | `src/shell.rs` | POSIX quoting for dropped file paths |
-| `src/ui/app.rs` | `KukkaApplication` (`AdwApplication` subclass): `app.*` actions, accels, quick terminal, interim settings properties |
-| `src/ui/window.rs` | `KukkaWindow` (`AdwApplicationWindow`): header bar, tab bar, tab view, tab overview, toasts, `win.*` actions |
-| `src/ui/tab.rs` | `TabContent` (`AdwBin`): one tab's layout + panes, rebuilt as a `GtkPaned` tree |
-| `src/ui/terminal.rs` | `TerminalWidget` (custom `GtkWidget`): input, IME, clipboard, DnD, frame-clock redraw, texture snapshot |
-| `src/ui/placeholder.rs` | Local echo stand-in for a session; deleted in phase 2 |
-| `src/ui/preferences.rs` | `AdwPreferencesDialog` |
+| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, quick terminal |
+| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
+| `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios |
+| `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
+| `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
+| `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
+| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
+| `src/ui/preferences.rs` | `AdwPreferencesDialog`: colour scheme, quick terminal, open the config file |
 | `src/ui/hotkey.rs` | GlobalShortcuts portal client (ashpd) |
-| `src/ui/debug.rs` | `KUKKA_DEBUG_ACTIONS` / `KUKKA_SCREENSHOT` test hooks |
+| `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
+| `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
 | `data/` | Desktop file and scalable app icon |
-
-GTK code is in `src/ui` behind `#[cfg(target_os = "linux")]`, and the GTK crates are
-`[target.'cfg(target_os = "linux")'.dependencies]`.
 
 ## Widget tree
 
 ```
-KukkaWindow (AdwApplicationWindow)
-  AdwTabOverview                       Ctrl+Shift+A, "New Tab" button, live thumbnails
+KukkaWindow (AdwApplicationWindow)            one per core WindowId
+  AdwTabOverview                               live thumbnails, "New Tab" -> core new_tab
     AdwToolbarView
-      AdwHeaderBar                     new-tab button | AdwWindowTitle | AdwTabButton, primary menu
-      AdwTabBar                        autohides with one tab; drag tabs out to new windows
+      AdwHeaderBar                             new tab | AdwWindowTitle (active tab title) | AdwTabButton, primary menu
+      AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
+      GtkSearchBar                             find: entry, "n of m", regex and case toggles, previous/next
       AdwToastOverlay
-        AdwTabView
-          TabContent (AdwBin)          one per AdwTabPage; page title bound to focused pane title
-            GtkPaned tree              built from layout::Layout
-              GtkGraphicsOffload       one per pane
-                TerminalWidget
+        AdwTabView                             pages mirror core tabs; its own shortcuts are disabled
+          TabContent                           one per core TabId
+            GtkGraphicsOffload > TerminalWidget    one per core PaneId, at layout_rects
+            GtkSeparator + grip                    one per split, drag -> set_split_ratio
 ```
 
-Dialogs are libadwaita `AdwDialog`s (adaptive, attached to the window): `AdwPreferencesDialog`
-(the 1.6+ replacement of `AdwPreferencesWindow`), `AdwShortcutsDialog` (1.8+, replaces the
-deprecated `GtkShortcutsWindow`) and `AdwAboutDialog`. Light/dark follows the system through
-`AdwStyleManager`; the preferences dialog can force either.
+Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
+`ws.actions()` and their core shortcuts) and `AdwAboutDialog`. Light/dark follows
+`AdwStyleManager` and is forwarded with `set_appearance`, so `[light_theme]` applies.
 
-## Actions and keyboard
+## Tabs and windows
 
-All commands are `GAction`s: `app.*` on `KukkaApplication`, `win.*` on `KukkaWindow`. Menus
-(primary menu, terminal context menu, tab context menu), the shortcuts dialog and accelerators
-all refer to the same actions. Defaults follow Linux terminal convention (Ctrl+Shift for
-terminal commands so Ctrl+letter reaches the shell; same keys as Ghostty on Linux):
-
-| Action | Keys |
+| Gesture | Core call |
 |---|---|
-| New window / tab | Ctrl+Shift+N / Ctrl+Shift+T |
-| Split right / down | Ctrl+Shift+O / Ctrl+Shift+E |
-| Close pane | Ctrl+Shift+W (closing the last pane closes the tab) |
-| Zoom pane | Ctrl+Shift+Enter |
-| Focus pane | Ctrl+Alt+Arrow (geometric neighbour) |
-| Copy / paste / select all | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+S |
-| Font zoom | Ctrl+Plus, Ctrl+Minus, Ctrl+0 |
-| Tab overview | Ctrl+Shift+A |
-| Preferences / shortcuts / quit | Ctrl+, / Ctrl+Shift+? / Ctrl+Shift+Q |
-| Fullscreen | F11 |
+| Click a tab | `select_tab` |
+| Close button / tab menu "Close" | `close_tab` (the page closes when the core says so) |
+| Drag to reorder | `move_tab_to(tab, Some(this window), index)` |
+| Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
+| Drag out / "Move to New Window" | a pending `KukkaWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
+| Overview "New Tab" | `new_tab`, then the pump runs synchronously to return the new page |
+| Window close button | `close_window` |
 
-Tab switching (Ctrl+PageUp/Down, Alt+1..9, Ctrl+Shift+PageUp/Down to move) is built into
-`AdwTabView`. `bindings.rs` is the single table; it moves to `kukka-core` keybindings later.
+Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME state).
 
-Key event routing: GTK runs application accelerators in the capture phase before the focused
-widget, so bound combos never reach the terminal. `TerminalWidget` handles the rest with an
-`EventControllerKey` and feeds every key to its `GtkIMMulticontext` *manually*
-(`filter_keypress`) instead of `set_im_context`. Text the IM commits *during* that call
-belongs to the key event (phase 2: one key event carrying both keyval and text, as the kitty
-protocol needs); commits outside it (async IBus, on-screen keyboards) are plain text input.
-Preedit is drawn underlined at the cursor and the IM gets the cursor rectangle for its popup.
+## Actions, keyboard and menus
 
-## Terminal widget
+- **Shortcuts are the core's.** `TerminalWidget` turns each GDK key event into a core
+  `KeyEvent` (`KeyCode::from_xkb`, modifiers, consumed modifiers, unshifted character from
+  `gdk_display_translate_key`, press/repeat/release) and calls `Workspace::key`, which runs
+  bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
+  accelerators; a window-level key controller does the same lookup when focus is outside a
+  terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
+- **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
+  `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
+  event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
+  there; asynchronous commits are written as text. Pre-edit is drawn underlined at the
+  core's cursor cell, which is also the IME candidate-window position.
+- **Menus** (`menus.rs`) list core action ids; items activate `win.do('<id>')` with the
+  core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt
+  on `ConfigReloaded`. Frontend-only items: Preferences, Keyboard Shortcuts, About, Move to
+  New Window, the tab overview button.
 
-- **Redraw**: `queue_frame()` marks dirty and installs a one-shot tick callback if none is
-  pending; the tick renders and removes itself. An idle terminal has no frame-clock work.
-  The core's wakeup (reader thread) will marshal to the main loop and call `queue_frame`.
-- **Drawing**: `snapshot` appends the renderer's `GdkTexture` covering the widget. Each pane
-  sits in a `GtkGraphicsOffload`, so when the texture is a `GdkDmabufTexture` GTK can hand it
-  to a compositor subsurface (no GL composition pass). Plan: interim `GdkMemoryTexture` from
-  `kukka-render`'s offscreen target, then dmabuf export with `GdkDmabufTextureBuilder`.
-  Until then the placeholder draws text with Pango.
-- **Mouse**: `GestureClick` (focus; middle click pastes PRIMARY; right click opens a
-  `GtkPopoverMenu` with copy/paste/split/close), `GestureDrag` (selection, published to
-  PRIMARY on release), `EventControllerScroll` (scrollback; phase 2 lets the core choose
-  between scrollback and mouse reporting).
-- **Clipboard**: `GdkClipboard` for Ctrl+Shift+C/V, `primary_clipboard()` for X11-style
-  selection. Bracketed paste and paste warnings are the core's job.
-- **Drag and drop**: `GtkDropTarget` for `GdkFileList` (paths shell-quoted, space-separated)
-  and plain text.
-- **Dim inactive panes**: the tab marks its focused pane `active`; others get a veil. This is
-  tracked by `TabContent`, not GTK `has-focus`, which only changes in active windows.
-- **Accessibility**: role `GTK_ACCESSIBLE_ROLE_TERMINAL`.
+## Terminal pane
+
+- **Rendering.** Each pane has a `Session` handle (`session_handle`) and its own
+  `PaneRenderer`. `Notify::Pane` calls `queue_frame()`, which installs a one-shot frame
+  clock tick; the tick resizes if needed, calls `fill_frame` only when `needs_render()`,
+  renders, and swaps the texture. Idle panes cost nothing.
+- **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
+  (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
+  drained before the next render; the pane sits in `GtkGraphicsOffload`. Fallback
+  (`KUKKA_RENDER=offscreen`, or the driver cannot export, e.g. no `/dev/udmabuf`):
+  offscreen render + `read_pixels` into a `GdkMemoryTexture`.
+- **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,
+  updated on `notify::scale`). The renderer computes the grid (`grid_size_for`, padding from
+  `[window] padding`), and `Session::resize` gets cols, rows, cell size and padding. Font
+  family, ligatures and line height come from `[font]`, the size from the window snapshot
+  (`FontSizeChanged` re-rasterizes).
+- **Mouse.** A legacy event controller forwards press, release and motion in surface
+  pixels to `Workspace::mouse` (selection, click counting, reporting, focus). `Ignored`
+  right clicks open the context menu, middle clicks paste the primary selection.
+- **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
+  `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
+  reporting, alternate-screen arrows).
+- **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
+  selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
+  `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
+- **Dim inactive panes.** Panes other than the tab's focused one get a 40 % background veil
+  (frontend-side until the core has a setting).
+- **Cursor blink** runs a 600 ms timer only while the pane has focus and
+  `cursor_blinking()` is true.
+- **Find** (`ShowFind`): `search_query` on every edit with the regex and case toggles;
+  invalid patterns show the error; the count refreshes from `search_status()` after each
+  rendered frame of the searched pane.
 
 ## Texture path findings (2026-10-19, Docker fedora:44, Mesa 26.2.4 lavapipe)
 
@@ -139,14 +159,6 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   is below 1). Map after the GPU finishes (`device.poll`) on the frame tick; the copy is
   milliseconds on lavapipe for a full window.
 
-## Split panes
-
-`layout::Layout` is a binary tree (`Leaf(PaneId)` / `Split { axis, ratio, first, second }`)
-with split, remove (collapses the parent), zoom and geometric neighbour lookup. `TabContent`
-rebuilds the `GtkPaned` tree from it after every change, re-parenting the existing pane
-widgets (terminals survive rebuilds). `GtkPaned` positions are pixels, so each paned applies
-its model ratio on first allocation and writes user drags back into the model.
-
 ## Quick terminal and global hotkey
 
 Research (2026-10): a global hotkey on Linux has two halves, with different support.
@@ -174,27 +186,31 @@ Research (2026-10): a global hotkey on Linux has two halves, with different supp
 ## Verification
 
 ```
-scripts/linux.sh test                                    # unit tests + desktop-file-validate
-scripts/linux.sh screenshot window                       # build/linux/window.png
-scripts/linux.sh screenshot splits                       # 2nd tab split 3 ways, left pane active
-scripts/linux.sh screenshot prefs "" light               # presets: overview, prefs, shortcuts, about
-scripts/linux.sh screenshot custom "win.split-down;app.about"   # any action list
+scripts/linux.sh test                        # unit tests (workspace) + desktop-file-validate
+scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
+scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
+scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
+scripts/linux.sh screenshot prefs "" light   # presets: apps/linux/screenshots/*.steps
 ```
 
-`screenshot` starts `weston --backend=headless --shell=kiosk` (software rendering: lavapipe
-Vulkan for GTK's default renderer), runs the debug build under `dbus-run-session` with
-`KUKKA_DEBUG_ACTIONS` (`;`-separated detailed action names, run when the first window maps)
-and `KUKKA_SCREENSHOT=<png>`: after 30 frames the app renders its window through
-`GtkWidgetPaintable` + its own `GskRenderer` and quits. Dialogs are part of the window, so they
-appear in the capture. Headless windows never become active, so cursors draw hollow.
+`screenshot` starts headless weston (desktop shell, so windows can be resized), runs the
+debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps) and
+`KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
+`gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
+content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
+`find` / `find-regex`, `resize w h`, `shot <name>`. Screenshots wait until no pane has a
+frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
-## Phase 2 checklist
+The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
+'\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled
+back a page, a mouse selection copied and pasted at the prompt, IME pre-edit, a second
+tab, and a window resize with reflow.
 
-- One `kukka-core` `Session` per pane: write, resize (cols/rows from cell metrics), title,
-  exit (close pane), bell/notifications (`GNotification` + `AdwToast`), scrollback, selection.
-- Key encoding via the core (legacy, modifyOtherKeys, kitty incl. release events).
-- One `kukka-render` renderer per pane: texture per frame, fractional scale from
-  `GdkSurface::scale()` (GTK 4.12+), dmabuf export.
-- Settings properties on `KukkaApplication` become `kukka-core` config reads/writes with hot
-  reload; `bindings.rs` and `layout.rs` move to the core.
-- Close confirmation (`AdwAlertDialog`) when a process is running.
+## Known gaps
+
+- Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
+  render thread later if profiling asks for it.
+- Close confirmation for running programs (`[window] confirm_close`) is not wired yet.
+- No hyperlink hover/open (OSC 8, Ctrl+click) or pointer shapes requested by programs yet.
+- Fractional scaling follows `GdkSurface::scale()` but has only been verified at scale 1
+  (headless weston).

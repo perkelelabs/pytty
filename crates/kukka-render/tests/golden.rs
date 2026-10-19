@@ -28,6 +28,7 @@ fn cases() -> Vec<(&'static str, Frame)> {
         ("text", support::text_scene()),
         ("wide", support::wide_scene()),
         ("emoji_presentation", support::presentation_scene()),
+        ("preedit", support::preedit_scene()),
         ("box", support::box_scene()),
         ("decoration", support::decoration_scene()),
         ("cursor_block", support::cursor_scene(CursorShape::Block)),

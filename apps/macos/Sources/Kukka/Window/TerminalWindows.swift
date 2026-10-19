@@ -17,6 +17,9 @@ final class TerminalWindows: CoreDelegate {
     /// Called when the menu shortcuts may have changed (config reload).
     var onConfigReloaded: (() -> Void)?
 
+    private(set) lazy var attention = Attention(windows: self)
+    /// OSC 9;4 progress per pane.
+    private var progress: [PaneID: PaneProgress] = [:]
     private var tabGroupObservations: [NSKeyValueObservation] = []
     private var reconcileScheduled = false
 
@@ -33,6 +36,25 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func view(for pane: PaneID) -> TerminalView? { paneViews[pane] }
+
+    /// The layout of the tab holding `pane`.
+    func tab(of pane: PaneID) -> TabLayout? {
+        for group in groups.values {
+            if let tab = group.layout?.tabs.first(where: { $0.root.panes.contains(pane) }) { return tab }
+        }
+        return nil
+    }
+
+    func title(of pane: PaneID) -> String { tab(of: pane)?.title ?? "kukka" }
+
+    /// Shows a pane (a notification was clicked): selects its tab and window, focuses it.
+    func reveal(_ pane: PaneID) {
+        core.focus(pane)
+        guard let group = groups.values.first(where: { $0.layout?.panes.contains(pane) == true }) else { return }
+        core.poll()
+        if let window = group.activeWindow { FocusPolicy.show(window) }
+        FocusPolicy.activate()
+    }
 
     func tabID(of window: NSWindow) -> UInt64? {
         (window.windowController as? TabWindowController)?.tabID
@@ -59,8 +81,8 @@ final class TerminalWindows: CoreDelegate {
 
     // MARK: CoreDelegate
 
-    func core(_ core: Core, paneNeedsDisplay pane: PaneID) {
-        paneViews[pane]?.setNeedsDraw()
+    func core(_ core: Core, paneDidUpdate pane: PaneID) {
+        paneViews[pane]?.outputDidChange()
     }
 
     func core(_ core: Core, handle event: CoreEvent) {
@@ -75,8 +97,14 @@ final class TerminalWindows: CoreDelegate {
             guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
             group.apply(layout)
         case KUKKA_EVENT_KIND_BELL:
-            NSSound.beep()
-            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+            attention.bell(pane: event.pane)
+        case KUKKA_EVENT_KIND_NOTIFICATION:
+            attention.notify(pane: event.pane, title: event.title, body: event.text ?? "")
+        case KUKKA_EVENT_KIND_PROGRESS:
+            let value = PaneProgress(state: KukkaProgressState(rawValue: UInt32(event.code)),
+                                     percent: event.index < 0 ? nil : Int(event.index))
+            progress[event.pane] = value.isActive ? value : nil
+            showProgress()
         case KUKKA_EVENT_KIND_COPY_TO_CLIPBOARD:
             // The primary selection is an X11/Wayland concept.
             guard !event.primary, let text = event.text else { return }
@@ -96,6 +124,7 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_CONFIG_RELOADED:
             if let warning = event.text { NSLog("kukka config: \(warning)") }
             paneViews.values.forEach { $0.reloadFont() }
+            tabs.values.forEach { $0.setTranslucent(core.windowOpacity < 1) }
             onConfigReloaded?()
         case KUKKA_EVENT_KIND_CONFIG_WARNING, KUKKA_EVENT_KIND_CONFIG_FAILED:
             NSLog("kukka config: \(event.text ?? "")")
@@ -113,6 +142,17 @@ final class TerminalWindows: CoreDelegate {
     func coreDidHandleEvents(_ core: Core) {
         collectGarbage()
         observeTabGroups()
+        showProgress()
+    }
+
+    /// Progress in each tab (its first pane that reports some) and in the Dock tile.
+    private func showProgress() {
+        for group in groups.values {
+            for tab in group.layout?.tabs ?? [] {
+                tabs[tab.id]?.showProgress(tab.root.panes.lazy.compactMap { self.progress[$0] }.first)
+            }
+        }
+        attention.showProgress(Array(progress.values))
     }
 
     /// Frees pane views and closes tab windows that no core window shows any more. Runs after
@@ -122,6 +162,7 @@ final class TerminalWindows: CoreDelegate {
         let livePanes = Set(layouts.flatMap(\.panes))
         let liveTabs = Set(layouts.flatMap { $0.tabs.map(\.id) })
         for (pane, view) in paneViews where !livePanes.contains(pane) {
+            progress[pane] = nil
             view.teardown()
             view.removeFromSuperview()
             paneViews[pane] = nil

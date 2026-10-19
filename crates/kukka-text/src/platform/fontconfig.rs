@@ -41,7 +41,10 @@ impl SystemFallback for FontconfigFallback {
         // the colour font: ask for the wanted kind explicitly first.
         let preferred = match presentation {
             Presentation::Emoji => self.sort(&chars, style, "emoji", Some(true)),
-            Presentation::Text => self.sort(&chars, style, family, Some(false)),
+            // Text-style emoji: the monochrome emoji font's design, else any monochrome font.
+            Presentation::Text => self
+                .sort(&chars, style, "emoji", Some(false))
+                .or_else(|| self.sort(&chars, style, family, Some(false))),
             Presentation::Default => None,
         };
         preferred.or_else(|| self.sort(&chars, style, family, None))

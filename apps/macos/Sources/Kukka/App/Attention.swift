@@ -1,0 +1,148 @@
+import AppKit
+import KukkaCore
+import KukkaModel
+import UserNotifications
+
+/// OSC 9;4 progress of one pane.
+struct PaneProgress: Equatable {
+    var state: KukkaProgressState
+    /// 0...100, nil when the program gave none.
+    var percent: Int?
+
+    var isActive: Bool { state != KUKKA_PROGRESS_STATE_REMOVE }
+}
+
+/// Getting the user's attention for panes they are not looking at: desktop notifications
+/// (OSC 9 / 777, bell), the Dock badge and bounce, and OSC 9;4 progress in the Dock tile.
+/// Nothing is shown for the pane that has keyboard focus while the app is active.
+final class Attention: NSObject, UNUserNotificationCenterDelegate {
+    /// Asks which pane is focused and focuses a pane when a notification is clicked.
+    private unowned let windows: TerminalWindows
+    private var authorized: Bool?
+    private var unseen = 0
+    private let dockProgress = DockProgressView()
+    /// Smoke runs log notifications here instead of posting them (no permission prompt).
+    var smokeLog: [String] = []
+
+    init(windows: TerminalWindows) {
+        self.windows = windows
+        super.init()
+        guard !FocusPolicy.isSmokeTest else { return }
+        UNUserNotificationCenter.current().delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    /// The pane is what the user is looking at: app active, its window key, pane focused.
+    private func isWatched(_ pane: PaneID) -> Bool {
+        NSApp.isActive && windows.keyPane == pane
+    }
+
+    /// OSC 9 / 777 from a program.
+    func notify(pane: PaneID, title: String?, body: String) {
+        guard !isWatched(pane) else { return }
+        let tabTitle = windows.title(of: pane)
+        post(pane: pane, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? tabTitle, body: body)
+    }
+
+    func bell(pane: PaneID) {
+        if isWatched(pane) {
+            NSSound.beep()
+            return
+        }
+        post(pane: pane, title: windows.title(of: pane), body: "Bell")
+    }
+
+    private func post(pane: PaneID, title: String, body: String) {
+        if FocusPolicy.isSmokeTest {
+            smokeLog.append("\(pane): \(title): \(body)")
+            return
+        }
+        if !NSApp.isActive {
+            unseen += 1
+            NSApp.dockTile.badgeLabel = "\(unseen)"
+            NSApp.requestUserAttention(.informationalRequest)
+        }
+        withAuthorization { [weak self] in
+            guard self != nil else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.threadIdentifier = "pane-\(pane.raw)"
+            content.userInfo = ["pane": NSNumber(value: pane.raw)]
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request)
+        }
+    }
+
+    /// Asks for permission the first time something is posted, not at launch.
+    private func withAuthorization(_ post: @escaping @MainActor () -> Void) {
+        if let authorized {
+            if authorized { post() }
+            return
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.authorized = granted
+                if granted { post() }
+            }
+        }
+    }
+
+    @objc private func appDidBecomeActive() {
+        unseen = 0
+        NSApp.dockTile.badgeLabel = nil
+    }
+
+    // MARK: UNUserNotificationCenterDelegate
+
+    /// While the app is active, still show banners for panes the user is not looking at.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
+        async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    /// Clicking a notification brings its pane to the front.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let raw = (response.notification.request.content.userInfo["pane"] as? NSNumber)?.uint64Value else { return }
+        await MainActor.run { self.windows.reveal(PaneID(raw)) }
+    }
+
+    // MARK: Progress
+
+    /// Shows the panes' progress in the Dock tile: the average of determinate ones, red when
+    /// any reports an error, indeterminate otherwise.
+    func showProgress(_ all: [PaneProgress]) {
+        guard !FocusPolicy.isSmokeTest else { return }
+        let active = all.filter(\.isActive)
+        let tile = NSApp.dockTile
+        if active.isEmpty {
+            tile.contentView = nil
+        } else {
+            let values = active.compactMap(\.percent)
+            dockProgress.fraction = values.isEmpty ? nil : Double(values.reduce(0, +)) / Double(values.count) / 100
+            dockProgress.isError = active.contains { $0.state == KUKKA_PROGRESS_STATE_ERROR }
+            tile.contentView = dockProgress
+        }
+        tile.display()
+    }
+}
+
+/// The app icon with a progress bar along its bottom, for the Dock tile.
+private final class DockProgressView: NSView {
+    var fraction: Double?
+    var isError = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSApp.applicationIconImage?.draw(in: bounds)
+        let bar = NSRect(x: bounds.width * 0.1, y: bounds.height * 0.08, width: bounds.width * 0.8, height: bounds.height * 0.1)
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: bar, xRadius: bar.height / 2, yRadius: bar.height / 2).fill()
+        let inner = bar.insetBy(dx: 2, dy: 2)
+        let width = inner.width * (fraction ?? 1)
+        (isError ? NSColor.systemRed : fraction == nil ? NSColor.systemGray : NSColor.controlAccentColor).setFill()
+        NSBezierPath(roundedRect: NSRect(x: inner.minX, y: inner.minY, width: width, height: inner.height),
+                     xRadius: inner.height / 2, yRadius: inner.height / 2).fill()
+    }
+}

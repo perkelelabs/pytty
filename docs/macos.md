@@ -77,18 +77,19 @@ config. The Swift side mirrors it and does platform work only:
   font size changes (core `FONT_SIZE_CHANGED`, config reload) call
   `kukka_surface_set_font_size`. The view is flipped, so positions sent to the core are
   top-left pixels.
-- **Render thread + vsync.** Every pane's `NSView.displayLink(target:selector:)` (macOS 14+,
-  follows the view's screen) is scheduled on one render thread with its own run loop
-  (`RenderThread`, `PaneRenderer`), so a busy main thread never delays output. The tick
-  calls `kukka_surface_draw`, which does all GPU work for the pane (creating the renderer,
-  pending resize / font changes, fill + render through the session's `Arc<Session>` handle)
-  and returns whether the pane still needs rendering: true while a program holds output with
+- **Render threads + vsync.** Each pane has its own render thread with a run loop
+  (`RenderThread`, `PaneRenderer`) on which its `NSView.displayLink(target:selector:)`
+  (macOS 14+, follows the view's screen) fires, so heavy output or a slow drawable in one
+  pane never delays another, and a busy main thread never delays output. The tick calls
+  `kukka_surface_draw`, which does the pane's GPU work (creating the renderer, pending resize
+  / font changes, fill + render through the session's `Arc<Session>` handle) and returns
+  whether the pane still needs rendering: true while a program holds output with
   synchronized updates (DECSET 2026, used by zsh themes). Otherwise the link pauses until
-  the next notify, which wakes it from the main thread: no idle redraws. All wgpu calls stay
-  on the render thread because the renderers share one device, and configuring a surface
-  from the main thread while the render thread submits work fails in wgpu ("Failed to wait
-  for GPU to come idle"). Main-thread calls (`kukka_surface_resize`,
-  `kukka_surface_set_font_size`) only record the change. 1M lines of `seq` take about 1 s.
+  output wakes it: the core's notify callback wakes the pane's renderer directly from the
+  PTY thread (`NotifyRouter`, coalesced), and the main thread only gets one batched hop for
+  events. The renderers share one GPU device; device-level work is serialized inside
+  kukka-render (docs/rendering.md, threading contract). Main-thread calls
+  (`kukka_surface_resize`, `kukka_surface_set_font_size`) only record the change.
 - **Keyboard.** `keyDown` runs `interpretKeyEvents` so input methods see every key;
   `insertText` during keyDown accumulates committed text, `setMarkedText` holds the preedit.
   One `KukkaKeyEvent` per committed string goes to `kukka_app_key` (native keycode, mods with
@@ -115,6 +116,29 @@ config. The Swift side mirrors it and does platform work only:
   Google, ...) and service results are pasted.
 
 ## Other native pieces
+
+- **Notifications and attention** (`Attention.swift`). OSC 9 / 777 notifications and the
+  bell post a `UNUserNotificationCenter` notification unless the pane is the one being
+  looked at (app active, window key, pane focused); a watched pane's bell just beeps.
+  Permission is requested on the first post, not at launch. While the app is inactive each
+  notification bumps the Dock badge (cleared on activation) and bounces the Dock icon once.
+  Clicking a notification focuses its pane, selects its tab and brings the window front.
+  Banners also show while the app is active, for other panes. Long-command notifications
+  wait for a core event (command finished with duration).
+- **Progress** (OSC 9;4): each native tab shows its pane's progress as the tab's
+  `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
+  symbol on error); the Dock tile draws the app icon with a progress bar (average of the
+  determinate panes, red on error).
+- **Accessibility** (`TerminalView+Accessibility.swift`). Each pane is an `AXTextArea`
+  ("terminal") whose value is the visible screen, one line per row (built from the rendered
+  frame by `kukka_surface_text`); line ranges, insertion point (the cursor), selected
+  range (the core's selection located on screen), frames of ranges and hit testing come from
+  `AccessibleText` (KukkaModel). New output posts `valueChanged` at most four times a second
+  while VoiceOver runs. A core accessibility text API (exact selection range, scrollback)
+  is requested.
+- **Translucent windows.** With `[window] opacity` below 1 the tab window becomes
+  non-opaque with an `NSVisualEffectView` (behind-window blending) under the terminal; the
+  renderer draws the background colour at that opacity on top. Updated on config reload.
 
 - **Secure Keyboard Entry** (app menu) uses Carbon `EnableSecureEventInput`, released while
   the app is inactive so it never leaks to other apps; the choice persists in UserDefaults.
@@ -152,10 +176,21 @@ config. The Swift side mirrors it and does platform work only:
   parameter for new windows and tabs; removed from Info.plist until then.
 - Close confirmation for running programs (`[window] confirm_close`) needs a "has a running
   foreground program" query.
-- Find bar (`SHOW_FIND` beeps for now), notifications (OSC 9/777), progress, preedit drawn
-  by the renderer, hotkey shortcut from the config.
+- Find bar (`SHOW_FIND` beeps for now), long-command notifications, preedit drawn by the
+  renderer, hotkey shortcut from the config, the Settings window (needs a core "set config
+  key" API).
 
 ## Verifying (debug builds)
+
+**Hard rule: test runs never take the keyboard.** The user works on the same Mac; a test
+window that becomes key receives their real keystrokes. With `KUKKA_DEBUG_SCRIPT` set
+(debug builds only) `FocusPolicy` makes the app an `.accessory` app before any window
+exists, never calls `activate()`, shows windows with `orderFrontRegardless()` (never
+`makeKeyAndOrderFront`), and exits with code 3 the moment the app becomes active. Input
+comes only from the script (synthesized events sent to the window), never from real
+events. `scripts/smoke.sh` also compares the frontmost app (`lsappinfo front`) before and
+after the run and fails if it changed. Every code path that shows a window or activates
+goes through `FocusPolicy`; never launch test runs with `open`.
 
 The agent environment has no Screen Recording permission, so `screencapture` fails. Debug
 builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`): `core:<id>`
@@ -164,9 +199,11 @@ builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`):
 `drag:x1,y1,x2,y2`, `wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
-tabs next to the native tab order), `menu:<txt>`, `hotkey`, `quit`. `scripts/smoke.sh` runs a script file (or stdin) against the debug app
-without activating it, so it never takes the keyboard from whoever uses the machine
-(`open` would activate it and real typing would land in the test shell):
+tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
+smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
+`menu:<txt>`, `hotkey`, `quit`. `KUKKA_CONFIG=<file>` points the app at a test config
+instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
+runs a script file (or stdin) against the debug app:
 
 ```sh
 apps/macos/scripts/smoke.sh - <<'EOF'
@@ -179,4 +216,5 @@ quit
 EOF
 ```
 
-Not activated means no key window: cursors draw hollow and menu items validate as disabled.
+No window is ever key in a smoke run: cursors draw hollow and menu items validate as
+disabled.

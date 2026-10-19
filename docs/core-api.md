@@ -54,7 +54,7 @@ Rules:
 
 | Call | Does |
 |---|---|
-| `Workspace::new(config, notifier)` / `Workspace::load(path, notifier)` | Create; `load` reads the file (default location when `None`) and hot-reloads it. Both return diagnostics (unknown shortcuts, invalid colours, unreadable file). |
+| `Workspace::new(config, notifier)` / `Workspace::load(path, notifier)` | Create; `load` reads the file (default location when `None`) and hot-reloads it. Both return `Vec<ConfigDiagnostic>` (unknown shortcuts, invalid colours, unreadable file, with line and column). |
 | `open_window(size)` | Window with one tab running the default profile. `size: Option<GridSize>`; `None` uses `[window] columns/rows`. Emits `WindowOpened` and `LayoutChanged`. |
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below). |
@@ -67,7 +67,8 @@ Rules:
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). |
-| `set_appearance(Appearance::Light/Dark)` | Follow the system appearance; switches to `[light_theme]` when configured. |
+| `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
+| `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
 | `session_handle(pane) -> Arc<Session>` | The same session as a shared handle for a render thread (below). |
 
@@ -104,10 +105,10 @@ with an estimate (the source pane's size, halved for splits).
 |---|---|
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
-| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
-| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. |
+| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
+| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
-| `search(pane, needle) -> SearchStatus` | Literal, ASCII case-insensitive search of screen and scrollback; empty closes it. Matches are drawn as frame overlays. |
+| `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
 
 ### Key events
 
@@ -202,10 +203,49 @@ the config overrides them.
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`). |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
-| `ConfigReloaded { warnings }`, `ConfigFailed(message)` | Show problems unobtrusively; the old config stays on failure. |
+| `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
 `ChildExited` event.
+
+## Search
+
+The find bar searches one pane's screen and its whole scrollback:
+
+```rust
+let query = SearchQuery { pattern: r"error \d+".into(), regex: true, case: SearchCase::Smart };
+let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): literal, smart case
+```
+
+- Call `search_query` on every edit of the find field. An empty pattern closes the search
+  and removes the highlights.
+- `regex: false` matches the text literally; `true` takes a Rust `regex` pattern (linear
+  time, so no backreferences or lookaround). An invalid pattern returns
+  `Error::Vt(kukka_vt::Error::InvalidPattern(message))` for the bar to show; the previous
+  search stays.
+- `SearchCase::Smart` (default) ignores case unless the pattern has an uppercase letter;
+  `Sensitive` and `Insensitive` force it. Case folding is Unicode-aware.
+- Matches continue across soft wraps (a long line the terminal wrapped), not across line
+  breaks; `^` and `$` anchor at the ends of the logical line. Wide characters and grapheme
+  clusters map to their cells.
+- Every match is highlighted: `fill_frame` adds one overlay per visible match and row,
+  `OverlayKind::SearchMatch` in `[theme] search_match` and `ActiveSearchMatch` in
+  `search_match_active` for the selected one.
+- `find_next` (`cmd+g`, `f3`) selects the next match towards older output, starting at
+  the bottom of the viewport; `find_previous` (`cmd+shift+g`, `shift+f3`) goes towards
+  newer output. Both wrap around, scroll the match into view and emit `SearchUpdated`.
+  `Session::search_next(older)` moves the selection the same way and returns the status.
+- `SearchStatus { total_matches, selected, complete, truncated }`: `selected` counts from
+  the newest match (0 is the newest), so the bar can show "selected + 1 of total".
+  `complete` is always true for now (a search finishes before returning). `truncated`
+  means there were more than 100 000 matches and only the newest 100 000 are kept.
+- Output that arrives while the bar is open is searched as it comes: new rows and the
+  active screen (programs redraw it in place), so the cost follows the output, not the
+  scrollback. Matches follow old scrollback being dropped, and the selected match stays
+  selected. Refresh the bar's count with `session.search_status()` after frames; it only
+  does work when there was output.
+- Starting a search reads the whole scrollback once, under the session lock: about 25 ms
+  per 100 000 rows of typical output (Apple M5 Pro, release build).
 
 ## Rendering on another thread
 
@@ -251,85 +291,130 @@ waiter). It is `Send + Sync`; every method takes `&self`. The workspace creates 
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
 | `select_all`, `clear_selection`, `has_selection`, `selected_text` | Selection; text is copied with soft wraps joined and trailing spaces trimmed. |
-| `search`, `search_next(older)`, `search_status`, `search_active` | Search. |
+| `search_query`, `search`, `search_next(older)`, `search_status`, `search_active` | [Search](#search). |
 | `hyperlink_at(x, y)` | OSC 8 link under a surface position (cells carry `Attrs::HYPERLINK`). |
 | `title`, `cwd`, `child_pid`, `exit_status`, `hangup` | Session facts; dropping the session hangs up the child. |
 | `set_theme(Theme)`, `clear_scrollback`, `reset` | Used by the workspace for config reloads and actions. |
 | `poll_events` | The session's own events (the workspace drains these for you). |
 
-## Configuration
+## Config
 
-One TOML file, everything optional, reloaded on save (editors that save by rename are
-handled). Location: `$XDG_CONFIG_HOME/kukka/config.toml` (default
-`~/.config/kukka/config.toml`) on macOS and Linux, `%APPDATA%\kukka\config.toml` on
-Windows (`Config::default_path()`). Unknown keys are errors (typos do not pass silently);
-invalid colours and shortcuts are warnings and keep the defaults. The commented template
-(`crates/kukka-core/src/config_template.toml`, `config::TEMPLATE`) lists every option and
-is written by the `open_config` action.
+One TOML file, everything optional, reloaded on save. Every option, its type, default and
+help is in [config.md](config.md), which is generated from the schema. Location:
+`Config::default_path()` (`~/.config/kukka/config.toml` on macOS and Linux,
+`%APPDATA%\kukka\config.toml` on Windows); colour scheme files in `themes/` next to it
+(`Config::themes_dir(path)`); state such as session restore and recent searches goes in
+`Config::state_dir()`, never in the config. The commented template
+(`crates/kukka-core/src/config_template.toml`, `config::TEMPLATE`) is written by the
+`open_config` action and by the first `set_config`.
 
-```toml
-default_profile = "work"            # optional
+### Schema for settings UIs
 
-[font]
-family = "JetBrains Mono"           # default: the platform's monospace font
-size = 13.0
-ligatures = true
-line_height = 1.0
+Native settings windows render from data, so nothing is hardcoded in a frontend:
 
-[window]
-columns = 100
-rows = 30
-padding = 6                         # points around the grid
-opacity = 1.0
-confirm_close = true
-
-[terminal]
-command = []                        # empty: login shell
-cwd = "~"
-env = { EDITOR = "nvim" }
-scrollback_mb = 64                  # memory budget per session
-cursor_style = "block"              # block, bar, underline
-cursor_blink = false
-option_as_alt = "none"              # macOS: none, left, right, both
-copy_on_select = false
-close_on_exit = true
-confirm_paste = true
-bold_is_bright = false
-minimum_contrast = 1.0              # WCAG ratio; 1.0 is off
-double_click_ms = 500
-
-[theme]                             # #rrggbb, #rgb, rgb:rr/gg/bb or X11 names
-foreground = "#d8dbe2"
-background = "#1c1e24"
-cursor = "#d8dbe2"
-selection_background = "#3e475c"
-palette = ["#1d1f21", "#cc6666"]    # ANSI 0-15, a prefix is fine
-palette_overrides = { 208 = "#ff8700" }
-
-[light_theme]                       # layered over [theme] while the system is light
-background = "#fafafa"
-
-[profiles.work]                     # overrides for sessions of this profile
-command = ["/bin/bash", "-l"]
-cwd = "~/work"
-env = { AWS_PROFILE = "work" }
-theme = { background = "#101820" }
-
-[keybindings]                       # "shortcut" = "action id"; "unbind" removes a default
-"cmd+shift+t" = "new_tab"
-"cmd+k" = "unbind"
+```rust
+ws.config().options() -> Vec<ConfigOption {
+    key: String,                  // "font.size"; top-level keys have no dot
+    section: &str,                // "font" (the category; "" for top level)
+    section_title: &str,          // "Font"
+    title: &str,                  // "Size"
+    help: String,                 // one line
+    kind: OptionKind,             // what control to show
+    default: ConfigValue,
+    value: ConfigValue,           // current
+}>
+Config::schema()                  // the same with defaults as values
+ws.config().option("font.size")   // one option
 ```
+
+`OptionKind`: `Bool`, `Integer { min, max }`, `Float { min, max }`, `Text`,
+`Choice(&[Choice { value, label }])`, `Color`, `FontFamily`, `Shortcut`, `ColorScheme`
+(offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in),
+`TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file only).
+`ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
+`Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
+string-only bridges.
+
+Sections are declared with the `section!` macro in `config.rs`, which emits the serde
+struct, its `Default` and its schema from one declaration, so they cannot drift; tests
+check that every option round-trips through `set_config`, appears in the template, and that
+`config.md` is current.
+
+### Editing
+
+```rust
+ws.set_config("font.size", 14.0)?;                    // f64, i64, bool, &str, Vec<String>
+ws.set_config("theme.dark", "dracula")?;
+ws.set_config("window.opacity", ConfigValue::Unset)?; // back to the default
+```
+
+The value is validated against the schema (type, range, choice, colour, shortcut, existing
+scheme) and the whole file must still load; nothing is written otherwise
+(`ConfigError::Invalid { key, message }`, or `Parse` if the file is currently broken). The
+edit goes through `toml_edit`, so the user's comments, ordering and formatting stay; a
+replaced value keeps its trailing comment. A missing file is created from the template.
+The write is atomic (temporary file and rename, permissions kept, symlinks followed so a
+dotfiles link survives). The new config applies immediately (`ConfigReloaded` follows) and
+the watcher skips the write, so there is no reload loop. `ConfigFile` offers the same
+without a workspace (`load`, `set`, `watch`, `create_if_missing`).
+
+### Problems
+
+Config errors never crash. `ConfigFailed(ConfigDiagnostic)` means the file did not load
+(syntax, unknown key, wrong type) and the previous config stays in effect;
+`ConfigReloaded { warnings: Vec<ConfigDiagnostic> }` lists entries that were skipped
+(invalid colours, unknown shortcuts or actions, missing schemes or profiles, secret-looking
+environment variables). `ConfigDiagnostic { message, key, path, line, column }` points at
+the offending key (1-based line and column); its `Display` is `path:line:column: message`.
+Show a non-modal banner and clear it on a `ConfigReloaded` without warnings.
+`Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
+them for any config.
+
+### Fonts
+
+`ws.font_config(window) -> kukka_text::FontConfig` (the type `kukka_render` re-exports)
+maps `[font]` once for every frontend, at the window's current size:
+`renderer.set_font(ws.font_config(window))`. `config.font_config(points)` does the same for
+any size. Family, fallbacks, weights, OpenType features (ligatures off adds `-calt -liga`),
+font files, line height, cell width, built-in box drawing and stroke thickening all map.
+
+### Appearance and colour schemes
+
+Frontends report the system appearance with `set_appearance(Appearance::Light/Dark)` on
+start and whenever it changes. `theme.appearance` (`system`, `dark`, `light`) can force one;
+`config.appearance(system)` is the effective one (use it for window chrome). Colours are
+layered: the scheme named by `theme.dark` or `theme.light` (or the profile's `dark_theme` /
+`light_theme`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
+profile's `colors`. Switching appearance re-themes every pane live.
+
+Schemes: 21 built-in (`config::builtin_scheme(name)`, listed in config.md), or files in the
+themes directory: kukka TOML (the keys of `[colors]`) or iTerm2 `.itermcolors` (presets
+with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
+`config::import_itermcolors(bytes) -> ColorScheme { colors, light }` converts a preset, and
+`config::import_scheme(path, &themes_dir) -> Vec<String>` writes it as TOML scheme files and
+returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the
+resolved `Theme` via `config.theme(system_appearance, profile)`.
+
+### Sections
+
+`[font]`, `[window]` (incl. `opacity`, `blur`, `padding`), `[terminal]`, `[theme]`,
+`[colors]` / `[dark_colors]` / `[light_colors]`, `[hotkey]` (`shortcut`, `position`,
+`screen`, `size`, `animation_ms`, `hide_on_focus_loss`, `all_workspaces`, `profile`),
+`[notifications]` (`desktop`, `long_command_seconds`, `only_when_unfocused`, `bell`,
+`bell_attention`), `[clipboard]` (`copy_on_select`, `confirm_paste`, `osc52_read` =
+`ask`/`deny`/`allow`, `osc52_write`), `[profiles.<name>]` and `[keybindings]`. The hotkey,
+notification and OSC 52 options are read by frontends and the session code from
+`ws.config()`.
 
 Shortcut syntax: modifiers `shift`, `ctrl`/`control`, `alt`/`opt`/`option`,
 `super`/`cmd`/`command`/`win`, joined with `+`, then a key: a character as typed without
 Shift (`cmd+shift+]`, not `cmd+}`), or `enter`, `tab`, `escape`, `backspace`, `delete`,
 `insert`, `home`, `end`, `page_up`, `page_down`, `up`, `down`, `left`, `right`, `space`,
 `plus`, `minus`, `equal`, `comma`, `period`, `slash`, `backslash`, `bracket_left`,
-`bracket_right`, `f1`...`f24`.
+`bracket_right`, `grave`/`backquote` (the backtick key), `f1`...`f24`.
 
-Programmatic access: `Config::load(path)`, `Config::from_toml(text)`,
-`config.theme(appearance, profile)`, `config.keybindings(platform)`,
-`config.session_config(profile, appearance, size)`, `ConfigWatcher::watch(path, callback)`.
+Other access: `Config::load(path)`, `Config::parse(text, path)`, `Config::from_toml(text)`,
+`config.keybindings(platform)`, `config.session_config(profile, appearance, size)`.
 
 ## Pure layout model
 
@@ -349,7 +434,8 @@ libghostty-rs `d2036ba` (Ghostty `3425025e`, 2026-10-04) through the vendored
 resize, render state with per-row dirty tracking (two-phase: `begin_render` under the
 lock, `finish` without it), scrollback with a byte budget, viewport scrolling including
 prompt jumps (OSC 133 marks tracked as the content moves), selection gestures (click,
-double/triple click, drag, block), literal search, key encoding (legacy, modifyOtherKeys,
+double/triple click, drag, block), search (regex or literal, all matches kept and
+followed incrementally), key encoding (legacy, modifyOtherKeys,
 kitty keyboard protocol), mouse encoding (X10/UTF-8/SGR/SGR-pixels, all tracking modes),
 focus reports, paste encoding and safety, OSC 8 hyperlinks, synchronized output, replies
 to DA1/2/3, DSR, XTVERSION, XTWINOPS size reports, colour-scheme reports, and events for
@@ -360,7 +446,8 @@ OSC 1337 Copy writes, OSC 133 marks and OSC 1337 pass-through. `default_palette(
 ## PTY (`kukka-pty`)
 
 `spawn(&Command, PtySize) -> Pty { reader, writer, master, child }`; each part can live on
-its own thread. Unix: `posix_openpt` with `IUTF8`, and the child is started with
+its own thread. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
+allocation races with other processes), and the child is started with
 `posix_spawn` (`POSIX_SPAWN_SETSID`, signal dispositions and mask reset, only the PTY
 inherited on macOS), opening the slave as its stdin so the PTY becomes its controlling
 terminal. Not `fork`: forking the multithreaded app process can kill the child on macOS
@@ -377,7 +464,8 @@ the process group) can never signal a recycled pid. Windows: ConPTY from a sidel
 
 ## Known gaps (M0)
 
-- Search is literal (libghostty search); regex search is not implemented yet.
+- Search covers one pane at a time; finding across all tabs (iTerm2's Find Globally) is
+  not there yet.
 - OSC 52 clipboard reads are ignored (writes are reported); the "read asks" flow is M2.
 - Inline images (OSC 1337 File, kitty graphics, sixel) are M3; OSC 1337 payloads over
   64 KiB are dropped by the event sniffer until then.

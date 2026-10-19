@@ -1,0 +1,257 @@
+use super::*;
+use crate::action::Action;
+
+#[test]
+fn empty_file_is_the_default() {
+    assert_eq!(Config::from_toml("").unwrap(), Config::default());
+}
+
+#[test]
+fn template_parses_to_the_defaults() {
+    let config = Config::from_toml(TEMPLATE).unwrap();
+    assert_eq!(config, Config::default());
+    assert!(config.diagnostics(Platform::current()).is_empty());
+}
+
+/// Every option appears in the template, commented out or set, under its section.
+#[test]
+fn template_lists_every_option() {
+    let mut section = String::new();
+    let mut listed = Vec::new();
+    for line in TEMPLATE.lines() {
+        let line = line.trim_start_matches('#').trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            section = name.to_owned();
+        } else if let Some((key, _)) = line.split_once(" = ") {
+            listed.push(if section.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{section}.{key}")
+            });
+        }
+    }
+    for option in Config::schema() {
+        // [dark_colors] and [light_colors] take the same keys as [colors].
+        if matches!(option.section, "dark_colors" | "light_colors") {
+            assert!(
+                TEMPLATE.contains(&format!("[{}]", option.section)),
+                "{}",
+                option.section
+            );
+            continue;
+        }
+        assert!(
+            listed.contains(&option.key),
+            "{} is missing from config_template.toml",
+            option.key
+        );
+    }
+}
+
+#[test]
+fn parses_a_full_config() {
+    let config = Config::from_toml(
+        r##"
+        default_profile = "work"
+
+        [font]
+        family = "JetBrains Mono"
+        size = 14.5
+
+        [terminal]
+        scrollback_mb = 128
+        cursor_style = "bar"
+        option_as_alt = "left"
+        env = { EDITOR = "nvim" }
+
+        [colors]
+        foreground = "#eeeeee"
+        background = "black"
+        palette = ["#000000", "#ff0000"]
+        palette_overrides = { 196 = "#ff1111" }
+
+        [light_colors]
+        background = "#ffffff"
+        foreground = "#111111"
+
+        [profiles.work]
+        command = ["/bin/bash", "-l"]
+        cwd = "~/work"
+        env = { WORK = "1" }
+        colors = { cursor = "orange" }
+
+        [keybindings]
+        "cmd+t" = "unbind"
+        "cmd+shift+t" = "new_tab"
+        "##,
+    )
+    .unwrap();
+    assert_eq!(config.font.family.as_deref(), Some("JetBrains Mono"));
+    assert!(config.diagnostics(Platform::MacOs).is_empty());
+
+    let (dark, warnings) = config.theme(Appearance::Dark, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(dark.background, Rgb::new(0, 0, 0));
+    assert_eq!(dark.palette[1], Rgb::new(0xff, 0, 0));
+    assert_eq!(dark.palette[196], Rgb::new(0xff, 0x11, 0x11));
+    assert_eq!(
+        dark.cursor,
+        Some(Rgb::new(0xff, 0xa5, 0x00)),
+        "from the default profile"
+    );
+    let (light, _) = config.theme(Appearance::Light, None);
+    assert_eq!(light.background, Rgb::new(0xff, 0xff, 0xff));
+    assert_eq!(
+        light.palette[1],
+        Rgb::new(0xff, 0, 0),
+        "[colors] applies in both"
+    );
+
+    let session = config.session_config(None, Appearance::Dark, GridSize::new(80, 24));
+    assert_eq!(session.command, vec!["/bin/bash", "-l"]);
+    assert!(session.env.contains(&("EDITOR".into(), "nvim".into())));
+    assert!(session.env.contains(&("WORK".into(), "1".into())));
+    assert_eq!(session.scrollback_bytes, Some(128 << 20));
+    assert_eq!(session.cursor_style, CursorStyle::Bar);
+    assert!(session.cwd.unwrap().ends_with("work"));
+
+    let (bindings, warnings) = config.keybindings(Platform::MacOs);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        bindings.chord_for(Action::NewTab).unwrap().to_string(),
+        "shift+super+t"
+    );
+}
+
+#[test]
+fn themes_follow_the_appearance() {
+    let config = Config::default();
+    let dark = config.theme(Appearance::Dark, None).0;
+    let light = config.theme(Appearance::Light, None).0;
+    assert_eq!(dark, Theme::default());
+    assert_eq!(light.background, kukka_vt::parse_color("#fafafa").unwrap());
+
+    let forced = Config::from_toml("[theme]\nappearance = \"dark\"\ndark = \"nord\"\n").unwrap();
+    assert_eq!(forced.appearance(Appearance::Light), Appearance::Dark);
+    let nord = forced.theme(Appearance::Light, None).0;
+    assert_eq!(nord.background, kukka_vt::parse_color("#2e3440").unwrap());
+
+    let profile = Config::from_toml(
+        "[profiles.p]\nlight_theme = \"solarized-light\"\n[light_colors]\ncursor = \"red\"\n",
+    )
+    .unwrap();
+    let theme = profile.theme(Appearance::Light, Some("p")).0;
+    assert_eq!(theme.background, kukka_vt::parse_color("#fdf6e3").unwrap());
+    assert_eq!(theme.cursor, Some(Rgb::new(0xff, 0, 0)));
+}
+
+#[test]
+fn reports_errors_with_locations() {
+    let Err(ConfigError::Parse(d)) =
+        Config::parse("[font]\nsise = 12\n", Some(Path::new("c.toml")))
+    else {
+        panic!("expected a parse error");
+    };
+    assert!(d.message.contains("sise"), "{d}");
+    assert_eq!((d.line, d.column), (Some(2), Some(1)));
+    assert!(d.to_string().starts_with("c.toml:2:1: "), "{d}");
+
+    let config = Config::from_toml(
+        "[colors]\nforeground = \"not-a-colour\"\n[theme]\ndark = \"nope\"\n[keybindings]\n\"cmd+t\" = \"fly\"\n[terminal]\nenv = { GITHUB_TOKEN = \"x\" }\n",
+    )
+    .unwrap();
+    let problems = config.diagnostics(Platform::MacOs);
+    let at = |key: &str| {
+        problems
+            .iter()
+            .find(|d| d.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key}: {problems:?}"))
+    };
+    assert_eq!(at("colors.foreground").line, Some(2));
+    assert_eq!(at("theme.dark").line, Some(4));
+    assert_eq!(at("keybindings.cmd+t").line, Some(6));
+    assert_eq!(at("terminal.env.GITHUB_TOKEN").line, Some(8));
+    assert_eq!(
+        problems.len(),
+        4,
+        "reported once, not per appearance: {problems:?}"
+    );
+    // The unknown scheme falls back to the default colours.
+    assert_eq!(
+        config.theme(Appearance::Dark, None).0.background,
+        Theme::default().background
+    );
+}
+
+#[test]
+fn options_describe_the_schema() {
+    let config = Config::from_toml("[font]\nsize = 15\n").unwrap();
+    let size = config.option("font.size").unwrap();
+    assert_eq!(size.value, ConfigValue::Float(15.0));
+    assert_eq!(size.section_title, "Font");
+    assert_eq!(size.help, "Size in points.");
+    assert!(matches!(size.kind, OptionKind::Float { min, max } if min == 4.0 && max == 72.0));
+    let style = config.option("terminal.cursor_style").unwrap();
+    assert_eq!(style.default, ConfigValue::from("block"));
+    let OptionKind::Choice(choices) = style.kind else {
+        panic!()
+    };
+    assert_eq!(
+        choices.iter().map(|c| c.value).collect::<Vec<_>>(),
+        ["block", "bar", "underline"]
+    );
+    assert_eq!(
+        config.option("colors.cursor").unwrap().value,
+        ConfigValue::Unset
+    );
+    assert_eq!(config.option("default_profile").unwrap().section, "");
+    let keys: Vec<String> = Config::schema().into_iter().map(|o| o.key).collect();
+    let mut unique = keys.clone();
+    unique.dedup();
+    assert_eq!(keys, unique);
+}
+
+#[test]
+fn font_config_maps_the_font_section() {
+    let config = Config::from_toml(
+        "[font]\nfamily = \"Iosevka\"\nfallback = [\"Noto Emoji\"]\nligatures = false\nfeatures = [\"ss01\"]\nweight = 300\nfiles = [\"~/f.ttf\"]\n",
+    )
+    .unwrap();
+    let font = config.font_config(16.0);
+    assert_eq!(font.families, ["Iosevka", "Noto Emoji"]);
+    assert_eq!(font.features, ["-calt", "-liga", "ss01"]);
+    assert!((font.size - 16.0).abs() < f32::EPSILON);
+    assert!((font.weight - 300.0).abs() < f32::EPSILON);
+    assert!(font.font_files[0].is_absolute() || etcetera::home_dir().is_err());
+    let default = Config::default().font_config(13.0);
+    assert!(
+        default.families.is_empty(),
+        "the renderer picks the platform font"
+    );
+    let only_fallback = Config::from_toml("[font]\nfallback = [\"X\"]\n")
+        .unwrap()
+        .font_config(13.0);
+    assert_eq!(only_fallback.families.last().map(String::as_str), Some("X"));
+    assert!(
+        only_fallback.families.len() > 1,
+        "platform font stays first"
+    );
+}
+
+/// `docs/config.md` is generated from the schema; run with `KUKKA_BLESS=1` to update it.
+#[test]
+fn config_reference_is_current() {
+    let generated = reference::markdown();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/config.md");
+    if std::env::var_os("KUKKA_BLESS").is_some() {
+        std::fs::write(&path, &generated).unwrap();
+        return;
+    }
+    let current = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert!(
+        current == generated,
+        "docs/config.md is stale: run `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`"
+    );
+}

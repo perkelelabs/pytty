@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
-use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont};
+use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont};
 use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::face::{Face, FaceId};
@@ -22,12 +22,14 @@ pub struct ShapedGlyph {
     pub glyph: u32,
     /// Column of the glyph's cluster, relative to the first column of the run.
     pub col: u16,
-    /// Columns covered by the cluster (2 for wide characters).
-    pub cols: u8,
     /// Pen position right of the cluster's left cell edge, px.
     pub x: i32,
     /// Pen position above the baseline, px.
     pub y: i32,
+    /// Scale the glyph down to fit and centre it in this many cells (colour glyphs, and
+    /// fallback glyphs wider than their cells; then `x` is 0). Pass it on to
+    /// [`Fonts::rasterize`](crate::Fonts::rasterize).
+    pub fit: Option<u8>,
 }
 
 struct CachedRun {
@@ -69,8 +71,9 @@ impl Shaper {
         }
     }
 
-    /// Shapes `cells` with `face`. `center` centres single-glyph clusters whose advance
-    /// differs from their cell span (used for fallback fonts with other proportions).
+    /// Shapes `cells` with `face`. `fallback` adapts single-glyph clusters of fonts with
+    /// other proportions to the grid: narrower glyphs are centred in their cells, wider ones
+    /// marked to be scaled down to them.
     pub fn shape<F>(
         &mut self,
         face_id: FaceId,
@@ -78,7 +81,7 @@ impl Shaper {
         cells: &[RunCell<'_>],
         size: f32,
         cell_width: u32,
-        center: bool,
+        fallback: bool,
     ) -> &[ShapedGlyph] {
         self.key.clear();
         for cell in cells {
@@ -97,7 +100,7 @@ impl Shaper {
             if self.cache.len() >= CACHE_LIMIT {
                 self.cache.clear();
             }
-            let glyphs = self.shape_uncached(face, cells, size, cell_width, center);
+            let glyphs = self.shape_uncached(face, cells, size, cell_width, fallback);
             let run = CachedRun { face: face_id, key: self.key.as_str().into(), glyphs };
             self.cache.insert(hash, run);
         }
@@ -110,10 +113,13 @@ impl Shaper {
         cells: &[RunCell<'_>],
         size: f32,
         cell_width: u32,
-        center: bool,
+        fallback: bool,
     ) -> Box<[ShapedGlyph]> {
         let buffer = &mut self.buffer;
         buffer.clear();
+        // Variation selectors, joiners and other default ignorables never draw on their own
+        // (a zero-width space glyph would also split the cluster).
+        buffer.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
         self.columns.clear();
         let mut col = 0u16;
         for (i, cell) in cells.iter().enumerate() {
@@ -154,20 +160,26 @@ impl Shaper {
             let end = infos[i..].iter().position(|g| g.cluster != cluster).map_or(infos.len(), |n| i + n);
             let cell = (cluster as usize).min(cells.len() - 1);
             let cols = if cells[cell].wide { 2u8 } else { 1 };
-            let shift = if center && !face.color && end - i == 1 {
-                let advance = positions[i].x_advance as f32 * scale;
-                ((cols as u32 * cell_width) as f32 - advance) / 2.0
+            let span = (cols as u32 * cell_width) as f32;
+            let advance = positions[i].x_advance as f32 * scale;
+            // Colour glyphs and too-wide fallback glyphs are fitted and centred by their pixels
+            // at rasterization; narrower fallback glyphs are centred here.
+            let single_fallback = fallback && end - i == 1;
+            let (shift, fit) = if face.color || (single_fallback && advance > span + 0.5) {
+                (0.0, Some(cols))
+            } else if single_fallback {
+                ((span - advance) / 2.0, None)
             } else {
-                0.0
+                (0.0, None)
             };
             let start = pen;
             for (info, pos) in infos[i..end].iter().zip(&positions[i..end]) {
                 out.push(ShapedGlyph {
                     glyph: info.glyph_id,
                     col: self.columns[cell],
-                    cols,
                     x: (((pen - start + pos.x_offset) as f32) * scale + shift).round() as i32,
                     y: (pos.y_offset as f32 * scale).round() as i32,
+                    fit,
                 });
                 pen += pos.x_advance;
             }

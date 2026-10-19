@@ -1,0 +1,160 @@
+//! Generates `docs/config.md` from the schema (checked by a test, so it stays current).
+
+use std::fmt::Write as _;
+
+use super::schema::{ConfigValue, OptionKind};
+use super::{Config, color_schemes};
+
+/// Defaults that differ per platform, as the reference states them.
+const PLATFORM_DEFAULTS: &[(&str, &str)] =
+    &[("font.size", "`13` on macOS, `11` on Windows and Linux")];
+
+const INTRO: &str = "# Configuration reference
+
+<!-- Generated from the schema in crates/kukka-core/src/config.rs by the
+     `config_reference_is_current` test; edit the schema, then run
+     `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
+
+kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
+is reloaded when saved; a broken file keeps the previous configuration in effect and is
+reported with its line and column. Settings windows edit the same file through the core,
+keeping your comments and formatting.
+
+| Platform | Config file | Colour schemes | State (never in the config) |
+|---|---|---|---|
+| macOS, Linux | `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) |
+| Windows | `%APPDATA%\\kukka\\config.toml` | `themes\\` next to the config file | `%LOCALAPPDATA%\\kukka` |
+
+Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
+environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
+
+Unknown keys are errors, so typos never pass silently. Invalid colours, shortcuts, scheme
+and profile names are warnings: the entry is skipped and the rest applies.
+";
+
+const OUTRO: &str = "## Profiles
+
+`[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
+the one new sessions use, `hotkey.profile` the one for the hotkey window.
+
+```toml
+[profiles.work]
+command = [\"/bin/bash\", \"-l\"]      # instead of terminal.command
+cwd = \"~/work\"
+env = { AWS_PROFILE = \"work\" }     # added to terminal.env
+dark_theme = \"nord\"                # instead of theme.dark
+light_theme = \"nord-light\"         # instead of theme.light
+colors = { background = \"#101820\" } # over all other colours
+font_family = \"Iosevka\"
+font_size = 14.0
+```
+
+## Keybindings
+
+`[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
+macOS, Ctrl+Shift elsewhere); `\"unbind\"` removes a default. Shortcut syntax and the action
+list are in [core-api.md](core-api.md#actions).
+
+```toml
+[keybindings]
+\"cmd+shift+t\" = \"new_tab\"
+\"cmd+k\" = \"unbind\"
+```
+
+## Colour schemes and appearance
+
+Colours are layered: the scheme for the current appearance (`theme.dark` or
+`theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
+profile's `colors`. With `theme.appearance = \"system\"` the terminal follows the OS
+light/dark setting and switches live.
+
+A scheme name is a built-in scheme or a file in the themes directory: `<name>.toml` with
+the keys of `[colors]`, or an iTerm2 `<name>.itermcolors` preset (presets with separate
+light and dark colours use the matching variant). A file named like a built-in scheme
+replaces it. Settings windows can import `.itermcolors` files, converting them to TOML.
+
+Built-in schemes:
+
+";
+
+/// The reference as Markdown.
+pub fn markdown() -> String {
+    let mut out = String::from(INTRO);
+    let mut section = None;
+    for option in Config::schema() {
+        if section != Some(option.section) {
+            section = Some(option.section);
+            let header = if option.section.is_empty() {
+                "Top level".to_owned()
+            } else {
+                format!("`[{}]` {}", option.section, option.section_title)
+            };
+            let _ = write!(
+                out,
+                "\n## {header}\n\n| Option | Type | Default | Description |\n|---|---|---|---|\n"
+            );
+        }
+        let field = option.key.rsplit('.').next().unwrap_or(&option.key);
+        let default = PLATFORM_DEFAULTS
+            .iter()
+            .find(|(key, _)| *key == option.key)
+            .map_or_else(
+                || default_text(&option.default),
+                |(_, text)| (*text).to_owned(),
+            );
+        let _ = writeln!(
+            out,
+            "| `{field}` | {} | {default} | {} |",
+            kind_text(option.kind),
+            option.help.replace('|', "\\|")
+        );
+    }
+    out.push('\n');
+    out.push_str(OUTRO);
+    for scheme in color_schemes(None) {
+        let appearance = match scheme.appearance {
+            super::Appearance::Dark => "dark",
+            super::Appearance::Light => "light",
+        };
+        let _ = writeln!(out, "- `{}`: {} ({appearance})", scheme.name, scheme.title);
+    }
+    out
+}
+
+fn default_text(value: &ConfigValue) -> String {
+    match value {
+        ConfigValue::Unset => "unset".to_owned(),
+        ConfigValue::List(items) if items.is_empty() => "`[]`".to_owned(),
+        ConfigValue::Table(pairs) if pairs.is_empty() => "`{}`".to_owned(),
+        other => code(&other.to_string()),
+    }
+}
+
+/// Inline code, fenced so a backtick inside (e.g. `ctrl+\``) survives.
+fn code(text: &str) -> String {
+    if text.contains('`') {
+        format!("`` {text} ``")
+    } else {
+        format!("`{text}`")
+    }
+}
+
+fn kind_text(kind: OptionKind) -> String {
+    match kind {
+        OptionKind::Bool => "bool".into(),
+        OptionKind::Integer { min, max } => format!("integer, {min} to {max}"),
+        OptionKind::Float { min, max } => format!("number, {min} to {max}"),
+        OptionKind::Text => "string".into(),
+        OptionKind::Choice(choices) => {
+            let values: Vec<String> = choices.iter().map(|c| format!("`{}`", c.value)).collect();
+            values.join(", ")
+        }
+        OptionKind::Color => "colour".into(),
+        OptionKind::FontFamily => "font family".into(),
+        OptionKind::Shortcut => "shortcut".into(),
+        OptionKind::ColorScheme => "scheme name".into(),
+        OptionKind::TextList => "list of strings".into(),
+        OptionKind::ColorList => "list of colours".into(),
+        OptionKind::Table => "table".into(),
+    }
+}

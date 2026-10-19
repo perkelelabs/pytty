@@ -88,6 +88,11 @@ typedef enum {
    */
   KUKKA_EVENT_KIND_CHILD_EXITED,
   /**
+   * OSC 9;4 progress of `pane`: `code` is a `KukkaProgressState`, `index` the percent
+   * (0..=100, -1 when not given).
+   */
+  KUKKA_EVENT_KIND_PROGRESS,
+  /**
    * Put `text` on the clipboard (`primary`: the selection clipboard, ignored on macOS).
    * Also sent for OSC 52 writes from programs.
    */
@@ -183,6 +188,17 @@ typedef enum {
    */
   KUKKA_AXIS_VERTICAL,
 } KukkaAxis;
+
+typedef enum {
+  /**
+   * No progress any more.
+   */
+  KUKKA_PROGRESS_STATE_REMOVE,
+  KUKKA_PROGRESS_STATE_SET,
+  KUKKA_PROGRESS_STATE_ERROR,
+  KUKKA_PROGRESS_STATE_INDETERMINATE,
+  KUKKA_PROGRESS_STATE_PAUSED,
+} KukkaProgressState;
 
 /**
  * The app model. Opaque; main thread only.
@@ -509,6 +525,15 @@ void kukka_app_set_appearance(KukkaApp *app, bool dark);
 float kukka_app_window_padding(KukkaApp *app);
 
 /**
+ * Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes
+ * its windows translucent with a blur behind the terminal.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+float kukka_app_window_opacity(KukkaApp *app);
+
+/**
  * Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
  *
  * # Safety
@@ -722,6 +747,16 @@ bool kukka_surface_draw(KukkaSurface *surface);
  * `surface` is live.
  */
 KukkaSurfaceMetrics kukka_surface_metrics(KukkaSurface *surface);
+
+/**
+ * The visible screen as text as of the last draw (owned, free with `kukka_string_free`):
+ * one line per row joined with "\n", wide-character spacer cells skipped, trailing blanks
+ * trimmed. For accessibility (VoiceOver).
+ *
+ * # Safety
+ * `surface` is live.
+ */
+char *kukka_surface_text(KukkaSurface *surface);
 
 #ifdef __cplusplus
 }  // extern "C"

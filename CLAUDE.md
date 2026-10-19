@@ -1,7 +1,7 @@
 # kukka
 
 - Cross-platform terminal: iTerm2's essential features, shared Rust core, fully native frontends
-- Detail lives in `docs/`: [architecture](docs/architecture.md), [features](docs/features.md), [roadmap](docs/roadmap.md), [building](docs/building.md), [core API](docs/core-api.md), [rendering](docs/rendering.md), [macOS](docs/macos.md), [Windows](docs/windows.md), [Linux](docs/linux.md)
+- Detail lives in `docs/`: [architecture](docs/architecture.md), [features](docs/features.md), [roadmap](docs/roadmap.md), [building](docs/building.md), [core API](docs/core-api.md), [config](docs/config.md), [rendering](docs/rendering.md), [macOS](docs/macos.md), [Windows](docs/windows.md), [Linux](docs/linux.md)
 - Everything that is not platform UI belongs in `crates/` (core); frontends in `apps/` stay thin
 - `kukka-frame` is the core <-> renderer contract; change it deliberately, update both sides
 - Frontends: macOS = Swift 6 + AppKit via `kukka-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
@@ -9,6 +9,7 @@
 - Never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init)
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config
 - No AI features
+- GUI test runs on the dev Mac must never activate/steal focus (user is typing): accessory activation policy, no `activate()`, scripted input only
 - Verify every platform before calling work done: macOS native, Windows via `cargo xwin`, Linux via Docker `fedora:44`
 - Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
 - Keep docs/ accurate when behaviour or commands change

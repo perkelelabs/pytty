@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || KUKKA_AUTOMATION
 import AppKit
 import KukkaCore
 
@@ -23,6 +23,14 @@ import KukkaCore
 ///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
 ///                       Screen Recording permission is needed)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
+///   notifications:<path> notifications posted so far (smoke runs log instead of posting)
+///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
+///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
+///   corefocus           tell the core every window has focus (cursor blink, focus reports)
+///                       without making any window key
+///   mark:<path>         create the file (lets an outside script time things)
+///   mem:<path>          append "<label> footprint_mb resident_mb" (label after a space)
+///   stats:<path>        append and reset the render thread's per-tick draw cost
 ///   menu:<path>         the menu bar (titles, shortcuts, enabled state) as text
 ///   hotkey              toggle the hotkey window
 ///   quit
@@ -35,11 +43,21 @@ enum DebugAutomation {
         run(steps[...], after: 1.0)
     }
 
-    private static func run(_ steps: ArraySlice<String>, after delay: Double) {
+    private static func run(_ steps: ArraySlice<String>, after delay: Double, deadline: Date? = nil) {
         guard let step = steps.first else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            let wait = perform(step)
-            run(steps.dropFirst(), after: wait)
+            if step.hasPrefix("waitfile:") {
+                // Re-check every 50 ms without advancing until the file exists.
+                let path = String(step.dropFirst("waitfile:".count))
+                let limit = deadline ?? Date().addingTimeInterval(300)
+                if !FileManager.default.fileExists(atPath: path), Date() < limit {
+                    run(steps, after: 0.05, deadline: limit)
+                } else {
+                    run(steps.dropFirst(), after: 0)
+                }
+                return
+            }
+            run(steps.dropFirst(), after: perform(step))
         }
     }
 
@@ -137,6 +155,32 @@ enum DebugAutomation {
             } else {
                 try? out.write(toFile: arg, atomically: true, encoding: .utf8)
             }
+        case "notifications":
+            try? windows.attention.smokeLog.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "ax":
+            guard let view = focusedView else { break }
+            let selected = view.accessibilitySelectedTextRange()
+            let line = view.accessibilityInsertionPointLineNumber()
+            let out = """
+                role: \(view.accessibilityRole()?.rawValue ?? "-") / \(view.accessibilityRoleDescription() ?? "-")
+                characters: \(view.accessibilityNumberOfCharacters())
+                selected range: \(selected) text: \((view.accessibilitySelectedText() ?? "").debugDescription)
+                insertion line: \(line) range: \(view.accessibilityRange(forLine: line))
+                line 0: \((view.accessibilityString(for: view.accessibilityRange(forLine: 0)) ?? "").debugDescription)
+                frame of selection: \(view.accessibilityFrame(for: selected))
+                value:
+                \(view.accessibilityValue() as? String ?? "")
+                """
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "corefocus":
+            for group in windows.groups.values { group.core.setWindowFocused(group.id, true) }
+        case "mark":
+            FileManager.default.createFile(atPath: arg, contents: nil)
+        case "mem":
+            let (path, label) = arg.firstIndex(of: " ").map { (String(arg[..<$0]), String(arg[arg.index(after: $0)...])) } ?? (arg, "")
+            append(memoryLine(label), to: path)
+        case "stats":
+            append(RenderStats.shared.takeSummary(), to: arg)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
         case "hotkey":
@@ -147,6 +191,31 @@ enum DebugAutomation {
             NSLog("kukka debug: unknown step \(step)")
         }
         return 0.3
+    }
+
+    private static func append(_ line: String, to path: String) {
+        let data = Data((line + "\n").utf8)
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            FileManager.default.createFile(atPath: path, contents: data)
+        }
+    }
+
+    /// Physical footprint (what Activity Monitor shows as Memory) and resident size.
+    private static func memoryLine(_ label: String) -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return "\(label) unavailable" }
+        let mb = { (b: UInt64) in String(format: "%.1f", Double(b) / 1_048_576) }
+        return "\(label) footprint_mb \(mb(info.phys_footprint)) resident_mb \(mb(info.resident_size))"
     }
 
     private static func type(_ text: String) {

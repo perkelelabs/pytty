@@ -25,19 +25,23 @@ platform so builds do not invalidate each other.
 | Test (macOS) | `CARGO_TARGET_DIR=target/core cargo test -p kukka-pty -p kukka-vt -p kukka-core` |
 | Lint (macOS) | `CARGO_TARGET_DIR=target/core cargo clippy -p kukka-pty -p kukka-vt -p kukka-core --all-targets` |
 | Windows check, lint and build | `CARGO_TARGET_DIR=target/core-win cargo xwin clippy -p kukka-pty -p kukka-vt -p kukka-core --all-targets --target x86_64-pc-windows-msvc` (then `build --tests`) |
-| Windows engine tests under Wine | `WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/core-win/x86_64-pc-windows-msvc/debug/deps/vt-<hash>.exe` |
+| Windows engine tests under Wine | `WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/core-win/x86_64-pc-windows-msvc/debug/deps/vt-<hash>.exe` (also `kukka_vt-<hash>.exe`, `session-<hash>.exe`) |
 | Linux test and lint | `scripts/linux.sh cargo test -p kukka-pty -p kukka-vt -p kukka-core` |
 
 The headless harness (`crates/kukka-core/tests/session.rs`) spawns real `/bin/sh` processes on
-a PTY and waits on the session's wakeup callback, never sleeping; the whole core suite runs in
-well under a second after the build.
+a PTY, or `cmd.exe` through ConPTY on Windows, and waits on the session's wakeup callback, never
+sleeping; the whole core suite runs in well under a second after the build. The bracketed
+paste, mouse report and alternate screen tests are Unix only (cmd.exe cannot set those
+modes). Under Wine the ConPTY tests detect it and pass without running.
 
 Windows MSVC cross builds need nothing extra: the vendored `third_party/libghostty-vt-sys`
 build script points Zig at the MSVC CRT and Windows SDK that `cargo xwin` downloads (found
 through the `/imsvc` paths in `CFLAGS_<target>`, else cargo-xwin's cache directory; override
 with `GHOSTTY_MSVC_SYSROOT`, a directory with cargo-xwin's `crt/` and `sdk/` layout). Ghostty's
 own build cannot cross-compile msvc; `patches/0001-msvc-cross-libc.patch` makes it apply that
-libc file to msvc compile steps only. Wine runs the engine tests but not ConPTY or the config
+libc file to msvc compile steps only. Every `*-windows-msvc` build, native ones on Windows CI
+included, passes `-Dtarget=<arch>-windows-msvc` to Zig, whose own default on Windows is the
+GNU ABI. Wine runs the engine tests but not ConPTY or the config
 watcher (Wine gives ConPTY clients no console handles and reports no directory changes on
 macOS), so PTY runtime tests need real Windows.
 
@@ -65,8 +69,8 @@ in about a second after the build.
 
 Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
 `*.actual.png` and `*.diff.png` to the target dir and print the path. `frame_png` scenes:
-showcase (default), text, wide, presentation, box, decoration, cursor, overlay, transparent,
-image, busy.
+showcase (default), text, wide, presentation, preedit, box, decoration, cursor, overlay,
+transparent, image, busy.
 
 ## Windows
 
@@ -81,6 +85,7 @@ invalidate the host build cache.
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |
 | Platform-independent tests (any host) | `cargo test -p kukka-windows` |
+| Scripted self-test on Windows (see [windows.md](windows.md#scripted-self-test-and-ci)) | `` $env:KUKKA_DEBUG_SCRIPT = "type echo ('ku' + 'kka')\n`nexpect kukka`nshot kukka.png`nquit"; target\windows\x86_64-pc-windows-msvc\debug\kukka.exe `` (typed text must not contain the expected output) |
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `KUKKA_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/kukka.exe` |
 
@@ -102,6 +107,7 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |
 | Run | `open target/macos/app/debug/Kukka.app` |
 | Scripted smoke test + screenshots | `apps/macos/scripts/smoke.sh steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
+| Performance benchmark (bench build, no focus) | `apps/macos/scripts/bench.sh`, see [performance.md](performance.md) |
 
 `bundle.sh` runs `build-core.sh` first: cargo builds `kukka-ffi` into `target/macos`, then
 cbindgen regenerates `crates/kukka-ffi/include/kukka.h`. The first release build cross-builds
@@ -119,13 +125,15 @@ Everything Linux runs in Docker image `kukka-linux:dev` built from `docker/linux
 Mesa EGL, weston). `scripts/linux.sh` rebuilds the image when the Dockerfile changes (cached
 otherwise), bind-mounts the repo at `/src` and keeps the cargo registry, target dir
 (`/target`) and Zig cache in named volumes `kukka-*`, so builds are incremental and nothing is
-written to the macOS bind mount except `build/linux/*.png`.
+written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev/udmabuf` and
+`/dev/dma_heap/system` (present in the colima VM) so lavapipe can export dmabufs;
+`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering.
 
 | Task | Command |
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
-| Headless screenshot | `scripts/linux.sh screenshot [name] [actions] [light\|dark]` -> `build/linux/<name>.png` |
+| Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
 | Any cargo command | `scripts/linux.sh cargo clippy -p kukka-linux --all-targets` |
 | Shell in the container | `scripts/linux.sh shell` |
 
@@ -133,5 +141,5 @@ The cargo binary is `kukka-linux` (so it does not collide with `kukka-windows`' 
 workspace builds); install it as `kukka` together with `apps/linux/data/dev.kukka.Kukka.desktop`
 and `apps/linux/data/icons/hicolor/scalable/apps/dev.kukka.Kukka.svg`. On macOS,
 `cargo build --workspace` compiles only the platform-independent parts of `kukka-linux`
-(`cargo test -p kukka-linux` runs its layout/bindings/quoting tests natively). Design notes:
+(`cargo test -p kukka-linux` runs its quoting tests natively). Design notes:
 [linux.md](linux.md).

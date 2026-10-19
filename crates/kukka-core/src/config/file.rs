@@ -1,0 +1,491 @@
+//! The config file on disk: loading, editing single options while keeping the user's
+//! comments and formatting, atomic writes, and the hot-reload watcher.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
+use parking_lot::Mutex;
+
+use super::schema::validate;
+use super::{Config, ConfigError, ConfigValue, OptionKind, TEMPLATE, schemes};
+
+/// The config file. Cheap to clone; clones share what was last read or written, which is
+/// how the watcher skips changes that leave the text as it was, including kukka's own
+/// writes (no self-triggered reloads).
+#[derive(Clone, Debug)]
+pub struct ConfigFile {
+    path: PathBuf,
+    /// The text of the config in effect (or of the last failed attempt).
+    seen: Arc<Mutex<Option<String>>>,
+}
+
+impl ConfigFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: Arc::default(),
+        }
+    }
+
+    /// The file at the platform location ([`Config::default_path`]).
+    pub fn at_default_path() -> Option<Self> {
+        Config::default_path().map(Self::new)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The colour scheme directory, `themes/` next to the file.
+    pub fn themes_dir(&self) -> PathBuf {
+        Config::themes_dir(&self.path)
+    }
+
+    /// Read and parse the file; a missing file is the default config.
+    pub fn load(&self) -> Result<Config, ConfigError> {
+        let text = self.read()?;
+        *self.seen.lock() = text.clone();
+        self.parse(text.as_deref())
+    }
+
+    /// Write the commented template unless the file exists.
+    pub fn create_if_missing(&self) -> Result<(), ConfigError> {
+        if self.path.exists() {
+            return Ok(());
+        }
+        write_atomically(&self.path, TEMPLATE)
+    }
+
+    /// Set one option (`font.size`, `theme.dark`...) in the file, keeping its comments and
+    /// formatting; [`ConfigValue::Unset`] removes the key, restoring the default. A missing
+    /// file is created from the commented template first. The value is checked against the
+    /// schema and the whole file must still load; nothing is written otherwise. Returns the
+    /// new config; apply it directly, the watcher will not report this write.
+    pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
+        let invalid = |message: String| ConfigError::Invalid {
+            key: key.to_owned(),
+            message,
+        };
+        let option = Config::schema()
+            .into_iter()
+            .find(|o| o.key == key)
+            .ok_or_else(|| invalid("no such option".into()))?;
+        let value = validate(option.kind, value.into()).map_err(invalid)?;
+        if option.kind == OptionKind::ColorScheme
+            && let Some(name) = value.as_str()
+        {
+            schemes::find_scheme(name, Some(&self.themes_dir())).map_err(invalid)?;
+        }
+
+        let mut seen = self.seen.lock();
+        let current = self.read()?;
+        let original = current.as_deref().unwrap_or(TEMPLATE);
+        let mut doc: toml_edit::DocumentMut =
+            original.parse().map_err(|err: toml_edit::TomlError| {
+                ConfigError::Parse(
+                    super::ConfigDiagnostic::at_span(err.message(), original, err.span())
+                        .in_file(Some(&self.path)),
+                )
+            })?;
+        let keys: Vec<&str> = key.split('.').collect();
+        edit(&mut doc, &keys, value.to_toml()).map_err(invalid)?;
+        let text = doc.to_string();
+        let config = self.parse(Some(&text))?;
+        write_atomically(&self.path, &text)?;
+        *seen = Some(text);
+        Ok(config)
+    }
+
+    /// Watch the file and call `on_change` (on the watcher's thread) after its text
+    /// changes, with the new config or the error (keep the old config then). Editors that
+    /// save by writing a new file and renaming it over the old one are handled, and so is
+    /// a config that is a symlink (e.g. into a dotfiles repository).
+    pub fn watch(
+        &self,
+        on_change: impl Fn(Result<Config, ConfigError>) + Send + 'static,
+    ) -> notify_debouncer_mini::notify::Result<ConfigWatcher> {
+        let dir = parent(&self.path);
+        std::fs::create_dir_all(&dir).map_err(notify_debouncer_mini::notify::Error::io)?;
+        if self.seen.lock().is_none() {
+            *self.seen.lock() = self.read().ok().flatten();
+        }
+        // Watch the directory (renames replace the file) and, for a symlink, the target's.
+        let mut watched: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut add = |path: &Path| {
+            let dir = parent(path);
+            // Event paths are canonical on some platforms (e.g. /private/var on macOS).
+            let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            let name = PathBuf::from(path.file_name().unwrap_or_default());
+            if !watched.iter().any(|(d, n)| *d == canonical && *n == name) {
+                watched.push((canonical, name));
+            }
+        };
+        add(&self.path);
+        if let Ok(target) = std::fs::canonicalize(&self.path) {
+            add(&target);
+        }
+        let matches = watched.clone();
+        let file = self.clone();
+        let mut debouncer = new_debouncer(
+            Duration::from_millis(50),
+            move |result: DebounceEventResult| {
+                let Ok(events) = result else { return };
+                let ours = events.iter().any(|event| {
+                    let name = event.path.file_name().map(Path::new);
+                    matches.iter().any(|(dir, file_name)| {
+                        name == Some(file_name.as_path())
+                            && event.path.parent().is_some_and(|parent| {
+                                parent == dir || parent.canonicalize().is_ok_and(|p| p == *dir)
+                            })
+                    })
+                });
+                if ours && let Some(result) = file.reload_if_changed() {
+                    on_change(result);
+                }
+            },
+        )?;
+        for (dir, _) in &watched {
+            debouncer
+                .watcher()
+                .watch(dir, RecursiveMode::NonRecursive)?;
+        }
+        Ok(ConfigWatcher {
+            _debouncer: debouncer,
+        })
+    }
+
+    /// Load the file if its text differs from what was last seen.
+    fn reload_if_changed(&self) -> Option<Result<Config, ConfigError>> {
+        let mut seen = self.seen.lock();
+        let text = match self.read() {
+            Ok(text) => text,
+            Err(err) => return Some(Err(err)),
+        };
+        if *seen == text {
+            return None;
+        }
+        seen.clone_from(&text);
+        Some(self.parse(text.as_deref()))
+    }
+
+    fn read(&self) -> Result<Option<String>, ConfigError> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(ConfigError::Read {
+                path: self.path.clone(),
+                source,
+            }),
+        }
+    }
+
+    fn parse(&self, text: Option<&str>) -> Result<Config, ConfigError> {
+        match text {
+            Some(text) => Config::parse(text, Some(&self.path)),
+            None => Ok(Config::default()),
+        }
+    }
+}
+
+/// Keeps a [`ConfigFile::watch`] running; dropping it stops watching.
+pub struct ConfigWatcher {
+    _debouncer: Debouncer<RecommendedWatcher>,
+}
+
+fn parent(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Set (or with `None` remove) `keys` in `doc`, creating tables on the way. A replaced
+/// value keeps its comments and spacing.
+fn edit(
+    doc: &mut toml_edit::DocumentMut,
+    keys: &[&str],
+    value: Option<toml_edit::Value>,
+) -> Result<(), String> {
+    let (leaf, parents) = keys.split_last().ok_or("empty key")?;
+    // Comments at the end of the file belong to the last table; a table appended for a new
+    // section goes after them, not above them.
+    let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+    let mut moved_trailing = false;
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for (depth, name) in parents.iter().enumerate() {
+        if table.get(name).is_none() {
+            if value.is_none() {
+                return Ok(());
+            }
+            let mut new = toml_edit::Table::new();
+            if depth == 0 && !trailing.trim().is_empty() {
+                new.decor_mut().set_prefix(format!("{trailing}\n"));
+                moved_trailing = true;
+            }
+            table.insert(name, toml_edit::Item::Table(new));
+        }
+        table = table
+            .get_mut(name)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| format!("`{name}` in the file is not a table"))?;
+    }
+    match value {
+        None => {
+            table.remove(leaf);
+        }
+        Some(mut value) => match table.get_mut(leaf) {
+            Some(toml_edit::Item::Value(old)) => {
+                *value.decor_mut() = old.decor().clone();
+                *old = value;
+            }
+            _ => {
+                table.insert(leaf, toml_edit::Item::Value(value));
+            }
+        },
+    }
+    if moved_trailing {
+        doc.set_trailing("");
+    }
+    Ok(())
+}
+
+/// Replace `path` with `text` without a window where it is missing or half-written: write
+/// a temporary file next to it, then rename it over. Symlinks are followed, so the link
+/// survives and its target is updated; permissions are kept.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigError> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let error = |source| ConfigError::Write {
+        path: target.clone(),
+        source,
+    };
+    let dir = parent(&target);
+    std::fs::create_dir_all(&dir).map_err(error)?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        std::fs::write(&tmp, text)?;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Appearance;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kukka-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn set_keeps_comments_and_formatting() {
+        let dir = temp_dir("set");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "# mine\n[font]\nsize = 12.0   # small\n\n[window]\n# hi\nrows = 20\n",
+        )
+        .unwrap();
+        let file = ConfigFile::new(path.clone());
+        let config = file.set("font.size", 14.5).unwrap();
+        assert!((config.font.size - 14.5).abs() < f32::EPSILON);
+        file.set("window.blur", true).unwrap();
+        file.set("hotkey.position", "bottom").unwrap();
+        file.set("window.rows", ConfigValue::Unset).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "# mine\n[font]\nsize = 14.5   # small\n\n[window]\nblur = true\n\n[hotkey]\nposition = \"bottom\"\n",
+            "a removed key takes its comment along"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_sections_go_after_trailing_comments() {
+        let dir = temp_dir("set-trailing");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[keybindings]\n# actions: copy paste\n").unwrap();
+        ConfigFile::new(path.clone())
+            .set("light_colors.cursor", "red")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[keybindings]\n# actions: copy paste\n\n[light_colors]\ncursor = \"red\"\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_rejects_bad_values_and_creates_the_file() {
+        let dir = temp_dir("set-new");
+        let path = dir.join("sub").join("config.toml");
+        let file = ConfigFile::new(path.clone());
+        assert!(matches!(
+            file.set("font.sise", 1),
+            Err(ConfigError::Invalid { .. })
+        ));
+        assert!(file.set("font.size", 200).is_err());
+        assert!(file.set("terminal.cursor_style", "triangle").is_err());
+        assert!(file.set("colors.foreground", "#zz").is_err());
+        assert!(file.set("theme.dark", "no-such-scheme").is_err());
+        assert!(file.set("terminal.env", "x").is_err());
+        assert!(!path.exists(), "nothing written for invalid values");
+
+        let config = file.set("theme.dark", "dracula").unwrap();
+        assert_eq!(config.theme.dark, "dracula");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("# kukka configuration"),
+            "from the template"
+        );
+        assert!(text.contains("dark = \"dracula\""));
+        assert_eq!(Config::load(&path).unwrap(), config);
+
+        // A broken file is never overwritten.
+        std::fs::write(&path, "[font\n").unwrap();
+        assert!(matches!(
+            file.set("font.size", 12),
+            Err(ConfigError::Parse(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[font\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_option_round_trips() {
+        let dir = temp_dir("round-trip");
+        let file = ConfigFile::new(dir.join("config.toml"));
+        for option in Config::schema() {
+            if option.kind == OptionKind::Table {
+                continue;
+            }
+            // A value other than the default where possible, so the write is observable.
+            let value = match option.kind {
+                OptionKind::Bool => ConfigValue::Bool(option.default != ConfigValue::Bool(true)),
+                OptionKind::Integer { min, .. } => ConfigValue::Integer(min),
+                OptionKind::Float { max, .. } => ConfigValue::Float(max),
+                OptionKind::Choice(choices) => ConfigValue::from(choices[choices.len() - 1].value),
+                OptionKind::Color => "#123456".into(),
+                OptionKind::ColorList => ConfigValue::List(vec!["#010203".into(); 16]),
+                OptionKind::ColorScheme => "solarized-light".into(),
+                OptionKind::Shortcut => "ctrl+shift+f12".into(),
+                OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
+                OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
+                OptionKind::Table => unreachable!(),
+            };
+            let config = file
+                .set(&option.key, value.clone())
+                .unwrap_or_else(|e| panic!("{}: {e}", option.key));
+            assert_eq!(
+                config.option(&option.key).unwrap().value,
+                value,
+                "{}",
+                option.key
+            );
+            let reloaded = file.load().unwrap();
+            assert_eq!(
+                reloaded.option(&option.key).unwrap().value,
+                value,
+                "{}",
+                option.key
+            );
+            let config = file.set(&option.key, ConfigValue::Unset).unwrap();
+            assert_eq!(
+                config.option(&option.key).unwrap().value,
+                option.default,
+                "{}",
+                option.key
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_reports_changes_but_not_own_writes() {
+        let dir = temp_dir("watch");
+        let path = dir.join("config.toml");
+        let file = ConfigFile::new(path.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watcher = file
+            .watch(move |result| {
+                let _ = tx.send(result.map(|c| c.font.size));
+            })
+            .unwrap();
+        // Our own write is not reported.
+        file.set("font.size", 15).unwrap();
+        // Save the way editors do: write elsewhere, rename over the file.
+        let tmp = dir.join("config.toml.tmp");
+        std::fs::write(&tmp, "[font]\nsize = 20\n").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!(
+            (size - 20.0).abs() < f32::EPSILON,
+            "got {size}, not our own write"
+        );
+        // A broken save is reported with its location; fixing it reloads.
+        std::fs::write(&path, "[font]\nsize = \"big\"\n").unwrap();
+        let Err(ConfigError::Parse(d)) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("expected a parse error");
+        };
+        assert_eq!(d.line, Some(2));
+        std::fs::write(&path, "[font]\nsize = 20\n").unwrap();
+        let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!((size - 20.0).abs() < f32::EPSILON);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_through_symlinks() {
+        let dir = temp_dir("symlink");
+        let real = dir.join("dotfiles").join("kukka.toml");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "[font]\nsize = 12\n").unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        ConfigFile::new(link.clone()).set("font.size", 13).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "[font]\nsize = 13.0\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_schemes_resolve_from_the_themes_dir() {
+        let dir = temp_dir("themes");
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes").join("mine.toml"),
+            "background = \"#123456\"\n",
+        )
+        .unwrap();
+        std::fs::write(&path, "[theme]\ndark = \"mine\"\n").unwrap();
+        let config = ConfigFile::new(path).load().unwrap();
+        let (theme, problems) = config.theme(Appearance::Dark, None);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.background, kukka_frame::Rgb::new(0x12, 0x34, 0x56));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

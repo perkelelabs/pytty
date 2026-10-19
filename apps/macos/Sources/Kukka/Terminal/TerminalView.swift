@@ -29,8 +29,9 @@ final class TerminalView: NSView {
     var keyTextAccumulator: [String]?
     /// Shows IME marked text at the cursor until it is committed.
     var preeditLabel: NSTextField?
+    var lastAccessibilityAnnouncement: TimeInterval = 0
     /// Display link and rendering on the render thread.
-    private let renderer = PaneRenderer()
+    private let renderer: PaneRenderer
     private var trackingArea: NSTrackingArea?
     private var blinkTimer: Timer?
 
@@ -38,6 +39,7 @@ final class TerminalView: NSView {
         self.pane = pane
         self.core = core
         self.fontSize = fontSize
+        renderer = PaneRenderer(name: "kukka-render-\(pane.raw)")
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
         // The renderer owns the pixels; AppKit must never redraw or stretch the layer.
@@ -50,6 +52,7 @@ final class TerminalView: NSView {
 
     /// Frees the renderer; the view is going away for good (its pane closed).
     func teardown() {
+        NotifyRouter.shared.unregister(pane: pane.raw)
         renderer.detach()
         blinkTimer?.invalidate()
         if let surface { kukka_surface_free(surface) }
@@ -130,6 +133,7 @@ final class TerminalView: NSView {
         // on the render thread's run loop.
         if !hasDisplayLink {
             renderer.attach(displayLink(target: renderer, selector: #selector(PaneRenderer.tick(_:))))
+            NotifyRouter.shared.register(renderer, pane: pane.raw)
             hasDisplayLink = true
         }
         viewDidChangeBackingProperties()
@@ -141,6 +145,12 @@ final class TerminalView: NSView {
     func setNeedsDraw() {
         renderer.wake()
         updateBlinkTimer()
+    }
+
+    /// New output (the renderer was already woken off the main thread).
+    func outputDidChange() {
+        updateBlinkTimer()
+        announceOutputChanged()
     }
 
     /// Runs a blink timer only while the cursor actually blinks.

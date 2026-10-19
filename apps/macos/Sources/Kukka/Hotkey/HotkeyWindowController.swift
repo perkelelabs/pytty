@@ -50,8 +50,8 @@ final class HotkeyWindowController {
         if !panel.isVisible {
             panel.setFrame(target.offsetBy(dx: 0, dy: height), display: false)
         }
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        FocusPolicy.show(panel)
+        FocusPolicy.activate()
         animate(to: target) { [weak self] in
             guard let self, let group = self.windows.groups[self.coreWindow],
                   let pane = group.focusedPane, let view = self.windows.view(for: pane) else { return }
@@ -66,7 +66,7 @@ final class HotkeyWindowController {
             guard let self else { return }
             self.panel.orderOut(nil)
             if let app = self.previousApp, app != NSRunningApplication.current {
-                app.activate()
+                FocusPolicy.activate(app)
             }
             self.previousApp = nil
         }

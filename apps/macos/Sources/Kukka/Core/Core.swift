@@ -40,8 +40,8 @@ struct CoreActionInfo {
 
 protocol CoreDelegate: AnyObject {
     func core(_ core: Core, handle event: CoreEvent)
-    /// A pane has new output: redraw it on the next vsync.
-    func core(_ core: Core, paneNeedsDisplay pane: PaneID)
+    /// A pane had new output (its renderer is already woken).
+    func core(_ core: Core, paneDidUpdate pane: PaneID)
     /// A batch of events was handled (tabs may have moved between windows).
     func coreDidHandleEvents(_ core: Core)
 }
@@ -54,7 +54,6 @@ final class Core {
 
     let handle: OpaquePointer
     weak var delegate: (any CoreDelegate)?
-    private var pollScheduled = false
 
     /// Fails fast when the linked library was built from a different `kukka.h`.
     static func checkABI() {
@@ -67,7 +66,8 @@ final class Core {
 
     init() {
         Self.checkABI()
-        handle = kukka_app_new(nil, Self.notify, nil)
+        // KUKKA_CONFIG overrides the config file location (tests, trying out a config).
+        handle = kukka_app_new(ProcessInfo.processInfo.environment["KUKKA_CONFIG"], Self.notify, nil)
         Self.shared = self
     }
 
@@ -77,32 +77,20 @@ final class Core {
         kukka_app_free(handle)
     }
 
-    /// Called from any thread: hop to the main queue. The core coalesces these.
+    /// Called from any thread. Output wakes the pane's renderer directly on the render
+    /// thread; the main thread hears about it at most once per main-loop turn.
     private nonisolated static let notify: KukkaNotifyCallback = { _, pane in
-        DispatchQueue.main.async {
-            Core.shared?.notified(pane: pane)
-        }
+        NotifyRouter.shared.notify(pane: pane)
     }
 
-    private func notified(pane: UInt64) {
-        if pane == 0 {
-            poll()
-        } else {
-            delegate?.core(self, paneNeedsDisplay: PaneID(pane))
-            // Session events (titles, exits) ride on pane notifications.
-            schedulePoll()
-        }
-    }
-
-    /// Polls once per main-loop turn however many notifications arrived.
-    private func schedulePoll() {
-        guard !pollScheduled else { return }
-        pollScheduled = true
-        DispatchQueue.main.async { [weak self] in self?.poll() }
+    /// A batch of notifications on the main thread: panes that had output (for cursor blink
+    /// timers and VoiceOver), then the events (titles, exits, layout) they may carry.
+    func handleNotifications(panes: Set<UInt64>) {
+        for pane in panes { delegate?.core(self, paneDidUpdate: PaneID(pane)) }
+        poll()
     }
 
     func poll() {
-        pollScheduled = false
         var events: [CoreEvent] = []
         withUnsafeMutablePointer(to: &events) { sink in
             kukka_app_poll_events(handle, { userdata, event in
@@ -134,6 +122,8 @@ final class Core {
     }
     func setAppearance(dark: Bool) { kukka_app_set_appearance(handle, dark) }
     var windowPadding: Double { Double(kukka_app_window_padding(handle)) }
+    /// `[window] opacity`; below 1 windows are translucent with a blur behind.
+    var windowOpacity: Double { Double(kukka_app_window_opacity(handle)) }
 
     func initialGrid(pane: PaneID, fontSize: Double, scale: Double) -> KukkaGrid {
         kukka_app_initial_grid(handle, pane.raw, Float(fontSize), Float(scale))

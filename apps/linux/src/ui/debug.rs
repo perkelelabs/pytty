@@ -11,6 +11,7 @@
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
+//! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
@@ -100,6 +101,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 t.set_preedit(None);
                 t.commit_text(arg);
             }),
+            "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
             "resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
                 if let (Some(w), Some(h)) = (size.next(), size.next()) {
@@ -144,7 +146,7 @@ fn unescape(s: &str) -> String {
 /// Drag-selects between two cells of the focused pane through the core's mouse handling.
 fn select(win: &KukkaWindow, arg: &str) {
     let v: Vec<f64> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    let (Some(term), [c1, r1, c2, r2]) = (win.focused_terminal(), v[..]) else { return };
+    let (Some(term), &[c1, r1, c2, r2]) = (win.focused_terminal(), v.as_slice()) else { return };
     let ((cw, ch), padding) = term.cell_geometry();
     let at = |c: f64, r: f64| (padding + (c + 0.5) * cw, padding + (r + 0.5) * ch);
     let state = gtk::gdk::ModifierType::empty();
@@ -182,4 +184,14 @@ fn save_png(win: &gtk::Window, path: &std::path::Path) -> Result<(), String> {
     let renderer = win.renderer().ok_or("window has no renderer")?;
     let texture = renderer.render_texture(&node, None);
     texture.save_to_png(path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unescape() {
+        assert_eq!(super::unescape(r"ls\n"), "ls\r");
+        assert_eq!(super::unescape(r"printf '\\e[1m\\n'\n"), "printf '\\e[1m\\n'\r");
+        assert_eq!(super::unescape(r"a\qb\"), "a\\qb\\");
+    }
 }

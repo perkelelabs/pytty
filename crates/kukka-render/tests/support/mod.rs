@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kukka_frame::{
     Attrs, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame, ImageData, ImagePlacement, Overlay,
-    OverlayKind, Rgb, Row, Style, Underline,
+    OverlayKind, Preedit, Rgb, Row, Style, Underline,
 };
 use kukka_render::{FontConfig, Image};
 use unicode_segmentation::UnicodeSegmentation;
@@ -62,6 +62,7 @@ impl FrameBuilder {
             new_images: Vec::new(),
             dropped_images: Vec::new(),
             full_redraw: true,
+            preedit: None,
         };
         Self { frame, default }
     }
@@ -162,6 +163,19 @@ pub fn presentation_scene() -> Frame {
     // default (text) / VS16 / VS15 for the heart and the smiley, then default-emoji characters.
     b.put_fg(0, 0, "\u{2764} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{263A} \u{263A}\u{FE0F} \u{263A}\u{FE0E}", theme::FG);
     b.put_fg(1, 0, "#\u{FE0F}\u{20E3} \u{1F44B}\u{1F3FD} \u{1F600} \u{1F1EF}\u{1F1F5}", theme::FG);
+    b.finish()
+}
+
+/// IME composition at the end of a line, too long to fit: it shifts left over the text,
+/// with the caret after its third character.
+pub fn preedit_scene() -> Frame {
+    let mut b = FrameBuilder::new(20, 2);
+    let col = b.put_fg(0, 0, "$ echo ", theme::FG);
+    let col = b.put_fg(0, col, "old text", theme::COMMENT);
+    b.cursor(col, 0, CursorShape::Block);
+    let text = "日本語にゅう";
+    let cursor_byte = text.char_indices().nth(3).map_or(text.len(), |(i, _)| i);
+    b.frame.preedit = Some(Preedit { text: text.into(), cursor_byte, col, row: 0, fg: theme::FG, bg: theme::BG });
     b.finish()
 }
 

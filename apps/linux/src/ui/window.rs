@@ -8,7 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::{KeyAction, PaneId, SearchStatus, TabId, WindowId};
+use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::tab::TabContent;
@@ -29,6 +29,8 @@ mod imp {
         pub find_bar: OnceCell<gtk::SearchBar>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
         pub find_status: OnceCell<gtk::Label>,
+        pub find_regex: OnceCell<gtk::ToggleButton>,
+        pub find_case: OnceCell<gtk::ToggleButton>,
         pub find_pane: Cell<Option<PaneId>>,
         /// Set while applying a snapshot, so view signals are not sent back to the core.
         pub syncing: Cell<bool>,
@@ -214,18 +216,60 @@ impl KukkaWindow {
     pub fn update_find(&self, status: &SearchStatus) {
         let label = match (status.total_matches, status.selected) {
             (0, _) => "No matches".to_owned(),
-            (total, Some(selected)) => format!("{} of {total}", selected + 1),
+            (total, Some(selected)) => format!("{} of {total}{}", selected + 1, if status.truncated { "+" } else { "" }),
             (total, None) => format!("{total} matches"),
         };
-        self.imp().find_status.get().expect("built").set_label(&label);
+        self.set_find_label(&label, false);
     }
 
-    fn search(&self, needle: &str) {
-        let Some(pane) = self.imp().find_pane.get().or_else(|| self.focused_pane()) else { return };
-        match with_ws(|ws| ws.search(pane, needle)) {
-            Ok(status) if !needle.is_empty() => self.update_find(&status),
-            Ok(_) => self.imp().find_status.get().expect("built").set_label(""),
-            Err(err) => glib::g_warning!("kukka", "search: {err}"),
+    /// A pane rendered a new frame: refresh the match count while it is being searched.
+    pub fn pane_rendered(&self, pane: PaneId, session: &kukka_core::Session) {
+        if self.imp().find_pane.get() == Some(pane)
+            && session.search_active()
+            && let Ok(status) = session.search_status()
+        {
+            self.update_find(&status);
+        }
+    }
+
+    /// Fills the find bar as a user would (debug scripts).
+    pub fn find_text(&self, pattern: &str, regex: bool) {
+        let imp = self.imp();
+        if !imp.find_bar.get().expect("built").is_search_mode()
+            && let Some(pane) = self.focused_pane()
+        {
+            self.show_find(pane);
+        }
+        imp.find_regex.get().expect("built").set_active(regex);
+        imp.find_entry.get().expect("built").set_text(pattern);
+        self.search();
+    }
+
+    fn set_find_label(&self, text: &str, error: bool) {
+        let label = self.imp().find_status.get().expect("built");
+        label.set_label(text);
+        if error {
+            label.add_css_class("error");
+        } else {
+            label.remove_css_class("error");
+        }
+    }
+
+    /// Runs the find bar's query (pattern, regex and case toggles) on the searched pane.
+    fn search(&self) {
+        let imp = self.imp();
+        let Some(pane) = imp.find_pane.get().or_else(|| self.focused_pane()) else { return };
+        let active = imp.find_bar.get().expect("built").is_search_mode();
+        let query = SearchQuery {
+            pattern: if active { imp.find_entry.get().expect("built").text().into() } else { String::new() },
+            regex: imp.find_regex.get().expect("built").is_active(),
+            case: if imp.find_case.get().expect("built").is_active() { SearchCase::Sensitive } else { SearchCase::Smart },
+        };
+        match with_ws(|ws| ws.search_query(pane, &query)) {
+            Ok(status) if !query.pattern.is_empty() => self.update_find(&status),
+            Ok(_) => self.set_find_label("", false),
+            // Invalid regex: say why; the previous search stays highlighted.
+            Err(err) => self.set_find_label(&err.to_string(), true),
         }
     }
 
@@ -354,7 +398,7 @@ impl KukkaWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |ctl, _, _, _| {
-                let (Some(event), Some(pane)) = (ctl.current_event().and_downcast::<gtk::gdk::KeyEvent>(), win.focused_pane())
+                let (Some(event), Some(pane)) = (ctl.current_event().and_then(|e| e.downcast::<gtk::gdk::KeyEvent>().ok()), win.focused_pane())
                 else {
                     return glib::Propagation::Proceed;
                 };
@@ -378,7 +422,18 @@ impl KukkaWindow {
     fn build_find_bar(&self) -> gtk::SearchBar {
         let imp = self.imp();
         let entry = gtk::SearchEntry::builder().hexpand(true).placeholder_text("Find in terminal").build();
-        let status = gtk::Label::builder().css_classes(["dim-label", "numeric"]).build();
+        let status = gtk::Label::builder().css_classes(["dim-label", "numeric"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let toggle = |label: &str, tooltip: &str| {
+            let button = gtk::ToggleButton::builder().label(label).tooltip_text(tooltip).css_classes(["flat", "monospace"]).build();
+            button.connect_toggled(glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| win.search()
+            ));
+            button
+        };
+        let regex = toggle(".*", "Regular Expression");
+        let case = toggle("Aa", "Match Case");
         let button = |icon: &str, tooltip: &str, id: &str| {
             gtk::Button::builder()
                 .icon_name(icon)
@@ -393,6 +448,8 @@ impl KukkaWindow {
         let row = gtk::Box::builder().spacing(6).build();
         row.append(&entry);
         row.append(&status);
+        row.append(&regex);
+        row.append(&case);
         row.append(&nav);
         let bar = gtk::SearchBar::builder()
             .child(&adw::Clamp::builder().maximum_size(640).child(&row).build())
@@ -403,7 +460,7 @@ impl KukkaWindow {
         entry.connect_search_changed(glib::clone!(
             #[weak(rename_to = win)]
             self,
-            move |entry| win.search(&entry.text())
+            move |_| win.search()
         ));
         entry.connect_activate(glib::clone!(
             #[weak(rename_to = win)]
@@ -415,7 +472,7 @@ impl KukkaWindow {
             self,
             move |bar| {
                 if !bar.is_search_mode() {
-                    win.search("");
+                    win.search();
                     win.imp().find_pane.set(None);
                     if let Some(tab) = win.current_tab() {
                         tab.focus_terminal();
@@ -426,6 +483,8 @@ impl KukkaWindow {
         imp.find_bar.set(bar.clone()).expect("once");
         imp.find_entry.set(entry).expect("once");
         imp.find_status.set(status).expect("once");
+        imp.find_regex.set(regex).expect("once");
+        imp.find_case.set(case).expect("once");
         bar
     }
 

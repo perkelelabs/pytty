@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followAppearance()
         registerHotKey()
         newWindow()
-        #if DEBUG
+        #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
         #endif
     }

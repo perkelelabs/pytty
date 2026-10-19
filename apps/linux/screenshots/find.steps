@@ -1,0 +1,5 @@
+type seq 1 120 | sed s/^/item-/\n
+expect item-119
+find-regex item-1[0-9]$
+do find_next
+do find_next

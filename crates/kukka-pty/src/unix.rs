@@ -29,7 +29,7 @@ use crate::{Command, ExitStatus, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
     // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
-    let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    let master = open_master()?;
     rustix::io::fcntl_setfd(&master, FdFlags::CLOEXEC)?;
     rustix::pty::grantpt(&master)?;
     rustix::pty::unlockpt(&master)?;
@@ -61,6 +61,25 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
             status: OnceLock::new(),
         }),
     })
+}
+
+/// A new PTY master. macOS hands out PTY numbers racily: while other processes open
+/// `/dev/ptmx` at the same time, an open can fail with ENXIO, or with the kernel-internal
+/// EREDRIVEOPEN (-6) once the kernel's own retries are used up. Both are retried here.
+fn open_master() -> io::Result<OwnedFd> {
+    const EREDRIVEOPEN: i32 = -6;
+    let mut retries = 0;
+    loop {
+        match rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY) {
+            Err(err)
+                if retries < 8 && (err == Errno::NXIO || err.raw_os_error() == EREDRIVEOPEN) =>
+            {
+                retries += 1;
+                std::thread::yield_now();
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 /// `POSIX_SPAWN_SETSID`; the libc crate lacks it for Apple targets.

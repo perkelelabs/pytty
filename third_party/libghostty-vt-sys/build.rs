@@ -237,14 +237,17 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
     // kukka: Zig ships no MSVC CRT, so a cross build for windows-msvc needs the
     // CRT and Windows SDK from elsewhere (cargo-xwin's cache). The Ghostty patch
     // in patches/ applies this libc file to msvc compile steps only.
-    if target.ends_with("windows-msvc") && !host.contains("windows") {
+    let msvc = target.ends_with("windows-msvc");
+    if msvc && !host.contains("windows") {
         build.env("GHOSTTY_MSVC_LIBC", write_msvc_libc_file(&out_dir, target));
     }
 
-    // Pass -Dtarget only for non-iOS cross targets; native builds let zig
+    // Pass -Dtarget for non-iOS cross targets; native builds let zig
     // auto-detect the host. iOS builds run host-native inside the xcframework
     // emit, so they must not pass -Dtarget or a global --sysroot.
-    if target != host && ios_platform.is_none() {
+    // kukka: always pass it for windows-msvc. Zig's native Windows target is the
+    // GNU ABI, whose static library does not link into an MSVC binary.
+    if (target != host || msvc) && ios_platform.is_none() {
         let zig_target = zig_target(target);
         build.arg(format!("-Dtarget={zig_target}"));
     }

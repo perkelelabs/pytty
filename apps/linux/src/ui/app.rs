@@ -352,7 +352,7 @@ impl KukkaApplication {
                     win.config_changed();
                 }
                 if !warnings.is_empty() {
-                    self.toast(&format!("Configuration reloaded with problems: {}", warnings.join("; ")));
+                    self.toast(&format!("Configuration reloaded with problems: {}", warnings.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")));
                 }
             }
             WorkspaceEvent::ConfigFailed(message) => self.toast(&format!("Configuration not loaded: {message}")),

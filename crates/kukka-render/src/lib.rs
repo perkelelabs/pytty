@@ -253,6 +253,7 @@ impl Renderer {
         let metrics = *self.fonts.metrics();
         let [left, top, ..] = self.padding_px();
         grid::overlay_quads(frame, &metrics, left, &mut self.under, &mut self.over);
+        self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
         grid::image_draws(frame, &metrics, &mut self.images_below, &mut self.images_above);
         let bg = frame.background;
         let uniforms = Uniforms {

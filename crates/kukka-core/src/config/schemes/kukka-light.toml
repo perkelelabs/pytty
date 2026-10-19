@@ -1,0 +1,11 @@
+# Kukka Light: the default light colours, the light companion of Kukka Dark.
+
+foreground = "#383a42"
+background = "#fafafa"
+selection_background = "#cdd5e3"
+palette = [
+    "#383a42", "#c82829", "#718c00", "#b07d00", "#4271ae", "#8959a8", "#3e999f", "#a0a1a7",
+    "#696c77", "#e45649", "#50a14f", "#c18401", "#4078f2", "#a626a4", "#0184bc", "#d4d6dc",
+]
+search_match = "#f3d98b"
+search_match_active = "#f0a43a"

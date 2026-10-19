@@ -1,179 +1,307 @@
 //! The configuration file: one TOML file with compiled-in defaults for everything, profiles,
-//! and hot reload. See `docs/core-api.md` for the format.
+//! colour schemes and hot reload. See `docs/config.md` for every option and
+//! `docs/core-api.md` for the API.
 //!
 //! Location: `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`)
-//! on macOS and Linux, `%APPDATA%\kukka\config.toml` on Windows.
+//! on macOS and Linux, `%APPDATA%\kukka\config.toml` on Windows. Colour scheme files live in
+//! `themes/` next to it. State (session restore, recent searches) never goes in the config:
+//! it belongs in [`Config::state_dir`].
+
+mod diagnostic;
+mod file;
+#[cfg(test)]
+mod reference;
+pub mod schema;
+mod schemes;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use etcetera::BaseStrategy;
 use kukka_frame::Rgb;
 use kukka_vt::{CursorStyle, GridSize, OptionAsAlt};
-use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
 
-use crate::action::{KeyBindings, Platform};
+pub use diagnostic::ConfigDiagnostic;
+pub use file::{ConfigFile, ConfigWatcher};
+pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
+pub use schemes::{
+    ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
+    load_scheme_file,
+};
+
+use crate::action::{KeyBindings, KeyChord, Platform};
 use crate::session::SessionConfig;
 use crate::theme::Theme;
+use schema::{SectionInfo, Setting, choice, float, int, section};
 
 /// A commented config file listing the options, written when the user first opens it.
 pub const TEMPLATE: &str = include_str!("config_template.toml");
 
+/// The whole configuration. Every field has a default, so an empty file is valid.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Profile used for new sessions; `None` uses the top-level settings.
+    pub default_profile: Option<String>,
     pub font: FontConfig,
     pub window: WindowConfig,
     pub terminal: TerminalConfig,
-    /// Colours. Used for both appearances unless `light_theme` is set.
     pub theme: ThemeConfig,
-    /// Colours while the system appearance is light, layered over `theme`.
-    pub light_theme: Option<ThemeConfig>,
-    /// Profile used for new sessions; `None` uses the top-level settings.
-    pub default_profile: Option<String>,
+    /// Colours over the scheme, in both appearances.
+    pub colors: ColorLayer,
+    /// Colours over `colors` while the appearance is dark.
+    pub dark_colors: ColorLayer,
+    /// Colours over `colors` while the appearance is light.
+    pub light_colors: ColorLayer,
+    pub hotkey: HotkeyConfig,
+    pub notifications: NotificationsConfig,
+    pub clipboard: ClipboardConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
+    #[serde(skip)]
+    source: Source,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FontConfig {
-    /// `None` picks the platform's monospace font.
-    pub family: Option<String>,
-    /// Points.
-    pub size: f32,
-    pub ligatures: bool,
-    /// Multiplier on the font's natural line height.
-    pub line_height: f32,
-}
-
-impl Default for FontConfig {
-    fn default() -> Self {
-        Self {
-            family: None,
-            size: 13.0,
-            ligatures: true,
-            line_height: 1.0,
-        }
+section! {
+    /// `[font]`: the terminal font. Converted for the renderer by [`Config::font_config`].
+    pub struct FontConfig {
+        /// Font family; unset uses the platform's monospace font.
+        family: Option<String> = None, "Family", OptionKind::FontFamily;
+        /// Families tried in order for characters the main font lacks.
+        fallback: Vec<String> = Vec::new(), "Fallback families";
+        /// Size in points.
+        size: f32 = kukka_text::FontConfig::default().size, "Size", float(4.0, 72.0);
+        /// Weight of regular text, 100 (thin) to 900 (black); 400 is normal.
+        weight: u16 = 400, "Weight", int(100, 900);
+        /// Weight of bold text.
+        bold_weight: u16 = 700, "Bold weight", int(100, 900);
+        /// Use the font's programming ligatures.
+        ligatures: bool = true, "Ligatures";
+        /// Extra OpenType features, e.g. `"ss01"`, `"cv05=2"`, `"-zero"`.
+        features: Vec<String> = Vec::new(), "Font features";
+        /// Font files loaded before system fonts, so their families win; `~` is your home.
+        files: Vec<String> = Vec::new(), "Font files";
+        /// Multiplier on the font's natural line height.
+        line_height: f32 = 1.0, "Line height", float(0.5, 3.0);
+        /// Multiplier on the cell width.
+        cell_width: f32 = 1.0, "Cell width", float(0.5, 3.0);
+        /// Draw box drawing, block, braille and powerline characters so they join seamlessly.
+        builtin_box_drawing: bool = true, "Built-in box drawing";
+        /// Thicken glyph strokes (macOS font smoothing, emboldening elsewhere).
+        thicken: bool = false, "Thicken strokes";
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WindowConfig {
-    /// Initial size in cells.
-    pub columns: u16,
-    pub rows: u16,
-    /// Space around the grid, in points.
-    pub padding: u16,
-    /// Background opacity, 0.0 to 1.0.
-    pub opacity: f32,
-    /// Ask before closing a window with running programs.
-    pub confirm_close: bool,
-}
-
-impl Default for WindowConfig {
-    fn default() -> Self {
-        Self {
-            columns: 100,
-            rows: 30,
-            padding: 6,
-            opacity: 1.0,
-            confirm_close: true,
-        }
+section! {
+    /// `[window]`.
+    pub struct WindowConfig {
+        /// Initial width in cells.
+        columns: u16 = 100, "Columns", int(10, 1000);
+        /// Initial height in cells.
+        rows: u16 = 30, "Rows", int(4, 500);
+        /// Space around the grid, in points.
+        padding: u16 = 6, "Padding", int(0, 100);
+        /// Background opacity, 0.0 (clear) to 1.0 (opaque).
+        opacity: f32 = 1.0, "Opacity", float(0.0, 1.0);
+        /// Blur what shows through a translucent background (where the platform can).
+        blur: bool = false, "Blur background";
+        /// Ask before closing a window with running programs.
+        confirm_close: bool = true, "Confirm close";
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorStyleName {
-    #[default]
-    Block,
-    Bar,
-    Underline,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionAsAltName {
-    #[default]
-    None,
-    Left,
-    Right,
-    Both,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TerminalConfig {
-    /// Program and arguments; empty runs the login shell.
-    pub command: Vec<String>,
-    /// Starting directory; `~` expands to home. Defaults to home.
-    pub cwd: Option<String>,
-    /// Extra environment variables.
-    pub env: BTreeMap<String, String>,
-    /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
-    pub scrollback_mb: u32,
-    pub cursor_style: CursorStyleName,
-    pub cursor_blink: bool,
-    /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
-    pub option_as_alt: OptionAsAltName,
-    /// Copy selected text to the clipboard as soon as it is selected. (On Linux the
-    /// selection always goes to the primary selection as well.)
-    pub copy_on_select: bool,
-    /// Close a pane when its program exits.
-    pub close_on_exit: bool,
-    /// Ask before pasting text that could run commands.
-    pub confirm_paste: bool,
-    /// Bold text in colours 0-7 uses the bright variants.
-    pub bold_is_bright: bool,
-    /// Raise text to this WCAG contrast ratio against its background; 1.0 is off.
-    pub minimum_contrast: f32,
-    /// Milliseconds within which clicks count as double and triple clicks.
-    pub double_click_ms: u32,
-}
-
-impl Default for TerminalConfig {
-    fn default() -> Self {
-        Self {
-            command: Vec::new(),
-            cwd: None,
-            env: BTreeMap::new(),
-            scrollback_mb: 64,
-            cursor_style: CursorStyleName::Block,
-            cursor_blink: false,
-            option_as_alt: OptionAsAltName::None,
-            copy_on_select: false,
-            close_on_exit: true,
-            confirm_paste: true,
-            bold_is_bright: false,
-            minimum_contrast: 1.0,
-            double_click_ms: 500,
-        }
+choice! {
+    /// The cursor shape.
+    pub enum CursorStyleName {
+        Block => "block", "Block";
+        Bar => "bar", "Bar";
+        Underline => "underline", "Underline";
     }
 }
 
-/// Colours as written in the file: `#rrggbb`, `#rgb`, `rgb:rr/gg/bb` or X11 names. Unset
-/// entries keep the defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ThemeConfig {
-    pub foreground: Option<String>,
-    pub background: Option<String>,
-    pub cursor: Option<String>,
-    pub cursor_text: Option<String>,
-    pub selection_foreground: Option<String>,
-    pub selection_background: Option<String>,
-    /// The 16 ANSI colours (0-7 normal, 8-15 bright). Fewer entries set a prefix.
-    pub palette: Vec<String>,
-    /// Further palette entries by index (16-255 too).
-    pub palette_overrides: BTreeMap<u8, String>,
-    pub search_match: Option<String>,
-    pub search_match_active: Option<String>,
+choice! {
+    /// Which macOS Option keys act as Alt/Meta.
+    pub enum OptionAsAltName {
+        None => "none", "Neither";
+        Left => "left", "Left";
+        Right => "right", "Right";
+        Both => "both", "Both";
+    }
+}
+
+section! {
+    /// `[terminal]`.
+    pub struct TerminalConfig {
+        /// Program and arguments; empty runs your login shell.
+        command: Vec<String> = Vec::new(), "Command";
+        /// Starting directory; `~` is your home (the default).
+        cwd: Option<String> = None, "Working directory";
+        /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
+        env: BTreeMap<String, String> = BTreeMap::new(), "Environment";
+        /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
+        scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
+        /// Cursor shape.
+        cursor_style: CursorStyleName = CursorStyleName::Block, "Cursor style";
+        /// Blink the cursor.
+        cursor_blink: bool = false, "Blinking cursor";
+        /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
+        option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
+        /// Close a pane when its program exits.
+        close_on_exit: bool = true, "Close on exit";
+        /// Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027).
+        grapheme_clustering: bool = true, "Grapheme clustering";
+        /// Bold text in colours 0-7 uses the bright variants.
+        bold_is_bright: bool = false, "Bold is bright";
+        /// Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA.
+        minimum_contrast: f32 = 1.0, "Minimum contrast", float(1.0, 21.0);
+        /// Milliseconds within which clicks count as double and triple clicks.
+        double_click_ms: u32 = 500, "Double-click time (ms)", int(100, 2000);
+    }
+}
+
+choice! {
+    /// Which colours to use: follow the system's light/dark appearance or force one.
+    pub enum AppearanceMode {
+        System => "system", "Follow System";
+        Dark => "dark", "Dark";
+        Light => "light", "Light";
+    }
+}
+
+section! {
+    /// `[theme]`: colour schemes for the dark and light appearance.
+    pub struct ThemeConfig {
+        /// Follow the system's light/dark appearance, or always use one scheme.
+        appearance: AppearanceMode = AppearanceMode::System, "Appearance";
+        /// Colour scheme in dark mode: a built-in name or a file in `themes/`.
+        dark: String = "kukka-dark".to_owned(), "Dark scheme", OptionKind::ColorScheme;
+        /// Colour scheme in light mode.
+        light: String = "kukka-light".to_owned(), "Light scheme", OptionKind::ColorScheme;
+    }
+}
+
+section! {
+    /// Colours as written in the file: `#rrggbb`, `#rgb`, `rgb:rr/gg/bb` or X11 names. Unset
+    /// entries keep what the layer below says. Used for `[colors]`, `[dark_colors]`,
+    /// `[light_colors]`, profiles and scheme files.
+    pub struct ColorLayer {
+        /// Text colour.
+        foreground: Option<String> = None, "Foreground", OptionKind::Color;
+        /// Background colour.
+        background: Option<String> = None, "Background", OptionKind::Color;
+        /// Cursor colour; unset uses the colour of the text under it.
+        cursor: Option<String> = None, "Cursor", OptionKind::Color;
+        /// Text under a block cursor; unset uses the background.
+        cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
+        /// Selected text; unset keeps the text colour.
+        selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
+        /// Selection background; unset draws selections inverted.
+        selection_background: Option<String> = None, "Selection", OptionKind::Color;
+        /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
+        palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;
+        /// Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`.
+        palette_overrides: BTreeMap<u8, String> = BTreeMap::new(), "Palette overrides";
+        /// Search matches.
+        search_match: Option<String> = None, "Search match", OptionKind::Color;
+        /// The selected search match.
+        search_match_active: Option<String> = None, "Current search match", OptionKind::Color;
+    }
+}
+
+choice! {
+    /// Where the hotkey window appears.
+    pub enum HotkeyPosition {
+        Top => "top", "Top";
+        Bottom => "bottom", "Bottom";
+        Left => "left", "Left";
+        Right => "right", "Right";
+        Center => "center", "Center";
+        Fullscreen => "fullscreen", "Full Screen";
+    }
+}
+
+choice! {
+    /// Which screen the hotkey window appears on.
+    pub enum HotkeyScreen {
+        Pointer => "pointer", "Screen with the Pointer";
+        Focused => "focused", "Screen with the Focused Window";
+        Primary => "primary", "Primary Screen";
+    }
+}
+
+section! {
+    /// `[hotkey]`: the dropdown ("quake") window toggled by a global shortcut.
+    pub struct HotkeyConfig {
+        /// Global shortcut that shows and hides the hotkey window; empty turns it off.
+        shortcut: String = "ctrl+grave".to_owned(), "Shortcut", OptionKind::Shortcut;
+        /// Screen edge it slides in from, or centred or full screen.
+        position: HotkeyPosition = HotkeyPosition::Top, "Position";
+        /// Screen it appears on.
+        screen: HotkeyScreen = HotkeyScreen::Pointer, "Screen";
+        /// Percent of the screen it covers (height for top and bottom, width for left and right).
+        size: u8 = 40, "Size (%)", int(10, 100);
+        /// Slide animation length in milliseconds; 0 appears instantly.
+        animation_ms: u32 = 150, "Animation (ms)", int(0, 1000);
+        /// Hide it when another window gets focus.
+        hide_on_focus_loss: bool = true, "Hide on focus loss";
+        /// Show it on every workspace / Space and over full-screen apps.
+        all_workspaces: bool = true, "On all workspaces";
+        /// Profile for its sessions; unset uses the default profile.
+        profile: Option<String> = None, "Profile";
+    }
+}
+
+choice! {
+    /// What the terminal bell (BEL) does.
+    pub enum BellStyle {
+        Sound => "sound", "Sound";
+        Visual => "visual", "Flash";
+        Both => "both", "Sound and Flash";
+        None => "none", "Nothing";
+    }
+}
+
+section! {
+    /// `[notifications]`.
+    pub struct NotificationsConfig {
+        /// Show desktop notifications programs send (OSC 9, OSC 777).
+        desktop: bool = true, "Program notifications";
+        /// Notify when a command that ran at least this many seconds finishes; 0 is off. Needs shell integration.
+        long_command_seconds: u32 = 10, "Long command finished (s)", int(0, 86_400);
+        /// Only notify while the pane is not focused.
+        only_when_unfocused: bool = true, "Only when unfocused";
+        /// What the bell does.
+        bell: BellStyle = BellStyle::Sound, "Bell";
+        /// Ask for attention (bounce the Dock icon, flash the taskbar) when a background window rings.
+        bell_attention: bool = true, "Bell requests attention";
+    }
+}
+
+choice! {
+    /// Whether programs may read the clipboard through OSC 52.
+    pub enum Osc52Read {
+        Ask => "ask", "Ask";
+        Deny => "deny", "Never";
+        Allow => "allow", "Always";
+    }
+}
+
+section! {
+    /// `[clipboard]`.
+    pub struct ClipboardConfig {
+        /// Copy selected text as soon as it is selected (Linux always fills the primary selection too).
+        copy_on_select: bool = false, "Copy on select";
+        /// Ask before pasting text that could run commands (several lines, control characters).
+        confirm_paste: bool = true, "Confirm risky paste";
+        /// Programs reading the clipboard through OSC 52.
+        osc52_read: Osc52Read = Osc52Read::Ask, "Clipboard reads (OSC 52)";
+        /// Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux).
+        osc52_write: bool = true, "Clipboard writes (OSC 52)";
+    }
 }
 
 /// A named set of overrides for new sessions.
@@ -184,10 +312,29 @@ pub struct Profile {
     pub cwd: Option<String>,
     /// Added to (and overriding) the top-level `terminal.env`.
     pub env: BTreeMap<String, String>,
-    /// Layered over the top-level theme.
-    pub theme: Option<ThemeConfig>,
+    /// Colour scheme in dark mode instead of `theme.dark`.
+    pub dark_theme: Option<String>,
+    /// Colour scheme in light mode instead of `theme.light`.
+    pub light_theme: Option<String>,
+    /// Layered over all other colours.
+    pub colors: Option<ColorLayer>,
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+}
+
+/// Where a config came from, for locating problems, and the colour schemes it names.
+/// Not part of equality.
+#[derive(Clone, Debug, Default)]
+struct Source {
+    path: Option<PathBuf>,
+    text: Option<Arc<str>>,
+    schemes: BTreeMap<String, Result<ColorScheme, String>>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,17 +344,52 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{path}: {message}")]
-    Parse { path: PathBuf, message: String },
+    /// The file does not parse or has wrong keys or types; the location is in the diagnostic.
+    #[error("{0}")]
+    Parse(ConfigDiagnostic),
+    /// `set_config` was given an unknown key or a value the option does not allow.
+    #[error("{key}: {message}")]
+    Invalid { key: String, message: String },
+    #[error("cannot write {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// There is no config file (the workspace was created from a `Config`).
+    #[error("there is no config file")]
+    NoFile,
 }
 
-/// The light or dark system appearance, for picking `theme` or `light_theme`.
+impl ConfigError {
+    /// The error as a diagnostic, for the same banner as warnings.
+    pub fn diagnostic(&self) -> ConfigDiagnostic {
+        match self {
+            Self::Parse(diagnostic) => diagnostic.clone(),
+            Self::Read { path, source } | Self::Write { path, source } => {
+                ConfigDiagnostic::new(source.to_string()).in_file(Some(path))
+            }
+            Self::Invalid { key, message } => ConfigDiagnostic {
+                key: Some(key.clone()),
+                ..ConfigDiagnostic::new(message.clone())
+            },
+            Self::NoFile => ConfigDiagnostic::new(self.to_string()),
+        }
+    }
+}
+
+/// The light or dark system appearance. Frontends report it with
+/// [`crate::Workspace::set_appearance`]; `theme.appearance` can override it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Appearance {
     #[default]
     Dark,
     Light,
 }
+
+const GENERAL: SectionInfo = SectionInfo {
+    key: "",
+    title: "General",
+};
 
 impl Config {
     /// The config file location for this platform.
@@ -216,17 +398,54 @@ impl Config {
         Some(strategy.config_dir().join("kukka").join("config.toml"))
     }
 
-    pub fn from_toml(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|err| err.to_string())
+    /// Where state belongs (session restore, recent searches; never in the config):
+    /// `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) on macOS and Linux,
+    /// `%LOCALAPPDATA%\kukka` on Windows.
+    pub fn state_dir() -> Option<PathBuf> {
+        let strategy = etcetera::choose_base_strategy().ok()?;
+        let base = strategy.state_dir().unwrap_or_else(|| strategy.cache_dir());
+        Some(base.join("kukka"))
+    }
+
+    /// The colour scheme directory for a config file: `themes/` next to it.
+    pub fn themes_dir(config_path: &Path) -> PathBuf {
+        config_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("themes")
+    }
+
+    /// Parse config text (scheme names resolve to built-in schemes only).
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        Self::parse(text, None)
+    }
+
+    /// Parse config text read from `path`; scheme names also resolve to files in its
+    /// `themes/` directory.
+    pub fn parse(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut config: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
+            ConfigError::Parse(
+                ConfigDiagnostic::at_span(err.message(), text, err.span()).in_file(path),
+            )
+        })?;
+        let themes_dir = path.map(Self::themes_dir);
+        let mut schemes = BTreeMap::new();
+        for name in config.scheme_names() {
+            let scheme = schemes::find_scheme(name, themes_dir.as_deref());
+            schemes.insert(name.to_owned(), scheme);
+        }
+        config.source = Source {
+            path: path.map(Path::to_path_buf),
+            text: Some(text.into()),
+            schemes,
+        };
+        Ok(config)
     }
 
     /// Load a file; a missing file is the default config.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_toml(&text).map_err(|message| ConfigError::Parse {
-                path: path.to_owned(),
-                message,
-            }),
+            Ok(text) => Self::parse(&text, Some(path)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(ConfigError::Read {
                 path: path.to_owned(),
@@ -246,42 +465,296 @@ impl Config {
         std::fs::write(path, TEMPLATE)
     }
 
-    pub fn profile(&self, name: Option<&str>) -> Option<&Profile> {
-        self.profiles.get(name.or(self.default_profile.as_deref())?)
+    /// Every option with its default and current value, in file order. Settings UIs render
+    /// from this; tables (`terminal.env`, `palette_overrides`) are listed for completeness
+    /// but edited in the file. Profiles and keybindings are not options.
+    pub fn options(&self) -> Vec<ConfigOption> {
+        let defaults = Self::default();
+        let mut out = Vec::new();
+        let Self {
+            default_profile,
+            font,
+            window,
+            terminal,
+            theme,
+            colors,
+            dark_colors,
+            light_colors,
+            hotkey,
+            notifications,
+            clipboard,
+            profiles: _,
+            keybindings: _,
+            source: _,
+        } = self;
+        out.push(ConfigOption::new(
+            GENERAL,
+            "default_profile",
+            "Default profile",
+            &["Profile for new sessions; unset uses the top-level settings."],
+            OptionKind::Text,
+            defaults.default_profile.to_value(),
+            default_profile.to_value(),
+        ));
+        let section = |key, title| SectionInfo { key, title };
+        font.collect_options(&defaults.font, section("font", "Font"), &mut out);
+        window.collect_options(&defaults.window, section("window", "Window"), &mut out);
+        terminal.collect_options(
+            &defaults.terminal,
+            section("terminal", "Terminal"),
+            &mut out,
+        );
+        theme.collect_options(&defaults.theme, section("theme", "Theme"), &mut out);
+        colors.collect_options(&defaults.colors, section("colors", "Colors"), &mut out);
+        dark_colors.collect_options(
+            &defaults.dark_colors,
+            section("dark_colors", "Dark Colors"),
+            &mut out,
+        );
+        light_colors.collect_options(
+            &defaults.light_colors,
+            section("light_colors", "Light Colors"),
+            &mut out,
+        );
+        hotkey.collect_options(
+            &defaults.hotkey,
+            section("hotkey", "Hotkey Window"),
+            &mut out,
+        );
+        notifications.collect_options(
+            &defaults.notifications,
+            section("notifications", "Notifications"),
+            &mut out,
+        );
+        clipboard.collect_options(
+            &defaults.clipboard,
+            section("clipboard", "Clipboard"),
+            &mut out,
+        );
+        out
     }
 
-    /// The theme for an appearance and profile. Invalid colours are reported and skipped.
-    pub fn theme(&self, appearance: Appearance, profile: Option<&str>) -> (Theme, Vec<String>) {
-        let mut warnings = Vec::new();
+    /// The schema: every option with its default as both default and value.
+    pub fn schema() -> Vec<ConfigOption> {
+        Self::default().options()
+    }
+
+    /// One option by dotted key.
+    pub fn option(&self, key: &str) -> Option<ConfigOption> {
+        self.options().into_iter().find(|o| o.key == key)
+    }
+
+    /// The renderer's font settings at `points` (a window's current size; use
+    /// `self.font.size` for new windows).
+    pub fn font_config(&self, points: f32) -> kukka_text::FontConfig {
+        let font = &self.font;
+        let mut families: Vec<String> = font.family.iter().cloned().collect();
+        if families.is_empty() && !font.fallback.is_empty() {
+            // Keep the platform's monospace font first when only fallbacks are set.
+            families = match kukka_text::DEFAULT_FAMILIES {
+                [] => vec!["monospace".to_owned()],
+                defaults => defaults.iter().map(|f| (*f).to_owned()).collect(),
+            };
+        }
+        families.extend(font.fallback.iter().cloned());
+        let mut features: Vec<String> = if font.ligatures {
+            Vec::new()
+        } else {
+            vec!["-calt".into(), "-liga".into()]
+        };
+        features.extend(font.features.iter().cloned());
+        kukka_text::FontConfig {
+            families,
+            size: points,
+            weight: f32::from(font.weight),
+            bold_weight: f32::from(font.bold_weight),
+            features,
+            font_files: font.files.iter().map(|f| expand_home(f)).collect(),
+            line_height: font.line_height,
+            cell_width: font.cell_width,
+            builtin_sprites: font.builtin_box_drawing,
+            thicken: font.thicken,
+        }
+    }
+
+    pub fn profile(&self, name: Option<&str>) -> Option<&Profile> {
+        self.profile_entry(name).map(|(_, p)| p)
+    }
+
+    fn profile_entry(&self, name: Option<&str>) -> Option<(&str, &Profile)> {
+        let name = name.or(self.default_profile.as_deref())?;
+        self.profiles
+            .get_key_value(name)
+            .map(|(k, p)| (k.as_str(), p))
+    }
+
+    /// The appearance in effect: the system's, unless `theme.appearance` forces one.
+    pub fn appearance(&self, system: Appearance) -> Appearance {
+        match self.theme.appearance {
+            AppearanceMode::System => system,
+            AppearanceMode::Dark => Appearance::Dark,
+            AppearanceMode::Light => Appearance::Light,
+        }
+    }
+
+    /// The theme for the system appearance and a profile: the scheme for the effective
+    /// appearance, then `[colors]`, `[dark_colors]` or `[light_colors]`, then the profile's
+    /// colours. Problems are reported and skipped.
+    pub fn theme(
+        &self,
+        system: Appearance,
+        profile: Option<&str>,
+    ) -> (Theme, Vec<ConfigDiagnostic>) {
+        let appearance = self.appearance(system);
+        let profile = self.profile_entry(profile);
+        let mut problems = Vec::new();
         let mut theme = Theme {
             bold_is_bright: self.terminal.bold_is_bright,
             minimum_contrast: self.terminal.minimum_contrast.max(1.0),
             background_opacity: self.window.opacity.clamp(0.0, 1.0),
             ..Theme::default()
         };
-        let layers = [
-            Some(&self.theme),
-            self.light_theme
-                .as_ref()
-                .filter(|_| appearance == Appearance::Light),
-            self.profile(profile).and_then(|p| p.theme.as_ref()),
-        ];
-        for layer in layers.into_iter().flatten() {
-            layer.apply(&mut theme, &mut warnings);
+
+        let (scheme, profile_field, fallback) = match appearance {
+            Appearance::Dark => (("dark", &self.theme.dark), "dark_theme", "kukka-dark"),
+            Appearance::Light => (("light", &self.theme.light), "light_theme", "kukka-light"),
+        };
+        let profile_scheme = profile.and_then(|(name, p)| {
+            let chosen = match appearance {
+                Appearance::Dark => p.dark_theme.as_deref(),
+                Appearance::Light => p.light_theme.as_deref(),
+            };
+            Some((chosen?, vec!["profiles", name, profile_field]))
+        });
+        let (name, keys) = profile_scheme.unwrap_or((scheme.1.as_str(), vec!["theme", scheme.0]));
+        let scheme = match self.scheme(name) {
+            Ok(scheme) => scheme,
+            Err(message) => {
+                problems.push(self.diagnostic(&keys, message));
+                builtin_scheme(fallback).cloned().unwrap_or_default()
+            }
+        };
+        let mut warnings = Vec::new();
+        scheme.variant(appearance).apply(&mut theme, &mut warnings);
+        for (field, message) in warnings.drain(..) {
+            problems.push(ConfigDiagnostic::new(format!(
+                "colour scheme `{name}`: {field}: {message}"
+            )));
         }
-        (theme, warnings)
+
+        let mode_colors = match appearance {
+            Appearance::Dark => ("dark_colors", &self.dark_colors),
+            Appearance::Light => ("light_colors", &self.light_colors),
+        };
+        let profile_colors = profile.and_then(|(name, p)| Some((name, p.colors.as_ref()?)));
+        let layers = [
+            (vec!["colors"], &self.colors),
+            (vec![mode_colors.0], mode_colors.1),
+        ]
+        .into_iter()
+        .chain(profile_colors.map(|(name, colors)| (vec!["profiles", name, "colors"], colors)));
+        for (keys, layer) in layers {
+            layer.apply(&mut theme, &mut warnings);
+            for (field, message) in warnings.drain(..) {
+                let mut path = keys.clone();
+                path.push(&field);
+                problems.push(self.diagnostic(&path, message));
+            }
+        }
+        (theme, problems)
+    }
+
+    /// The colour scheme `name` resolves to.
+    fn scheme(&self, name: &str) -> Result<ColorScheme, String> {
+        match self.source.schemes.get(name) {
+            Some(result) => result.clone(),
+            None => schemes::find_scheme(name, None),
+        }
+    }
+
+    /// Scheme names the config refers to.
+    fn scheme_names(&self) -> impl Iterator<Item = &str> {
+        let profiles = self
+            .profiles
+            .values()
+            .flat_map(|p| p.dark_theme.iter().chain(&p.light_theme));
+        [&self.theme.dark, &self.theme.light]
+            .into_iter()
+            .chain(profiles)
+            .map(String::as_str)
     }
 
     /// Shortcuts: platform defaults plus the `[keybindings]` table. Invalid entries are
     /// reported and skipped.
-    pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<String>) {
+    pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {
         let mut bindings = KeyBindings::defaults(platform);
-        let warnings = bindings.apply(
-            self.keybindings
+        let mut problems = Vec::new();
+        for (chord, action) in &self.keybindings {
+            for message in bindings.apply([(chord.as_str(), action.as_str())]) {
+                problems.push(self.diagnostic(&["keybindings", chord], message));
+            }
+        }
+        (bindings, problems)
+    }
+
+    /// Everything wrong with this config that did not stop it from loading: unknown
+    /// shortcuts and actions, invalid colours, missing schemes and profiles, secrets.
+    pub fn diagnostics(&self, platform: Platform) -> Vec<ConfigDiagnostic> {
+        let mut out = self.keybindings(platform).1;
+        let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
+        for profile in profiles {
+            for system in [Appearance::Dark, Appearance::Light] {
+                out.extend(self.theme(system, profile).1);
+            }
+        }
+        for (key, name) in [
+            ("default_profile", &self.default_profile),
+            ("profile", &self.hotkey.profile),
+        ] {
+            if let Some(name) = name.as_deref().filter(|n| !self.profiles.contains_key(*n)) {
+                let keys: &[&str] = if key == "profile" {
+                    &["hotkey", key]
+                } else {
+                    &[key]
+                };
+                out.push(self.diagnostic(keys, format!("no profile named `{name}`")));
+            }
+        }
+        let shortcut = &self.hotkey.shortcut;
+        if !shortcut.is_empty() && shortcut.parse::<KeyChord>().is_err() {
+            out.push(self.diagnostic(
+                &["hotkey", "shortcut"],
+                format!("invalid shortcut `{shortcut}`"),
+            ));
+        }
+        let envs = std::iter::once((vec!["terminal", "env"], &self.terminal.env)).chain(
+            self.profiles
                 .iter()
-                .map(|(chord, action)| (chord.as_str(), action.as_str())),
+                .map(|(name, p)| (vec!["profiles", name.as_str(), "env"], &p.env)),
         );
-        (bindings, warnings)
+        for (keys, env) in envs {
+            for name in env.keys().filter(|name| looks_secret(name)) {
+                let mut path = keys.clone();
+                path.push(name);
+                out.push(self.diagnostic(
+                    &path,
+                    format!("`{name}` looks like a secret; keep secrets out of the config (set it in your shell profile or a keychain)"),
+                ));
+            }
+        }
+        let mut unique = Vec::with_capacity(out.len());
+        for diagnostic in out {
+            if !unique.contains(&diagnostic) {
+                unique.push(diagnostic);
+            }
+        }
+        unique
+    }
+
+    /// A problem with the entry at `keys`, located in the source text when there is one.
+    fn diagnostic(&self, keys: &[&str], message: impl Into<String>) -> ConfigDiagnostic {
+        ConfigDiagnostic::at_key(message, self.source.text.as_deref(), keys)
+            .in_file(self.source.path.as_deref())
     }
 
     /// Everything a new session needs, for `profile` (or the default profile) at `size`.
@@ -329,51 +802,99 @@ impl Config {
     }
 }
 
-impl ThemeConfig {
-    /// Apply the colours set in this layer to `theme`.
-    fn apply(&self, theme: &mut Theme, warnings: &mut Vec<String>) {
-        let mut parse = |name: &str, value: &Option<String>| -> Option<Rgb> {
-            let value = value.as_deref()?;
+/// Environment variable names that usually hold credentials.
+fn looks_secret(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+    ]
+    .iter()
+    .any(|word| upper.contains(word))
+}
+
+impl ColorLayer {
+    /// Apply the colours set in this layer to `theme`; invalid ones are reported as
+    /// `(field, message)` and skipped.
+    pub(crate) fn apply(&self, theme: &mut Theme, warnings: &mut Vec<(String, String)>) {
+        let mut parse = |name: &str, value: Option<&str>| -> Option<Rgb> {
+            let value = value?;
             let color = kukka_vt::parse_color(value);
             if color.is_none() {
-                warnings.push(format!("theme.{name}: invalid colour `{value}`"));
+                warnings.push((name.to_owned(), format!("invalid colour `{value}`")));
             }
             color
         };
-        if let Some(c) = parse("foreground", &self.foreground) {
+        if let Some(c) = parse("foreground", self.foreground.as_deref()) {
             theme.foreground = c;
         }
-        if let Some(c) = parse("background", &self.background) {
+        if let Some(c) = parse("background", self.background.as_deref()) {
             theme.background = c;
         }
-        if let Some(c) = parse("cursor", &self.cursor) {
+        if let Some(c) = parse("cursor", self.cursor.as_deref()) {
             theme.cursor = Some(c);
         }
-        if let Some(c) = parse("cursor_text", &self.cursor_text) {
+        if let Some(c) = parse("cursor_text", self.cursor_text.as_deref()) {
             theme.cursor_text = Some(c);
         }
-        if let Some(c) = parse("selection_foreground", &self.selection_foreground) {
+        if let Some(c) = parse("selection_foreground", self.selection_foreground.as_deref()) {
             theme.selection_foreground = Some(c);
         }
-        if let Some(c) = parse("selection_background", &self.selection_background) {
+        if let Some(c) = parse("selection_background", self.selection_background.as_deref()) {
             theme.selection_background = Some(c);
         }
-        if let Some(c) = parse("search_match", &self.search_match) {
+        if let Some(c) = parse("search_match", self.search_match.as_deref()) {
             theme.search_match = c;
         }
-        if let Some(c) = parse("search_match_active", &self.search_match_active) {
+        if let Some(c) = parse("search_match_active", self.search_match_active.as_deref()) {
             theme.search_match_active = c;
         }
-        let entries = self.palette.iter().take(16).enumerate().chain(
-            self.palette_overrides
-                .iter()
-                .map(|(i, v)| (usize::from(*i), v)),
-        );
-        for (index, value) in entries {
-            if let Some(c) = parse(&format!("palette[{index}]"), &Some(value.clone())) {
+        for (index, value) in self.palette.iter().take(16).enumerate() {
+            if let Some(c) = parse("palette", Some(value)) {
                 theme.palette[index] = c;
             }
         }
+        for (index, value) in &self.palette_overrides {
+            if let Some(c) = parse("palette_overrides", Some(value)) {
+                theme.palette[usize::from(*index)] = c;
+            }
+        }
+    }
+
+    /// The layer as TOML (a scheme file).
+    pub fn to_toml(&self) -> String {
+        let mut doc = toml_edit::DocumentMut::new();
+        let mut fields = Vec::new();
+        self.collect_options(
+            &Self::default(),
+            SectionInfo { key: "", title: "" },
+            &mut fields,
+        );
+        for option in fields {
+            let field = option.key.as_str();
+            match option.value {
+                ConfigValue::Table(pairs) if !pairs.is_empty() => {
+                    let table: toml_edit::InlineTable = pairs
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), toml_edit::Value::from(v.as_str())))
+                        .collect();
+                    doc[field] = toml_edit::value(table);
+                }
+                ConfigValue::List(items) if items.is_empty() => {}
+                value => {
+                    if let Some(v) = value.to_toml() {
+                        doc[field] = toml_edit::value(v);
+                    }
+                }
+            }
+        }
+        doc.to_string()
     }
 }
 
@@ -386,162 +907,5 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Watches the config file and calls back with the reloaded config after it changes.
-/// Editors that save by writing a new file and renaming it over the old one are handled.
-pub struct ConfigWatcher {
-    _debouncer: Debouncer<RecommendedWatcher>,
-}
-
-impl ConfigWatcher {
-    /// Watch `path`. `on_change` runs on the watcher's thread with the new config, or the
-    /// error if the file no longer parses (keep the old config then).
-    pub fn watch(
-        path: PathBuf,
-        on_change: impl Fn(Result<Config, ConfigError>) + Send + 'static,
-    ) -> notify_debouncer_mini::notify::Result<Self> {
-        let dir = path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        std::fs::create_dir_all(&dir).map_err(notify_debouncer_mini::notify::Error::io)?;
-        // Event paths are canonical on some platforms (e.g. /private/var on macOS).
-        let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-        let file_name = path.file_name().map(ToOwned::to_owned);
-        let mut debouncer = new_debouncer(
-            Duration::from_millis(50),
-            move |result: DebounceEventResult| {
-                let Ok(events) = result else { return };
-                let ours = events.iter().any(|event| {
-                    event.path.file_name() == file_name.as_deref()
-                        && event.path.parent().is_some_and(|parent| {
-                            parent == canonical_dir
-                                || parent.canonicalize().is_ok_and(|p| p == canonical_dir)
-                        })
-                });
-                if ours {
-                    on_change(Config::load(&path));
-                }
-            },
-        )?;
-        debouncer
-            .watcher()
-            .watch(&dir, RecursiveMode::NonRecursive)?;
-        Ok(Self {
-            _debouncer: debouncer,
-        })
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_file_is_the_default() {
-        assert_eq!(Config::from_toml("").unwrap(), Config::default());
-    }
-
-    #[test]
-    fn template_parses_to_the_defaults() {
-        assert_eq!(Config::from_toml(TEMPLATE).unwrap(), Config::default());
-    }
-
-    #[test]
-    fn parses_a_full_config() {
-        let config = Config::from_toml(
-            r##"
-            default_profile = "work"
-
-            [font]
-            family = "JetBrains Mono"
-            size = 14.5
-
-            [terminal]
-            scrollback_mb = 128
-            cursor_style = "bar"
-            option_as_alt = "left"
-            env = { EDITOR = "nvim" }
-
-            [theme]
-            foreground = "#eeeeee"
-            background = "black"
-            palette = ["#000000", "#ff0000"]
-            palette_overrides = { 196 = "#ff1111" }
-
-            [light_theme]
-            background = "#ffffff"
-            foreground = "#111111"
-
-            [profiles.work]
-            command = ["/bin/bash", "-l"]
-            cwd = "~/work"
-            env = { WORK = "1" }
-            theme = { cursor = "orange" }
-
-            [keybindings]
-            "cmd+t" = "unbind"
-            "cmd+shift+t" = "new_tab"
-            "##,
-        )
-        .unwrap();
-        assert_eq!(config.font.family.as_deref(), Some("JetBrains Mono"));
-
-        let (dark, warnings) = config.theme(Appearance::Dark, None);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(dark.background, Rgb::new(0, 0, 0));
-        assert_eq!(dark.palette[1], Rgb::new(0xff, 0, 0));
-        assert_eq!(dark.palette[196], Rgb::new(0xff, 0x11, 0x11));
-        assert_eq!(
-            dark.cursor,
-            Some(Rgb::new(0xff, 0xa5, 0x00)),
-            "from the default profile"
-        );
-        let (light, _) = config.theme(Appearance::Light, None);
-        assert_eq!(light.background, Rgb::new(0xff, 0xff, 0xff));
-
-        let session = config.session_config(None, Appearance::Dark, GridSize::new(80, 24));
-        assert_eq!(session.command, vec!["/bin/bash", "-l"]);
-        assert!(session.env.contains(&("EDITOR".into(), "nvim".into())));
-        assert!(session.env.contains(&("WORK".into(), "1".into())));
-        assert_eq!(session.scrollback_bytes, Some(128 << 20));
-        assert_eq!(session.cursor_style, CursorStyle::Bar);
-        assert!(session.cwd.unwrap().ends_with("work"));
-
-        let (bindings, warnings) = config.keybindings(Platform::MacOs);
-        assert!(warnings.is_empty());
-        assert_eq!(
-            bindings
-                .chord_for(crate::action::Action::NewTab)
-                .unwrap()
-                .to_string(),
-            "shift+super+t"
-        );
-    }
-
-    #[test]
-    fn reports_errors() {
-        let err = Config::from_toml("[font]\nsise = 12\n").unwrap_err();
-        assert!(err.contains("sise"), "{err}");
-        let config = Config::from_toml("[theme]\nforeground = \"not-a-colour\"\n").unwrap();
-        let (_, warnings) = config.theme(Appearance::Dark, None);
-        assert_eq!(warnings.len(), 1);
-    }
-
-    #[test]
-    fn watcher_reports_changes() {
-        let dir = std::env::temp_dir().join(format!("kukka-config-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("config.toml");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _watcher = ConfigWatcher::watch(path.clone(), move |result| {
-            let _ = tx.send(result.map(|c| c.font.size));
-        })
-        .unwrap();
-        // Save the way editors do: write elsewhere, rename over the file.
-        let tmp = dir.join("config.toml.tmp");
-        std::fs::write(&tmp, "[font]\nsize = 20\n").unwrap();
-        std::fs::rename(&tmp, &path).unwrap();
-        let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-        assert!((size - 20.0).abs() < f32::EPSILON);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

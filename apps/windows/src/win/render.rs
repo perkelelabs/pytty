@@ -62,6 +62,13 @@ impl PaneRender {
         if !self.visible || self.renderer.is_none() || !(self.force || self.session.needs_render()) {
             return false;
         }
+        self.refresh();
+        true
+    }
+
+    /// Bring the frame up to date (and present it when there is a renderer), regardless of
+    /// visibility. The frame is only ever filled under this pane's lock.
+    pub fn refresh(&mut self) {
         self.force = false;
         match self.session.fill_frame(&mut self.frame) {
             Ok(true) => {
@@ -75,7 +82,19 @@ impl PaneRender {
             Err(err) => log!("fill_frame pane {} failed: {err}", self.pane.get()),
         }
         self.update_state();
-        true
+    }
+
+    /// The visible screen as text, one line per row, trailing blanks trimmed.
+    pub fn screen_text(&self) -> String {
+        self.frame
+            .rows
+            .iter()
+            .map(|row| {
+                let line: String = row.cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect();
+                line.trim_end().to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn update_state(&mut self) {

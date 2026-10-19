@@ -313,6 +313,47 @@ fn matches_span_soft_wrapped_rows_and_wide_characters() {
 }
 
 #[test]
+fn matches_across_a_wide_character_that_wrapped() {
+    // The wide character does not fit in the last column and starts the next row.
+    let mut vt = Vt::new(10, 3).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed("012345678\u{65e5}x".as_bytes());
+    assert_eq!(
+        vt.search(&SearchQuery::literal("8\u{65e5}"))
+            .unwrap()
+            .total_matches,
+        1
+    );
+    assert_eq!(
+        highlights(&mut vt, &mut view),
+        vec![(0, 8, 9, false), (1, 0, 1, false)]
+    );
+}
+
+#[test]
+fn matches_after_grapheme_clusters() {
+    let line = "e\u{301}\u{2764}\u{fe0f}\u{1f468}\u{200d}\u{1f469} x";
+    // Every codepoint with a width gets its own cells unless grapheme clustering (mode
+    // 2027) is on, which makes the heart with VS16 and the ZWJ sequence one wide cell
+    // each. The last line is printed with clustering, which is then turned off again.
+    for (before, after, col) in [
+        ("", "", 7),
+        ("\x1b[?2027h", "", 6),
+        ("\x1b[?2027h", "\x1b[?2027l", 6),
+    ] {
+        let mut vt = Vt::new(20, 3).unwrap();
+        let mut view = RenderView::new().unwrap();
+        vt.feed(format!("{before}{line}{after}").as_bytes());
+        vt.search(&SearchQuery::literal("x")).unwrap();
+        assert_eq!(
+            highlights(&mut vt, &mut view),
+            vec![(0, col, col, false)],
+            "{before:?} {after:?}"
+        );
+    }
+}
+
+#[test]
 fn follows_new_output_and_selects_matches() {
     let mut vt = Vt::new(20, 3).unwrap();
     let mut view = RenderView::new().unwrap();
@@ -357,6 +398,56 @@ fn follows_new_output_and_selects_matches() {
     // A reset clears everything; the search starts over on the empty screen.
     vt.reset();
     assert_eq!(vt.search_progress().total_matches, 0);
+}
+
+#[test]
+fn follows_rows_rewritten_in_place() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed(b"foo\r\nbar\r\nfoo");
+    assert_eq!(
+        vt.search(&SearchQuery::literal("foo"))
+            .unwrap()
+            .total_matches,
+        2
+    );
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    // A program rewrites rows above the cursor; the selected match stays selected.
+    vt.feed(b"\x1b[1;1Hqux");
+    let status = vt.search_progress();
+    assert_eq!((status.total_matches, status.selected), (1, Some(0)));
+    vt.feed(b"\x1b[2;1Hfoo");
+    assert_eq!(vt.search_progress().total_matches, 2);
+    assert_eq!(
+        highlights(&mut vt, &mut view),
+        vec![(1, 0, 2, false), (2, 0, 2, true)]
+    );
+}
+
+#[test]
+fn matches_follow_dropped_scrollback() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.set_scrollback_limit(Some(1)).unwrap();
+    let query = SearchQuery::regex(r"^x\d*7$");
+    vt.search(&query).unwrap();
+    let mut most = 0;
+    for i in 0..20_000 {
+        vt.feed(format!("\r\nx{i}").as_bytes());
+        // Catch up now and then, as frames do, so the search follows incrementally.
+        if i % 100 == 0 {
+            most = most.max(vt.search_progress().total_matches);
+        }
+    }
+    let total = vt.scrollbar().total;
+    assert!(total < 20_000, "old scrollback was dropped: {total} rows");
+    let kept = vt.search_progress();
+    let kept_highlights = highlights(&mut vt, &mut view);
+    // Searching afresh finds exactly the same.
+    let fresh = vt.search(&query).unwrap();
+    assert_eq!(kept.total_matches, fresh.total_matches);
+    assert_eq!(kept_highlights, highlights(&mut vt, &mut view));
+    assert!(kept.total_matches > 0 && kept.total_matches <= most);
 }
 
 #[test]

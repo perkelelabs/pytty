@@ -1,7 +1,11 @@
 //! One wgpu device per process and backend set, shared by every renderer (pane): devices
 //! are heavy, and creating one costs 15-20 ms.
+//!
+//! Renderers of different panes may run on different threads. wgpu's `Surface::configure`
+//! waits for the whole device to go idle and fails if another thread submits meanwhile, so
+//! configuring, submitting, presenting and waiting all happen under [`Gpu::lock_queue`].
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::{RenderError, SurfaceTarget};
 
@@ -11,6 +15,7 @@ pub(super) struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub max_texture_size: u32,
+    queue_lock: Mutex<()>,
 }
 
 static SHARED: Mutex<Vec<(wgpu::Backends, Weak<Gpu>)>> = Mutex::new(Vec::new());
@@ -55,9 +60,16 @@ impl Gpu {
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| RenderError::Device(e.to_string()))?;
-        let gpu = Arc::new(Gpu { instance, adapter, device, queue, max_texture_size });
+        let gpu = Arc::new(Gpu { instance, adapter, device, queue, max_texture_size, queue_lock: Mutex::new(()) });
         shared.push((backends, Arc::downgrade(&gpu)));
         Ok((gpu, surface))
+    }
+}
+
+impl Gpu {
+    /// Held while configuring a surface, submitting, presenting or waiting on the queue.
+    pub fn lock_queue(&self) -> MutexGuard<'_, ()> {
+        self.queue_lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

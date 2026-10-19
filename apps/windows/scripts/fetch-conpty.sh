@@ -46,7 +46,16 @@ if [[ ! -f "$pkg" ]] || [[ "$(sha256 "$pkg")" != "$SHA256" ]]; then
   mv "$pkg.part" "$pkg"
 fi
 
-# A .nupkg is a zip. conpty.dll looks for OpenConsole.exe next to itself first.
-unzip -p "$pkg" "runtimes/win-$arch/native/conpty.dll" > "$out/conpty.dll"
-unzip -p "$pkg" "build/native/runtimes/$arch/OpenConsole.exe" > "$out/OpenConsole.exe"
+# A .nupkg is a zip (Git Bash on Windows may lack unzip; Python is on every runner).
+extract() {
+  if command -v unzip >/dev/null; then
+    unzip -p "$pkg" "$1" > "$2"
+  else
+    "$(command -v python3 || command -v python)" -I -c \
+      'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$1" > "$2"
+  fi
+}
+# conpty.dll looks for OpenConsole.exe next to itself first.
+extract "runtimes/win-$arch/native/conpty.dll" "$out/conpty.dll"
+extract "build/native/runtimes/$arch/OpenConsole.exe" "$out/OpenConsole.exe"
 echo "ConPTY $VERSION ($arch) -> $out"

@@ -34,6 +34,7 @@ use windows::core::{PCWSTR, Result, w};
 use super::compositor::Gpu;
 use super::theme::Theme;
 use super::util::{log, pcwstr, wide};
+use super::notify::{self, Toaster};
 use super::render::RenderThread;
 use super::window::{self, Window, WindowKind};
 use super::clipboard;
@@ -56,7 +57,7 @@ pub struct App {
     hinstance: HINSTANCE,
     workspace: RefCell<Option<Workspace>>,
     gpu: RefCell<Option<Rc<Gpu>>>,
-    /// Smoke-test mode: a GPU failure is not fatal and not retried.
+    /// Test mode (smoke exit or debug script): a GPU failure is not fatal and not retried.
     smoke: bool,
     gpu_failed: Cell<bool>,
     windows: RefCell<Vec<Weak<Window>>>,
@@ -68,6 +69,10 @@ pub struct App {
     /// Where the next new window goes (tab dragged out of a window), screen pixels.
     next_window_at: Cell<Option<POINT>>,
     taskbar: RefCell<Option<ITaskbarList3>>,
+    /// Self-test script for the first window (`KUKKA_DEBUG_SCRIPT`).
+    debug_script: RefCell<Option<window::Script>>,
+    exit_code: Cell<i32>,
+    toaster: RefCell<Option<Toaster>>,
 }
 
 impl App {
@@ -87,7 +92,11 @@ impl App {
             renderer: RenderThread::spawn(),
             next_window_at: Cell::new(None),
             taskbar: RefCell::new(None),
+            debug_script: RefCell::new(window::Script::from_env()),
+            exit_code: Cell::new(0),
+            toaster: RefCell::new(None),
         });
+        notify::register(hinstance);
         app.register_classes()?;
         app.create_message_window()?;
         app.register_hotkey();
@@ -167,6 +176,20 @@ impl App {
     /// Input or layout changed something visible: let the render thread look.
     pub fn wake_renderer(&self) {
         self.renderer.wake();
+    }
+
+    pub fn take_debug_script(&self) -> Option<window::Script> {
+        self.debug_script.borrow_mut().take()
+    }
+
+    /// Close every window and leave the message loop with `code`.
+    pub fn quit(&self, code: i32) {
+        self.exit_code.set(code);
+        for window in self.live_windows() {
+            window.destroy();
+        }
+        // SAFETY: ends our own message loop.
+        unsafe { PostQuitMessage(code) };
     }
 
     pub fn take_next_window_position(&self) -> Option<POINT> {
@@ -271,8 +294,16 @@ impl App {
             }
             // Windows has no primary selection.
             WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
-            WorkspaceEvent::ShowFind { pane } => log!("find bar not implemented on Windows yet (pane {})", pane.get()),
-            WorkspaceEvent::SearchUpdated { .. } => {}
+            WorkspaceEvent::ShowFind { pane } => {
+                if let Some(window) = self.window_of_pane(pane) {
+                    window.show_find(pane);
+                }
+            }
+            WorkspaceEvent::SearchUpdated { pane, status } => {
+                if let Some(window) = self.window_of_pane(pane) {
+                    window.find_status(pane, &status);
+                }
+            }
             WorkspaceEvent::FontSizeChanged { window, .. } => {
                 if let Some(window) = self.window(window) {
                     window.font_changed();
@@ -293,13 +324,7 @@ impl App {
                 }
             }
             WorkspaceEvent::ConfigFailed(message) => log!("config not reloaded: {message}"),
-            WorkspaceEvent::Quit => {
-                for window in self.live_windows() {
-                    window.destroy();
-                }
-                // SAFETY: ends our own message loop.
-                unsafe { PostQuitMessage(0) };
-            }
+            WorkspaceEvent::Quit => self.quit(0),
         }
     }
 
@@ -337,10 +362,13 @@ impl App {
                 }
             }
             Event::Notification { title, body } => {
-                // Toasts need an AppUserModelID from an installed shortcut; until packaging
-                // exists, draw attention through the taskbar.
-                log!("notification: {title}: {body}");
-                if let Some(window) = window {
+                let Some(window) = window else { return };
+                // Someone looking at that very pane needs no toast.
+                if window.is_showing(pane) {
+                    return;
+                }
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                    log!("toast failed ({err}); flashing the taskbar instead");
                     window.bell();
                 }
             }
@@ -357,6 +385,14 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId) -> Result<()> {
+        if self.toaster.borrow().is_none() {
+            *self.toaster.borrow_mut() = Some(Toaster::new()?);
+        }
+        let toaster = self.toaster.borrow();
+        toaster.as_ref().expect("created above").show(title, body, hwnd, pane.get())
     }
 
     /// Paste with the core's safety check; risky text asks first.
@@ -447,6 +483,7 @@ impl App {
             if RegisterClassExW(&messages) == 0 {
                 return Err(windows::core::Error::from_thread());
             }
+            super::findbar::FindBar::register_class(self.hinstance)?;
         }
         Ok(())
     }
@@ -570,12 +607,12 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     }
 }
 
-/// Runs the app; the error is a user-facing message.
-pub fn run() -> std::result::Result<(), String> {
+/// Runs the app and returns its exit code; the error is a user-facing message.
+pub fn run() -> std::result::Result<i32, String> {
     run_app().map_err(|err| err.message())
 }
 
-fn run_app() -> Result<()> {
+fn run_app() -> Result<i32> {
     // SAFETY: process/thread initialisation before any window exists.
     unsafe {
         // Normally already set by the manifest (then this fails harmlessly).
@@ -584,15 +621,18 @@ fn run_app() -> Result<()> {
         OleInitialize(None)?;
     }
     let smoke_exit_ms = std::env::var(SMOKE_EXIT_ENV).ok().and_then(|v| v.parse::<u32>().ok());
-    let app = App::new(smoke_exit_ms.is_some())?;
-    match smoke_exit_ms {
-        Some(ms) => {
-            let _ = app.gpu();
-            // SAFETY: timer on our own message window.
-            unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
-        }
+    // Test runs (smoke exit or a debug script) keep going without a GPU and log instead.
+    let testing = smoke_exit_ms.is_some() || std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some();
+    let app = App::new(testing)?;
+    if testing {
+        let _ = app.gpu();
+    } else {
         // Fail fast with a message box if Direct3D/DirectComposition are unavailable.
-        None => drop(app.gpu()?),
+        drop(app.gpu()?);
+    }
+    if let Some(ms) = smoke_exit_ms {
+        // SAFETY: timer on our own message window.
+        unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
     }
     let opened = app.ws().open_window(None);
     if let Err(err) = opened {
@@ -600,7 +640,7 @@ fn run_app() -> Result<()> {
         log!("could not start a shell: {err}");
         fatal(&format!("could not start a shell: {err}"));
         app.shutdown();
-        return Ok(());
+        return Ok(1);
     }
     app.pump();
 
@@ -612,11 +652,12 @@ fn run_app() -> Result<()> {
             DispatchMessageW(&msg);
         }
     }
+    let code = app.exit_code.get();
     app.shutdown();
     drop(app);
     // SAFETY: balances OleInitialize on this thread.
     unsafe { OleUninitialize() };
-    Ok(())
+    Ok(code)
 }
 
 pub fn fatal(message: &str) {

@@ -21,7 +21,9 @@ use kukka_vt::{
 use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
-use crate::config::{Appearance, Config, ConfigError, ConfigWatcher};
+use crate::config::{
+    Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue, ConfigWatcher,
+};
 use crate::layout::{
     LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
 };
@@ -80,12 +82,14 @@ pub enum WorkspaceEvent {
     ToggleFullscreen(WindowId),
     /// Open the config file in the user's editor (it exists; a template was written if not).
     OpenConfig(PathBuf),
-    /// The config file was (re)loaded; `warnings` lists entries that were ignored.
+    /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
+    /// their line and column. Clear a config problem banner when this has none.
     ConfigReloaded {
-        warnings: Vec<String>,
+        warnings: Vec<ConfigDiagnostic>,
     },
-    /// The config file failed to load; the previous config stays in effect.
-    ConfigFailed(String),
+    /// The config file failed to load (with the line and column of the problem); the
+    /// previous config stays in effect.
+    ConfigFailed(ConfigDiagnostic),
     /// The user asked to quit.
     Quit,
 }
@@ -132,7 +136,7 @@ const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
 /// The app model; see the module docs.
 pub struct Workspace {
     config: Config,
-    config_path: Option<PathBuf>,
+    config_file: Option<ConfigFile>,
     appearance: Appearance,
     platform: Platform,
     bindings: KeyBindings,
@@ -150,13 +154,13 @@ pub struct Workspace {
 
 impl Workspace {
     /// A workspace with `config` and no config file. Returns config warnings.
-    pub fn new(config: Config, notifier: Notifier) -> (Self, Vec<String>) {
+    pub fn new(config: Config, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
         let platform = Platform::current();
-        let (bindings, mut warnings) = config.keybindings(platform);
-        warnings.extend(config.theme(Appearance::Dark, None).1);
+        let bindings = config.keybindings(platform).0;
+        let warnings = config.diagnostics(platform);
         let workspace = Self {
             config,
-            config_path: None,
+            config_file: None,
             appearance: Appearance::Dark,
             platform,
             bindings,
@@ -174,25 +178,27 @@ impl Workspace {
 
     /// Load the config file (at `path`, or the platform location) and reload it whenever
     /// it changes. A broken file falls back to the defaults; problems are returned.
-    pub fn load(path: Option<PathBuf>, notifier: Notifier) -> (Self, Vec<String>) {
-        let path = path.or_else(Config::default_path);
+    pub fn load(path: Option<PathBuf>, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
+        let file = path
+            .map(ConfigFile::new)
+            .or_else(ConfigFile::at_default_path);
         let mut diagnostics = Vec::new();
-        let config = path
-            .as_deref()
-            .map(Config::load)
+        let config = file
+            .as_ref()
+            .map(ConfigFile::load)
             .transpose()
             .unwrap_or_else(|err| {
-                diagnostics.push(err.to_string());
+                diagnostics.push(err.diagnostic());
                 None
             })
             .unwrap_or_default();
         let (mut workspace, warnings) = Self::new(config, notifier);
         diagnostics.extend(warnings);
-        if let Some(path) = path {
+        if let Some(file) = file {
             let reloaded = workspace.reloaded.clone();
             let notifier = workspace.notifier.clone();
             let pending = workspace.notify_pending.clone();
-            let watcher = ConfigWatcher::watch(path.clone(), move |result| {
+            let watcher = file.watch(move |result| {
                 *reloaded.lock() = Some(result);
                 if !pending.swap(true, Ordering::AcqRel) {
                     notifier(Notify::Workspace);
@@ -200,9 +206,11 @@ impl Workspace {
             });
             match watcher {
                 Ok(watcher) => workspace._watcher = Some(watcher),
-                Err(err) => diagnostics.push(format!("config hot reload is off: {err}")),
+                Err(err) => diagnostics.push(ConfigDiagnostic::new(format!(
+                    "config hot reload is off: {err}"
+                ))),
             }
-            workspace.config_path = Some(path);
+            workspace.config_file = Some(file);
         }
         (workspace, diagnostics)
     }
@@ -212,7 +220,30 @@ impl Workspace {
     }
 
     pub fn config_path(&self) -> Option<&Path> {
-        self.config_path.as_deref()
+        self.config_file.as_ref().map(ConfigFile::path)
+    }
+
+    /// Set one option in the config file (`font.size`, `theme.dark`...), keeping the
+    /// file's comments, and apply it now (`ConfigReloaded` follows). `ConfigValue::Unset`
+    /// restores the default. Invalid keys and values are rejected without writing.
+    pub fn set_config(
+        &mut self,
+        key: &str,
+        value: impl Into<ConfigValue>,
+    ) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = file.set(key, value)?;
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// The renderer font for a window at its current size: pass it to
+    /// `Renderer::new` / `Renderer::set_font`.
+    pub fn font_config(&self, window: WindowId) -> kukka_text::FontConfig {
+        let points = self
+            .window(window)
+            .map_or(self.config.font.size, |w| w.font_size);
+        self.config.font_config(points)
     }
 
     pub fn keybindings(&self) -> &KeyBindings {
@@ -508,7 +539,7 @@ impl Workspace {
                     target: ClipboardTarget::Primary,
                 });
             }
-            if self.config.terminal.copy_on_select {
+            if self.config.clipboard.copy_on_select {
                 self.push(WorkspaceEvent::CopyToClipboard {
                     text,
                     target: ClipboardTarget::Standard,
@@ -530,7 +561,7 @@ impl Workspace {
         let Some(session) = self.session(pane) else {
             return Ok(PasteOutcome::Pasted);
         };
-        if self.config.terminal.confirm_paste {
+        if self.config.clipboard.confirm_paste {
             session.paste(text)
         } else {
             session.paste_unchecked(text).map(|()| PasteOutcome::Pasted)
@@ -622,7 +653,7 @@ impl Workspace {
                     index.is_some() && index == active,
                 )
             }
-            Action::OpenConfig | Action::ReloadConfig => (self.config_path.is_some(), false),
+            Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
             Action::Unbind => (false, false),
             _ => (session.is_some(), false),
         }
@@ -780,23 +811,21 @@ impl Workspace {
             }
             Action::ToggleFullscreen => self.push(WorkspaceEvent::ToggleFullscreen(window)),
             Action::OpenConfig => {
-                let Some(path) = self.config_path.clone() else {
+                let Some(file) = self.config_file.clone() else {
                     return Ok(false);
                 };
-                if let Err(err) = Config::create_if_missing(&path) {
-                    self.push(WorkspaceEvent::ConfigFailed(format!(
-                        "cannot create {}: {err}",
-                        path.display()
-                    )));
+                if let Err(err) = file.create_if_missing() {
+                    self.push(WorkspaceEvent::ConfigFailed(err.diagnostic()));
                     return Ok(false);
                 }
-                self.push(WorkspaceEvent::OpenConfig(path));
+                self.push(WorkspaceEvent::OpenConfig(file.path().to_owned()));
             }
             Action::ReloadConfig => {
-                let Some(path) = self.config_path.clone() else {
+                let Some(file) = &self.config_file else {
                     return Ok(false);
                 };
-                self.apply_config(Config::load(&path));
+                let result = file.load();
+                self.apply_config(result);
             }
             Action::Quit => self.push(WorkspaceEvent::Quit),
             Action::Unbind => return Ok(false),
@@ -969,9 +998,8 @@ impl Workspace {
             Ok(config) => {
                 let old_size = self.config.font.size;
                 self.config = config;
-                let (bindings, mut warnings) = self.config.keybindings(self.platform);
-                self.bindings = bindings;
-                warnings.extend(self.config.theme(self.appearance, None).1);
+                self.bindings = self.config.keybindings(self.platform).0;
+                let warnings = self.config.diagnostics(self.platform);
                 self.apply_theme();
                 let new_size = self.config.font.size;
                 if new_size != old_size {
@@ -988,7 +1016,7 @@ impl Workspace {
                 }
                 self.push(WorkspaceEvent::ConfigReloaded { warnings });
             }
-            Err(err) => self.push(WorkspaceEvent::ConfigFailed(err.to_string())),
+            Err(err) => self.push(WorkspaceEvent::ConfigFailed(err.diagnostic())),
         }
     }
 }

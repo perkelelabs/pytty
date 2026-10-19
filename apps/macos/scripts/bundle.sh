@@ -2,6 +2,9 @@
 # Builds Kukka.app.
 #   apps/macos/scripts/bundle.sh            debug, native arch (fast iteration)
 #   apps/macos/scripts/bundle.sh release    release, universal arm64 + x86_64
+#   apps/macos/scripts/bundle.sh bench      release optimizations, native arch, with the
+#                                           KUKKA_DEBUG_SCRIPT automation and without the
+#                                           hardened runtime so `sample` can attach
 # Output: target/macos/app/<config>/Kukka.app (override with KUKKA_APP_DIR).
 # Signing: ad-hoc unless KUKKA_SIGN_IDENTITY names a Developer ID identity.
 set -euo pipefail
@@ -21,7 +24,9 @@ fi
 case $config in
   debug) build=(swift build --package-path "$pkg") ;;
   release) build=(swift build --package-path "$pkg" -c release --arch arm64 --arch x86_64) ;;
-  *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+  bench) build=(swift build --package-path "$pkg" -c release --scratch-path "$pkg/.build/bench"
+                -Xswiftc -DKUKKA_AUTOMATION) ;;
+  *) echo "usage: $0 [debug|release|bench]" >&2; exit 2 ;;
 esac
 "${build[@]}"
 bin=$("${build[@]}" --show-bin-path)
@@ -44,7 +49,9 @@ cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-codesign --force --options runtime --timestamp=none \
+runtime=(--options runtime)
+[[ $config == bench ]] && runtime=()
+codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
   --entitlements "$pkg/Resources/Kukka.entitlements" \
   --sign "${KUKKA_SIGN_IDENTITY:--}" "$app"
 

@@ -106,6 +106,7 @@ final class WindowGroup {
             }()
             controller.group = self
             controller.show(tab, views: views)
+            controller.setTranslucent(core.windowOpacity < 1)
             guard let window = controller.window else { continue }
             if let previous {
                 // Keep the native tab order equal to the core's.
@@ -119,7 +120,7 @@ final class WindowGroup {
                       native.contains(where: { windows.tabID(of: $0).map { !members.contains($0) } ?? false }) {
                 // The core moved this tab out of another window's tab bar.
                 window.tabGroup?.removeWindow(window)
-                window.makeKeyAndOrderFront(nil)
+                FocusPolicy.show(window)
             } else if !window.isVisible {
                 placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
             }
@@ -128,7 +129,7 @@ final class WindowGroup {
         guard let active = activeTab, let controller = windows.tabs[active.id],
               let window = controller.window else { return }
         if isFirst || hasKeyWindow || !window.isVisible {
-            window.makeKeyAndOrderFront(nil)
+            FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
             window.tabGroup?.selectedWindow = window
         }
@@ -158,6 +159,6 @@ final class WindowGroup {
         } else {
             window.center()
         }
-        window.makeKeyAndOrderFront(nil)
+        FocusPolicy.show(window)
     }
 }

@@ -1,26 +1,26 @@
 import Foundation
 import KukkaCore
+import os
 import QuartzCore
 
-/// One thread with its own run loop where every pane's display link fires and frames are
-/// built and rendered, so a busy main thread (menus, live resize) never delays output and
-/// rendering never blocks input handling. The core renders through a thread-safe
-/// `KukkaSurface`.
+/// A pane's render thread: a run loop where its display link fires and its frames are built
+/// and rendered. One per pane, so heavy output in one pane (or waiting for its drawable)
+/// never delays another, a busy main thread never delays output, and rendering never blocks
+/// input handling. The core renders through a thread-safe `KukkaSurface`; the renderers'
+/// shared GPU device serializes device work internally (docs/rendering.md).
 nonisolated final class RenderThread: Thread, @unchecked Sendable {
-    static let shared: RenderThread = {
-        let thread = RenderThread()
-        thread.start()
-        thread.ready.wait()
-        return thread
-    }()
-
     private let ready = DispatchSemaphore(value: 0)
     private var runLoop: CFRunLoop!
+    /// Only touched on this thread.
+    private var stopped = false
 
-    private override init() {
+    /// Starts the thread and waits until its run loop accepts work.
+    init(name: String) {
         super.init()
-        name = "kukka-render"
+        self.name = name
         qualityOfService = .userInteractive
+        start()
+        ready.wait()
     }
 
     override func main() {
@@ -28,7 +28,15 @@ nonisolated final class RenderThread: Thread, @unchecked Sendable {
         // A run loop exits without sources; this port keeps it alive.
         RunLoop.current.add(NSMachPort(), forMode: .default)
         ready.signal()
-        while true { RunLoop.current.run(mode: .default, before: .distantFuture) }
+        while !stopped { _ = RunLoop.current.run(mode: .default, before: .distantFuture) }
+    }
+
+    /// Ends the thread after the work queued so far.
+    func stop() {
+        perform { [self] in
+            self.stopped = true
+            CFRunLoopStop(CFRunLoopGetCurrent())
+        }
     }
 
     /// Runs `block` on the render thread.
@@ -37,27 +45,97 @@ nonisolated final class RenderThread: Thread, @unchecked Sendable {
         CFRunLoopWakeUp(runLoop)
     }
 
-    /// Runs `block` on the render thread and waits for it (teardown).
-    func performAndWait(_ block: @escaping @Sendable () -> Void) {
+    /// Runs `block` on the render thread and waits for its result (teardown, stats).
+    func performAndWait<T: Sendable>(_ block: @escaping @Sendable () -> T) -> T {
         let done = DispatchSemaphore(value: 0)
+        let result = ResultBox<T>()
         perform {
-            block()
+            result.value = block()
             done.signal()
         }
         done.wait()
+        return result.value!
     }
 }
 
-/// A pane's display link and surface as the render thread sees them. Every field is only
-/// touched on the render thread.
+/// Routes the core's notifications (any thread): a pane's output wakes its renderer on the
+/// render thread directly, and the main thread gets one coalesced hop per batch for events,
+/// blink timers and VoiceOver. Heavy output so never floods the main queue.
+nonisolated final class NotifyRouter: Sendable {
+    static let shared = NotifyRouter()
+
+    private struct State {
+        var renderers: [UInt64: PaneRenderer] = [:]
+        var dirty: Set<UInt64> = []
+        var mainPending = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func register(_ renderer: PaneRenderer, pane: UInt64) {
+        state.withLock { $0.renderers[pane] = renderer }
+    }
+
+    func unregister(pane: UInt64) {
+        state.withLock { _ = $0.renderers.removeValue(forKey: pane) }
+    }
+
+    /// `pane` 0: the workspace has events.
+    func notify(pane: UInt64) {
+        let (renderer, hopToMain) = state.withLock { s -> (PaneRenderer?, Bool) in
+            if pane != 0 { s.dirty.insert(pane) }
+            let hop = !s.mainPending
+            s.mainPending = true
+            return (s.renderers[pane], hop)
+        }
+        renderer?.wake()
+        guard hopToMain else { return }
+        DispatchQueue.main.async {
+            let panes = self.state.withLock { s -> Set<UInt64> in
+                s.mainPending = false
+                defer { s.dirty.removeAll() }
+                return s.dirty
+            }
+            Core.shared?.handleNotifications(panes: panes)
+        }
+    }
+}
+
+/// A pane's display link and surface as its render thread sees them. `link` and `surface`
+/// are only touched on that thread.
 nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
+    private let thread: RenderThread
+    /// For diagnostics ("kukka-render-<pane>").
+    let name: String
     private var link: CADisplayLink?
     private var surface: OpaquePointer?
+    /// A wake is queued on the render thread; further wakes until it runs are free.
+    private let wakePending = OSAllocatedUnfairLock(initialState: false)
+
+    init(name: String) {
+        self.name = name
+        #if DEBUG || KUKKA_AUTOMATION
+        // Benchmark A/B: KUKKA_SHARED_RENDER_THREAD=1 renders every pane on one thread.
+        if ProcessInfo.processInfo.environment["KUKKA_SHARED_RENDER_THREAD"] != nil {
+            thread = Self.sharedThread
+            ownsThread = false
+            super.init()
+            return
+        }
+        #endif
+        thread = RenderThread(name: name)
+        ownsThread = true
+        super.init()
+    }
+
+    #if DEBUG || KUKKA_AUTOMATION
+    private static let sharedThread = RenderThread(name: "kukka-render-shared")
+    #endif
+    private let ownsThread: Bool
 
     /// Schedules `link` (created from the view on the main thread) on the render thread.
     func attach(_ link: CADisplayLink) {
         let link = UncheckedBox(link)
-        RenderThread.shared.perform { [self] in
+        thread.perform { [self] in
             self.link = link.value
             link.value.add(to: .current, forMode: .default)
         }
@@ -65,20 +143,28 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
 
     func setSurface(_ surface: OpaquePointer?) {
         let surface = UncheckedBox(surface)
-        RenderThread.shared.perform { [self] in
+        thread.perform { [self] in
             self.surface = surface.value
             self.link?.isPaused = false
         }
     }
 
-    /// New output or a resize: render on the next refresh.
+    /// New output or a resize: render on the next refresh. Any thread; coalesced.
     func wake() {
-        RenderThread.shared.perform { [self] in self.link?.isPaused = false }
+        let queued = wakePending.withLock { pending -> Bool in
+            defer { pending = true }
+            return pending
+        }
+        guard !queued else { return }
+        thread.perform { [self] in
+            self.wakePending.withLock { $0 = false }
+            self.link?.isPaused = false
+        }
     }
 
     /// Stops rendering; once this returns the surface may be freed.
     func detach() {
-        RenderThread.shared.performAndWait { [self] in
+        thread.performAndWait { [self] in
             self.link?.invalidate()
             self.link = nil
             self.surface = nil
@@ -86,12 +172,79 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
     }
 
     @objc func tick(_ link: CADisplayLink) {
-        // Idle until the next wake: no vsync callbacks while nothing changes.
-        guard let surface, kukka_surface_draw(surface) else {
+        guard let surface else {
             link.isPaused = true
             return
         }
+        #if DEBUG || KUKKA_AUTOMATION
+        let more = RenderStats.measure(pane: name) { kukka_surface_draw(surface) }
+        #else
+        let more = kukka_surface_draw(surface)
+        #endif
+        // Idle until the next wake: no vsync callbacks while nothing changes.
+        if !more { link.isPaused = true }
     }
+}
+
+#if DEBUG || KUKKA_AUTOMATION
+/// Per-tick cost of `kukka_surface_draw` on the render threads (benchmarks).
+nonisolated final class RenderStats: Sendable {
+    static let shared = RenderStats()
+    private struct Samples {
+        var cpu: [UInt64] = []
+        var wall: [UInt64] = []
+        var perThread: [String: Int] = [:]
+        /// Time between a thread's consecutive presents while it keeps rendering: what a
+        /// pane's frame rate looks like to the user.
+        var interval: [UInt64] = []
+        var lastTick: [String: UInt64] = [:]
+    }
+    private let samples = OSAllocatedUnfairLock(initialState: Samples())
+
+    /// `pane` keys the per-pane tick counts and frame intervals.
+    static func measure(pane: String, _ draw: () -> Bool) -> Bool {
+        let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let more = draw()
+        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0, wall = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0
+        let thread = pane
+        let end = w0 + wall
+        shared.samples.withLock {
+            guard $0.cpu.count < 1_000_000 else { return }
+            $0.cpu.append(cpu)
+            $0.wall.append(wall)
+            $0.perThread[thread, default: 0] += 1
+            // Only consecutive busy ticks count; an idle pane pauses its link.
+            if let last = $0.lastTick[thread], end - last < 500_000_000 { $0.interval.append(end - last) }
+            $0.lastTick[thread] = more ? end : nil
+        }
+        return more
+    }
+
+    /// Summary since the last call (ticks, CPU and wall time percentiles in ms), then resets.
+    func takeSummary() -> String {
+        let taken = samples.withLock { s in
+            defer { s = Samples() }
+            return s
+        }
+        let (cpu, wall, perThread, interval) = (taken.cpu, taken.wall, taken.perThread, taken.interval)
+        guard !cpu.isEmpty else { return "ticks 0" }
+        func line(_ name: String, _ v: [UInt64]) -> String {
+            let s = v.sorted()
+            func ms(_ x: UInt64) -> String { String(format: "%.3f", Double(x) / 1e6) }
+            let total = s.reduce(0, +)
+            return "\(name): mean \(ms(total / UInt64(s.count))) p50 \(ms(s[s.count / 2])) "
+                + "p99 \(ms(s[min(s.count - 1, s.count * 99 / 100)])) max \(ms(s.last!)) total \(ms(total))"
+        }
+        let threads = perThread.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        return "ticks \(cpu.count) (\(threads))\n" + line("cpu", cpu) + "\n" + line("wall", wall)
+            + (interval.isEmpty ? "" : "\n" + line("frame interval", interval))
+    }
+}
+#endif
+
+/// Carries a result back from the render thread; the semaphore orders the accesses.
+nonisolated private final class ResultBox<T>: @unchecked Sendable {
+    var value: T?
 }
 
 /// Moves a non-Sendable value to the render thread where only it touches it.

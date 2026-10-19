@@ -26,7 +26,7 @@ pub fn key_event(event: &gdk::KeyEvent, action: KeyAction) -> KeyEvent {
     let keycode = event.keycode();
     let unshifted = event
         .display()
-        .translate_key(keycode, gdk::ModifierType::empty(), event.layout() as i32)
+        .and_then(|d| d.translate_key(keycode, gdk::ModifierType::empty(), event.layout() as i32))
         .and_then(|(keyval, ..)| keyval.to_unicode())
         .filter(|c| !c.is_control());
     KeyEvent {
@@ -59,7 +59,11 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
         }
     }
     let key = match chord.key {
-        Key::Char(c) => gdk::Key::from_unicode(c).name()?.to_string(),
+        Key::Char(c) => {
+            // SAFETY: any u32 is a valid keyval; gdk_unicode_to_keyval returns one for every char.
+            let keyval: gdk::Key = unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) };
+            keyval.name()?.to_string()
+        }
         Key::Code(code) => keyval_name(code.w3c())?.to_owned(),
     };
     out.push_str(&key);

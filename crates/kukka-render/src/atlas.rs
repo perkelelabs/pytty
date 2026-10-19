@@ -10,7 +10,7 @@ use crate::backend::{AtlasKind, Backend};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GlyphKey {
-    Glyph { face: FaceId, glyph: u32, cols: u8 },
+    Glyph { face: FaceId, glyph: u32, fit: Option<u8> },
     Sprite(Sprite),
 }
 
@@ -94,7 +94,7 @@ impl GlyphAtlas {
             return Ok(entry.glyph.map(|(glyph, _)| glyph));
         }
         let bitmap = match key {
-            GlyphKey::Glyph { face, glyph, cols } => fonts.rasterize(face, glyph, cols),
+            GlyphKey::Glyph { face, glyph, fit } => fonts.rasterize(face, glyph, fit),
             GlyphKey::Sprite(sprite) => fonts.sprite(sprite),
         };
         let glyph = match bitmap {
@@ -204,7 +204,7 @@ mod tests {
         let face = fonts.face_for("a", FontStyle::Regular);
         let mut atlas = GlyphAtlas::with_sizes([128, 128], 256);
         atlas.begin_frame();
-        let key = |glyph| GlyphKey::Glyph { face, glyph, cols: 1 };
+        let key = |glyph| GlyphKey::Glyph { face, glyph, fit: None };
         let mut stored = 0;
         let mut glyph = 1;
         while atlas.get(key(glyph), &mut fonts).is_ok() {

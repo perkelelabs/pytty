@@ -63,6 +63,7 @@ pub unsafe extern "C" fn kukka_app_new(
         }
     });
     let (ws, startup_warnings) = Workspace::load(path, notifier);
+    let startup_warnings = startup_warnings.iter().map(ToString::to_string).collect();
     Box::into_raw(Box::new(KukkaApp { ws, startup_warnings }))
 }
 
@@ -205,6 +206,16 @@ pub unsafe extern "C" fn kukka_app_set_appearance(app: *mut KukkaApp, dark: bool
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
     f32::from(unsafe { self::app(app) }.ws.config().window.padding)
+}
+
+/// Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes
+/// its windows translucent with a blur behind the terminal.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_opacity(app: *mut KukkaApp) -> f32 {
+    unsafe { self::app(app) }.ws.config().window.opacity.clamp(0.0, 1.0)
 }
 
 /// Whether closing windows with running programs should be confirmed (`[window] confirm_close`).

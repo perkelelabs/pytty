@@ -4,8 +4,8 @@
 //! cargo run -p kukka-render --example frame_png -- [OUT.png] [--scene NAME] [--scale F]
 //!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
 //! ```
-//! Scenes: showcase (default), text, wide, presentation, box, decoration, cursor, overlay,
-//! transparent, image, busy (200x60 of code). `--bench N` then times N full redraws,
+//! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
+//! overlay, transparent, image, busy (200x60 of code). `--bench N` then times N full redraws,
 //! N one-row updates and N cursor-only frames (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
@@ -23,6 +23,7 @@ fn scene(name: &str) -> Option<Frame> {
         "text" => support::text_scene(),
         "wide" => support::wide_scene(),
         "presentation" => support::presentation_scene(),
+        "preedit" => support::preedit_scene(),
         "box" => support::box_scene(),
         "decoration" => support::decoration_scene(),
         "cursor" => support::cursor_scene(CursorShape::Block),

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
     DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
-    Session, TabId, WindowId, WindowSnapshot,
+    SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -27,7 +27,7 @@ use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON}
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
+    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
@@ -38,12 +38,18 @@ use super::dragdrop::{DropTarget, Dropped, paths_as_text};
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
 use super::paint::{self, ChromeView, Fonts, PreeditView};
+use super::findbar::FindBar;
+use super::notify;
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+
+mod debug;
+
+pub use debug::Script;
 
 pub const CLASS_NAME: PCWSTR = windows::core::w!("KukkaWindow");
 const DEFAULT_SIZE_DIP: (f32, f32) = (1024.0, 640.0);
@@ -52,7 +58,15 @@ const PANE_GAP_DIP: f32 = 2.0;
 /// Dividers are thin; grab them within this distance.
 const DIVIDER_GRAB_DIP: f32 = 4.0;
 const QUAKE_HEIGHT_FRACTION: f32 = 0.4;
+/// Windows Terminal's default `dropdownDuration`.
+const DROPDOWN_SECONDS: f64 = 0.2;
 const TIMER_BLINK: usize = 1;
+const TIMER_DROPDOWN_HIDE: usize = 3;
+/// Refreshes the find bar's match count while it is open (output keeps arriving).
+const TIMER_FIND_COUNT: usize = 4;
+const FIND_COUNT_MS: u32 = 250;
+/// Re-evaluate the active look after focus moved between this window and its find bar.
+const WM_APP_ACTIVE: u32 = WM_APP + 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -125,6 +139,10 @@ struct State {
     tab_drag: Option<TabDrag>,
     blink_timer: bool,
     blink_on: bool,
+    /// Dropdown height as a share of the work area (the user can drag the bottom edge).
+    dropdown_fraction: f32,
+    /// A slide-out is running; the window hides when it ends.
+    dropdown_hiding: bool,
     /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
     fit_pending: bool,
 }
@@ -206,6 +224,10 @@ pub struct Window {
     state: RefCell<State>,
     drop_target: RefCell<Option<IDropTarget>>,
     destroying: Cell<bool>,
+    script: RefCell<Option<Script>>,
+    /// The find bar (created on first use) and the pane it searches while open.
+    find: RefCell<Option<Rc<FindBar>>>,
+    find_pane: Cell<Option<PaneId>>,
 }
 
 impl Window {
@@ -222,7 +244,7 @@ impl Window {
                 fullscreen: None,
                 active: true,
                 focused: false,
-                theme: Theme::system(),
+                theme: Self::theme_for(kind),
                 snapshot: None,
                 chrome: ChromeLayout::default(),
                 hover: ChromeHit::None,
@@ -243,15 +265,21 @@ impl Window {
                 tab_drag: None,
                 blink_timer: false,
                 blink_on: true,
+                dropdown_fraction: QUAKE_HEIGHT_FRACTION,
+                dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
+            script: RefCell::new(None),
+            find: RefCell::new(None),
+            find_pane: Cell::new(None),
         });
 
         let (style, ex_style) = match kind {
             WindowKind::Normal => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP),
-            WindowKind::Quake => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP),
+            // WS_THICKFRAME only so the bottom edge can resize it (WM_NCCALCSIZE drops the frame).
+            WindowKind::Quake => (WS_POPUP | WS_THICKFRAME, WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP),
         };
         // The window procedure takes ownership of this reference in WM_NCCREATE and releases
         // it in WM_NCDESTROY.
@@ -289,7 +317,7 @@ impl Window {
             let st = window.state.borrow();
             (st.dpi, st.theme.dark)
         };
-        frame::apply_dwm(hwnd, dark, kind == WindowKind::Normal);
+        frame::apply_dwm(hwnd, dark, kind == WindowKind::Normal, kind == WindowKind::Normal);
         window.register_drop_target();
         window.layout_changed();
 
@@ -319,6 +347,9 @@ impl Window {
             }
         }
         log!("{kind:?} window created: dpi {dpi}, Windows build {}", frame::os_build());
+        if let Some(script) = app.take_debug_script() {
+            window.start_script(script);
+        }
         Ok(window)
     }
 
@@ -599,6 +630,7 @@ impl Window {
         if let Some((cw, ch, pad)) = fit {
             self.fit_to_grid(cw, ch, pad);
         }
+        self.place_find();
         self.app.wake_renderer();
     }
 
@@ -917,24 +949,35 @@ impl Window {
         self.invalidate();
     }
 
-    /// Quake window: show docked at the top of the monitor under the pointer, or hide.
+    /// Quake window: slide in at the top of the monitor under the pointer, or slide out.
     pub fn toggle_dropdown(&self) {
         let hwnd = self.hwnd();
-        // SAFETY: visibility/position changes on our own window; no borrow held.
-        unsafe {
-            if IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() == hwnd {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                return;
-            }
-            let mut cursor = POINT::default();
+        // SAFETY: plain queries.
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() == hwnd };
+        if shown {
+            self.hide_dropdown();
+            return;
+        }
+        // SAFETY: cancel a slide-out still in flight.
+        let _ = unsafe { KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE) };
+        self.state.borrow_mut().dropdown_hiding = false;
+        let mut cursor = POINT::default();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: monitor queries.
+        let found = unsafe {
             let _ = GetCursorPos(&mut cursor);
-            let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                return;
-            }
-            let work = info.rcWork;
-            let height = ((work.bottom - work.top) as f32 * QUAKE_HEIGHT_FRACTION) as i32;
+            GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+        };
+        if !found {
+            return;
+        }
+        let work = info.rcWork;
+        let fraction = self.state.borrow().dropdown_fraction;
+        let height = ((work.bottom - work.top) as f32 * fraction) as i32;
+        // Position (and lay out) while hidden, park the content above the window, then show
+        // and slide it down, so no frame ever shows it in its final place too early.
+        // SAFETY: position and visibility of our own window; no borrow held.
+        unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOP),
@@ -942,13 +985,227 @@ impl Window {
                 work.top,
                 work.right - work.left,
                 height,
-                SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+        }
+        let animate = animations_enabled();
+        if animate {
+            self.with_tree(|tree| tree.set_offset_y(-(height as f32)));
+        }
+        // SAFETY: as above.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        if animate {
+            self.slide(height as f32, true);
+        } else {
+            self.with_tree(|tree| tree.set_offset_y(0.0));
+        }
+        self.place_find();
+    }
+
+    fn hide_dropdown(&self) {
+        let hwnd = self.hwnd();
+        if std::mem::replace(&mut self.state.borrow_mut().dropdown_hiding, true) {
+            return;
+        }
+        if !animations_enabled() {
+            // SAFETY: hide our own window.
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            self.state.borrow_mut().dropdown_hiding = false;
+            self.place_find();
+            return;
+        }
+        let height = self.state.borrow().size.1 as f32;
+        self.slide(height, false);
+        // SAFETY: timer on our own window; it hides the window when the slide is over.
+        unsafe { SetTimer(Some(hwnd), TIMER_DROPDOWN_HIDE, (DROPDOWN_SECONDS * 1000.0) as u32, None) };
+    }
+
+    fn slide(&self, height: f32, slide_in: bool) {
+        let Ok(gpu) = self.app.gpu() else { return };
+        let st = self.state.borrow();
+        if let Some(gfx) = st.gfx.as_ref()
+            && let Err(err) = gfx.tree.slide(&gpu, height, slide_in, DROPDOWN_SECONDS)
+        {
+            log!("dropdown animation failed: {err}");
+        }
+    }
+
+    fn with_tree(&self, f: impl FnOnce(&WindowTree) -> Result<()>) {
+        let st = self.state.borrow();
+        if let Some(gfx) = st.gfx.as_ref() {
+            if let Err(err) = f(&gfx.tree) {
+                log!("visual update failed: {err}");
+            }
+            gfx.gpu.commit();
+        }
+    }
+
+    // ---- find bar ----------------------------------------------------------------------------
+
+    /// `find` action (Ctrl+Shift+F): open the bar on `pane`, or re-focus it.
+    pub fn show_find(self: &Rc<Self>, pane: PaneId) {
+        if self.find.borrow().is_none() {
+            let (dark, dpi) = {
+                let st = self.state.borrow();
+                (st.theme.dark, st.dpi)
+            };
+            match FindBar::create(self.app.hinstance(), self, dark, dpi) {
+                Ok(bar) => *self.find.borrow_mut() = Some(bar),
+                Err(err) => {
+                    log!("find bar failed: {err}");
+                    return;
+                }
+            }
+        }
+        let previous = self.find_pane.replace(Some(pane));
+        if previous.is_some_and(|p| p != pane) {
+            // Moving to another pane: clear the old pane's highlights.
+            let _ = self.app.ws().search_query(previous.expect("checked"), &SearchQuery::default());
+        }
+        self.place_find();
+        let bar = self.find.borrow().clone();
+        if let Some(bar) = bar {
+            bar.focus();
+            // Re-run the current text on this pane (a new pane, or highlights were cleared).
+            self.find_changed();
+        }
+        // SAFETY: timer on our own window.
+        unsafe { SetTimer(Some(self.hwnd()), TIMER_FIND_COUNT, FIND_COUNT_MS, None) };
+    }
+
+    /// The field or a toggle changed: search again.
+    pub fn find_changed(&self) {
+        let (Some(pane), Some(bar)) = (self.find_pane.get(), self.find.borrow().clone()) else { return };
+        let q = bar.query();
+        let query = SearchQuery {
+            pattern: q.pattern.clone(),
+            regex: q.regex,
+            case: if q.case_sensitive { SearchCase::Sensitive } else { SearchCase::Smart },
+        };
+        let result = self.app.ws().search_query(pane, &query);
+        let status = match result {
+            Ok(status) => Some(status),
+            Err(err) => {
+                log!("search: {err}");
+                None
+            }
+        };
+        bar.set_count(&crate::labels::search_count(status.as_ref(), q.pattern.is_empty()));
+        self.app.wake_renderer();
+    }
+
+    /// Enter / Shift+Enter / the arrow buttons: `older` walks into history.
+    pub fn find_step(&self, older: bool) {
+        let Some(pane) = self.find_pane.get() else { return };
+        self.perform(if older { "find_next" } else { "find_previous" }, Some(pane));
+    }
+
+    /// `SearchUpdated` from the core (F3 in the terminal, or our own steps).
+    pub fn find_status(&self, pane: PaneId, status: &kukka_core::SearchStatus) {
+        if self.find_pane.get() != Some(pane) {
+            return;
+        }
+        if let Some(bar) = self.find.borrow().as_ref() {
+            let empty = bar.query().pattern.is_empty();
+            bar.set_count(&crate::labels::search_count(Some(status), empty));
+        }
+    }
+
+    fn refresh_find_count(&self) {
+        let Some(pane) = self.find_pane.get() else { return };
+        let status = self.app.ws().session(pane).map(|s| s.search_status());
+        if let Some(Ok(status)) = status {
+            self.find_status(pane, &status);
+        }
+    }
+
+    /// Esc or the close button: end the search and give the terminal its focus back.
+    pub fn close_find(&self) {
+        let Some(pane) = self.find_pane.take() else { return };
+        let _ = self.app.ws().search_query(pane, &SearchQuery::default());
+        if let Some(bar) = self.find.borrow().as_ref() {
+            bar.hide();
+        }
+        // SAFETY: timer and focus on our own window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), TIMER_FIND_COUNT);
+            let _ = SetForegroundWindow(self.hwnd());
+            let _ = SetFocus(Some(self.hwnd()));
+        }
+        self.app.wake_renderer();
+    }
+
+    /// Keep the bar at its pane's top right; hide it while that pane is not visible.
+    fn place_find(&self) {
+        let Some(bar) = self.find.borrow().clone() else { return };
+        let target = self.find_pane.get().and_then(|pane| {
+            let st = self.state.borrow();
+            let view = st.panes.get(&pane).filter(|v| v.attached)?;
+            let top = st.chrome.height();
+            // SAFETY: plain query.
+            let shown = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
+            shown.then(|| RECT {
+                left: view.rect.x as i32,
+                top: (top + view.rect.y) as i32,
+                right: view.rect.right() as i32,
+                bottom: (top + view.rect.bottom()) as i32,
+            })
+        });
+        match target {
+            Some(rect) => {
+                let (dark, dpi) = {
+                    let st = self.state.borrow();
+                    (st.theme.dark, st.dpi)
+                };
+                bar.set_style(dark, dpi);
+                bar.place(self.hwnd(), rect);
+            }
+            None => bar.hide(),
+        }
+    }
+
+    /// The window keeps its active look while its own find bar has the focus.
+    pub fn refresh_active(&self) {
+        // SAFETY: posting to our own window; evaluated once activation has settled.
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_APP_ACTIVE, WPARAM(0), LPARAM(0)) };
+    }
+
+    fn is_own_popup(&self, hwnd: HWND) -> bool {
+        self.find.borrow().as_ref().is_some_and(|bar| bar.hwnd() == hwnd)
+    }
+
+    /// The user is looking at `pane`: this window is in front and the pane is focused.
+    pub fn is_showing(&self, pane: PaneId) -> bool {
+        // SAFETY: plain query.
+        let foreground = unsafe { GetForegroundWindow() } == self.hwnd();
+        foreground && self.focused_pane() == Some(pane)
+    }
+
+    /// A toast was clicked: bring its pane forward.
+    fn toast_clicked(&self, pane: PaneId) {
+        self.app.ws().focus_pane(pane);
+        self.app.pump();
+        let hwnd = self.hwnd();
+        if self.kind == WindowKind::Quake {
+            // SAFETY: plain query.
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                self.toggle_dropdown();
+            }
+            return;
+        }
+        // SAFETY: activating our own window; the toast click granted foreground rights.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
             let _ = SetForegroundWindow(hwnd);
         }
     }
 
-    /// Bell (and notifications until toasts exist): flash the taskbar button when unfocused.
+    /// Bell (and the fallback when a toast fails): flash the taskbar button when unfocused.
     pub fn bell(&self) {
         let info = FLASHWINFO {
             cbSize: size_of::<FLASHWINFO>() as u32,
@@ -1309,8 +1566,15 @@ impl Window {
         }
     }
 
+    /// The system theme as this window uses it (the dropdown has no backdrop).
+    fn theme_for(kind: WindowKind) -> Theme {
+        let mut theme = Theme::system();
+        theme.backdrop &= kind == WindowKind::Normal;
+        theme
+    }
+
     fn refresh_theme(&self) {
-        let theme = Theme::system();
+        let theme = Self::theme_for(self.kind);
         let changed = {
             let mut st = self.state.borrow_mut();
             let changed = st.theme != theme;
@@ -1318,7 +1582,9 @@ impl Window {
             changed
         };
         if changed {
-            frame::apply_dwm(self.hwnd(), theme.dark, self.kind == WindowKind::Normal);
+            let normal = self.kind == WindowKind::Normal;
+            frame::apply_dwm(self.hwnd(), theme.dark, normal, normal);
+            self.place_find();
             self.app.ws().set_appearance(theme.appearance());
             self.app.wake_renderer();
             self.invalidate();
@@ -1347,7 +1613,11 @@ impl Window {
                     let st = self.state.borrow();
                     (st.fullscreen.is_some(), st.dpi)
                 };
-                if fullscreen || self.kind == WindowKind::Quake {
+                if self.kind == WindowKind::Quake {
+                    // Client area = whole window: no frame at all.
+                    return Some(LRESULT(0));
+                }
+                if fullscreen {
                     return None;
                 }
                 // SAFETY: zoom state query; lp is the system's NCCALCSIZE_PARAMS.
@@ -1427,15 +1697,70 @@ impl Window {
             }
             WM_NCACTIVATE => {
                 self.state.borrow_mut().active = wp.0 != 0;
+                if wp.0 == 0 && self.find.borrow().is_some() {
+                    // Maybe our find bar took the focus: decide once the switch is done.
+                    self.refresh_active();
+                }
                 self.invalidate();
                 // lParam -1 keeps DefWindowProc from repainting a classic non-client frame.
                 // SAFETY: forwarding with the documented sentinel.
                 Some(unsafe { DefWindowProcW(hwnd, msg, wp, LPARAM(-1)) })
             }
             WM_ACTIVATE => {
-                if self.kind == WindowKind::Quake && loword(wp.0) as u32 == WA_INACTIVE {
-                    // SAFETY: hide our own window.
-                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                // Focus moving into our own find bar does not count as leaving.
+                let to_own_popup = self.is_own_popup(HWND(lp.0 as _));
+                // SAFETY: plain query.
+                if self.kind == WindowKind::Quake
+                    && loword(wp.0) as u32 == WA_INACTIVE
+                    && !to_own_popup
+                    && unsafe { IsWindowVisible(hwnd) }.as_bool()
+                {
+                    self.hide_dropdown();
+                }
+                None
+            }
+            WM_APP_ACTIVE => {
+                // SAFETY: plain query.
+                let foreground = unsafe { GetForegroundWindow() };
+                let active = foreground == hwnd || self.is_own_popup(foreground);
+                let changed = std::mem::replace(&mut self.state.borrow_mut().active, active) != active;
+                if changed {
+                    self.invalidate();
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOVE => {
+                self.place_find();
+                None
+            }
+            WM_TIMER if wp.0 == TIMER_FIND_COUNT => {
+                self.refresh_find_count();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_DROPDOWN_HIDE => {
+                // SAFETY: our own timer and window.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                self.state.borrow_mut().dropdown_hiding = false;
+                self.place_find();
+                self.with_tree(|tree| tree.set_offset_y(0.0));
+                Some(LRESULT(0))
+            }
+            WM_EXITSIZEMOVE if self.kind == WindowKind::Quake => {
+                // Remember the height the user dragged the dropdown to.
+                let mut rect = RECT::default();
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                // SAFETY: geometry queries on our own window.
+                let ok = unsafe {
+                    GetWindowRect(hwnd, &mut rect).is_ok()
+                        && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+                };
+                let work_h = (info.rcWork.bottom - info.rcWork.top) as f32;
+                if ok && work_h > 0.0 {
+                    self.state.borrow_mut().dropdown_fraction =
+                        ((rect.bottom - rect.top) as f32 / work_h).clamp(0.1, 1.0);
                 }
                 None
             }
@@ -1627,8 +1952,16 @@ impl Window {
                 self.render_chrome();
                 Some(LRESULT(0))
             }
+            notify::WM_APP_TOAST => {
+                self.toast_clicked(PaneId::from_raw(wp.0 as u64));
+                Some(LRESULT(0))
+            }
             WM_APP_PANE_STATE => {
                 self.pane_state_changed(PaneId::from_raw(wp.0 as u64));
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == debug::TIMER_SCRIPT => {
+                self.script_tick();
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_BLINK => {
@@ -1662,8 +1995,8 @@ impl Window {
                 None
             }
             WM_CLOSE if self.kind == WindowKind::Quake => {
-                // SAFETY: hide our own window; the dropdown lives as long as its core window.
-                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                // The dropdown lives as long as its core window; closing just hides it.
+                self.hide_dropdown();
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
@@ -1674,6 +2007,10 @@ impl Window {
             }
             WM_DESTROY => {
                 self.destroying.set(true);
+                if let Some(bar) = self.find.borrow_mut().take() {
+                    // SAFETY: our own popup.
+                    let _ = unsafe { DestroyWindow(bar.hwnd()) };
+                }
                 if self.drop_target.borrow_mut().take().is_some() {
                     // SAFETY: revoking the registration made in `register_drop_target`.
                     let _ = unsafe { RevokeDragDrop(hwnd) };
@@ -1702,6 +2039,21 @@ fn drop_renderer(view: &mut PaneView) {
     drop(shared);
     view.layer = None;
     view.attached = false;
+}
+
+/// The user's "Show animations in Windows" setting (Settings > Accessibility > Visual effects).
+fn animations_enabled() -> bool {
+    let mut enabled = windows::core::BOOL(1);
+    // SAFETY: the out-pointer is a BOOL as SPI_GETCLIENTAREAANIMATION requires.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut windows::core::BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_err() || enabled.as_bool()
 }
 
 fn mouse_button(msg: u32) -> MouseButton {

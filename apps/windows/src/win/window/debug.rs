@@ -1,0 +1,284 @@
+//! Scripted self-test (CI and local checks), the Windows counterpart of the macOS and Linux
+//! `KUKKA_DEBUG_SCRIPT` hooks. One step per line, run against the first window:
+//!
+//! | Step | Does |
+//! |---|---|
+//! | `do <core action id>` | Perform a core action on the focused pane (`split:right`, `new_tab`) |
+//! | `type <text>` | Type into the focused pane (`\n` Enter, `\t` Tab, `\e` Escape, `\\`) |
+//! | `expect <text>` | Wait (up to 20 s) until the focused pane shows `text`; fails the run otherwise |
+//! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
+//! | `preedit <text>` / `commit <text>` | Simulate an input method pre-edit / commit |
+//! | `resize <w> <h>` | Resize the window's client area (DIPs) |
+//! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
+//! | `settle` | Wait until no visible pane has anything left to draw |
+//! | `shot <png>` | Capture the window (`PrintWindow`, includes DirectComposition content) |
+//! | `quit` | Exit with status 0 (1 if a step failed) |
+//!
+//! Lines starting with `#` are comments. `KUKKA_SCREENSHOT=<png>` captures a final shot after
+//! the script and quits. Steps run from a 16 ms timer on the UI thread, so the app keeps
+//! handling messages (and the render thread keeps drawing) between them.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos,
+};
+
+use super::super::capture;
+use super::super::ime::Preedit;
+use super::super::render;
+use super::super::util::log;
+use super::Window;
+
+pub const TIMER_SCRIPT: usize = 2;
+const TICK_MS: u32 = 16;
+const EXPECT_TIMEOUT: Duration = Duration::from_secs(20);
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Consecutive quiet ticks before the window counts as settled.
+const SETTLE_TICKS: u32 = 6;
+
+enum Waiting {
+    None,
+    Expect { text: String, since: Instant },
+    Settle { quiet: u32, since: Instant },
+}
+
+pub struct Script {
+    steps: VecDeque<String>,
+    waiting: Waiting,
+    failed: bool,
+}
+
+impl Script {
+    /// From `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT`; `None` when neither is set.
+    pub fn from_env() -> Option<Self> {
+        let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
+        let screenshot = std::env::var_os("KUKKA_SCREENSHOT").map(PathBuf::from);
+        if script.trim().is_empty() && screenshot.is_none() {
+            return None;
+        }
+        let mut steps: VecDeque<String> = script
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        if let Some(path) = &screenshot {
+            steps.push_back("settle".into());
+            steps.push_back(format!("shot {}", path.display()));
+            steps.push_back("quit".into());
+        }
+        Some(Self { steps, waiting: Waiting::None, failed: false })
+    }
+}
+
+impl Window {
+    pub(super) fn start_script(&self, script: Script) {
+        log!("debug script: {} steps", script.steps.len());
+        *self.script.borrow_mut() = Some(script);
+        // SAFETY: timer on our own window.
+        unsafe { SetTimer(Some(self.hwnd()), TIMER_SCRIPT, TICK_MS, None) };
+    }
+
+    /// One timer tick: finish a pending wait, or run the next step.
+    pub(super) fn script_tick(self: &Rc<Self>) {
+        let Some(mut script) = self.script.borrow_mut().take() else { return };
+        let done = self.advance(&mut script);
+        if done {
+            // SAFETY: our own timer.
+            let _ = unsafe { KillTimer(Some(self.hwnd()), TIMER_SCRIPT) };
+            let code = i32::from(script.failed);
+            log!("debug script finished (exit {code})");
+            self.app.quit(code);
+            return;
+        }
+        *self.script.borrow_mut() = Some(script);
+    }
+
+    /// Returns true when the script is over.
+    fn advance(self: &Rc<Self>, script: &mut Script) -> bool {
+        match &mut script.waiting {
+            Waiting::Expect { text, since } => {
+                if self.focused_screen_text().contains(text.as_str()) {
+                    script.waiting = Waiting::None;
+                } else if since.elapsed() > EXPECT_TIMEOUT {
+                    let screen = self.focused_screen_text();
+                    let shown: Vec<&str> = screen.lines().filter(|l| !l.is_empty()).collect();
+                    log!("debug script: expected {text:?}, screen was:\n{}", shown.join("\n"));
+                    script.failed = true;
+                    return true;
+                } else {
+                    return false;
+                }
+            }
+            Waiting::Settle { quiet, since } => {
+                *quiet = if self.panes_busy() { 0 } else { *quiet + 1 };
+                if *quiet < SETTLE_TICKS && since.elapsed() < SETTLE_TIMEOUT {
+                    return false;
+                }
+                script.waiting = Waiting::None;
+            }
+            Waiting::None => {}
+        }
+        let Some(line) = script.steps.pop_front() else { return true };
+        let (step, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+        log!("debug script: {line}");
+        match step {
+            "do" => self.perform(arg, None),
+            "type" => self.script_type(arg),
+            "expect" => script.waiting = Waiting::Expect { text: arg.to_owned(), since: Instant::now() },
+            "settle" => script.waiting = Waiting::Settle { quiet: 0, since: Instant::now() },
+            "select" => self.script_select(arg),
+            "preedit" => {
+                self.state.borrow_mut().preedit = Preedit { text: arg.to_owned(), cursor: arg.encode_utf16().count() };
+                self.update_ime_position();
+                self.invalidate();
+            }
+            "commit" => {
+                self.state.borrow_mut().preedit = Preedit::default();
+                self.send_text(arg);
+                self.invalidate();
+            }
+            "resize" => self.script_resize(arg),
+            "find" => {
+                if let Some(pane) = self.focused_pane() {
+                    self.show_find(pane);
+                }
+                if let Some(bar) = self.find.borrow().clone() {
+                    bar.set_text(arg);
+                }
+            }
+            "findnext" => self.find_step(true),
+            "findprev" => self.find_step(false),
+            "findclose" => self.close_find(),
+            "shot" => match capture::window_png(self.hwnd(), &self.popups(), arg.as_ref()) {
+                Ok((w, h)) => log!("debug script: saved {arg} ({w}x{h})"),
+                Err(err) => {
+                    log!("debug script: screenshot failed: {err}");
+                    script.failed = true;
+                }
+            },
+            "quit" => return true,
+            other => {
+                log!("debug script: unknown step {other:?}");
+                script.failed = true;
+            }
+        }
+        false
+    }
+
+    fn popups(&self) -> Vec<windows::Win32::Foundation::HWND> {
+        self.find.borrow().iter().map(|bar| bar.hwnd()).collect()
+    }
+
+    fn focused_screen_text(&self) -> String {
+        let st = self.state.borrow();
+        let Some(view) = st.focused_pane().and_then(|p| st.panes.get(&p)) else { return String::new() };
+        let mut pane = render::lock(&view.shared);
+        // Same frame and lock as the render thread, so dirty tracking stays intact.
+        if pane.session.needs_render() {
+            pane.refresh();
+        }
+        pane.screen_text()
+    }
+
+    fn panes_busy(&self) -> bool {
+        let st = self.state.borrow();
+        st.panes.values().filter(|v| v.attached).any(|v| {
+            let pane = render::lock(&v.shared);
+            pane.renderer.is_some() && (pane.force || pane.session.needs_render())
+        })
+    }
+
+    fn script_type(&self, text: &str) {
+        let mut plain = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            let key = match c {
+                '\\' => match chars.next() {
+                    Some('n') => Some(KeyCode::Enter),
+                    Some('t') => Some(KeyCode::Tab),
+                    Some('e') => Some(KeyCode::Escape),
+                    Some(other) => {
+                        plain.push(other);
+                        None
+                    }
+                    None => None,
+                },
+                c => {
+                    plain.push(c);
+                    None
+                }
+            };
+            if let Some(code) = key {
+                if !plain.is_empty() {
+                    self.send_text(&std::mem::take(&mut plain));
+                }
+                self.send_key(&KeyEvent::press(code, Mods::empty()));
+                self.send_key(&KeyEvent { action: KeyAction::Release, ..KeyEvent::press(code, Mods::empty()) });
+            }
+        }
+        if !plain.is_empty() {
+            self.send_text(&plain);
+        }
+    }
+
+    fn script_select(&self, arg: &str) {
+        let n: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let [c1, r1, c2, r2] = n[..] else {
+            log!("debug script: select needs 4 numbers");
+            return;
+        };
+        let Some(pane) = self.focused_pane() else { return };
+        let cell = {
+            let st = self.state.borrow();
+            st.panes.get(&pane).and_then(|v| {
+                let shared = render::lock(&v.shared);
+                let size = shared.session.size();
+                shared.renderer.as_ref().map(|r| (r.cell_size(), (size.padding_x as f32, size.padding_y as f32)))
+            })
+        };
+        let ((cw, ch), (px, py)) = cell.unwrap_or(((8, 16), (0.0, 0.0)));
+        let at = |c: f32, r: f32| (px + (c + 0.5) * cw as f32, py + (r + 0.5) * ch as f32);
+        let (x1, y1) = at(c1, r1);
+        let (x2, y2) = at(c2, r2);
+        self.mouse_to_pane(pane, MouseAction::Press, Some(MouseButton::Left), x1, y1);
+        self.mouse_to_pane(pane, MouseAction::Motion, Some(MouseButton::Left), x2, y2);
+        self.mouse_to_pane(pane, MouseAction::Release, Some(MouseButton::Left), x2, y2);
+        self.app.pump();
+    }
+
+    fn script_resize(&self, arg: &str) {
+        let n: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let [w, h] = n[..] else {
+            log!("debug script: resize needs width and height");
+            return;
+        };
+        let s = self.state.borrow().scale();
+        let hwnd = self.hwnd();
+        // SAFETY: geometry queries and a resize of our own window; no borrows held.
+        unsafe {
+            let (mut window, mut client) = (Default::default(), Default::default());
+            if GetWindowRect(hwnd, &mut window).is_err() || GetClientRect(hwnd, &mut client).is_err() {
+                return;
+            }
+            let window: windows::Win32::Foundation::RECT = window;
+            let client: windows::Win32::Foundation::RECT = client;
+            let extra_w = (window.right - window.left) - client.right;
+            let extra_h = (window.bottom - window.top) - client.bottom;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                s.px(w) as i32 + extra_w,
+                s.px(h) as i32 + extra_h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}

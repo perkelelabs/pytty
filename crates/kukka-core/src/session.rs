@@ -54,6 +54,9 @@ pub struct SessionConfig {
     pub option_as_alt: OptionAsAlt,
     /// Presses closer together than this extend to word, then line selection.
     pub double_click: Duration,
+    /// Grapheme clustering (mode 2027) by default, also after resets: emoji sequences and
+    /// flags take one cell of their cluster width. Matches ConPTY's grapheme widths.
+    pub grapheme_clustering: bool,
 }
 
 impl Default for SessionConfig {
@@ -69,6 +72,7 @@ impl Default for SessionConfig {
             cursor_blink: false,
             option_as_alt: OptionAsAlt::None,
             double_click: Duration::from_millis(500),
+            grapheme_clustering: true,
         }
     }
 }
@@ -328,6 +332,7 @@ impl Session {
         vt.set_scrollback_limit(config.scrollback_bytes)?;
         vt.set_cursor_defaults(config.cursor_style, config.cursor_blink)?;
         vt.set_option_as_alt(config.option_as_alt);
+        vt.set_grapheme_clustering(config.grapheme_clustering)?;
         // ConPTY keeps its own screen buffer without scrollback.
         vt.set_resize_pulls_scrollback(!cfg!(windows))?;
 

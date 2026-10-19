@@ -43,7 +43,7 @@ pub use render::{
     CellFlags, CursorState, Dirty, Highlight, PendingRender, RenderFrame, RenderView, RowPrompt,
     RowView, VtCell, VtColor,
 };
-pub use search::{SearchCase, SearchQuery};
+pub use search::{SearchCase, SearchQuery, SearchStatus};
 
 use osc::OscSniffer;
 
@@ -207,17 +207,6 @@ pub enum MouseShape {
     RowResize,
     /// A shape kukka maps to the platform default.
     Other,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct SearchStatus {
-    pub total_matches: usize,
-    /// Index of the selected match, newest first (for "k of n").
-    pub selected: Option<usize>,
-    /// Caught up with the terminal as of now.
-    pub complete: bool,
-    /// More matches exist than are kept; `total_matches` is the cap.
-    pub truncated: bool,
 }
 
 /// State shared with the engine's callbacks. All clones of the `Rc` live inside the `Vt`.
@@ -442,6 +431,14 @@ impl Vt {
         self.term
             .set_default_cursor_style(Some(style))?
             .set_default_cursor_blink(Some(blink))?;
+        Ok(())
+    }
+
+    /// Grapheme clustering (mode 2027) now and after resets: a cluster such as an emoji
+    /// ZWJ sequence or a flag takes one cell of its cluster width instead of one per
+    /// codepoint. Off until set, as in the engine.
+    pub fn set_grapheme_clustering(&mut self, on: bool) -> Result<()> {
+        self.term.set_default_mode(Mode::GRAPHEME_CLUSTER, on)?;
         Ok(())
     }
 
@@ -771,12 +768,7 @@ impl Vt {
             return SearchStatus::default();
         };
         search.sync(&self.term, self.generation, self.size.cols);
-        SearchStatus {
-            total_matches: search.matches.len(),
-            selected: search.selected.map(|i| search.matches.len() - 1 - i),
-            complete: true,
-            truncated: search.truncated,
-        }
+        search.status()
     }
 
     /// Select the next match towards older output (`older`) or newer output, scrolling it
@@ -826,7 +818,7 @@ impl Vt {
             Some(search) => {
                 search.sync(&self.term, self.generation, self.size.cols);
                 (
-                    search.visible(scrollbar.offset, rows).copied().collect(),
+                    search.visible(scrollbar.offset, rows).collect(),
                     search.selected_match(),
                 )
             }

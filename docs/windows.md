@@ -111,7 +111,8 @@ tab.
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
-| `Bell`, `Notification` | `FlashWindowEx` on the taskbar button while unfocused |
+| `Bell` | `FlashWindowEx` on the taskbar button while unfocused |
+| `Notification` (OSC 9 / 777) | Toast, unless that pane is focused in the foreground window (below); clicking it focuses the pane and raises its window. Falls back to the taskbar flash |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
 | Native close (`WM_CLOSE`) | `close_window`, which answers with `WindowClosed` |
@@ -147,11 +148,29 @@ code; revisit only if users hit gaps.
   to `[window] columns x rows` once its first renderer knows the cell size (clamped to the work
   area). `new_window` opens another; the process exits when the last normal window closes.
 - **Dropdown (quake)**: `WS_POPUP` + `WS_EX_TOOLWINDOW` (no taskbar button), created on first
-  hotkey press as its own core window, docked to the top of the monitor under the pointer at
-  40% of the work-area height, hides on deactivation or close, no caption buttons, strip is
-  not a drag area. Not yet: slide animation, bottom-edge resize, configurable hotkey.
+  hotkey press as its own core window, docked to the top of the monitor under the pointer,
+  no caption buttons, strip is not a drag area. It slides in and out over 200 ms (Windows
+  Terminal's default): the window is positioned and laid out while hidden, the root visual is
+  parked at `-height`, then a DComp cubic animation (ease-out in, ease-in out) runs on the
+  compositor, so no UI-thread timer drives frames; the slide-out ends in a `SW_HIDE` timer. It
+  has no system backdrop, so the part the content has not reached yet is transparent. With
+  "Show animations in Windows" off (`SPI_GETCLIENTAREAANIMATION`) it just shows and hides.
+  `WS_THICKFRAME` with an empty frame (`WM_NCCALCSIZE` returns the whole window) makes only the
+  bottom edge a resize handle; the chosen height is kept as a share of the work area (40% at
+  first) for the session. Not yet: configurable hotkey and persisted height (config is core's).
 - **Fullscreen** (core action `toggle_fullscreen`, `F11` by default): saves style and
   placement, switches to `WS_POPUP` over the monitor rect, hides the strip.
+
+## Toast notifications
+
+Unpackaged and without the Windows App SDK (`src/win/notify.rs`). At startup the process takes
+the AppUserModelID `Kukka.Terminal` (`SetCurrentProcessExplicitAppUserModelID`, which also
+groups its taskbar buttons) and registers it per user the way the Windows App SDK does for
+unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `DisplayName` and
+`IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
+shortcut is needed. Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
+with a `ToastGeneric` title/body, tagged per pane so a newer one replaces the older;
+`ToastNotification::Activated` posts `WM_APP+4` to the window.
 
 ## ConPTY
 
@@ -165,10 +184,10 @@ committed.
 
 ## Not done yet
 
-- Find bar (`ShowFind` is logged), toast notifications (need an AppUserModelID from an
-  installed shortcut; OSC 9/777 flash the taskbar for now), `confirm_close`, the dropdown's
-  slide animation and resize, mouse pointer shapes requested by programs (OSC 22), UI Automation,
-  a drag image while a tab is dragged out.
+- Find bar (`ShowFind` is logged; waits for core regex search), `confirm_close` and UI
+  Automation (both wait for core APIs: busy-pane detection, selection range get/set), mouse
+  pointer shapes requested by programs (OSC 22), a drag image while a tab is dragged out,
+  toast clicks after kukka exited (needs a COM `CustomActivator`).
 - The IME preedit overlay goes away once `Frame::preedit` lands (the renderer will draw it).
 
 ## Source map
@@ -181,11 +200,34 @@ committed.
 | `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
+| `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
 | `src/win/paint.rs` | Tab strip, caption buttons, dividers, IME preedit (Direct2D/DirectWrite) |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
+
+## Scripted self-test and CI
+
+Every build accepts `KUKKA_DEBUG_SCRIPT` (one step per line, `src/win/window/debug.rs`), the
+Windows counterpart of the macOS and Linux hooks: `do <action id>`, `type <text>` (`\n` Enter,
+`\t` Tab, `\e` Escape), `expect <text>` (waits up to 20 s for the focused pane to show it, else
+the run fails), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
+(DIPs), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+`KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
+failed. Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
+cropped to the visible frame. With a script (or `KUKKA_SMOKE_EXIT_MS`) a missing GPU is logged
+instead of fatal.
+
+`.github/workflows/windows.yml` runs on `windows-latest` (x64) and `windows-11-arm`: Zig
+0.16 via `mlugg/setup-zig`, `Swatinem/rust-cache` with workspace crates cached (the
+libghostty-vt build lives in a path crate's `OUT_DIR`), `cargo test --workspace` natively (so
+PTY tests use real ConPTY), the render goldens (generated and uploaded as an artifact while no
+Windows goldens are committed), `kukka.exe`, `fetch-conpty.sh`, then a self-test that types
+`echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, and uploads
+both window captures and the log. Prerequisites in core, reported: the headless session harness
+is `#![cfg(unix)]`, and libghostty-vt-sys does not pass `-Dtarget=*-windows-msvc` on native
+Windows hosts.
 
 ## Verification without a Windows machine
 
@@ -195,6 +237,8 @@ committed.
   links the real executable with `lld-link` against the Windows SDK.
 - Resources: the `.exe` contains the icon group (8 PNG sizes, 16-256), version info and the
   manifest; check with any PE resource viewer.
+- Debug-script runs under Wine work too (steps, `shot`, exit codes), but the screen stays
+  empty because Wine's ConPTY delivers no output.
 - Wine smoke run (see [building.md](building.md#windows)): `KUKKA_SMOKE_EXIT_MS=<ms>` makes the
   app start without a GPU (Wine's DirectComposition returns `E_NOTIMPL`), logs the first pane's
   screen and quits after that many milliseconds, exit code 0. Result with Wine 7.7: config

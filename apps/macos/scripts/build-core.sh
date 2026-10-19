@@ -3,6 +3,7 @@
 # crates/kukka-ffi/include/kukka.h with cbindgen.
 #   build-core.sh            debug, native arch only (fast iteration)
 #   build-core.sh release    release, universal arm64 + x86_64
+#   build-core.sh bench      release, native arch only (benchmarks)
 # The static library bundles every Rust dependency plus the Zig-built libghostty-vt.
 set -euo pipefail
 
@@ -16,7 +17,8 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 case $config in
   debug) profile=debug; flags=(); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
   release) profile=release; flags=(--release); targets=(aarch64-apple-darwin x86_64-apple-darwin) ;;
-  *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+  bench) profile=release; flags=(--release); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
+  *) echo "usage: $0 [debug|release|bench]" >&2; exit 2 ;;
 esac
 
 libs=()

@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
@@ -62,8 +62,10 @@ fn set_attr<T>(hwnd: HWND, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBU
     }
 }
 
-/// Apply theme-dependent DWM attributes. Call on creation and on theme change.
-pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool) {
+/// Apply theme-dependent DWM attributes. Call on creation and on theme change. Windows
+/// without `backdrop` get none, so areas without content are fully transparent (the dropdown
+/// slides its content in over the desktop).
+pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: bool) {
     set_attr(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &windows::core::BOOL::from(dark));
     if is_windows_11() {
         let corners: DWM_WINDOW_CORNER_PREFERENCE = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
@@ -71,8 +73,8 @@ pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool) {
     }
     if system_backdrop_supported() {
         // "Mica Alt": the backdrop Microsoft recommends for apps with tabs in the title bar.
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TABBEDWINDOW;
-        set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
+        let kind: DWM_SYSTEMBACKDROP_TYPE = if backdrop { DWMSBT_TABBEDWINDOW } else { DWMSBT_NONE };
+        set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind);
     }
 }
 
@@ -157,6 +159,16 @@ pub struct HitParams<'a> {
 pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRESULT {
     if p.fullscreen {
         return LRESULT(HTCLIENT as isize);
+    }
+    if p.docked {
+        // The dropdown has no frame (its client area is the whole window); only its bottom
+        // edge resizes it.
+        let (_, sy) = super::util::lparam_point(lp);
+        let mut rect = RECT::default();
+        // SAFETY: hwnd is our live window.
+        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        let code = if sy >= rect.bottom - resize_band(p.dpi) { HTBOTTOM } else { HTCLIENT };
+        return LRESULT(code as isize);
     }
     // Left, right and bottom borders are untouched; the default handles them.
     // SAFETY: forwarding the unmodified message.

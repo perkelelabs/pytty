@@ -1,19 +1,29 @@
 # kukka configuration. Every setting is optional; the values shown are the defaults.
-# The file is reloaded automatically when saved.
+# The file is reloaded automatically when saved. Reference: docs/config.md
+# Keep secrets (tokens, passwords) out of this file; it is meant to be versioned.
 
 # default_profile = "work"
 
 [font]
 # family = "JetBrains Mono"   # default: the platform's monospace font
-# size = 13.0                 # points
+# fallback = ["Noto Color Emoji"]  # tried in order for missing characters
+# size = 13.0                 # points (11 on Windows and Linux)
+# weight = 400                # 100 thin ... 400 normal ... 900 black
+# bold_weight = 700
 # ligatures = true
+# features = ["ss01", "cv05=2"]  # OpenType features
+# files = ["~/fonts/MyFont.ttf"]  # loaded before system fonts
 # line_height = 1.0
+# cell_width = 1.0
+# builtin_box_drawing = true  # seamless box drawing and powerline symbols
+# thicken = false
 
 [window]
 # columns = 100
 # rows = 30
 # padding = 6                 # points around the grid
 # opacity = 1.0
+# blur = false                # blur behind a translucent background
 # confirm_close = true
 
 [terminal]
@@ -24,14 +34,23 @@
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
 # option_as_alt = "none"      # macOS: none, left, right, both
-# copy_on_select = false      # Linux always fills the primary selection too
 # close_on_exit = true        # close a pane when its program exits
-# confirm_paste = true        # ask before pasting text that could run commands
+# grapheme_clustering = true  # emoji sequences as one character (mode 2027)
 # bold_is_bright = false
 # minimum_contrast = 1.0      # WCAG ratio, e.g. 4.5; 1.0 is off
 # double_click_ms = 500
 
 [theme]
+# appearance = "system"       # system (follow the OS), dark, light
+# dark = "kukka-dark"         # scheme in dark mode: built-in or a file in themes/
+# light = "kukka-light"       # scheme in light mode
+# Built-in: kukka-dark kukka-light catppuccin-mocha catppuccin-latte dracula github-dark
+#   github-light gruvbox-dark gruvbox-light nord nord-light one-dark one-light rose-pine
+#   rose-pine-dawn solarized-dark solarized-light tokyo-night tokyo-night-day
+#   tomorrow-night tomorrow. Drop .toml or iTerm2 .itermcolors files into themes/.
+
+# Colours over the scheme in both appearances: #rrggbb, #rgb, rgb:rr/gg/bb or X11 names.
+[colors]
 # foreground = "#d8dbe2"
 # background = "#1c1e24"
 # cursor = "#d8dbe2"          # default: the colour of the text under the cursor
@@ -44,16 +63,40 @@
 #            "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea"]
 # palette_overrides = { 208 = "#ff8700" }
 
-# Colours while the system appearance is light, layered over [theme].
-# [light_theme]
-# foreground = "#2e3440"
-# background = "#fafafa"
+# The same keys again, for one appearance only:
+# [dark_colors]
+# [light_colors]
+
+[hotkey]
+# shortcut = "ctrl+grave"     # global shortcut for the dropdown window; "" turns it off
+# position = "top"            # top, bottom, left, right, center, fullscreen
+# screen = "pointer"          # pointer, focused, primary
+# size = 40                   # percent of the screen
+# animation_ms = 150          # 0: no animation
+# hide_on_focus_loss = true
+# all_workspaces = true       # every Space / workspace, over full-screen apps
+# profile = "work"
+
+[notifications]
+# desktop = true              # notifications programs send (OSC 9, OSC 777)
+# long_command_seconds = 10   # notify when a longer command finishes (shell integration); 0: off
+# only_when_unfocused = true
+# bell = "sound"              # sound, visual, both, none
+# bell_attention = true       # bounce the Dock icon / flash the taskbar
+
+[clipboard]
+# copy_on_select = false      # Linux always fills the primary selection too
+# confirm_paste = true        # ask before pasting text that could run commands
+# osc52_read = "ask"          # programs reading the clipboard: ask, deny, allow
+# osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
 
 # [profiles.work]
 # command = ["/bin/bash", "-l"]
 # cwd = "~/work"
 # env = { AWS_PROFILE = "work" }
-# theme = { background = "#101820" }
+# dark_theme = "nord"
+# light_theme = "nord-light"
+# colors = { background = "#101820" }
 # font_family = "Iosevka"
 # font_size = 14.0
 

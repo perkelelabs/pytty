@@ -9,14 +9,18 @@
 mod chrome;
 mod geometry;
 mod keymap;
+mod labels;
 #[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
 fn main() {
-    if let Err(message) = win::run() {
-        win::fatal(&message);
-        std::process::exit(1);
+    match win::run() {
+        Ok(code) => std::process::exit(code),
+        Err(message) => {
+            win::fatal(&message);
+            std::process::exit(1);
+        }
     }
 }
 

@@ -379,6 +379,11 @@ impl TerminalWidget {
             }
         }
         drop(frame);
+        if changed
+            && let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>())
+        {
+            win.pane_rendered(pane, &session);
+        }
         self.update_blink(&session);
     }
 
@@ -462,7 +467,7 @@ impl TerminalWidget {
     }
 
     fn on_key(&self, controller: &gtk::EventControllerKey, keyval: gdk::Key, pressed: bool) -> glib::Propagation {
-        let (Some(pane), Some(event)) = (self.pane(), controller.current_event().and_downcast::<gdk::KeyEvent>()) else {
+        let (Some(pane), Some(event)) = (self.pane(), controller.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok())) else {
             return glib::Propagation::Proceed;
         };
         let imp = self.imp();

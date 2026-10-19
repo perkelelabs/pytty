@@ -60,7 +60,7 @@ impl Exporter {
         self.buffers.retain(|b| b.held || Some(b.id) == self.current);
     }
 
-    pub fn acquire(&mut self, _device: &wgpu::Device) -> Result<FrameTarget, RenderError> {
+    pub fn acquire(&mut self) -> Result<FrameTarget, RenderError> {
         let (w, h) = (self.width, self.height);
         let free = self.buffers.iter().position(|b| !b.held && Some(b.id) != self.current && (b.width, b.height) == (w, h));
         let index = match free {

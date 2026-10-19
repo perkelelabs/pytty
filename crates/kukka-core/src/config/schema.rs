@@ -1,0 +1,529 @@
+//! The config schema as data: every option with its dotted key, kind, default, current
+//! value, title, help and section. Native settings UIs and `docs/config.md` are generated
+//! from it, so frontends hardcode nothing.
+//!
+//! Sections are declared with [`section!`], which emits the serde struct, its `Default` and
+//! its schema from one declaration, so the struct and the schema cannot drift apart.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// What kind of value an option holds, and what a settings UI should show for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OptionKind {
+    /// A switch.
+    Bool,
+    /// A whole number in `min..=max`.
+    Integer { min: i64, max: i64 },
+    /// A number in `min..=max`.
+    Float { min: f64, max: f64 },
+    /// Free text.
+    Text,
+    /// One of a fixed set of strings.
+    Choice(&'static [Choice]),
+    /// A colour: `#rrggbb`, `#rgb`, `rgb:rr/gg/bb` or an X11 name.
+    Color,
+    /// A font family name (a font picker).
+    FontFamily,
+    /// A keyboard shortcut such as `ctrl+shift+t` (a shortcut recorder).
+    Shortcut,
+    /// A colour scheme name: built-in or a file in the themes directory
+    /// (see [`crate::config::color_schemes`]).
+    ColorScheme,
+    /// A list of strings.
+    TextList,
+    /// A list of colours (the 16 ANSI colours).
+    ColorList,
+    /// A table of string pairs; edited in the file only.
+    Table,
+}
+
+/// One allowed value of an [`OptionKind::Choice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// As written in the file.
+    pub value: &'static str,
+    /// As shown in a settings UI.
+    pub label: &'static str,
+}
+
+/// An option's value. `Unset` means absent from the file (optional options are unset by
+/// default); passing it to `set_config` removes the key, restoring the default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ConfigValue {
+    #[default]
+    Unset,
+    Bool(bool),
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    List(Vec<String>),
+    Table(Vec<(String, String)>),
+}
+
+impl ConfigValue {
+    /// Parse a TOML value literal: `true`, `14`, `1.2`, `"text"`, `["a", "b"]`. An empty
+    /// string is `Unset`. Handy for string-only bridges such as the C ABI.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Ok(Self::Unset);
+        }
+        let value: toml_edit::Value = text.parse().map_err(|err| format!("{err}"))?;
+        Self::from_toml(&value).ok_or_else(|| format!("unsupported value `{text}`"))
+    }
+
+    fn from_toml(value: &toml_edit::Value) -> Option<Self> {
+        use toml_edit::Value as V;
+        Some(match value {
+            V::Boolean(b) => Self::Bool(*b.value()),
+            V::Integer(i) => Self::Integer(*i.value()),
+            V::Float(f) => Self::Float(*f.value()),
+            V::String(s) => Self::Text(s.value().clone()),
+            V::Array(items) => Self::List(
+                items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<_>>()?,
+            ),
+            V::Datetime(_) | V::InlineTable(_) => return None,
+        })
+    }
+
+    /// The value as a TOML value for the file; `None` for `Unset` and tables.
+    pub(crate) fn to_toml(&self) -> Option<toml_edit::Value> {
+        Some(match self {
+            Self::Unset | Self::Table(_) => return None,
+            Self::Bool(b) => (*b).into(),
+            Self::Integer(i) => (*i).into(),
+            Self::Float(f) => (*f).into(),
+            Self::Text(s) => s.as_str().into(),
+            Self::List(items) => {
+                toml_edit::Value::Array(items.iter().map(String::as_str).collect())
+            }
+        })
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ConfigValue {
+    /// As TOML (`Unset` is empty).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unset => Ok(()),
+            Self::Table(pairs) => {
+                let items: Vec<String> = pairs
+                    .iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{} = {}",
+                            toml_edit::Key::new(k),
+                            toml_edit::Value::from(v.as_str())
+                        )
+                    })
+                    .collect();
+                write!(f, "{{ {} }}", items.join(", "))
+            }
+            other => match other.to_toml() {
+                Some(value) => write!(f, "{}", value.to_string().trim()),
+                None => Ok(()),
+            },
+        }
+    }
+}
+
+impl From<bool> for ConfigValue {
+    fn from(v: bool) -> Self {
+        Self::Bool(v)
+    }
+}
+impl From<i64> for ConfigValue {
+    fn from(v: i64) -> Self {
+        Self::Integer(v)
+    }
+}
+impl From<f64> for ConfigValue {
+    fn from(v: f64) -> Self {
+        Self::Float(v)
+    }
+}
+impl From<&str> for ConfigValue {
+    fn from(v: &str) -> Self {
+        Self::Text(v.to_owned())
+    }
+}
+impl From<String> for ConfigValue {
+    fn from(v: String) -> Self {
+        Self::Text(v)
+    }
+}
+impl From<Vec<String>> for ConfigValue {
+    fn from(v: Vec<String>) -> Self {
+        Self::List(v)
+    }
+}
+
+/// One option as a settings UI shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigOption {
+    /// Dotted key, e.g. `font.size`; top-level options have no dot.
+    pub key: String,
+    /// The `[section]` it lives in (`""` for top-level options); also its category.
+    pub section: &'static str,
+    /// The section's title, e.g. `Font`.
+    pub section_title: &'static str,
+    pub title: &'static str,
+    /// One line of help.
+    pub help: String,
+    pub kind: OptionKind,
+    pub default: ConfigValue,
+    pub value: ConfigValue,
+}
+
+/// A `[section]` of the file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SectionInfo {
+    pub key: &'static str,
+    pub title: &'static str,
+}
+
+impl ConfigOption {
+    pub(crate) fn new(
+        section: SectionInfo,
+        field: &str,
+        title: &'static str,
+        docs: &[&str],
+        kind: OptionKind,
+        default: ConfigValue,
+        value: ConfigValue,
+    ) -> Self {
+        let key = if section.key.is_empty() {
+            field.to_owned()
+        } else {
+            format!("{}.{field}", section.key)
+        };
+        let help = docs
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            key,
+            section: section.key,
+            section_title: section.title,
+            title,
+            help,
+            kind,
+            default,
+            value,
+        }
+    }
+}
+
+/// A type that can be an option's value.
+pub trait Setting {
+    const KIND: OptionKind;
+    fn to_value(&self) -> ConfigValue;
+}
+
+impl Setting for bool {
+    const KIND: OptionKind = OptionKind::Bool;
+    fn to_value(&self) -> ConfigValue {
+        ConfigValue::Bool(*self)
+    }
+}
+
+macro_rules! integer_setting {
+    ($($ty:ty),*) => {$(
+        impl Setting for $ty {
+            const KIND: OptionKind = OptionKind::Integer { min: <$ty>::MIN as i64, max: <$ty>::MAX as i64 };
+            fn to_value(&self) -> ConfigValue {
+                ConfigValue::Integer(i64::from(*self))
+            }
+        }
+    )*};
+}
+integer_setting!(u8, u16, u32);
+
+impl Setting for f32 {
+    const KIND: OptionKind = OptionKind::Float {
+        min: f32::MIN as f64,
+        max: f32::MAX as f64,
+    };
+    fn to_value(&self) -> ConfigValue {
+        // Through the shortest decimal form, so 1.1f32 reads 1.1, not 1.100000023841858.
+        ConfigValue::Float(self.to_string().parse().unwrap_or(f64::from(*self)))
+    }
+}
+
+impl Setting for String {
+    const KIND: OptionKind = OptionKind::Text;
+    fn to_value(&self) -> ConfigValue {
+        ConfigValue::Text(self.clone())
+    }
+}
+
+impl Setting for Vec<String> {
+    const KIND: OptionKind = OptionKind::TextList;
+    fn to_value(&self) -> ConfigValue {
+        ConfigValue::List(self.clone())
+    }
+}
+
+impl<K: ToString, V: ToString> Setting for BTreeMap<K, V> {
+    const KIND: OptionKind = OptionKind::Table;
+    fn to_value(&self) -> ConfigValue {
+        ConfigValue::Table(
+            self.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+}
+
+impl<T: Setting> Setting for Option<T> {
+    const KIND: OptionKind = T::KIND;
+    fn to_value(&self) -> ConfigValue {
+        self.as_ref().map_or(ConfigValue::Unset, Setting::to_value)
+    }
+}
+
+pub(crate) const fn int(min: i64, max: i64) -> OptionKind {
+    OptionKind::Integer { min, max }
+}
+
+pub(crate) const fn float(min: f64, max: f64) -> OptionKind {
+    OptionKind::Float { min, max }
+}
+
+/// A config section: the serde struct, its `Default` and its schema in one declaration.
+///
+/// ```ignore
+/// section! {
+///     /// Doc for the struct.
+///     pub struct FontConfig {
+///         /// Help line (also the field's rustdoc).
+///         size: f32 = 13.0, "Size", float(4.0, 72.0);
+///     }
+/// }
+/// ```
+///
+/// The kind after the title is optional; it defaults to the field type's [`Setting::KIND`].
+macro_rules! section {
+    (
+        $(#[doc = $sdoc:literal])*
+        pub struct $name:ident {
+            $(
+                $(#[doc = $doc:literal])+
+                $field:ident : $ty:ty = $default:expr, $title:literal $(, $kind:expr)?;
+            )*
+        }
+    ) => {
+        $(#[doc = $sdoc])*
+        #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            $( $(#[doc = $doc])+ pub $field: $ty, )*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self { $( $field: $default, )* }
+            }
+        }
+
+        impl $name {
+            #[allow(dead_code)]
+            pub(crate) fn collect_options(
+                &self,
+                defaults: &Self,
+                section: $crate::config::schema::SectionInfo,
+                out: &mut Vec<$crate::config::schema::ConfigOption>,
+            ) {
+                use $crate::config::schema::{ConfigOption, Setting};
+                $(
+                    out.push(ConfigOption::new(
+                        section,
+                        stringify!($field),
+                        $title,
+                        &[$($doc),+],
+                        section!(@kind $ty $(, $kind)?),
+                        Setting::to_value(&defaults.$field),
+                        Setting::to_value(&self.$field),
+                    ));
+                )*
+            }
+        }
+    };
+    (@kind $ty:ty) => { <$ty as $crate::config::schema::Setting>::KIND };
+    (@kind $ty:ty, $kind:expr) => { $kind };
+}
+pub(crate) use section;
+
+/// An enum option: serde names, settings UI labels and the schema's choices together.
+/// The first variant is the `Default`.
+macro_rules! choice {
+    (
+        $(#[doc = $doc:literal])*
+        pub enum $name:ident {
+            $first:ident => $first_value:literal, $first_label:literal;
+            $( $variant:ident => $value:literal, $label:literal; )*
+        }
+    ) => {
+        $(#[doc = $doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+        pub enum $name {
+            #[default]
+            #[serde(rename = $first_value)]
+            $first,
+            $( #[serde(rename = $value)] $variant, )*
+        }
+
+        impl $name {
+            /// As written in the file.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    Self::$first => $first_value,
+                    $( Self::$variant => $value, )*
+                }
+            }
+        }
+
+        impl $crate::config::schema::Setting for $name {
+            const KIND: $crate::config::schema::OptionKind = $crate::config::schema::OptionKind::Choice(&[
+                $crate::config::schema::Choice { value: $first_value, label: $first_label },
+                $( $crate::config::schema::Choice { value: $value, label: $label }, )*
+            ]);
+            fn to_value(&self) -> $crate::config::schema::ConfigValue {
+                $crate::config::schema::ConfigValue::Text(self.as_str().to_owned())
+            }
+        }
+    };
+}
+pub(crate) use choice;
+
+/// Check `value` against `kind`, normalising numbers (an integral float for an integer
+/// option, an integer for a float option). `Unset` is always allowed.
+pub(crate) fn validate(kind: OptionKind, value: ConfigValue) -> Result<ConfigValue, String> {
+    use ConfigValue as V;
+    let expected = |what: &str| Err(format!("expected {what}, got `{value}`"));
+    match (kind, &value) {
+        (_, V::Unset) => Ok(value),
+        (OptionKind::Bool, V::Bool(_)) => Ok(value),
+        (OptionKind::Integer { min, max }, V::Integer(_) | V::Float(_)) => {
+            let n = match value {
+                V::Integer(n) => n,
+                // Integral and in i64 range, so the cast is exact.
+                V::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => f as i64,
+                _ => return expected("a whole number"),
+            };
+            if (min..=max).contains(&n) {
+                Ok(V::Integer(n))
+            } else {
+                Err(format!("{n} is outside {min}..={max}"))
+            }
+        }
+        (OptionKind::Float { min, max }, V::Integer(_) | V::Float(_)) => {
+            let f = match value {
+                // Settings values are small; precision loss is impossible in practice.
+                V::Integer(n) => n as f64,
+                V::Float(f) => f,
+                _ => unreachable!(),
+            };
+            if f.is_finite() && (min..=max).contains(&f) {
+                Ok(V::Float(f))
+            } else {
+                Err(format!("{f} is outside {min}..={max}"))
+            }
+        }
+        (OptionKind::Text | OptionKind::FontFamily | OptionKind::ColorScheme, V::Text(_)) => {
+            Ok(value)
+        }
+        (OptionKind::Choice(choices), V::Text(s)) => {
+            if choices.iter().any(|c| c.value == s) {
+                Ok(value)
+            } else {
+                let names: Vec<_> = choices.iter().map(|c| c.value).collect();
+                Err(format!("`{s}` is not one of: {}", names.join(", ")))
+            }
+        }
+        (OptionKind::Color, V::Text(s)) => check_color(s).map(|()| value),
+        (OptionKind::Shortcut, V::Text(s)) => {
+            if s.is_empty() || s.parse::<crate::action::KeyChord>().is_ok() {
+                Ok(value)
+            } else {
+                Err(format!("invalid shortcut `{s}`"))
+            }
+        }
+        (OptionKind::TextList, V::List(_)) => Ok(value),
+        (OptionKind::ColorList, V::List(items)) => {
+            if items.len() > 16 {
+                return Err("at most 16 colours".into());
+            }
+            items
+                .iter()
+                .try_for_each(|c| check_color(c))
+                .map(|()| value)
+        }
+        (OptionKind::Table, _) => Err("tables are edited in the config file".into()),
+        (OptionKind::Bool, _) => expected("true or false"),
+        (OptionKind::Integer { .. } | OptionKind::Float { .. }, _) => expected("a number"),
+        (OptionKind::TextList | OptionKind::ColorList, _) => expected("a list of strings"),
+        _ => expected("a string"),
+    }
+}
+
+fn check_color(s: &str) -> Result<(), String> {
+    match kukka_vt::parse_color(s) {
+        Some(_) => Ok(()),
+        None => Err(format!("invalid colour `{s}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_literals() {
+        assert_eq!(ConfigValue::parse("14").unwrap(), ConfigValue::Integer(14));
+        assert_eq!(ConfigValue::parse("true").unwrap(), ConfigValue::Bool(true));
+        assert_eq!(
+            ConfigValue::parse("\"a b\"").unwrap(),
+            ConfigValue::from("a b")
+        );
+        assert_eq!(
+            ConfigValue::parse("[\"a\", \"b\"]").unwrap(),
+            ConfigValue::List(vec!["a".into(), "b".into()])
+        );
+        assert_eq!(ConfigValue::parse("").unwrap(), ConfigValue::Unset);
+        assert!(ConfigValue::parse("nope nope").is_err());
+        assert_eq!(ConfigValue::Float(1.5).to_string(), "1.5");
+    }
+
+    #[test]
+    fn validates_values() {
+        assert_eq!(
+            validate(int(0, 10), 3.0.into()),
+            Ok(ConfigValue::Integer(3))
+        );
+        assert!(validate(int(0, 10), 11.into()).is_err());
+        assert!(validate(int(0, 10), 2.5.into()).is_err());
+        assert_eq!(
+            validate(float(0.0, 1.0), 1.into()),
+            Ok(ConfigValue::Float(1.0))
+        );
+        assert!(validate(OptionKind::Bool, "yes".into()).is_err());
+        assert!(validate(OptionKind::Color, "#123456".into()).is_ok());
+        assert!(validate(OptionKind::Color, "#12".into()).is_err());
+        assert!(validate(OptionKind::Shortcut, "ctrl+shift+t".into()).is_ok());
+        assert!(validate(OptionKind::Shortcut, "hyper+t".into()).is_err());
+        assert!(validate(OptionKind::Table, "x".into()).is_err());
+        assert!(validate(OptionKind::Table, ConfigValue::Unset).is_ok());
+    }
+}

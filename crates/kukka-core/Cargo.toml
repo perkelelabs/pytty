@@ -9,13 +9,20 @@ rust-version.workspace = true
 etcetera = "0.11.0"
 kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
 kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
+kukka-text = { version = "0.1.0", path = "../kukka-text" }
 kukka-vt = { version = "0.1.0", path = "../kukka-vt" }
 notify-debouncer-mini = "0.7.0"
 parking_lot = "0.12.5"
 percent-encoding = "2.3.2"
+plist = { version = "1.10.1", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.1.8"
+toml_edit = "0.25.17"
+
+[target."cfg(windows)".dev-dependencies]
+# The session harness detects Wine (no usable ConPTY) through ntdll.
+windows = { version = "0.62.2", features = ["Win32_System_LibraryLoader"] }
 
 [lints]
 workspace = true

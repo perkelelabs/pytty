@@ -190,7 +190,7 @@ impl Layer {
 /// The per-window composition tree.
 pub struct WindowTree {
     _target: IDCompositionTarget,
-    _root: IDCompositionVisual2,
+    root: IDCompositionVisual2,
     pub content: Layer,
     /// Container for pane visuals (no content of its own), between content and overlay.
     panes: IDCompositionVisual2,
@@ -215,8 +215,36 @@ impl WindowTree {
             content.visual.AddVisual(&panes, false, None)?;
             content.visual.AddVisual(&overlay.visual, true, &panes)?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, _root: root, content, panes, overlay, chrome })
+            Ok(Self { _target: target, root, content, panes, overlay, chrome })
         }
+    }
+
+    /// Slide the whole window content vertically on the compositor: in from `-height` to 0
+    /// (ease-out) or out from 0 to `-height` (ease-in), over `seconds`. Commits.
+    pub fn slide(&self, gpu: &Gpu, height: f32, slide_in: bool, seconds: f64) -> Result<()> {
+        let (h, d) = (height, seconds as f32);
+        // SAFETY: animation objects on the window's own device, committed on the UI thread.
+        unsafe {
+            let animation = gpu.dcomp.CreateAnimation()?;
+            if slide_in {
+                // y(t) = -h (1 - t/d)^3, expanded into DComp's cubic coefficients.
+                animation.AddCubic(0.0, -h, 3.0 * h / d, -3.0 * h / (d * d), h / (d * d * d))?;
+                animation.End(seconds, 0.0)?;
+            } else {
+                // y(t) = -h (t/d)^3
+                animation.AddCubic(0.0, 0.0, 0.0, 0.0, -h / (d * d * d))?;
+                animation.End(seconds, -h)?;
+            }
+            self.root.SetOffsetY(&animation)?;
+        }
+        gpu.commit();
+        Ok(())
+    }
+
+    /// Put the content at a fixed vertical offset (cancels a slide). Does not commit.
+    pub fn set_offset_y(&self, y: f32) -> Result<()> {
+        // SAFETY: property change on a live visual.
+        unsafe { self.root.SetOffsetY2(y) }
     }
 
     pub fn add_pane(&self, pane: &Layer) -> Result<()> {

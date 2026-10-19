@@ -1,0 +1,125 @@
+# Windows: workspace tests (including PTY/ConPTY runtime tests), the kukka.exe build, and a
+# scripted self-test of the real app (spawns the shell through the sideloaded ConPTY, types a
+# command, waits for its output, captures the window) uploaded as artifacts.
+# Docs: docs/windows.md#ci
+name: windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # One target dir per platform, as on the dev machine (docs/building.md).
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target/windows
+  ZIG_VERSION: 0.16.0
+
+jobs:
+  windows:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          cache-key: ${{ matrix.target }}
+
+      # The libghostty-vt build (git fetch of the pinned Ghostty commit + Zig) lives in the
+      # vendored path crate's OUT_DIR, so workspace crates must be cached too.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          cache-workspace-crates: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build tests
+        run: cargo test --workspace --target ${{ matrix.target }} --no-run
+
+      # kukka-render has no Windows goldens until someone commits the ones generated below.
+      - name: Test (workspace except render goldens)
+        run: cargo test --workspace --target ${{ matrix.target }} -- --skip golden_images
+
+      - name: Render goldens
+        run: |
+          if (Test-Path crates/kukka-render/tests/golden/windows) {
+            cargo test -p kukka-render --target ${{ matrix.target }} --test golden
+          } else {
+            $env:KUKKA_UPDATE_GOLDENS = "1"
+            cargo test -p kukka-render --target ${{ matrix.target }} --test golden
+            Write-Host "::notice::No Windows goldens committed; generated ones are in the windows-goldens artifact"
+          }
+
+      - name: Build kukka.exe
+        run: cargo build -p kukka-windows --target ${{ matrix.target }}
+
+      - name: Fetch ConPTY
+        shell: bash
+        run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} debug
+
+      # The debug build is a console app: its log goes to stdout/stderr. The script drives the
+      # real window (see apps/windows/src/win/window/debug.rs) and exits non-zero on failure.
+      - name: Self-test
+        timeout-minutes: 5
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $shots = (Resolve-Path artifacts).Path
+          $env:KUKKA_DEBUG_SCRIPT = @"
+          type echo ('hel' + 'lo')\n
+          expect hello
+          settle
+          shot $shots\kukka.png
+          do split:right
+          type echo ('wor' + 'ld')\n
+          expect world
+          settle
+          shot $shots\kukka-split.png
+          quit
+          "@
+          $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"
+          & $exe 2>&1 | Tee-Object -FilePath artifacts\kukka.log
+          if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: self-test-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-goldens-${{ matrix.target }}
+          path: |
+            crates/kukka-render/tests/golden/windows/
+            ${{ env.CARGO_TARGET_DIR }}/tmp/golden/windows/
+          if-no-files-found: ignore

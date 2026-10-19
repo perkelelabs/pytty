@@ -22,13 +22,15 @@ const IMAGE_RECT_SIZE: u64 = size_of::<[f32; 4]>() as u64;
 const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
 
 pub(crate) struct WgpuBackend {
-    /// Keeps the shared instance and adapter alive.
-    _gpu: Arc<Gpu>,
+    gpu: Arc<Gpu>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     output: Output,
     width: u32,
     height: u32,
+    /// Size to configure the output with at the next draw, so `resize` never waits for the
+    /// GPU (it is often called from a UI thread).
+    pending_size: Option<(u32, u32)>,
     pipelines: Pipelines,
     uniforms: wgpu::Buffer,
     globals_layout: wgpu::BindGroupLayout,
@@ -124,7 +126,7 @@ impl WgpuBackend {
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         let max_texture_size = gpu.max_texture_size;
         let (width, height) = (width.min(max_texture_size), height.min(max_texture_size));
-        let output = Output::new(&target, surface, &gpu.adapter, &device, width, height)?;
+        let output = Output::new(&target, surface, &gpu, width, height)?;
 
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("kukka globals"),
@@ -174,7 +176,8 @@ impl WgpuBackend {
             ..Default::default()
         });
         Ok(Self {
-            _gpu: gpu,
+            gpu,
+            pending_size: None,
             rows: vertex_buffer(&device, "kukka rows", QUAD_SIZE),
             misc: GrowingBuffer::new(&device, "kukka overlay quads"),
             image_rects: GrowingBuffer::new(&device, "kukka image rects"),
@@ -330,12 +333,8 @@ impl Backend for WgpuBackend {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        let (width, height) = (width.min(self.max_texture_size), height.min(self.max_texture_size));
-        if (width, height) != (self.width, self.height) {
-            self.width = width;
-            self.height = height;
-            self.output.resize(&self.device, width, height);
-        }
+        let size = (width.min(self.max_texture_size), height.min(self.max_texture_size));
+        self.pending_size = (size != (self.width, self.height)).then_some(size);
     }
 
     fn resize_atlas(&mut self, kind: AtlasKind, size: u32) {
@@ -348,7 +347,10 @@ impl Backend for WgpuBackend {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(old.as_image_copy(), new.as_image_copy(), copy);
-        self.queue.submit([encoder.finish()]);
+        {
+            let _queue = self.gpu.lock_queue();
+            self.queue.submit([encoder.finish()]);
+        }
         self.atlases[kind as usize] = new;
         self.rebind();
     }
@@ -415,7 +417,12 @@ impl Backend for WgpuBackend {
     }
 
     fn draw(&mut self, list: &DrawList<'_>) -> Result<(), RenderError> {
-        let Some(target) = self.output.acquire(&self.device, list.translucent)? else {
+        if let Some((width, height)) = self.pending_size.take() {
+            self.output.resize(&self.gpu, width, height);
+            (self.width, self.height) = (width, height);
+        }
+        // Waiting for a drawable happens outside the queue lock, so other panes keep going.
+        let Some(target) = self.output.acquire(&self.gpu, list.translucent)? else {
             return Ok(());
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&list.uniforms));
@@ -500,6 +507,7 @@ impl Backend for WgpuBackend {
                 pass.draw(0..4, under..under + over);
             }
         }
+        let _queue = self.gpu.lock_queue();
         let submission = self.queue.submit([encoder.finish()]);
         if let Some(texture) = target.present {
             self.queue.present(texture);
@@ -535,12 +543,14 @@ impl Backend for WgpuBackend {
             },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
+        let queue = self.gpu.lock_queue();
         self.queue.submit([encoder.finish()]);
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| RenderError::Device(e.to_string()))?;
+        drop(queue);
         let mapped = slice.get_mapped_range().map_err(|e| RenderError::Device(e.to_string()))?;
         let mut rgba = Vec::with_capacity((row_bytes * height) as usize);
         for row in mapped.chunks(padded as usize).take(height as usize) {

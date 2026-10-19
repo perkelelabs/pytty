@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
-use kukka_core::{ClipboardTarget, Event, PaneId, WindowId, WorkspaceEvent};
+use kukka_core::{ClipboardTarget, Event, PaneId, Progress, WindowId, WorkspaceEvent};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
@@ -25,6 +25,9 @@ pub enum KukkaEventKind {
     Notification,
     /// `pane`'s program exited with `code` (-1: killed by a signal).
     ChildExited,
+    /// OSC 9;4 progress of `pane`: `code` is a `KukkaProgressState`, `index` the percent
+    /// (0..=100, -1 when not given).
+    Progress,
     /// Put `text` on the clipboard (`primary`: the selection clipboard, ignored on macOS).
     /// Also sent for OSC 52 writes from programs.
     CopyToClipboard,
@@ -47,6 +50,17 @@ pub enum KukkaEventKind {
     /// The config failed to load (`text`); the old one stays in effect.
     ConfigFailed,
     Quit,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaProgressState {
+    /// No progress any more.
+    Remove,
+    Set,
+    Error,
+    Indeterminate,
+    Paused,
 }
 
 /// One event. Strings are valid only during the callback.
@@ -122,8 +136,20 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                         e.code = status.code.unwrap_or(-1);
                         e
                     }
-                    // Progress, shell-integration marks and OSC 1337 pass-through have no
-                    // macOS UI yet.
+                    Event::Progress(progress) => {
+                        let (state, percent) = match progress {
+                            Progress::Remove => (KukkaProgressState::Remove, None),
+                            Progress::Set(p) => (KukkaProgressState::Set, Some(p)),
+                            Progress::Error(p) => (KukkaProgressState::Error, p),
+                            Progress::Indeterminate => (KukkaProgressState::Indeterminate, None),
+                            Progress::Paused(p) => (KukkaProgressState::Paused, p),
+                        };
+                        let mut e = b(KukkaEventKind::Progress);
+                        e.code = state as i32;
+                        e.index = percent.map_or(-1, i64::from);
+                        e
+                    }
+                    // Shell-integration marks and OSC 1337 pass-through have no macOS UI yet.
                     _ => continue,
                 }
             }
@@ -164,11 +190,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
                     emit(&Builder::new(KukkaEventKind::ConfigReloaded));
                 }
                 for warning in warnings {
-                    emit(&Builder::new(KukkaEventKind::ConfigReloaded).text(&warning));
+                    emit(&Builder::new(KukkaEventKind::ConfigReloaded).text(&warning.to_string()));
                 }
                 continue;
             }
-            WorkspaceEvent::ConfigFailed(message) => Builder::new(KukkaEventKind::ConfigFailed).text(&message),
+            WorkspaceEvent::ConfigFailed(message) => Builder::new(KukkaEventKind::ConfigFailed).text(&message.to_string()),
             WorkspaceEvent::Quit => Builder::new(KukkaEventKind::Quit),
         };
         emit(&builder);

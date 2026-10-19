@@ -12,6 +12,9 @@ and wired in with `[patch]` in the workspace root. Differences from upstream, al
   Windows SDK downloaded by cargo-xwin (`patches/0001-msvc-cross-libc.patch` applies the
   libc file to msvc compile steps only; Ghostty's own CI cannot cross-compile msvc).
   Override the SDK location with `GHOSTTY_MSVC_SYSROOT` (cargo-xwin layout: `crt/`, `sdk/`).
+- `-Dtarget=<arch>-windows-msvc` is passed for every `*-windows-msvc` build, native ones
+  included: Zig's native Windows target is the GNU ABI, whose static library cannot link
+  into an MSVC binary.
 - The Zig optimize mode follows `OPT_LEVEL` instead of `DEBUG`.
 - When bumping the pin: update `GHOSTTY_COMMIT`, regenerate `src/bindings.rs` with the
   `gen-bindings` tool, re-check the patches and bump the `libghostty-vt` git rev in

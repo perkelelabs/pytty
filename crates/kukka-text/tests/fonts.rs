@@ -75,8 +75,8 @@ fn styles_use_variations_or_synthesis() {
     assert_ne!(regular, bold);
     assert_ne!(regular, italic);
     let a = |fonts: &mut Fonts, face| {
-        let glyph = fonts.shape(face, &cells("a"))[0].glyph;
-        fonts.rasterize(face, glyph, 1).unwrap()
+        let glyph = fonts.shape(face, &cells("a"))[0];
+        fonts.rasterize(face, glyph.glyph, glyph.fit).unwrap()
     };
     let (r, b) = (a(&mut fonts, regular), a(&mut fonts, bold));
     let ink = |bm: &kukka_text::GlyphBitmap| bm.data.iter().map(|&v| v as u32).sum::<u32>();
@@ -92,12 +92,13 @@ fn fallback_finds_cjk_and_emoji() {
     let glyphs = fonts.shape(cjk, &[RunCell { text: "中", wide: true }]).to_vec();
     assert_eq!(glyphs.len(), 1);
     assert_ne!(glyphs[0].glyph, 0, "fallback face maps the character");
-    let bitmap = fonts.rasterize(cjk, glyphs[0].glyph, 2).unwrap();
+    let bitmap = fonts.rasterize(cjk, glyphs[0].glyph, glyphs[0].fit).unwrap();
     assert_eq!(bitmap.format, BitmapFormat::Alpha);
 
     let emoji = fonts.face_for("😀", FontStyle::Regular);
-    let glyph = fonts.shape(emoji, &[RunCell { text: "😀", wide: true }])[0].glyph;
-    let bitmap = fonts.rasterize(emoji, glyph, 2).unwrap();
+    let glyph = fonts.shape(emoji, &[RunCell { text: "😀", wide: true }])[0];
+    assert_eq!(glyph.fit, Some(2));
+    let bitmap = fonts.rasterize(emoji, glyph.glyph, glyph.fit).unwrap();
     assert_eq!(bitmap.format, BitmapFormat::Rgba);
     let m = *fonts.metrics();
     assert!(bitmap.width <= 2 * m.cell_width && bitmap.height <= m.cell_height, "{bitmap:?}");
@@ -135,11 +136,49 @@ fn emoji_render_in_colour() {
         let face = fonts.face_for(emoji, FontStyle::Regular);
         let glyphs = fonts.shape(face, &[RunCell { text: emoji, wide: true }]).to_vec();
         assert_eq!(glyphs.len(), 1, "{emoji} should shape to one glyph: {glyphs:?}");
-        let bitmap = fonts.rasterize(face, glyphs[0].glyph, 2).expect("visible");
+        let bitmap = fonts.rasterize(face, glyphs[0].glyph, glyphs[0].fit).expect("visible");
         assert_eq!(bitmap.format, BitmapFormat::Rgba, "{emoji} is not in colour");
     }
     // Text presentation stays monochrome.
     let face = fonts.face_for("\u{2764}\u{FE0E}", FontStyle::Regular);
-    let glyph = fonts.shape(face, &[RunCell { text: "\u{2764}\u{FE0E}", wide: false }])[0].glyph;
-    assert_eq!(fonts.rasterize(face, glyph, 1).map(|b| b.format), Some(BitmapFormat::Alpha));
+    let glyph = fonts.shape(face, &[RunCell { text: "\u{2764}\u{FE0E}", wide: false }])[0];
+    assert_eq!(fonts.rasterize(face, glyph.glyph, glyph.fit).map(|b| b.format), Some(BitmapFormat::Alpha));
+}
+
+#[test]
+fn ignorables_never_draw_on_their_own() {
+    let mut fonts = jetbrains_mono(14.0);
+    let pairs = [
+        ("a\u{FE0E}", "a"),
+        ("a\u{200D}", "a"),
+        ("\u{0915}\u{200D}", "\u{0915}"),
+        ("\u{2764}\u{FE0E}", "\u{2764}"),
+        ("\u{263A}\u{FE0E}", "\u{263A}"),
+    ];
+    for (with, without) in pairs {
+        let shaped = |fonts: &mut Fonts, text| {
+            let face = fonts.face_for(text, FontStyle::Regular);
+            (face, fonts.shape(face, &[RunCell { text, wide: false }]).to_vec())
+        };
+        let (a, b) = (shaped(&mut fonts, with), shaped(&mut fonts, without));
+        assert_eq!(a, b, "{with:?} must draw exactly like {without:?}");
+    }
+}
+
+#[test]
+fn fallback_glyphs_stay_in_their_cells() {
+    let mut fonts = jetbrains_mono(14.0);
+    let width = fonts.metrics().cell_width as i32;
+    for text in ["\u{263A}", "\u{2764}", "\u{2603}", "\u{2318}"] {
+        let face = fonts.face_for(text, FontStyle::Regular);
+        let glyph = fonts.shape(face, &[RunCell { text, wide: false }])[0];
+        let Some(bitmap) = fonts.rasterize(face, glyph.glyph, glyph.fit) else { continue };
+        // Ink columns, ignoring the transparent anti-aliasing margin some rasterizers add.
+        let bpp = bitmap.format.bytes_per_pixel();
+        let inked = |x: u32| (0..bitmap.height).any(|y| bitmap.data[((y * bitmap.width + x) as usize + 1) * bpp - 1] > 16);
+        let first = (0..bitmap.width).find(|&x| inked(x)).unwrap() as i32;
+        let last = (0..bitmap.width).rfind(|&x| inked(x)).unwrap() as i32;
+        let (left, right) = (glyph.x + bitmap.left + first, glyph.x + bitmap.left + last + 1);
+        assert!(left >= -1 && right <= width + 1, "{text:?} spills out of its cell: {left}..{right} in 0..{width}");
+    }
 }

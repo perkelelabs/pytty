@@ -282,7 +282,13 @@ fn presentation(cluster: &str) -> Presentation {
     if cluster.contains('\u{FE0E}') {
         return Presentation::Text;
     }
-    let sequence = cluster.chars().any(|c| matches!(c, '\u{FE0F}' | '\u{200D}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}'));
+    // Joiners, keycaps, skin tones and tags make an emoji sequence only after an emoji
+    // character: ZWJ also shapes Indic and Arabic text.
+    let sequence = cluster.contains('\u{FE0F}')
+        || (base.is_emoji_char_or_emoji_component()
+            && cluster.chars().any(|c| {
+                matches!(c, '\u{200D}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+            }));
     match base.emoji_status() {
         _ if sequence => Presentation::Emoji,
         EmojiStatus::EmojiPresentation

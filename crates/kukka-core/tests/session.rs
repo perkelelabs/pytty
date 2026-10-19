@@ -1,7 +1,5 @@
-//! Headless harness: real child processes on a real PTY, waiting on the session's wakeup
-//! callback (never sleeping) and asserting on the rendered frame.
-
-#![cfg(unix)]
+//! Headless harness: real child processes on a real PTY (ConPTY on Windows), waiting on the
+//! session's wakeup callback (never sleeping) and asserting on the rendered frame.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +7,7 @@ use std::time::{Duration, Instant};
 use kukka_core::frame_types::OverlayKind;
 use kukka_core::{
     Event, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, PasteOutcome, Scroll, SearchQuery, Session, SessionConfig, Theme,
+    MouseOutcome, Scroll, SearchQuery, Session, SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -30,8 +28,50 @@ struct Harness {
     events: Vec<Event>,
 }
 
+/// `unix` run by `/bin/sh -c`, or `windows` by `cmd.exe /d /c` (`/d`: no AutoRun scripts).
+fn script<'a>(unix: &'a str, windows: &'a str) -> Vec<&'a str> {
+    if cfg!(windows) {
+        vec!["cmd.exe", "/d", "/c", windows]
+    } else {
+        vec!["/bin/sh", "-c", unix]
+    }
+}
+
+/// Prints `row 0` to `row 59`, then waits for input.
+fn sixty_rows() -> Vec<&'static str> {
+    script(
+        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x",
+        "(for /l %i in (0,1,59) do @echo row %i)& pause>nul",
+    )
+}
+
+/// Wine runs ConPTY, but its clients get no console handles and print nothing.
+#[cfg(windows)]
+fn without_pty() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    // SAFETY: both names are static NUL-terminated strings; ntdll is always loaded.
+    let wine = unsafe {
+        GetModuleHandleW(w!("ntdll.dll"))
+            .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+    };
+    if wine {
+        eprintln!("skipped: Wine's ConPTY gives programs no console");
+    }
+    wine
+}
+
+#[cfg(not(windows))]
+fn without_pty() -> bool {
+    false
+}
+
 impl Harness {
-    fn spawn(command: &[&str]) -> Self {
+    /// `None` where no working PTY exists (the test then passes without running).
+    fn spawn(command: &[&str]) -> Option<Self> {
+        if without_pty() {
+            return None;
+        }
         let signal = Arc::new(Signal::default());
         let wakeup = {
             let signal = signal.clone();
@@ -42,11 +82,12 @@ impl Harness {
         };
         let config = SessionConfig {
             command: command.iter().map(|s| (*s).to_owned()).collect(),
-            // A quiet, predictable interactive sh.
+            // A quiet, predictable interactive sh, and cmd.exe with the same `$ ` prompt.
             env: vec![
                 ("PS1".into(), "$ ".into()),
                 ("ENV".into(), String::new()),
                 ("HISTFILE".into(), "/dev/null".into()),
+                ("PROMPT".into(), "$$$S".into()),
             ],
             size: GridSize {
                 cell_width: CELL_W,
@@ -55,20 +96,25 @@ impl Harness {
             },
             ..SessionConfig::default()
         };
-        Self {
+        Some(Self {
             session: Session::spawn(config, wakeup).expect("spawn"),
             signal,
             frame: Frame::default(),
             events: Vec::new(),
-        }
+        })
     }
 
-    fn shell() -> Self {
-        let mut h = Self::spawn(&["/bin/sh"]);
+    fn shell() -> Option<Self> {
+        let shell: &[&str] = if cfg!(windows) {
+            &["cmd.exe", "/d"]
+        } else {
+            &["/bin/sh"]
+        };
+        let mut h = Self::spawn(shell)?;
         h.wait_for("the prompt", |h| {
             h.lines().iter().any(|l| l.starts_with('$'))
         });
-        h
+        Some(h)
     }
 
     fn lines(&self) -> Vec<String> {
@@ -155,7 +201,12 @@ impl Harness {
 
 #[test]
 fn renders_output_with_theme_colours() {
-    let mut h = Harness::spawn(&["/bin/sh", "-c", "printf 'hello \\033[31mred\\033[0m\\n'"]);
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'hello \\033[31mred\\033[0m\\n'",
+        "echo hello \u{1b}[31mred\u{1b}[0m",
+    )) else {
+        return;
+    };
     h.wait_for_text("hello red");
     let theme = Theme::default();
     let row = &h.frame.rows[0];
@@ -170,22 +221,32 @@ fn renders_output_with_theme_colours() {
 
 #[test]
 fn typed_keys_run_commands() {
-    let mut h = Harness::shell();
-    h.type_text("echo $((6 * 7))\n");
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    h.type_text(if cfg!(windows) {
+        "set /a 6*7\n"
+    } else {
+        "echo $((6 * 7))\n"
+    });
     h.wait_for("the result and the next prompt", |h| {
         let lines = h.lines();
         let Some(at) = lines.iter().position(|l| l == "42") else {
             return false;
         };
-        h.frame
-            .cursor
-            .is_some_and(|c| usize::from(c.row) == at + 1 && lines[at + 1] == "$")
+        // cmd.exe leaves a blank line before its prompt.
+        h.frame.cursor.is_some_and(|c| {
+            let row = usize::from(c.row);
+            row > at && lines[row] == "$"
+        })
     });
 }
 
 #[test]
 fn resize_reaches_the_program() {
-    let mut h = Harness::shell();
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
     h.session
         .resize(GridSize {
             cell_width: CELL_W,
@@ -193,31 +254,48 @@ fn resize_reaches_the_program() {
             ..GridSize::new(100, 30)
         })
         .unwrap();
-    h.session.write(b"stty size\n");
-    h.wait_for_text("30 100");
+    if cfg!(windows) {
+        h.type_text("mode con\n");
+        h.wait_for("the console size", |h| {
+            let lines = h.lines();
+            let field = |name: &str, value: &str| {
+                lines.iter().any(|l| {
+                    l.trim_start().starts_with(name) && l.split_whitespace().last() == Some(value)
+                })
+            };
+            field("Lines:", "30") && field("Columns:", "100")
+        });
+    } else {
+        h.type_text("stty size\n");
+        h.wait_for_text("30 100");
+    }
     assert_eq!(h.frame.cols, 100);
     assert_eq!(h.frame.rows.len(), 30);
 }
 
 #[test]
 fn reports_title_cwd_notification_and_exit() {
-    let mut h = Harness::spawn(&[
-        "/bin/sh",
-        "-c",
+    // ConPTY's console host keeps OSC 7 and OSC 9 to itself; the title it reports.
+    let Some(mut h) = Harness::spawn(&script(
         "printf '\\033]2;my title\\007\\033]7;file://host/tmp/a%%20b\\007\\033]9;done\\007'; exit 7",
-    ]);
+        "title my title& exit 7",
+    )) else {
+        return;
+    };
     h.wait_for("the exit event", |h| {
         h.events.iter().any(|e| matches!(e, Event::ChildExited(_)))
     });
     assert!(h.events.contains(&Event::TitleChanged("my title".into())));
-    assert!(h.events.iter().any(|e| matches!(
-        e,
-        Event::CwdChanged(cwd) if cwd.path == std::path::Path::new("/tmp/a b")
-    )));
-    assert!(h.events.contains(&Event::Notification {
-        title: String::new(),
-        body: "done".into()
-    }));
+    if cfg!(unix) {
+        assert!(h.events.iter().any(|e| matches!(
+            e,
+            Event::CwdChanged(cwd) if cwd.path == std::path::Path::new("/tmp/a b")
+        )));
+        assert!(h.events.contains(&Event::Notification {
+            title: String::new(),
+            body: "done".into()
+        }));
+    }
     let Some(Event::ChildExited(status)) = h.events.last() else {
         panic!("exit is last: {:?}", h.events);
     };
@@ -226,13 +304,21 @@ fn reports_title_cwd_notification_and_exit() {
     assert_eq!(h.session.title(), "my title");
 }
 
+// cmd.exe can neither switch terminal modes nor show the raw bytes it reads, so the
+// bracketed paste, mouse report and alternate screen tests are Unix only.
+
+#[cfg(unix)]
 #[test]
 fn paste_is_bracketed_when_asked_and_guarded() {
-    let mut h = Harness::spawn(&[
+    use kukka_core::PasteOutcome;
+
+    let Some(mut h) = Harness::spawn(&[
         "/bin/sh",
         "-c",
         "echo plain; read a; printf '\\033[?2004h'; echo bracketed; cat -v",
-    ]);
+    ]) else {
+        return;
+    };
     h.wait_for_text("plain");
     assert_eq!(
         h.session.paste("echo one\necho two\n").unwrap(),
@@ -249,7 +335,12 @@ fn paste_is_bracketed_when_asked_and_guarded() {
 
 #[test]
 fn mouse_selects_text() {
-    let mut h = Harness::spawn(&["/bin/sh", "-c", "printf 'select me please'; read x"]);
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'select me please'; read x",
+        "echo select me please& pause>nul",
+    )) else {
+        return;
+    };
     h.wait_for_text("select me please");
     assert_eq!(h.click(MouseAction::Press, 0, 0), MouseOutcome::Selection);
     assert_eq!(h.click(MouseAction::Motion, 8, 0), MouseOutcome::Selection);
@@ -265,11 +356,12 @@ fn mouse_selects_text() {
 
 #[test]
 fn searches_and_scrolls_back() {
-    let mut h = Harness::spawn(&[
-        "/bin/sh",
-        "-c",
+    let Some(mut h) = Harness::spawn(&script(
         "i=0; while [ $i -lt 60 ]; do echo \"line $i\"; i=$((i+1)); done; echo needle; read x",
-    ]);
+        "(for /l %i in (0,1,59) do @echo line %i)& echo needle& pause>nul",
+    )) else {
+        return;
+    };
     h.wait_for_text("needle");
     let status = h
         .session
@@ -297,11 +389,9 @@ fn searches_and_scrolls_back() {
 
 #[test]
 fn wheel_scrolls_the_viewport() {
-    let mut h = Harness::spawn(&[
-        "/bin/sh",
-        "-c",
-        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x",
-    ]);
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
     h.wait_for_text("row 59");
     let wheel = MouseEvent {
         action: MouseAction::Press,
@@ -328,11 +418,9 @@ fn spawn_failure_is_an_error() {
 
 #[test]
 fn precise_scrolling_accumulates_fractions() {
-    let mut h = Harness::spawn(&[
-        "/bin/sh",
-        "-c",
-        "i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x",
-    ]);
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
     h.wait_for_text("row 59");
     assert_eq!(h.session.scroll_lines(-0.6).unwrap(), MouseOutcome::Ignored);
     assert_eq!(
@@ -345,14 +433,17 @@ fn precise_scrolling_accumulates_fractions() {
     h.wait_for("back at the bottom", |h| h.lines()[0] == "row 37");
 }
 
+#[cfg(unix)]
 #[test]
 fn precise_scrolling_reports_wheel_events() {
     // cat -v makes the reports the terminal sends visible through the tty echo.
-    let mut h = Harness::spawn(&[
+    let Some(mut h) = Harness::spawn(&[
         "/bin/sh",
         "-c",
         "printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
-    ]);
+    ]) else {
+        return;
+    };
     h.wait_for("mouse reporting", |h| {
         h.lines().iter().any(|l| l == "ready")
     });
@@ -362,13 +453,16 @@ fn precise_scrolling_reports_wheel_events() {
     h.wait_for_text("^[[<65;5;3M^[[<65;5;3M");
 }
 
+#[cfg(unix)]
 #[test]
 fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
-    let mut h = Harness::spawn(&[
+    let Some(mut h) = Harness::spawn(&[
         "/bin/sh",
         "-c",
         "printf '\\033[?1049h\\033[?1007h'; echo ready; cat -v",
-    ]);
+    ]) else {
+        return;
+    };
     h.wait_for("the alternate screen", |h| {
         h.lines().iter().any(|l| l == "ready")
     });
