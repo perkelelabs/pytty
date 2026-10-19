@@ -34,8 +34,10 @@ jobs:
         include:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
+            zig: native
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
+            zig: x64-emulated
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -49,12 +51,51 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: mlugg/setup-zig@v2
+        if: matrix.zig == 'native'
         with:
           version: ${{ env.ZIG_VERSION }}
           cache-key: ${{ matrix.target }}
 
-      # The libghostty-vt build (git fetch of the pinned Ghostty commit + Zig) lives in the
-      # vendored path crate's OUT_DIR, so workspace crates must be cached too.
+      # The native aarch64-windows Zig 0.16.0 crashes (0xc0000005) on windows-11-arm, and
+      # there is no 0.16.x fix release. Its x86_64 build runs under Windows on ARM's x64
+      # emulation and still targets aarch64-windows-msvc (libghostty-vt-sys always passes
+      # -Dtarget for msvc targets). Pinned by SHA-256 and kept in the tool cache.
+      - name: Zig (x86_64 build under emulation)
+        if: matrix.zig == 'x64-emulated'
+        id: zig-x64
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/zig-x86_64-windows-${{ env.ZIG_VERSION }}
+          key: zig-x86_64-windows-${{ env.ZIG_VERSION }}
+
+      - name: Install Zig (x86_64 build)
+        if: matrix.zig == 'x64-emulated'
+        env:
+          ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "zig-x86_64-windows-$env:ZIG_VERSION"
+          if ("${{ steps.zig-x64.outputs.cache-hit }}" -ne "true") {
+            $zip = Join-Path $env:RUNNER_TEMP "zig.zip"
+            Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:ZIG_SHA256) { throw "Zig download checksum mismatch" }
+            Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          }
+          $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & (Join-Path $dir "zig.exe") version
+
+      # Zig's global cache (package downloads, compiled build runner); setup-zig does this
+      # for the native job.
+      - uses: actions/cache@v6
+        if: matrix.zig == 'x64-emulated'
+        with:
+          path: ~\AppData\Local\zig
+          key: zig-global-${{ matrix.target }}-${{ env.ZIG_VERSION }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          restore-keys: zig-global-${{ matrix.target }}-${{ env.ZIG_VERSION }}-
+
+      # The libghostty-vt build (git fetch of the pinned Ghostty commit, Zig's local
+      # .zig-cache passed as --cache-dir) lives in the vendored path crate's OUT_DIR, so
+      # workspace crates must be cached too: that is what makes later runs skip the
+      # 6-10 minute engine build.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
