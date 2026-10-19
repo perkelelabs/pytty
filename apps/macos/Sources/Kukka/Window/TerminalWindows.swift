@@ -14,8 +14,10 @@ final class TerminalWindows: CoreDelegate {
     private var paneViews: [PaneID: TerminalView] = [:]
     /// The next window the core opens is shown in this panel (the hotkey window).
     var pendingPanel: NSWindow?
-    /// `kukka toggle-hotkey-window`.
+    /// `kukka toggle-hotkey-window`, the `toggle_hotkey_window` action.
     var onToggleHotkeyWindow: (() -> Void)?
+    /// App UI the core asks for (Settings, the shortcut list).
+    var onShowUi: ((KukkaUi) -> Void)?
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
     var onConfigChanged: (() -> Void)?
     /// What the config banner shows: the file failed to load, or entries were skipped. Nil
@@ -157,6 +159,9 @@ final class TerminalWindows: CoreDelegate {
             paneViews[event.pane]?.showBadge(core.badge(event.pane))
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
+        case KUKKA_EVENT_KIND_SHOW_UI:
+            let ui = KukkaUi(rawValue: UInt32(event.code))
+            if ui == KUKKA_UI_TOGGLE_HOTKEY_WINDOW { onToggleHotkeyWindow?() } else { onShowUi?(ui) }
         case KUKKA_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:

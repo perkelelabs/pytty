@@ -128,9 +128,9 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "select" => select(win, arg),
-            "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg))),
+            "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
             "commit" => win.focused_terminal().iter().for_each(|t| {
-                t.set_preedit(None);
+                t.set_preedit(None, 0);
                 t.commit_text(arg);
             }),
             "exec" => exec(arg).await,

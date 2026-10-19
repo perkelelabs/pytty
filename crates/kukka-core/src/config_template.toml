@@ -102,7 +102,7 @@
 
 [restore]
 # enabled = true              # reopen last session's windows, tabs and splits
-# contents = true             # with each terminal's screen and scrollback (state dir)
+# contents = false            # with each terminal's screen and scrollback (state dir)
 
 # [profiles.work]
 # command = ["/bin/bash", "-l"]
@@ -115,6 +115,16 @@
 # font_size = 14.0
 # badge = "WORK"
 # when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**" }]  # switch automatically
+
+# Triggers: a regex matched against each output line, and what to do.
+# [[triggers]]
+# regex = 'error: (.*)'
+# action = "highlight"        # highlight, notify, send_text, set_user_var, mark
+# color = "#5c1f1f"           # highlight: background of the match
+# text = "$1"                 # notify body, text to send, or variable value ($0 match, $1.. groups)
+# var = "status"              # set_user_var: the variable's name
+# instant = false             # also match lines still being printed
+# profile = "prod"            # only in panes with this profile
 
 [keybindings]
 # Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).

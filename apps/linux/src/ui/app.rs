@@ -8,15 +8,15 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::Instant;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle};
 use kukka_core::session::Event;
+use kukka_core::workspace::{AppUi, PaneScope, SpawnOptions};
 use kukka_core::{
-    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, SemanticMark, WindowId, Workspace,
+    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, WindowId, Workspace,
     WorkspaceEvent,
 };
 
@@ -41,8 +41,6 @@ mod imp {
         pub hotkey_shortcut: RefCell<String>,
         /// Current config problems (`path:line:column: message`), shown as a banner.
         pub diagnostics: RefCell<Vec<String>>,
-        /// When each pane's running command started (OSC 133 C), for long-command notices.
-        pub command_started: RefCell<HashMap<PaneId, Instant>>,
         /// OSC 9;4 progress per pane, for tab indicators and the launcher entry.
         pub progress: RefCell<HashMap<PaneId, Progress>>,
         pub workspace: OnceCell<RefCell<Workspace>>,
@@ -56,6 +54,8 @@ mod imp {
         pub quick_pending: Cell<bool>,
         /// Launched with `--toggle-quick-terminal` while no instance was running.
         pub start_quick: Cell<bool>,
+        /// Session restore runs once, on the first activation.
+        pub restore_tried: Cell<bool>,
     }
 
     impl Default for KukkaApplication {
@@ -65,7 +65,6 @@ mod imp {
                 hotkey_task: RefCell::default(),
                 hotkey_shortcut: RefCell::default(),
                 diagnostics: RefCell::default(),
-                command_started: RefCell::default(),
                 progress: RefCell::default(),
                 workspace: OnceCell::new(),
                 ipc: OnceCell::new(),
@@ -75,6 +74,7 @@ mod imp {
                 quick: Cell::default(),
                 quick_pending: Cell::default(),
                 start_quick: Cell::default(),
+                restore_tried: Cell::default(),
             }
         }
     }
@@ -119,6 +119,8 @@ mod imp {
             let obj = self.obj();
             if self.start_quick.take() {
                 obj.toggle_quick_terminal(None);
+            } else if !self.restore_tried.replace(true) && obj.restore_session() {
+                // The first launch reopened the last session's windows.
             } else {
                 // Like other GNOME terminals, launching again opens another window.
                 obj.open_window();
@@ -126,6 +128,7 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            self.obj().save_session();
             // Dropping the workspace hangs up every session.
             self.windows.borrow_mut().clear();
             self.panes.borrow_mut().clear();
@@ -399,6 +402,7 @@ impl KukkaApplication {
                 if let Some(win) = self.window_of(pane) {
                     win.update_find(&status);
                 }
+                super::global_find::refresh();
             }
             WorkspaceEvent::FontSizeChanged { window, .. } => {
                 if let Some(win) = self.window(window) {
@@ -428,7 +432,8 @@ impl KukkaApplication {
             }
             // The previous config stays in effect; say what is wrong with the file.
             WorkspaceEvent::ConfigFailed(diagnostic) => self.set_diagnostics(vec![diagnostic.to_string()]),
-            WorkspaceEvent::Quit => self.quit(),
+            WorkspaceEvent::Quit => self.request_quit(),
+            WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
             // TODO(linux): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
             // Profile switch (font, badge) of one pane.
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
@@ -536,37 +541,187 @@ impl KukkaApplication {
                 }
             }
             Event::Progress(progress) => self.set_progress(pane, progress),
+            Event::StatusChanged(_) => {
+                if let Some(win) = self.window_of(pane) {
+                    win.refresh_pane_status(pane);
+                }
+            }
+            Event::OpenUrl(url) => {
+                gtk::UriLauncher::new(&url).launch(self.window_of(pane).as_ref(), gio::Cancellable::NONE, |_| {});
+            }
+            Event::OpenFile { path, line, column } => self.open_file(pane, &path, line, column),
+            Event::ClipboardReadRequest { target, confirm } => self.answer_clipboard_read(pane, target, confirm),
             Event::Notification { title, body } => {
                 if with_ws(|ws| ws.config().notifications.desktop) {
                     self.notify(pane, &title, &body);
                 }
             }
-            Event::Semantic(SemanticMark::CommandExecuted) => {
-                self.imp().command_started.borrow_mut().insert(pane, Instant::now());
-            }
-            Event::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
-                let started = self.imp().command_started.borrow_mut().remove(&pane);
-                let threshold = with_ws(|ws| ws.config().notifications.long_command_seconds);
-                if let Some(elapsed) = started.map(|t| t.elapsed())
-                    && threshold > 0
-                    && elapsed.as_secs() >= u64::from(threshold)
-                {
-                    let title = with_ws(|ws| ws.pane_title(pane));
-                    let status = match exit_code {
-                        Some(0) | None => "finished".to_owned(),
-                        Some(code) => format!("failed with exit status {code}"),
-                    };
-                    self.notify(pane, "Command finished", &format!("{title}: {status} after {} s", elapsed.as_secs()));
-                }
-            }
+            // The core enforces `clipboard.osc52_write` before sending this.
             Event::ClipboardWrite { target, text } => {
-                if with_ws(|ws| ws.config().clipboard.osc52_write)
-                    && let Some(clipboard) = Self::clipboard(target)
-                {
+                if let Some(clipboard) = Self::clipboard(target) {
                     clipboard.set_text(&text);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Platform UI an action asked for.
+    fn show_ui(&self, window: WindowId, ui: AppUi) {
+        let win = self.window(window).or_else(|| self.main_window());
+        match ui {
+            AppUi::Preferences => preferences::present(self, win.as_ref()),
+            AppUi::Shortcuts => self.show_shortcuts(),
+            AppUi::CommandPalette => win.iter().for_each(|w| super::palette::present(w)),
+            AppUi::FindGlobally => win.iter().for_each(|w| super::global_find::present(w)),
+            AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
+            _ => {}
+        }
+    }
+
+    /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
+    /// the system's handler for the file.
+    fn open_file(&self, pane: PaneId, path: &std::path::Path, line: Option<u32>, column: Option<u32>) {
+        let (command, in_terminal) =
+            with_ws(|ws| (ws.config().editor_command(path, line, column), ws.config().links.editor_in_terminal));
+        match command {
+            Some(command) if in_terminal => {
+                let spawn = SpawnOptions { command: Some(command), ..SpawnOptions::default() };
+                if let Err(err) = with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn)) {
+                    glib::g_warning!("kukka", "editor: {err}");
+                }
+                self.pump();
+            }
+            Some(command) => {
+                let argv: Vec<&std::ffi::OsStr> = command.iter().map(std::ffi::OsStr::new).collect();
+                if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+                    glib::g_warning!("kukka", "editor {command:?}: {err}");
+                }
+            }
+            None => {
+                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+                launcher.launch(self.window_of(pane).as_ref(), gio::Cancellable::NONE, |_| {});
+            }
+        }
+    }
+
+    /// OSC 52 read: answer with the clipboard's text, asking first when the core says so
+    /// (`clipboard.osc52_read = "ask"`).
+    fn answer_clipboard_read(&self, pane: PaneId, target: ClipboardTarget, confirm: bool) {
+        let Some(session) = with_ws(|ws| ws.session_handle(pane)) else { return };
+        let Some(clipboard) = Self::clipboard(target) else { return };
+        let read = move || {
+            glib::spawn_future_local(async move {
+                let text = clipboard.read_text_future().await.ok().flatten();
+                session.answer_clipboard_read(target, text.as_deref());
+            });
+        };
+        if !confirm {
+            read();
+            return;
+        }
+        let title = with_ws(|ws| ws.pane_title(pane));
+        let dialog = adw::AlertDialog::builder()
+            .heading("Allow Reading the Clipboard?")
+            .body(format!("The program in \u{201c}{title}\u{201d} asks to read your clipboard (OSC 52)."))
+            .close_response("deny")
+            .default_response("deny")
+            .build();
+        dialog.add_responses(&[("deny", "_Deny"), ("allow", "_Allow")]);
+        let session = with_ws(|ws| ws.session_handle(pane));
+        let read = std::cell::Cell::new(Some(read));
+        dialog.connect_response(None, move |_, response| {
+            if response == "allow" {
+                if let Some(read) = read.take() {
+                    read();
+                }
+            } else if let Some(session) = &session {
+                session.answer_clipboard_read(target, None);
+            }
+        });
+        dialog.present(self.window_of(pane).as_ref());
+    }
+
+    /// Closing `scope` may go ahead now: `true` when no program other than a shell runs
+    /// there (or `window.confirm_close` is off). Otherwise asks with an `AdwAlertDialog`,
+    /// returns `false`, and runs `then` if the user confirms.
+    pub fn confirm_close(&self, scope: PaneScope, parent: Option<&KukkaWindow>, then: impl FnOnce() + 'static) -> bool {
+        let busy = with_ws(|ws| if ws.config().window.confirm_close { ws.busy_panes(scope).len() } else { 0 });
+        if busy == 0 {
+            return true;
+        }
+        let (heading, body) = match scope {
+            PaneScope::All => ("Quit kukka?", "Quitting stops them."),
+            PaneScope::Window(_) => ("Close Window?", "Closing the window stops them."),
+            PaneScope::Tab(_) => ("Close Tab?", "Closing the tab stops them."),
+        };
+        let programs = if busy == 1 { "1 program is".to_owned() } else { format!("{busy} programs are") };
+        let dialog = adw::AlertDialog::builder()
+            .heading(heading)
+            .body(format!("{programs} still running. {body}"))
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("close", "_Close")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        let then = std::cell::Cell::new(Some(then));
+        dialog.connect_response(None, move |_, response| {
+            if response == "close"
+                && let Some(then) = then.take()
+            {
+                then();
+            }
+        });
+        dialog.present(parent);
+        false
+    }
+
+    /// The `quit` action: confirm running programs, then quit (which saves the session).
+    fn request_quit(&self) {
+        let parent = self.main_window();
+        let quit = glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move || app.quit()
+        );
+        if self.confirm_close(PaneScope::All, parent.as_ref(), quit.clone()) {
+            quit();
+        }
+    }
+
+    /// Reopens the last session's windows (`[restore] enabled`). Returns whether any came back.
+    fn restore_session(&self) -> bool {
+        let Some(dir) = kukka_core::workspace::default_state_dir() else { return false };
+        if !with_ws(|ws| ws.config().restore.enabled) {
+            return false;
+        }
+        match with_ws(|ws| ws.restore_session(&dir)) {
+            Ok(windows) if !windows.is_empty() => {
+                self.pump();
+                for id in windows {
+                    if let (Some(win), Some(frame)) = (self.window(id), with_ws(|ws| ws.window_frame(id))) {
+                        // Wayland lets clients choose their size, not their position.
+                        win.set_default_size(frame.width as i32, frame.height as i32);
+                    }
+                }
+                true
+            }
+            Ok(_) => false,
+            Err(err) => {
+                glib::g_warning!("kukka", "session restore: {err}");
+                false
+            }
+        }
+    }
+
+    fn save_session(&self) {
+        let Some(dir) = kukka_core::workspace::default_state_dir() else { return };
+        let Some(ws) = self.imp().workspace.get() else { return };
+        let ws = ws.borrow();
+        if ws.config().restore.enabled
+            && let Err(err) = ws.save_session(&dir, ws.config().restore.contents)
+        {
+            glib::g_warning!("kukka", "session save: {err}");
         }
     }
 
@@ -607,7 +762,7 @@ impl KukkaApplication {
             };
         }
         if let Some(win) = self.window_of(pane) {
-            win.set_pane_progress(pane, (progress != Progress::Remove).then_some(progress));
+            win.refresh_pane_status(pane);
         }
         let map = self.imp().progress.borrow();
         let values: Vec<f64> = map
@@ -703,10 +858,6 @@ impl KukkaApplication {
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaApplication>;
         self.add_action_entries([
-            Entry::builder("preferences")
-                .activate(|app: &Self, _, _| preferences::present(app, app.main_window().as_ref()))
-                .build(),
-            Entry::builder("shortcuts").activate(|app: &Self, _, _| app.show_shortcuts()).build(),
             Entry::builder("about").activate(|app: &Self, _, _| app.show_about()).build(),
             Entry::builder(TOGGLE_QUICK)
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))

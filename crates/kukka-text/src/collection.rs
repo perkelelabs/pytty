@@ -1,9 +1,10 @@
 //! Face selection: the primary faces come from fontique, everything they do not cover from
-//! the other configured families, then from the platform's own per-codepoint fallback.
+//! the other configured families, the built-in Symbols Nerd Font (icons), then the platform's
+//! own per-codepoint fallback.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth, GenericFamily, QueryFamily,
@@ -24,6 +25,13 @@ use crate::{Error, FontStyle};
 /// Resolved clusters kept before the cache is flushed.
 const RESOLVED_LIMIT: usize = 16384;
 
+/// Symbols Nerd Font, built in so Nerd Font icons work without installing a font (as in
+/// Ghostty). Licenses: fonts/SymbolsNerdFont-LICENSE.txt and docs/licenses.md.
+static SYMBOLS: &[u8] = include_bytes!("../fonts/SymbolsNerdFont-Regular.ttf");
+
+/// The built-in symbols font's character map, read on first use.
+static SYMBOLS_FONT: LazyLock<Option<FontRef<'static>>> = LazyLock::new(|| FontRef::new(SYMBOLS).ok());
+
 pub(crate) struct FaceSet<R: Rasterizer> {
     pub faces: Vec<Face<R::Face>>,
     /// Primary face per [`FontStyle`].
@@ -38,6 +46,8 @@ pub(crate) struct FaceSet<R: Rasterizer> {
     extra_families: Vec<String>,
     /// Faces of `extra_families` per style, loaded on first use.
     extra: [Option<Vec<FaceId>>; 4],
+    /// The built-in symbols face, loaded on first use (inner `None`: failed to load).
+    symbols: Option<Option<FaceId>>,
     /// Fallback faces per style, in the order they were discovered.
     fallbacks: [Vec<FaceId>; 4],
     loaded: FxHashMap<LoadKey, FaceId>,
@@ -90,6 +100,7 @@ impl<R: Rasterizer> FaceSet<R> {
             size,
             extra_families: Vec::new(),
             extra: Default::default(),
+            symbols: None,
             fallbacks: Default::default(),
             loaded: FxHashMap::default(),
             files: FxHashMap::default(),
@@ -159,6 +170,28 @@ impl<R: Rasterizer> FaceSet<R> {
         Ok((id, font.family.0))
     }
 
+    /// The built-in symbols face, loaded on the first character it draws.
+    fn symbols_face(&mut self, rasterizer: &mut R) -> Option<FaceId> {
+        if let Some(id) = self.symbols {
+            return id;
+        }
+        let source = FaceSource {
+            data: &Blob::new(Arc::new(SYMBOLS)),
+            path: None,
+            index: 0,
+            size: self.size,
+            variations: &[],
+            synthetic_bold: false,
+            synthetic_italic: false,
+        };
+        let id = Face::load(rasterizer, source)
+            .inspect_err(|err| log::warn!("cannot load the built-in symbols font: {err}"))
+            .ok()
+            .and_then(|face| self.push(face).ok());
+        self.symbols = Some(id);
+        id
+    }
+
     /// Faces of the configured families after the primary one, in order.
     fn extra_faces(&mut self, style: FontStyle, rasterizer: &mut R) -> Vec<FaceId> {
         if let Some(ids) = &self.extra[style as usize] {
@@ -224,6 +257,14 @@ impl<R: Rasterizer> FaceSet<R> {
         }
         let configured = self.extra_faces(style, rasterizer);
         if let Some(id) = configured.into_iter().find(|&id| fits(&self.faces[id.index()]) && covers(&self.faces[id.index()])) {
+            return id;
+        }
+        // Monochrome, one style for all: icons are not bold or italic.
+        if presentation != Presentation::Emoji
+            && let Some(symbols) = SYMBOLS_FONT.as_ref()
+            && cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| symbols.charmap().map(c).is_some())
+            && let Some(id) = self.symbols_face(rasterizer)
+        {
             return id;
         }
         let known = self.fallbacks[style as usize]

@@ -30,12 +30,27 @@ struct CoreEvent {
 }
 
 /// An action as a menu shows it.
-struct CoreActionInfo {
+struct CoreActionInfo: Identifiable {
     var id: String
     var title: String
     /// Character typed, or W3C key name ("ArrowLeft", "F11"); nil when unbound.
     var key: String?
     var mods: UInt16
+
+    /// The shortcut as macOS writes it (⇧⌘T, ⌥⌘←), empty when unbound.
+    var shortcutLabel: String {
+        guard let key else { return "" }
+        var label = ""
+        if mods & UInt16(KUKKA_MODS_CTRL) != 0 { label += "\u{2303}" }
+        if mods & UInt16(KUKKA_MODS_ALT) != 0 { label += "\u{2325}" }
+        if mods & UInt16(KUKKA_MODS_SHIFT) != 0 { label += "\u{21e7}" }
+        if mods & UInt16(KUKKA_MODS_SUPER) != 0 { label += "\u{2318}" }
+        let named = ["ArrowLeft": "\u{2190}", "ArrowRight": "\u{2192}", "ArrowUp": "\u{2191}", "ArrowDown": "\u{2193}",
+                     "Enter": "\u{21a9}", "Tab": "\u{21e5}", "Escape": "\u{238b}", "Backspace": "\u{232b}",
+                     "Delete": "\u{2326}", "PageUp": "\u{21de}", "PageDown": "\u{21df}", "Home": "\u{2196}",
+                     "End": "\u{2198}", " ": "Space"]
+        return label + (named[key] ?? key.uppercased())
+    }
 }
 
 protocol CoreDelegate: AnyObject {
@@ -158,9 +173,14 @@ final class Core {
         kukka_app_action_state(handle, id, pane?.raw ?? 0)
     }
 
-    /// Every action with its title and first shortcut, for building menus.
+    /// Every action with its title and first shortcut, by id (menus).
     func actions() -> [String: CoreActionInfo] {
-        var result: [String: CoreActionInfo] = [:]
+        Dictionary(actionList().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Every action in the core's order (window, tab, pane, edit, find, view, app).
+    func actionList() -> [CoreActionInfo] {
+        var result: [CoreActionInfo] = []
         withUnsafeMutablePointer(to: &result) { sink in
             kukka_app_actions(handle, 0, { userdata, info in
                 guard let userdata, let info else { return }
@@ -168,7 +188,7 @@ final class Core {
                 let action = CoreActionInfo(
                     id: String(cString: i.id), title: String(cString: i.title),
                     key: i.key.map { String(cString: $0) }, mods: i.mods)
-                userdata.assumingMemoryBound(to: [String: CoreActionInfo].self).pointee[action.id] = action
+                userdata.assumingMemoryBound(to: [CoreActionInfo].self).pointee.append(action)
             }, sink)
         }
         return result

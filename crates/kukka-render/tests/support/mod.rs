@@ -114,8 +114,7 @@ impl FrameBuilder {
 /// installed fonts (CJK and emoji still come from the system fallback).
 pub fn test_font() -> FontConfig {
     FontConfig {
-        // A few Nerd Font icons come from the second family.
-        families: vec!["JetBrains Mono".into(), "Kukka Test Symbols".into()],
+        families: vec!["JetBrains Mono".into()],
         font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
         // 13 px at scale 1 on every platform.
         size: 13.0 / kukka_text::PX_PER_PT,

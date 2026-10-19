@@ -9,6 +9,7 @@ pub mod config;
 mod frame;
 pub mod layout;
 pub mod links;
+pub mod palette;
 pub mod session;
 pub mod status;
 pub mod theme;
@@ -33,6 +34,7 @@ pub use layout::{
     Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
 };
 pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
+pub use palette::{PaletteError, PaletteItem, PaletteKind};
 pub use session::{
     Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result, SelectionRange, Session,
     SessionConfig, Wakeup,

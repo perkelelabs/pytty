@@ -15,6 +15,7 @@ mod link_rules;
 mod reference;
 pub mod schema;
 mod schemes;
+mod triggers;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ pub use schemes::{
     ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
     load_scheme_file,
 };
+pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
 use crate::action::{KeyBindings, KeyChord, Platform};
 use crate::session::SessionConfig;
@@ -68,6 +70,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
+    /// `[[triggers]]`: regexes matched against output, with actions.
+    pub triggers: Vec<TriggerConfig>,
     #[serde(skip)]
     source: Source,
 }
@@ -329,8 +333,8 @@ section! {
     pub struct RestoreConfig {
         /// Reopen the windows, tabs, splits and directories of the last session at launch.
         enabled: bool = true, "Restore windows";
-        /// Also restore each terminal's screen and scrollback (stored in the state directory).
-        contents: bool = true, "Restore terminal contents";
+        /// Also restore each terminal's screen and scrollback (stored, unencrypted, in the state directory).
+        contents: bool = false, "Restore terminal contents";
     }
 }
 
@@ -368,12 +372,19 @@ struct Source {
     rules: OnceLock<Arc<auto::CompiledRules>>,
     /// Link rules, compiled on first use.
     links: OnceLock<link_rules::CompiledLinks>,
+    /// Triggers, compiled on first use.
+    triggers: OnceLock<triggers::CompiledTriggers>,
 }
 
 impl Source {
     fn rules(&self, config: &Config) -> &auto::CompiledRules {
         self.rules
             .get_or_init(|| auto::CompiledRules::compile(config))
+    }
+
+    fn triggers(&self, config: &Config) -> &triggers::CompiledTriggers {
+        self.triggers
+            .get_or_init(|| triggers::CompiledTriggers::compile(config))
     }
 
     fn links(&self, config: &Config) -> &link_rules::CompiledLinks {
@@ -491,6 +502,7 @@ impl Config {
             schemes,
             rules: OnceLock::new(),
             links: OnceLock::new(),
+            triggers: OnceLock::new(),
         };
         Ok(config)
     }
@@ -540,6 +552,7 @@ impl Config {
             restore,
             profiles: _,
             keybindings: _,
+            triggers: _,
             source: _,
         } = self;
         out.push(ConfigOption::new(
@@ -782,6 +795,7 @@ impl Config {
         let mut out = self.keybindings(platform).1;
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
+        out.extend(self.trigger_diagnostics());
         let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
         for profile in profiles {
             for system in [Appearance::Dark, Appearance::Light] {

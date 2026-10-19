@@ -17,17 +17,6 @@ fn jetbrains_mono(size: f32) -> Fonts {
     Fonts::new(&config, 1.0).expect("test font loads")
 }
 
-/// JetBrains Mono with the test icon font as the second family.
-fn with_symbols(size: f32) -> Fonts {
-    let config = FontConfig {
-        families: vec!["JetBrains Mono".into(), "Kukka Test Symbols".into()],
-        font_files: vec![test_font_dir()],
-        size,
-        ..FontConfig::default()
-    };
-    Fonts::new(&config, 1.0).expect("test fonts load")
-}
-
 /// The inked part of a glyph (coverage above 16) whose pen sits `x` px right of the left
 /// edge of its cell: columns `left..right` from that edge and rows `top..bottom` down from
 /// the top of the cell.
@@ -204,7 +193,7 @@ fn fallback_glyphs_stay_in_their_cells() {
 
 #[test]
 fn nerd_font_icons_fit_their_cells() {
-    let mut fonts = with_symbols(14.0);
+    let mut fonts = jetbrains_mono(14.0);
     let m = *fonts.metrics();
     let (w, h) = (m.cell_width as i32, m.cell_height as i32);
     // Ink box of an icon allowed `room` cells.
@@ -216,7 +205,7 @@ fn nerd_font_icons_fit_their_cells() {
         let bitmap = fonts.rasterize(face, glyph.glyph, Some(fit.with_room(room))).expect("visible");
         ink(&bitmap, glyph.x, m.baseline)
     };
-    // Icons from the second configured family fill their cell's width (or the icon height)
+    // Icons from the built-in Symbols Nerd Font fill their cell's width (or the icon height)
     // and sit centred in it.
     for icon in ["\u{F418}", "\u{E5FF}", "\u{E712}"] {
         let [left, right, top, bottom] = place(icon, 1);

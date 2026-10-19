@@ -8,6 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::workspace::PaneScope;
 use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -37,6 +38,8 @@ mod imp {
         pub syncing: Cell<bool>,
         /// The core already closed this window (or was told to).
         pub core_closed: Cell<bool>,
+        /// The user confirmed closing despite running programs.
+        pub close_confirmed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
         pub menu_page: RefCell<Option<adw::TabPage>>,
     }
@@ -77,14 +80,37 @@ impl KukkaWindow {
         win.setup_actions();
         win.connect_close_request(|win| {
             let imp = win.imp();
-            if !win.hides_on_close() && !imp.core_closed.replace(true)
-                && let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get())
-            {
-                app.forget_window(id);
-                with_ws(|ws| ws.close_window(id));
+            let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get()) else {
+                return glib::Propagation::Proceed;
+            };
+            if win.hides_on_close() || imp.core_closed.get() {
+                return glib::Propagation::Proceed;
             }
+            // Programs still running: ask, and close for real once confirmed.
+            let confirmed = glib::clone!(
+                #[weak]
+                win,
+                move || {
+                    win.close_and_forget();
+                    win.close();
+                }
+            );
+            if !imp.close_confirmed.get() && !app.confirm_close(PaneScope::Window(id), Some(win), confirmed) {
+                return glib::Propagation::Stop;
+            }
+            win.close_and_forget();
             glib::Propagation::Proceed
         });
+        // Remember the size for session restore (Wayland gives clients no position).
+        let track = |win: &Self| {
+            if let Some(id) = win.id() {
+                let (width, height) = win.default_size();
+                let frame = kukka_core::workspace::WindowFrame { x: 0.0, y: 0.0, width: width.into(), height: height.into() };
+                with_ws(|ws| ws.set_window_frame(id, frame));
+            }
+        };
+        win.connect_default_width_notify(track);
+        win.connect_default_height_notify(track);
         win.connect_is_active_notify(|win| {
             if let Some(id) = win.imp().id.get() {
                 let active = win.is_active();
@@ -96,6 +122,18 @@ impl KukkaWindow {
 
     pub fn id(&self) -> Option<WindowId> {
         self.imp().id.get()
+    }
+
+    /// The user closes this window: tell the core and forget the mapping.
+    fn close_and_forget(&self) {
+        let imp = self.imp();
+        imp.close_confirmed.set(true);
+        if !imp.core_closed.replace(true)
+            && let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get())
+        {
+            app.forget_window(id);
+            with_ws(|ws| ws.close_window(id));
+        }
     }
 
     /// The core closed this window (last tab gone, `close_window`).
@@ -199,23 +237,48 @@ impl KukkaWindow {
         }
     }
 
-    /// OSC 9;4 on the tab holding `pane`: a spinner while running, an error icon on failure.
-    pub fn set_pane_progress(&self, pane: PaneId, progress: Option<kukka_core::Progress>) {
-        use kukka_core::Progress;
+    /// The tab indicator for the tab holding `pane`, from its panes' status (OSC 7501 /
+    /// 21337 records and OSC 9;4 progress): the most urgent wins. Blocked and done tabs also
+    /// ask for attention while not selected.
+    pub fn refresh_pane_status(&self, pane: PaneId) {
+        use kukka_core::{ProgramState, Progress};
         let Some(page) = self.pages().into_iter().find(|p| {
             p.child().downcast::<TabContent>().ok().is_some_and(|c| c.terminal(pane).is_some())
         }) else {
             return;
         };
-        page.set_loading(matches!(progress, Some(Progress::Set(_) | Progress::Indeterminate)));
-        let icon = matches!(progress, Some(Progress::Error(_))).then(|| gio::ThemedIcon::new("dialog-error-symbolic"));
-        page.set_indicator_icon(icon.as_ref());
-        page.set_indicator_tooltip(match progress {
-            Some(Progress::Set(n)) => format!("{n}%"),
-            Some(Progress::Error(_)) => "Failed".to_owned(),
-            Some(Progress::Paused(_)) => "Paused".to_owned(),
-            _ => String::new(),
-        }.as_str());
+        let Ok(content) = page.child().downcast::<TabContent>() else { return };
+        let panes: Vec<PaneId> = content.terminals().iter().filter_map(TerminalWidget::pane).collect();
+        let statuses: Vec<kukka_core::PaneStatus> =
+            with_ws(|ws| panes.iter().filter_map(|p| ws.session(*p).map(|s| s.status())).collect());
+        // (rank, icon, spinner, tooltip): lower rank is more urgent.
+        let mut best: Option<(u8, Option<&str>, bool, String)> = None;
+        for status in &statuses {
+            let describe = |r: &kukka_core::ProgramRecord, fallback: &str| {
+                let parts: Vec<&str> = [r.app.as_deref(), r.title.as_deref(), r.msg.as_deref()].into_iter().flatten().collect();
+                if parts.is_empty() { fallback.to_owned() } else { parts.join(": ") }
+            };
+            let candidate = match (status.attention(), status.progress) {
+                (Some(r), _) if r.state == ProgramState::Blocked => Some((0, Some("dialog-question-symbolic"), false, describe(r, "Waiting for you"))),
+                (Some(r), _) if r.state == ProgramState::Error => Some((1, Some("dialog-error-symbolic"), false, describe(r, "Failed"))),
+                (_, Some(Progress::Error(_))) => Some((1, Some("dialog-error-symbolic"), false, "Failed".to_owned())),
+                (Some(r), _) if r.state == ProgramState::Done => Some((2, Some("emblem-ok-symbolic"), false, describe(r, "Done"))),
+                (Some(r), _) if r.state == ProgramState::Working => Some((3, None, true, describe(r, "Working"))),
+                (_, Some(Progress::Set(n))) => Some((3, None, true, format!("{n}%"))),
+                (_, Some(Progress::Indeterminate)) => Some((3, None, true, String::new())),
+                _ => None,
+            };
+            if let Some(c) = candidate
+                && best.as_ref().is_none_or(|b| c.0 < b.0)
+            {
+                best = Some(c);
+            }
+        }
+        let (rank, icon, spinner, tooltip) = best.unwrap_or((u8::MAX, None, false, String::new()));
+        page.set_loading(spinner);
+        page.set_indicator_icon(icon.map(gio::ThemedIcon::new).as_ref());
+        page.set_indicator_tooltip(&tooltip);
+        page.set_needs_attention(rank <= 2 && !page.is_selected());
     }
 
     /// Shows config problems (`path:line:column: message`) in a banner; empty hides it.
@@ -393,14 +456,22 @@ impl KukkaWindow {
                 if win.imp().syncing.get() {
                     view.close_page_finish(page, true);
                 } else {
-                    // Ask the core; the next sync removes the page.
+                    // Ask the core (after confirming running programs); the next sync removes the page.
                     view.close_page_finish(page, false);
-                    let pane = page.child().downcast::<TabContent>().ok().and_then(|c| c.focused_pane());
-                    glib::idle_add_local_once(glib::clone!(
+                    let content = page.child().downcast::<TabContent>().ok();
+                    let pane = content.as_ref().and_then(TabContent::focused_pane);
+                    let close = glib::clone!(
                         #[weak]
                         win,
-                        move || win.perform("close_tab", pane)
-                    ));
+                        move || glib::idle_add_local_once(move || win.perform("close_tab", pane))
+                    );
+                    let tab = content.and_then(|c| c.tab());
+                    let app = KukkaApplication::get();
+                    if let (Some(tab), Some(app)) = (tab, app)
+                        && app.confirm_close(PaneScope::Tab(tab), Some(&win), close.clone())
+                    {
+                        close();
+                    }
                 }
                 glib::Propagation::Stop
             }

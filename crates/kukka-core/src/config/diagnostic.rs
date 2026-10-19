@@ -89,18 +89,54 @@ fn floor_char_boundary(text: &str, mut offset: usize) -> usize {
     offset
 }
 
-/// Byte offset of the deepest key of `keys` present in `text`.
+/// Byte offset of the deepest key of `keys` present in `text`. Numeric keys index arrays,
+/// including arrays of tables (`triggers.2.regex`).
 fn key_offset(text: &str, keys: &[&str]) -> Option<usize> {
+    use toml_edit::{Item, Value};
+
+    enum Node<'a> {
+        Table(&'a dyn toml_edit::TableLike),
+        Tables(&'a toml_edit::ArrayOfTables),
+        Array(&'a toml_edit::Array),
+    }
+    fn node(item: &Item) -> Option<Node<'_>> {
+        match item {
+            Item::ArrayOfTables(tables) => Some(Node::Tables(tables)),
+            Item::Value(Value::Array(array)) => Some(Node::Array(array)),
+            other => other.as_table_like().map(Node::Table),
+        }
+    }
+
     let doc = toml_edit::Document::parse(text).ok()?;
-    let mut table: &dyn toml_edit::TableLike = doc.as_table();
+    let mut current = Node::Table(doc.as_table());
     let mut found = None;
     for key in keys {
-        let Some((k, item)) = table.get_key_value(key) else {
-            break;
+        let index = key.parse::<usize>().ok();
+        let (offset, next) = match (&current, index) {
+            (Node::Table(table), _) => {
+                let Some((k, item)) = table.get_key_value(key) else {
+                    break;
+                };
+                (k.span().map(|s| s.start), node(item))
+            }
+            (Node::Tables(tables), Some(i)) => {
+                let Some(table) = tables.get(i) else { break };
+                (table.span().map(|s| s.start), Some(Node::Table(table)))
+            }
+            (Node::Array(array), Some(i)) => {
+                let Some(value) = array.get(i) else { break };
+                let next = match value {
+                    Value::InlineTable(t) => Some(Node::Table(t)),
+                    Value::Array(a) => Some(Node::Array(a)),
+                    _ => None,
+                };
+                (value.span().map(|s| s.start), next)
+            }
+            _ => break,
         };
-        found = k.span().map(|s| s.start).or(found);
-        match item.as_table_like() {
-            Some(inner) => table = inner,
+        found = offset.or(found);
+        match next {
+            Some(next) => current = next,
             None => break,
         }
     }
@@ -133,5 +169,25 @@ mod tests {
             "c.toml:1:7: bad"
         );
         assert_eq!(ConfigDiagnostic::new("plain").to_string(), "plain");
+    }
+
+    #[test]
+    fn locates_keys_in_arrays() {
+        let text = "[[t]]\nx = 1\n\n[[t]]\nx = 2\ny = [1, { z = 3 }]\n";
+        let at = |keys: &[&str]| {
+            let d = ConfigDiagnostic::at_key("bad", Some(text), keys);
+            (d.line, d.column)
+        };
+        assert_eq!(at(&["t", "1", "x"]), (Some(5), Some(1)), "arrays of tables");
+        assert_eq!(
+            at(&["t", "1", "y", "1", "z"]),
+            (Some(6), Some(11)),
+            "inline arrays"
+        );
+        assert_eq!(
+            at(&["t", "5", "x"]),
+            (Some(1), Some(3)),
+            "falls back to the array"
+        );
     }
 }

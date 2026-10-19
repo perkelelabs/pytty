@@ -2,9 +2,11 @@
 
 mod app;
 mod debug;
+mod global_find;
 mod hotkey;
 mod keys;
 mod menus;
+mod palette;
 mod preferences;
 mod render;
 mod tab;

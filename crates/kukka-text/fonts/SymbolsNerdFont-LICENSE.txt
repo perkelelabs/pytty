@@ -1,9 +1,3 @@
-KukkaTestSymbols.ttf is a subset of Symbols Nerd Font 3.5.1
-(https://github.com/ryanoasis/nerd-fonts), renamed so that an installed Nerd Font never
-stands in for it, made by crates/kukka-text/scripts/nerd_fonts.py. Its glyphs come from
-Powerline Symbols, Powerline Extra Symbols, Octicons, Devicons and Nerd Fonts' own icons,
-all under the MIT License:
-
 The MIT License (MIT)
 
 Copyright (c) 2014 Ryan L McIntyre

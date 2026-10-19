@@ -15,7 +15,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, pango};
 use kukka_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseOutcome,
-    PaneId, Session,
+    MouseShape, PaneId, Session,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -63,7 +63,10 @@ mod imp {
         pub im: RefCell<Option<gtk::IMMulticontext>>,
         /// `Some` while the input method filters a key press: collects text it commits for it.
         pub key_commit: RefCell<Option<String>>,
-        pub preedit: RefCell<Option<(String, pango::AttrList)>>,
+        /// IME pre-edit text while composing (the renderer draws it from `Frame::preedit`).
+        pub preedit: RefCell<Option<String>>,
+        /// Pointer shape last applied (OSC 22 or a hovered link).
+        pub shape: Cell<Option<MouseShape>>,
         /// Keycodes currently down, to tell repeats from presses.
         pub held_keys: RefCell<HashSet<u32>>,
         pub button: Cell<Option<MouseButton>>,
@@ -71,9 +74,11 @@ mod imp {
         pub pointer: Cell<(f64, f64)>,
         pub context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub scale_handler: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
-        /// Screen text and caret as last reported to assistive technologies.
+        /// Screen text, caret and selection as last reported to assistive technologies
+        /// (character offsets, from `Session::accessibility_text`).
         pub a11y_text: RefCell<String>,
         pub a11y_caret: Cell<u32>,
+        pub a11y_selection: Cell<Option<(u32, u32)>>,
         pub a11y_scheduled: Cell<bool>,
     }
 
@@ -169,7 +174,6 @@ mod imp {
                 Some(texture) => snapshot.append_texture(texture, &bounds),
                 None => snapshot.append_color(&background, &bounds),
             }
-            obj.snapshot_preedit(snapshot);
             if self.flash.get() {
                 let cursor = self.frame.borrow().cursor.map_or(gdk::RGBA::WHITE, |c| rgba(c.color, 1.0));
                 snapshot.append_color(&gdk::RGBA::new(cursor.red(), cursor.green(), cursor.blue(), 0.25), &bounds);
@@ -181,8 +185,7 @@ mod imp {
         }
     }
 
-    /// AT-SPI text of the visible screen (interim until the core exposes accessibility text
-    /// with scrollback and selection).
+    /// AT-SPI text of the viewport, as the core builds it for screen readers.
     impl AccessibleTextImpl for TerminalWidget {
         fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
             let text = self.a11y_text.borrow();
@@ -205,7 +208,11 @@ mod imp {
         }
 
         fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
-            Vec::new()
+            self.a11y_selection
+                .get()
+                .map(|(start, end)| gtk::AccessibleTextRange::new(start as usize, (end - start) as usize))
+                .into_iter()
+                .collect()
         }
 
         fn attributes(&self, _offset: u32) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
@@ -236,23 +243,23 @@ fn rgba(c: kukka_core::frame_types::Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, alpha)
 }
 
-/// Each row's cells as text for accessibility: blank cells are spaces, the second half of a
-/// wide character is empty.
-fn screen_cells(frame: &Frame) -> Vec<Vec<&str>> {
-    frame
-        .rows
-        .iter()
-        .map(|row| {
-            row.cells
-                .iter()
-                .map(|cell| match (cell.width, cell.text.as_str()) {
-                    (kukka_core::frame_types::CellWidth::Spacer, _) => "",
-                    (_, "") => " ",
-                    (_, text) => text,
-                })
-                .collect()
-        })
-        .collect()
+/// GTK cursor name for the pointer shape the core asks for.
+fn cursor_name(shape: MouseShape) -> &'static str {
+    match shape {
+        MouseShape::Text => "text",
+        MouseShape::Pointer => "pointer",
+        MouseShape::Crosshair => "crosshair",
+        MouseShape::Wait => "wait",
+        MouseShape::Progress => "progress",
+        MouseShape::Help => "help",
+        MouseShape::NotAllowed => "not-allowed",
+        MouseShape::Grab => "grab",
+        MouseShape::Grabbing => "grabbing",
+        MouseShape::Move => "move",
+        MouseShape::ColResize => "col-resize",
+        MouseShape::RowResize => "row-resize",
+        _ => "default",
+    }
 }
 
 fn mouse_button(button: u32) -> Option<MouseButton> {
@@ -315,7 +322,7 @@ impl TerminalWidget {
 
     /// Text currently on screen, rows joined with newlines (accessibility, tests).
     pub fn screen_text(&self) -> String {
-        a11y_text::screen_text(&screen_cells(&self.imp().frame.borrow()))
+        self.session().map(|s| s.accessibility_text().text).unwrap_or_default()
     }
 
     /// Tells assistive technologies what changed on screen, at most every
@@ -337,12 +344,10 @@ impl TerminalWidget {
     fn update_a11y(&self) {
         let imp = self.imp();
         imp.a11y_scheduled.set(false);
-        let (text, caret) = {
-            let frame = imp.frame.borrow();
-            let cells = screen_cells(&frame);
-            let caret = frame.cursor.map(|c| a11y_text::caret_offset(&cells, usize::from(c.col), usize::from(c.row)));
-            (a11y_text::screen_text(&cells), caret)
-        };
+        let Some(session) = self.session() else { return };
+        let a11y = session.accessibility_text();
+        let (text, caret) = (a11y.text, a11y.cursor.map(|c| c as u32));
+        let selection = a11y.selection.map(|r| (r.start as u32, r.end as u32));
         let change = a11y_text::diff(&imp.a11y_text.borrow(), &text);
         imp.a11y_text.replace(text);
         if let Some((start, old_end, new_end)) = change {
@@ -357,6 +362,9 @@ impl TerminalWidget {
             && imp.a11y_caret.replace(caret) != caret
         {
             self.update_caret_position();
+        }
+        if imp.a11y_selection.replace(selection) != selection {
+            self.update_selection_bound();
         }
     }
 
@@ -403,15 +411,16 @@ impl TerminalWidget {
         }
     }
 
-    /// Shows `text` as IME pre-edit at the cursor (`None` ends composing).
-    pub fn set_preedit(&self, text: Option<&str>) {
-        let preedit = text.filter(|t| !t.is_empty()).map(|t| {
-            let attrs = pango::AttrList::new();
-            attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
-            (t.to_owned(), attrs)
-        });
-        self.imp().preedit.replace(preedit);
-        self.queue_draw();
+    /// IME pre-edit at the cursor with the caret at `caret` characters (`None` ends
+    /// composing); the core puts it in `Frame::preedit` and the renderer draws it.
+    pub fn set_preedit(&self, text: Option<&str>, caret: usize) {
+        let text = text.filter(|t| !t.is_empty());
+        self.imp().preedit.replace(text.map(str::to_owned));
+        if let Some(session) = self.session() {
+            let byte = |t: &str| t.char_indices().nth(caret).map_or(t.len(), |(i, _)| i);
+            session.set_preedit(text.map(|t| (t, byte(t))));
+        }
+        self.queue_frame();
     }
 
     /// Cell size and padding in logical pixels, for scripted mouse input.
@@ -557,6 +566,8 @@ impl TerminalWidget {
         drop(frame);
         if changed {
             self.schedule_a11y_update();
+            self.update_im_cursor();
+            self.update_pointer_shape(&session);
         }
         if changed
             && let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>())
@@ -631,16 +642,14 @@ impl TerminalWidget {
             #[weak(rename_to = term)]
             self,
             move |im| {
-                let (text, attrs, _cursor) = im.preedit_string();
-                attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
-                term.imp().preedit.replace((!text.is_empty()).then(|| (text.to_string(), attrs)));
-                term.queue_draw();
+                let (text, _attrs, cursor) = im.preedit_string();
+                term.set_preedit(Some(&text), usize::try_from(cursor).unwrap_or(0));
             }
         ));
         im.connect_preedit_end(glib::clone!(
             #[weak(rename_to = term)]
             self,
-            move |_| term.set_preedit(None)
+            move |_| term.set_preedit(None, 0)
         ));
         self.imp().im.replace(Some(im));
     }
@@ -660,6 +669,10 @@ impl TerminalWidget {
             KeyAction::Repeat
         };
         let mut key = keys::key_event(&event, action);
+        // Pressing or releasing Ctrl over a link shows or hides its underline.
+        if matches!(keyval, gdk::Key::Control_L | gdk::Key::Control_R) {
+            self.update_hover(pressed);
+        }
 
         // Shortcuts first, so a bound key never reaches the input method.
         if pressed && with_ws(|ws| ws.lookup_key(&key)).is_some() {
@@ -699,6 +712,29 @@ impl TerminalWidget {
         Some((f64::from(point.x()), f64::from(point.y())))
     }
 
+    /// Underlines the link under the pointer while the link modifier (Ctrl) is held, and
+    /// shows the pointer shape the core asks for (a hand over links, else OSC 22).
+    fn update_hover(&self, held: bool) {
+        let (Some(pane), Some(session)) = (self.pane(), self.session()) else { return };
+        let (x, y) = self.imp().pointer.get();
+        let scale = self.imp().scale.get();
+        let cell = held.then(|| session.cell_at((x * scale) as f32, (y * scale) as f32));
+        with_ws(|ws| ws.set_hover(pane, cell));
+        self.update_pointer_shape(&session);
+    }
+
+    fn update_pointer_shape(&self, session: &Session) {
+        let shape = session.mouse_shape();
+        if self.imp().shape.replace(Some(shape)) != Some(shape) {
+            self.set_cursor_from_name(Some(cursor_name(shape)));
+        }
+    }
+
+    fn link_modifier_held(&self, state: gdk::ModifierType) -> bool {
+        let modifier = with_ws(|ws| ws.link_modifier());
+        keys::mods(state).contains(modifier)
+    }
+
     fn on_pointer(&self, event: &gdk::Event) -> glib::Propagation {
         let imp = self.imp();
         let button = || event.downcast_ref::<gdk::ButtonEvent>().and_then(|b| mouse_button(b.button()));
@@ -706,15 +742,34 @@ impl TerminalWidget {
             gdk::EventType::ButtonPress => (MouseAction::Press, button()),
             gdk::EventType::ButtonRelease => (MouseAction::Release, button()),
             gdk::EventType::MotionNotify => (MouseAction::Motion, imp.button.get()),
+            gdk::EventType::LeaveNotify => {
+                self.update_hover(false);
+                return glib::Propagation::Proceed;
+            }
             _ => return glib::Propagation::Proceed,
         };
         let Some((x, y)) = self.event_point(event) else {
             return glib::Propagation::Proceed;
         };
         imp.pointer.set((x, y));
+        let held = self.link_modifier_held(event.modifier_state());
+        if action == MouseAction::Motion {
+            self.update_hover(held);
+        }
         match action {
             MouseAction::Press => {
                 self.grab_focus();
+                // Ctrl-click opens the link instead of selecting.
+                if held
+                    && button == Some(MouseButton::Left)
+                    && let (Some(pane), Some(session)) = (self.pane(), self.session())
+                {
+                    let scale = imp.scale.get();
+                    let cell = session.cell_at((x * scale) as f32, (y * scale) as f32);
+                    if with_ws(|ws| ws.open_link(pane, Some(cell))) {
+                        return glib::Propagation::Stop;
+                    }
+                }
                 imp.button.set(button);
             }
             MouseAction::Release => imp.button.set(None),
@@ -860,28 +915,15 @@ impl TerminalWidget {
         }
     }
 
-    /// IME pre-edit, drawn underlined over the cell at the cursor; also tells the input method
-    /// where to put its candidate window.
-    fn snapshot_preedit(&self, snapshot: &gtk::Snapshot) {
-        let imp = self.imp();
-        let frame = imp.frame.borrow();
-        let Some(cursor) = frame.cursor else { return };
+    /// Tells the input method where the cursor (or the pre-edit the renderer draws) is, for
+    /// its candidate window.
+    fn update_im_cursor(&self) {
+        let frame = self.imp().frame.borrow();
+        let at = frame.preedit.as_ref().map(|p| (p.col, p.row)).or(frame.cursor.map(|c| (c.col, c.row)));
+        let Some((col, row)) = at else { return };
         let ((cw, ch), padding) = (self.cell_size_logical(), self.padding_logical());
-        let x = padding + f64::from(cursor.col) * cw;
-        let y = padding + f64::from(cursor.row) * ch;
+        let x = padding + f64::from(col) * cw;
+        let y = padding + f64::from(row) * ch;
         self.im().set_cursor_location(&gdk::Rectangle::new(x as i32, y as i32, cw as i32, ch as i32));
-        let preedit = imp.preedit.borrow();
-        let Some((text, attrs)) = preedit.as_ref() else { return };
-        let layout = self.create_pango_layout(Some(text));
-        let mut font = pango::FontDescription::from_string(&self.font_config().families.first().cloned().unwrap_or_else(|| "Monospace".into()));
-        font.set_absolute_size(ch * 0.75 * f64::from(pango::SCALE));
-        layout.set_font_description(Some(&font));
-        layout.set_attributes(Some(attrs));
-        let (width, _) = layout.pixel_size();
-        snapshot.save();
-        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
-        snapshot.append_color(&rgba(frame.background, 1.0), &graphene::Rect::new(0.0, 0.0, width as f32, ch as f32));
-        snapshot.append_layout(&layout, &rgba(cursor.color, 1.0));
-        snapshot.restore();
     }
 }

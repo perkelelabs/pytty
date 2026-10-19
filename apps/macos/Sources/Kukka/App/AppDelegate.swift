@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ? NSTemporaryDirectory() + "kukka-smoke-\(ProcessInfo.processInfo.processIdentifier).sock" : nil)
         windows = TerminalWindows(core: core)
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
+        windows.onShowUi = { [weak self] ui in self?.show(ui) }
         NSApp.mainMenu = MainMenu.build(core)
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
         NSWindow.allowsAutomaticWindowTabbing = true
@@ -99,6 +100,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Settings and config
 
     @IBAction func showSettings(_ sender: Any?) { settings.show() }
+
+    private lazy var shortcuts = ShortcutsWindowController(core: core)
+
+    /// App UI the core's actions ask for.
+    private func show(_ ui: KukkaUi) {
+        switch ui {
+        case KUKKA_UI_PREFERENCES: settings.show()
+        case KUKKA_UI_SHORTCUTS: shortcuts.show(core: core)
+        default:
+            // Command palette and global find have no macOS UI yet.
+            NSSound.beep()
+        }
+    }
 
     /// Opens the config file in the user's editor, creating it from the template if needed.
     func openConfigFile() {

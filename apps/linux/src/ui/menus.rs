@@ -12,13 +12,16 @@ use super::keys;
 /// Presentation grouping for the shortcuts dialog. A trailing `:` matches every variant
 /// (`split:` covers `split:right`, `split:down`, ...).
 pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
-    ("General", &["new_window", "close_window", "toggle_fullscreen", "open_config", "reload_config", "quit"]),
+    (
+        "General",
+        &["new_window", "close_window", "toggle_fullscreen", "preferences", "show_shortcuts", "command_palette", "toggle_hotkey_window", "open_config", "reload_config", "quit"],
+    ),
     ("Tabs", &["new_tab", "close_tab", "next_tab", "previous_tab", "move_tab:", "select_tab:"]),
     (
         "Split Panes",
         &["split:", "close_pane", "focus_pane:", "focus_next_pane", "focus_previous_pane", "resize_pane:", "equalize_panes", "toggle_zoom"],
     ),
-    ("Edit", &["copy", "paste", "paste_selection", "select_all", "find", "find_next", "find_previous"]),
+    ("Edit", &["copy", "paste", "paste_selection", "select_all", "open_link", "find", "find_next", "find_previous", "find_globally"]),
     (
         "Scrolling",
         &["scroll_line_up", "scroll_line_down", "scroll_page_up", "scroll_page_down", "scroll_to_top", "scroll_to_bottom", "scroll_to_prompt:"],
@@ -84,15 +87,8 @@ pub fn primary() -> gio::Menu {
     menu(&[
         section(&[Core("new_window"), Core("new_tab")], "win.do"),
         section(&[Core("split:right"), Core("split:down"), Core("toggle_zoom")], "win.do"),
-        section(&[Core("find"), Core("toggle_fullscreen")], "win.do"),
-        section(
-            &[
-                Ui("_Preferences", "app.preferences"),
-                Ui("_Keyboard Shortcuts", "app.shortcuts"),
-                Ui("_About kukka", "app.about"),
-            ],
-            "win.do",
-        ),
+        section(&[Core("find"), Core("find_globally"), Core("command_palette"), Core("toggle_fullscreen")], "win.do"),
+        section(&[Core("preferences"), Core("show_shortcuts"), Ui("_About kukka", "app.about")], "win.do"),
     ])
 }
 
@@ -128,7 +124,7 @@ mod tests {
 
     #[test]
     fn menu_ids_parse() {
-        for id in ["move_tab:-1", "move_tab:1", "split:right", "toggle_zoom", "clear_scrollback"] {
+        for id in ["move_tab:-1", "move_tab:1", "split:right", "toggle_zoom", "clear_scrollback", "preferences", "show_shortcuts", "command_palette", "find_globally"] {
             assert!(id.parse::<Action>().is_ok(), "{id}");
         }
     }

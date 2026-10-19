@@ -170,7 +170,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch. |
-| `contents` | bool | `true` | Also restore each terminal's screen and scrollback (stored in the state directory). |
+| `contents` | bool | `false` | Also restore each terminal's screen and scrollback (stored, unencrypted, in the state directory). |
 
 ## Profiles
 
@@ -195,6 +195,25 @@ when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
 profile's colours, schemes, font and badge then apply to the pane. Details in
 [scripting.md](scripting.md#automatic-profile-switching).
+
+## Triggers
+
+`[[triggers]]` match a regular expression (Rust `regex` syntax) against each logical output
+line (soft wraps joined) and act on it. Triggers run off the output fast path.
+
+```toml
+[[triggers]]
+regex = 'error: (.*)'
+action = "highlight"        # highlight | notify | send_text | set_user_var | mark
+color = "#5c1f1f"           # highlight: background of the match (default: search colour)
+text = "$1"                 # notify: body; send_text: text; set_user_var: value ($0, $1..)
+var = "status"              # set_user_var: variable name
+instant = false             # also match a line while it is still being printed
+profile = "prod"            # only in panes using this profile (automatic switching too)
+```
+
+Invalid regexes, colours and missing fields are warnings with the line and column; the
+trigger is skipped. Fields the action does not use are reported too.
 
 ## Keybindings
 

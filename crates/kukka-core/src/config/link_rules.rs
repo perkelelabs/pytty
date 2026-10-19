@@ -175,6 +175,7 @@ mod tests {
         let problems = config.link_diagnostics();
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].key.as_deref(), Some("links.rules.0.regex"));
+        assert_eq!(problems[0].line, Some(3));
         assert_eq!(
             config.link_rules().rules().len(),
             LinkRules::default().rules().len()

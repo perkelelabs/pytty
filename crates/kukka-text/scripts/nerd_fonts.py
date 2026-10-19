@@ -2,8 +2,8 @@
 # requires-python = ">=3.12"
 # dependencies = ["fonttools>=4.60"]
 # ///
-"""Generates src/icons/table.rs: how Nerd Font icons are scaled and aligned in their cells,
-and testdata/fonts/KukkaTestSymbols.ttf, a few icons for the tests.
+"""Generates src/icons/table.rs, how Nerd Font icons are scaled and aligned in their cells,
+and copies the built-in fallback font (Symbols Nerd Font) with its license into fonts/.
 
 The rules are the Nerd Fonts patcher's (font-patcher's patch sets, attributes and scale
 groups), extracted the way Ghostty's src/font/nerd_font_codegen.py does (MIT, Copyright (c)
@@ -25,7 +25,6 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from fontTools import subset
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont, TTLibError
 
@@ -34,16 +33,7 @@ TAG_URL = f"https://raw.githubusercontent.com/ryanoasis/nerd-fonts/v{VERSION}"
 SYMBOLS_ZIP = f"https://github.com/ryanoasis/nerd-fonts/releases/download/v{VERSION}/NerdFontsSymbolsOnly.zip"
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "crates/kukka-text/src/icons/table.rs"
-TEST_FONT = ROOT / "crates/kukka-text/testdata/fonts/KukkaTestSymbols.ttf"
-# From MIT-licensed sets only: Powerline, Powerline Extra, Octicons, Nerd Fonts' own, Devicons.
-TEST_GLYPHS = [0x2630, 0xE0A0, 0xE0B4, 0xE0B6, 0xE0C0, 0xE5FF, 0xE712, 0xF413, 0xF418]
-TEST_FONT_NOTE = f"""KukkaTestSymbols.ttf is a subset of Symbols Nerd Font {VERSION}
-(https://github.com/ryanoasis/nerd-fonts), renamed so that an installed Nerd Font never
-stands in for it, made by crates/kukka-text/scripts/nerd_fonts.py. Its glyphs come from
-Powerline Symbols, Powerline Extra Symbols, Octicons, Devicons and Nerd Fonts' own icons,
-all under the MIT License:
-
-"""
+FONT = ROOT / "crates/kukka-text/fonts/SymbolsNerdFont-Regular.ttf"
 
 # font-patcher's command line as Ghostty evaluates it: every icon set, nothing custom.
 ARGS = {
@@ -278,24 +268,6 @@ def constraint(attr: dict) -> str:
     )
 
 
-def write_test_font(data: bytes, license_text: str) -> None:
-    font = TTFont(io.BytesIO(data), recalcTimestamp=False)
-    options = subset.Options()
-    options.hinting = False
-    options.layout_features = []
-    options.name_IDs = ["*"]
-    subsetter = subset.Subsetter(options)
-    subsetter.populate(unicodes=TEST_GLYPHS)
-    subsetter.subset(font)
-    names = {1: "Kukka Test Symbols", 3: f"Kukka Test Symbols {VERSION}", 4: "Kukka Test Symbols", 6: "KukkaTestSymbols-Regular", 16: "Kukka Test Symbols"}
-    for record in font["name"].names:
-        if record.nameID in names:
-            record.string = names[record.nameID]
-    font.save(TEST_FONT)
-    TEST_FONT.with_name("KukkaTestSymbols-LICENSE.txt").write_text(TEST_FONT_NOTE + license_text, encoding="utf-8")
-    print(f"wrote {TEST_FONT}: {len(TEST_GLYPHS)} glyphs")
-
-
 def main() -> None:
     downloads = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "target/nerd-fonts"
     work = downloads / VERSION
@@ -303,7 +275,10 @@ def main() -> None:
     zip_path = fetch(SYMBOLS_ZIP, work / "NerdFontsSymbolsOnly.zip")
     with zipfile.ZipFile(zip_path) as z:
         data = z.read("SymbolsNerdFont-Regular.ttf")
-        write_test_font(data, z.read("LICENSE").decode("utf-8"))
+        FONT.parent.mkdir(parents=True, exist_ok=True)
+        FONT.write_bytes(data)
+        FONT.with_name("SymbolsNerdFont-LICENSE.txt").write_bytes(z.read("LICENSE"))
+        print(f"wrote {FONT}")
     font = TTFont(io.BytesIO(data))
 
     sets = patch_sets(patcher.read_text(encoding="utf-8"))
