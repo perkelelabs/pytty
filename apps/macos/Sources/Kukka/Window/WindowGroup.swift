@@ -101,12 +101,13 @@ final class WindowGroup {
         for tab in layout.tabs {
             let controller = windows.tabs[tab.id] ?? {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
+                controller.showConfigBanner(windows.configProblem)
                 windows.tabs[tab.id] = controller
                 return controller
             }()
             controller.group = self
             controller.show(tab, views: views)
-            controller.setTranslucent(core.windowOpacity < 1)
+            controller.applyWindowConfig(core)
             guard let window = controller.window else { continue }
             if let previous {
                 // Keep the native tab order equal to the core's.

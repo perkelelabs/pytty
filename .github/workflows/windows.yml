@@ -61,12 +61,13 @@ jobs:
           cache-workspace-crates: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # kukka-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
       - name: Build tests
-        run: cargo test --workspace --target ${{ matrix.target }} --no-run
+        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --no-run
 
       # kukka-render has no Windows goldens until someone commits the ones generated below.
       - name: Test (workspace except render goldens)
-        run: cargo test --workspace --target ${{ matrix.target }} -- --skip golden_images
+        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} -- --skip golden_images
 
       - name: Render goldens
         run: |
@@ -102,6 +103,13 @@ jobs:
           expect world
           settle
           shot $shots\kukka-split.png
+          find world
+          settle
+          shot $shots\kukka-find.png
+          findclose
+          settings
+          settle
+          shotsettings $shots\kukka-settings.png
           quit
           "@
           $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"

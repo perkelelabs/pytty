@@ -12,7 +12,7 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -24,7 +24,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
-use crate::{Command, ExitStatus, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
@@ -321,6 +321,80 @@ impl Master {
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         Ok(termios::tcsetwinsize(&self.0, winsize(size))?)
     }
+
+    pub(crate) fn foreground_process(&self, _shell: u32) -> Option<ProcessInfo> {
+        // Not rustix's: it asserts a positive group, and macOS reports 0 before the
+        // session has one.
+        // SAFETY: the descriptor is open for the lifetime of `self`.
+        let group = unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) };
+        let pid = u32::try_from(group).ok().filter(|&pid| pid > 0)?;
+        Some(ProcessInfo {
+            pid,
+            name: process_name(pid)?,
+        })
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn process_name(pid: u32) -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is valid for its whole length, which is passed along.
+    let len = unsafe {
+        libc::proc_name(
+            i32::try_from(pid).ok()?,
+            name.as_mut_ptr().cast(),
+            u32::try_from(name.len()).ok()?,
+        )
+    };
+    let len = usize::try_from(len).ok().filter(|&len| len > 0)?;
+    Some(String::from_utf8_lossy(&name[..len]).into_owned())
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn process_name(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_owned())
+}
+
+#[cfg(target_vendor = "apple")]
+pub(crate) fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: `info` is a writable `proc_vnodepathinfo` of the size passed.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole struct.
+    let info = unsafe { info.assume_init() };
+    let path: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|&c| c.cast_unsigned())
+        .take_while(|&b| b != 0)
+        .collect();
+    (!path.is_empty()).then(|| std::path::PathBuf::from(OsStr::from_bytes(&path)))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+pub(crate) fn hostname() -> Option<String> {
+    let uname = rustix::system::uname();
+    let name = uname.nodename().to_string_lossy().into_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 pub(crate) struct Child {

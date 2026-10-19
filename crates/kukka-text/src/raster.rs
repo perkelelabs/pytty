@@ -54,13 +54,25 @@ pub(crate) struct FaceSource<'a> {
     pub synthetic_italic: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct RasterOptions {
     /// Use the colour path (COLR, sbix, CBDT); otherwise produce coverage.
     pub color: bool,
     /// Thicken strokes (macOS font smoothing, emboldening elsewhere).
     #[cfg_attr(windows, allow(dead_code, reason = "DirectWrite has no stem darkening"))]
     pub thicken: bool,
+    /// Horizontal scale on top of the size, for glyphs stretched to their cells. Coverage
+    /// only, like `offset`.
+    pub x_scale: f32,
+    /// Pen position in px (y up), for glyphs placed at fractional positions; the bitmap's
+    /// `left` and `top` stay relative to the unmoved pen.
+    pub offset: [f32; 2],
+}
+
+impl RasterOptions {
+    pub fn new(color: bool, thicken: bool) -> Self {
+        Self { color, thicken, x_scale: 1.0, offset: [0.0; 2] }
+    }
 }
 
 /// Platform glyph rasterizer: CoreText on macOS, DirectWrite on Windows, swash elsewhere.

@@ -29,6 +29,7 @@ pub(crate) struct FaceMetrics {
     /// Offset of the top of the strikethrough above the baseline and thickness.
     pub strikeout: Option<(f32, f32)>,
     pub x_height: Option<f32>,
+    pub cap_height: Option<f32>,
 }
 
 impl CellMetrics {

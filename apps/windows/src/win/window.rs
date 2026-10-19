@@ -19,9 +19,10 @@ use kukka_core::{
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
     ScreenToClient, ValidateRect,
 };
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -57,16 +58,18 @@ const MIN_SIZE_DIP: (f32, f32) = (480.0, 300.0);
 const PANE_GAP_DIP: f32 = 2.0;
 /// Dividers are thin; grab them within this distance.
 const DIVIDER_GRAB_DIP: f32 = 4.0;
-const QUAKE_HEIGHT_FRACTION: f32 = 0.4;
-/// Windows Terminal's default `dropdownDuration`.
-const DROPDOWN_SECONDS: f64 = 0.2;
 const TIMER_BLINK: usize = 1;
 const TIMER_DROPDOWN_HIDE: usize = 3;
 /// Refreshes the find bar's match count while it is open (output keeps arriving).
 const TIMER_FIND_COUNT: usize = 4;
+/// Visual bell: the tab strip lights up this long.
+const TIMER_BELL_FLASH: usize = 5;
+const BELL_FLASH_MS: u32 = 120;
 const FIND_COUNT_MS: u32 = 250;
 /// Re-evaluate the active look after focus moved between this window and its find bar.
 const WM_APP_ACTIVE: u32 = WM_APP + 5;
+/// System menu command id (below 0xF000 and a multiple of 16, as `WM_SYSCOMMAND` requires).
+const IDM_SETTINGS: usize = 0x0010;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -95,6 +98,10 @@ struct Fullscreen {
 struct PaneView {
     shared: SharedPane,
     layer: Option<Layer>,
+    /// Child of `layer`, above the terminal: inactive-pane dimming and the badge.
+    overlay: Option<Layer>,
+    /// The font the renderer was last given (per-pane profiles can differ).
+    font: Option<FontConfig>,
     /// Content-area pixels.
     rect: Rect,
     attached: bool,
@@ -139,8 +146,11 @@ struct State {
     tab_drag: Option<TabDrag>,
     blink_timer: bool,
     blink_on: bool,
-    /// Dropdown height as a share of the work area (the user can drag the bottom edge).
-    dropdown_fraction: f32,
+    /// Dropdown: how it is docked (resize edge) and where its content slides from.
+    dock: Option<frame::Dock>,
+    /// Visual bell in progress.
+    bell_flash: bool,
+    slide_away: Option<(f32, f32)>,
     /// A slide-out is running; the window hides when it ends.
     dropdown_hiding: bool,
     /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
@@ -244,7 +254,7 @@ impl Window {
                 fullscreen: None,
                 active: true,
                 focused: false,
-                theme: Self::theme_for(kind),
+                theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
                 snapshot: None,
                 chrome: ChromeLayout::default(),
                 hover: ChromeHit::None,
@@ -265,7 +275,9 @@ impl Window {
                 tab_drag: None,
                 blink_timer: false,
                 blink_on: true,
-                dropdown_fraction: QUAKE_HEIGHT_FRACTION,
+                dock: None,
+                bell_flash: false,
+                slide_away: None,
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
             }),
@@ -313,11 +325,11 @@ impl Window {
             }
         };
 
-        let (dpi, dark) = {
+        let (dpi, theme) = {
             let st = window.state.borrow();
-            (st.dpi, st.theme.dark)
+            (st.dpi, st.theme)
         };
-        frame::apply_dwm(hwnd, dark, kind == WindowKind::Normal, kind == WindowKind::Normal);
+        frame::apply_dwm(hwnd, theme.dark, kind == WindowKind::Normal, theme.backdrop);
         window.register_drop_target();
         window.layout_changed();
 
@@ -328,6 +340,12 @@ impl Window {
                 // Keep the taskbar visible: a captionless window can otherwise be treated as
                 // "rude" fullscreen (https://devblogs.microsoft.com/oldnewthing/20250522-00/?p=111211).
                 let _ = SetPropW(hwnd, windows::core::w!("NonRudeHWND"), Some(windows::Win32::Foundation::HANDLE(1 as _)));
+                // "Settings" in the window menu (Alt+Space, right-click on the tab strip).
+                let menu = GetSystemMenu(hwnd, false);
+                if !menu.is_invalid() {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings\tCtrl+,"));
+                }
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
                 let (x, y, keep_pos) = match app.take_next_window_position() {
@@ -435,26 +453,16 @@ impl Window {
         self.invalidate();
     }
 
-    /// Font size or font config changed: rebuild every renderer's fonts and re-grid.
+    /// Font size or font config changed: renderers whose font differs are re-fonted, re-grid.
     pub fn font_changed(&self) {
-        self.state.borrow_mut().font_points = 0.0;
         self.sync_panes();
         self.invalidate();
     }
 
-    fn font_config(&self, points: f32) -> FontConfig {
-        let ws = self.app.ws();
-        let cfg = &ws.config().font;
-        let mut font = FontConfig::default();
-        if let Some(family) = &cfg.family {
-            font.families = vec![family.clone()];
-        }
-        font.size = points;
-        font.line_height = cfg.line_height;
-        if !cfg.ligatures {
-            font.features = vec!["-calt".into(), "-liga".into()];
-        }
-        font
+    /// A pane's profile (font, badge) changed.
+    pub fn pane_appearance_changed(&self, _pane: PaneId) {
+        self.sync_panes();
+        self.invalidate();
     }
 
     /// Make the native pane views match the core's active tab: create, attach, detach and
@@ -469,7 +477,7 @@ impl Window {
             let Some(tab) = snap.tabs.get(snap.active_tab) else { return };
             (tab.id, st.content_rect(), st.gap())
         };
-        let (rects, live, points, padding) = {
+        let (rects, live, fonts, points, padding) = {
             let ws = self.app.ws();
             let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else { return };
             let snap = ws.snapshot(self.core);
@@ -483,17 +491,12 @@ impl Window {
                 })
                 .collect();
             let points = snap.map_or(ws.config().font.size, |s| s.font_size);
-            (rects, live, points, f32::from(ws.config().window.padding))
+            // Each pane's font: its profile's family and features at the window's size.
+            let fonts: HashMap<PaneId, FontConfig> = rects.panes.iter().map(|p| (p.pane, ws.pane_font_config(p.pane))).collect();
+            (rects, live, fonts, points, f32::from(ws.config().window.padding))
         };
         let gpu = self.ensure_gfx();
-
-        let font_changed = {
-            let mut st = self.state.borrow_mut();
-            let changed = st.font_points != points;
-            st.font_points = points;
-            changed
-        };
-        let font = font_changed.then(|| self.font_config(points));
+        self.state.borrow_mut().font_points = points;
 
         let mut resized: Vec<(PaneId, GridSize)> = Vec::new();
         let mut fit: Option<(u32, u32, u32)> = None;
@@ -543,7 +546,7 @@ impl Window {
                         window: self.hwnd().0 as isize,
                     }));
                     self.app.renderer().add(shared.clone());
-                    PaneView { shared, layer: None, rect: Rect::default(), attached: false }
+                    PaneView { shared, layer: None, overlay: None, font: None, rect: Rect::default(), attached: false }
                 });
                 if let (Some(gpu), Some(gfx)) = (gpu.as_ref(), st.gfx.as_ref()) {
                     if view.layer.is_none() {
@@ -571,17 +574,18 @@ impl Window {
                 let mut shared = render::lock(&view.shared);
                 shared.visible = view.attached;
                 shared.force = true;
+                let font = fonts.get(&placed.pane).cloned().unwrap_or_default();
                 if shared.renderer.is_none()
                     && let Some(layer) = view.layer.as_ref()
                 {
                     // SAFETY: wgpu keeps its own reference to the visual, which lives in
                     // `view.layer` until the pane view is dropped.
                     let target = SurfaceTarget::Windows(unsafe { WindowsTarget::composition_visual(layer.visual_ptr()) });
-                    let font = font.clone().unwrap_or_else(|| self.font_config(points));
-                    match Renderer::new(target, (w, h), scale.0, font) {
+                    match Renderer::new(target, (w, h), scale.0, font.clone()) {
                         Ok(mut renderer) => {
                             renderer.set_padding(Padding::uniform(padding));
                             shared.renderer = Some(renderer);
+                            view.font = Some(font);
                             if let Some(gpu) = gpu.as_ref() {
                                 // wgpu set the swap chain as the visual's content but does not commit.
                                 gpu.commit();
@@ -589,18 +593,24 @@ impl Window {
                         }
                         Err(err) => log!("renderer for pane {} failed: {err}", placed.pane.get()),
                     }
-                } else if let (Some(renderer), Some(font)) = (shared.renderer.as_mut(), font.clone()) {
-                    if let Err(err) = renderer.set_font(font) {
+                } else if let Some(renderer) = shared.renderer.as_mut()
+                    && view.font.as_ref() != Some(&font)
+                {
+                    if let Err(err) = renderer.set_font(font.clone()) {
                         log!("font change failed: {err}");
                     }
-                    renderer.set_padding(Padding::uniform(padding));
+                    view.font = Some(font);
+                    if size_changed && let Err(err) = renderer.resize(w, h, scale.0) {
+                        log!("renderer resize failed: {err}");
+                    }
                 } else if size_changed
                     && let Some(renderer) = shared.renderer.as_mut()
                     && let Err(err) = renderer.resize(w, h, scale.0)
                 {
                     log!("renderer resize failed: {err}");
                 }
-                if let Some(renderer) = shared.renderer.as_ref() {
+                if let Some(renderer) = shared.renderer.as_mut() {
+                    renderer.set_padding(Padding::uniform(padding));
                     let (cols, rows) = renderer.grid_size_for(w, h);
                     let (cw, ch) = renderer.cell_size();
                     let pad = (padding * scale.0).round() as u32;
@@ -816,7 +826,15 @@ impl Window {
         gpu: &Rc<Gpu>,
         preedit_format: Option<&windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
     ) -> Result<()> {
-        let opacity = self.app.ws().config().window.opacity.clamp(0.0, 1.0);
+        let (opacity, dim_amount) = {
+            let ws = self.app.ws();
+            (ws.config().window.opacity.clamp(0.0, 1.0), ws.config().window.dim_inactive_panes.clamp(0.0, 1.0))
+        };
+        let badges: Vec<(PaneId, String)> = {
+            let ids: Vec<PaneId> = self.state.borrow().panes.iter().filter(|(_, v)| v.attached).map(|(id, _)| *id).collect();
+            let ws = self.app.ws();
+            ids.into_iter().filter_map(|id| ws.pane_badge(id).map(|b| (id, b.to_owned()))).collect()
+        };
         let mut guard = self.state.borrow_mut();
         let st = &mut *guard;
         if st.size.0 == 0 || st.size.1 == 0 {
@@ -824,6 +842,8 @@ impl Window {
         }
         let scale = st.scale();
         let cursor = st.cursor_rect();
+        let focused = st.focused_pane();
+        let split = st.panes.values().filter(|v| v.attached).count() > 1;
         let Some(gfx) = st.gfx.as_mut() else { return Ok(()) };
         if gfx.fonts.scale != scale {
             gfx.fonts = Fonts::new(&gpu.dwrite, scale)?;
@@ -833,6 +853,9 @@ impl Window {
         if let Some(bg) = st.terminal_bg {
             palette.terminal_bg = Color::from_rgb(bg, opacity);
             palette.tab_selected = palette.terminal_bg;
+        }
+        if st.bell_flash {
+            palette.strip = palette.text.with_alpha(0.25);
         }
         let (w, h) = st.size;
         let strip_h = st.chrome.height();
@@ -862,6 +885,40 @@ impl Window {
         gfx.tree.content.draw(gpu, content.w as u32, content.h as u32, |dc| {
             paint::content(dc, (content.w, content.h), &dividers, palette.terminal_bg, palette.divider)
         })?;
+
+        // Overlays: dim inactive split panes (`window.dim_inactive_panes`), draw badges.
+        for (id, view) in st.panes.iter_mut().filter(|(_, v)| v.attached) {
+            let Some(layer) = view.layer.as_ref() else { continue };
+            let badge = badges.iter().find(|(p, _)| p == id).map(|(_, b)| b.as_str());
+            let background = render::lock(&view.shared).background;
+            let dim = (split && Some(*id) != focused && dim_amount > 0.0)
+                .then(|| background.map_or(palette.terminal_bg, |bg| Color::from_rgb(bg, 1.0)).with_alpha(dim_amount));
+            if dim.is_none() && badge.is_none() {
+                if let Some(overlay) = view.overlay.as_mut() {
+                    overlay.clear()?;
+                }
+                continue;
+            }
+            if view.overlay.is_none() {
+                let overlay = Layer::new(gpu)?;
+                layer.add_child(&overlay)?;
+                view.overlay = Some(overlay);
+            }
+            let (w, h) = (view.rect.w, view.rect.h);
+            let badge_format = match badge {
+                Some(_) => Some(paint::badge_format(&gpu.dwrite, (h / 8.0).clamp(scale.px(24.0), scale.px(96.0)))?),
+                None => None,
+            };
+            let badge_color = palette.terminal_fg.with_alpha(0.3);
+            let overlay_view = paint::PaneOverlay {
+                size: (w, h),
+                dim,
+                badge: badge.zip(badge_format.as_ref()).map(|(text, format)| (text, format, badge_color)),
+            };
+            if let Some(overlay) = view.overlay.as_mut() {
+                overlay.draw(gpu, w as u32, h as u32, |dc| paint::pane_overlay(dc, &overlay_view, scale))?;
+            }
+        }
 
         match (preedit_format, cursor) {
             (Some(format), Some(cursor)) if !st.preedit.text.is_empty() => {
@@ -949,7 +1006,7 @@ impl Window {
         self.invalidate();
     }
 
-    /// Quake window: slide in at the top of the monitor under the pointer, or slide out.
+    /// Hotkey window: slide in at `[hotkey] position` / `screen` / `size`, or slide out.
     pub fn toggle_dropdown(&self) {
         let hwnd = self.hwnd();
         // SAFETY: plain queries.
@@ -961,46 +1018,42 @@ impl Window {
         // SAFETY: cancel a slide-out still in flight.
         let _ = unsafe { KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE) };
         self.state.borrow_mut().dropdown_hiding = false;
-        let mut cursor = POINT::default();
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: monitor queries.
-        let found = unsafe {
-            let _ = GetCursorPos(&mut cursor);
-            GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
-        };
-        if !found {
-            return;
+        let cfg = self.app.ws().config().hotkey.clone();
+        let Some((work, monitor)) = dropdown_monitor(cfg.screen) else { return };
+        let placement = crate::dropdown::place(cfg.position, cfg.size, work, monitor);
+        let animate = slide_enabled(cfg.animation_ms) && placement.away.is_some();
+        {
+            let mut st = self.state.borrow_mut();
+            st.dock = Some(placement.resize_edge.map_or(frame::Dock::Fixed, frame::Dock::Resizable));
+            st.slide_away = placement.away;
         }
-        let work = info.rcWork;
-        let fraction = self.state.borrow().dropdown_fraction;
-        let height = ((work.bottom - work.top) as f32 * fraction) as i32;
-        // Position (and lay out) while hidden, park the content above the window, then show
-        // and slide it down, so no frame ever shows it in its final place too early.
+        let r = placement.rect;
+        // Position (and lay out) while hidden, park the content outside the window, then show
+        // and slide it in, so no frame ever shows it in its final place too early.
         // SAFETY: position and visibility of our own window; no borrow held.
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOP),
-                work.left,
-                work.top,
-                work.right - work.left,
-                height,
+                r.x as i32,
+                r.y as i32,
+                r.w as i32,
+                r.h as i32,
                 SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
-        let animate = animations_enabled();
-        if animate {
-            self.with_tree(|tree| tree.set_offset_y(-(height as f32)));
+        let away = placement.away.filter(|_| animate);
+        if let Some((x, y)) = away {
+            self.with_tree(|tree| tree.set_offset(x, y));
         }
         // SAFETY: as above.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
         }
-        if animate {
-            self.slide(height as f32, true);
-        } else {
-            self.with_tree(|tree| tree.set_offset_y(0.0));
+        match away {
+            Some(away) => self.slide(away, true, cfg.animation_ms),
+            None => self.with_tree(|tree| tree.set_offset(0.0, 0.0)),
         }
         self.place_find();
     }
@@ -1010,24 +1063,25 @@ impl Window {
         if std::mem::replace(&mut self.state.borrow_mut().dropdown_hiding, true) {
             return;
         }
-        if !animations_enabled() {
+        let ms = self.app.ws().config().hotkey.animation_ms;
+        let away = self.state.borrow().slide_away.filter(|_| slide_enabled(ms));
+        let Some(away) = away else {
             // SAFETY: hide our own window.
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             self.state.borrow_mut().dropdown_hiding = false;
             self.place_find();
             return;
-        }
-        let height = self.state.borrow().size.1 as f32;
-        self.slide(height, false);
+        };
+        self.slide(away, false, ms);
         // SAFETY: timer on our own window; it hides the window when the slide is over.
-        unsafe { SetTimer(Some(hwnd), TIMER_DROPDOWN_HIDE, (DROPDOWN_SECONDS * 1000.0) as u32, None) };
+        unsafe { SetTimer(Some(hwnd), TIMER_DROPDOWN_HIDE, ms, None) };
     }
 
-    fn slide(&self, height: f32, slide_in: bool) {
+    fn slide(&self, away: (f32, f32), slide_in: bool, ms: u32) {
         let Ok(gpu) = self.app.gpu() else { return };
         let st = self.state.borrow();
         if let Some(gfx) = st.gfx.as_ref()
-            && let Err(err) = gfx.tree.slide(&gpu, height, slide_in, DROPDOWN_SECONDS)
+            && let Err(err) = gfx.tree.slide(&gpu, away, slide_in, f64::from(ms) / 1000.0)
         {
             log!("dropdown animation failed: {err}");
         }
@@ -1184,10 +1238,14 @@ impl Window {
         foreground && self.focused_pane() == Some(pane)
     }
 
-    /// A toast was clicked: bring its pane forward.
+    /// A toast was clicked: bring its pane forward (`ActivateWindow` raises the window).
     fn toast_clicked(&self, pane: PaneId) {
-        self.app.ws().focus_pane(pane);
+        self.app.ws().activate_pane(pane);
         self.app.pump();
+    }
+
+    /// Bring this window to the front with keyboard focus (core `ActivateWindow`).
+    pub fn activate(&self) {
         let hwnd = self.hwnd();
         if self.kind == WindowKind::Quake {
             // SAFETY: plain query.
@@ -1196,7 +1254,7 @@ impl Window {
             }
             return;
         }
-        // SAFETY: activating our own window; the toast click granted foreground rights.
+        // SAFETY: activating our own window (allowed after user input such as a toast click).
         unsafe {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -1205,8 +1263,29 @@ impl Window {
         }
     }
 
-    /// Bell (and the fallback when a toast fails): flash the taskbar button when unfocused.
-    pub fn bell(&self) {
+    /// Terminal bell, as `[notifications] bell` and `bell_attention` say.
+    pub fn bell(&self, style: kukka_core::config::BellStyle, attention: bool) {
+        use kukka_core::config::BellStyle;
+        if matches!(style, BellStyle::Sound | BellStyle::Both) {
+            // The user's "Default Beep" system sound.
+            // SAFETY: plain call.
+            let _ = unsafe { MessageBeep(MB_OK) };
+        }
+        if matches!(style, BellStyle::Visual | BellStyle::Both) {
+            self.state.borrow_mut().bell_flash = true;
+            self.invalidate();
+            // SAFETY: timer on our own window.
+            unsafe { SetTimer(Some(self.hwnd()), TIMER_BELL_FLASH, BELL_FLASH_MS, None) };
+        }
+        // SAFETY: plain query.
+        if attention && unsafe { GetForegroundWindow() } != self.hwnd() {
+            self.request_attention();
+        }
+    }
+
+    /// Flash the taskbar button until the window is activated (bell in the background, or a
+    /// notification that could not be shown as a toast).
+    pub fn request_attention(&self) {
         let info = FLASHWINFO {
             cbSize: size_of::<FLASHWINFO>() as u32,
             hwnd: self.hwnd(),
@@ -1566,15 +1645,16 @@ impl Window {
         }
     }
 
-    /// The system theme as this window uses it (the dropdown has no backdrop).
-    fn theme_for(kind: WindowKind) -> Theme {
-        let mut theme = Theme::system();
-        theme.backdrop &= kind == WindowKind::Normal;
-        theme
+    /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed.
+    pub fn config_changed(&self) {
+        self.font_changed();
+        self.refresh_theme();
     }
 
     fn refresh_theme(&self) {
-        let theme = Self::theme_for(self.kind);
+        // Report the OS setting first: with `theme.appearance = "system"` it picks the scheme.
+        self.app.ws().set_appearance(super::theme::system_appearance());
+        let theme = Theme::from_config(self.app.ws().config(), self.kind == WindowKind::Quake);
         let changed = {
             let mut st = self.state.borrow_mut();
             let changed = st.theme != theme;
@@ -1582,10 +1662,8 @@ impl Window {
             changed
         };
         if changed {
-            let normal = self.kind == WindowKind::Normal;
-            frame::apply_dwm(self.hwnd(), theme.dark, normal, normal);
+            frame::apply_dwm(self.hwnd(), theme.dark, self.kind == WindowKind::Normal, theme.backdrop);
             self.place_find();
-            self.app.ws().set_appearance(theme.appearance());
             self.app.wake_renderer();
             self.invalidate();
         }
@@ -1626,16 +1704,17 @@ impl Window {
             }
             WM_NCHITTEST => {
                 // Cloned so no borrow is held across DefWindowProc.
-                let (chrome, maximized, fullscreen, dpi) = {
+                let (chrome, maximized, fullscreen, dpi, dock) = {
                     let st = self.state.borrow();
-                    (st.chrome.clone(), st.maximized, st.fullscreen.is_some(), st.dpi)
+                    let dock = (self.kind == WindowKind::Quake).then(|| st.dock.unwrap_or(frame::Dock::Fixed));
+                    (st.chrome.clone(), st.maximized, st.fullscreen.is_some(), st.dpi, dock)
                 };
                 let params = frame::HitParams {
                     chrome: &chrome,
                     maximized,
                     fullscreen,
                     dpi,
-                    docked: self.kind == WindowKind::Quake,
+                    dock,
                 };
                 Some(frame::nc_hit_test(hwnd, wp, lp, params))
             }
@@ -1709,8 +1788,10 @@ impl Window {
             WM_ACTIVATE => {
                 // Focus moving into our own find bar does not count as leaving.
                 let to_own_popup = self.is_own_popup(HWND(lp.0 as _));
+                let hide_on_blur = self.app.ws().config().hotkey.hide_on_focus_loss;
                 // SAFETY: plain query.
                 if self.kind == WindowKind::Quake
+                    && hide_on_blur
                     && loword(wp.0) as u32 == WA_INACTIVE
                     && !to_own_popup
                     && unsafe { IsWindowVisible(hwnd) }.as_bool()
@@ -1718,6 +1799,10 @@ impl Window {
                     self.hide_dropdown();
                 }
                 None
+            }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_SETTINGS => {
+                self.app.open_settings();
+                Some(LRESULT(0))
             }
             WM_APP_ACTIVE => {
                 // SAFETY: plain query.
@@ -1733,6 +1818,13 @@ impl Window {
                 self.place_find();
                 None
             }
+            WM_TIMER if wp.0 == TIMER_BELL_FLASH => {
+                // SAFETY: our own timer.
+                let _ = unsafe { KillTimer(Some(hwnd), TIMER_BELL_FLASH) };
+                self.state.borrow_mut().bell_flash = false;
+                self.invalidate();
+                Some(LRESULT(0))
+            }
             WM_TIMER if wp.0 == TIMER_FIND_COUNT => {
                 self.refresh_find_count();
                 Some(LRESULT(0))
@@ -1745,11 +1837,12 @@ impl Window {
                 }
                 self.state.borrow_mut().dropdown_hiding = false;
                 self.place_find();
-                self.with_tree(|tree| tree.set_offset_y(0.0));
+                self.with_tree(|tree| tree.set_offset(0.0, 0.0));
                 Some(LRESULT(0))
             }
             WM_EXITSIZEMOVE if self.kind == WindowKind::Quake => {
-                // Remember the height the user dragged the dropdown to.
+                // Keep the size the user dragged the dropdown to: it goes into the config.
+                let position = self.app.ws().config().hotkey.position;
                 let mut rect = RECT::default();
                 let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                 // SAFETY: geometry queries on our own window.
@@ -1757,10 +1850,12 @@ impl Window {
                     GetWindowRect(hwnd, &mut rect).is_ok()
                         && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
                 };
-                let work_h = (info.rcWork.bottom - info.rcWork.top) as f32;
-                if ok && work_h > 0.0 {
-                    self.state.borrow_mut().dropdown_fraction =
-                        ((rect.bottom - rect.top) as f32 / work_h).clamp(0.1, 1.0);
+                if ok && let Some(percent) = crate::dropdown::percent_for(position, rect_of(rect), rect_of(info.rcWork)) {
+                    let result = self.app.ws().set_config("hotkey.size", i64::from(percent));
+                    if let Err(err) = result {
+                        log!("saving hotkey.size failed: {err}");
+                    }
+                    self.app.pump();
                 }
                 None
             }
@@ -1833,6 +1928,10 @@ impl Window {
                     return None;
                 }
                 match input::key_down(hwnd, wp, lp) {
+                    // Ctrl+, opens Settings (until the core has an `open_settings` action).
+                    KeyDown::Event(ev) if ev.unshifted == Some(',') && ev.mods.binding_mods() == Mods::CTRL => {
+                        self.app.open_settings();
+                    }
                     KeyDown::Event(ev) => {
                         self.state.borrow_mut().pressed_keys.insert(ev.code);
                         self.send_key(&ev);
@@ -2037,8 +2136,38 @@ fn drop_renderer(view: &mut PaneView) {
     shared.renderer = None;
     shared.visible = false;
     drop(shared);
+    view.overlay = None;
     view.layer = None;
+    view.font = None;
     view.attached = false;
+}
+
+fn rect_of(r: RECT) -> Rect {
+    Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
+}
+
+/// Work area and full rectangle of the monitor `[hotkey] screen` names.
+fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect)> {
+    use kukka_core::config::HotkeyScreen;
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: monitor queries.
+    unsafe {
+        let monitor = match screen {
+            HotkeyScreen::Pointer => {
+                let mut cursor = POINT::default();
+                let _ = GetCursorPos(&mut cursor);
+                MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+            }
+            HotkeyScreen::Focused => MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST),
+            HotkeyScreen::Primary => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
+        };
+        GetMonitorInfoW(monitor, &mut info).as_bool().then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor)))
+    }
+}
+
+/// Slide only with a non-zero `animation_ms` and the system's animations on.
+fn slide_enabled(ms: u32) -> bool {
+    ms > 0 && animations_enabled()
 }
 
 /// The user's "Show animations in Windows" setting (Settings > Accessibility > Visual effects).

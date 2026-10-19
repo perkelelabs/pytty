@@ -38,24 +38,37 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         NSApp.isActive && windows.keyPane == pane
     }
 
-    /// OSC 9 / 777 from a program.
+    private var core: Core { windows.core }
+
+    /// OSC 9 / 777 from a program (`notifications.desktop`, `only_when_unfocused`).
     func notify(pane: PaneID, title: String?, body: String) {
-        guard !isWatched(pane) else { return }
+        guard core.configBool("notifications.desktop") != false else { return }
+        if core.configBool("notifications.only_when_unfocused") != false, isWatched(pane) { return }
         let tabTitle = windows.title(of: pane)
         post(pane: pane, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? tabTitle, body: body)
     }
 
-    func bell(pane: PaneID) {
-        if isWatched(pane) {
-            NSSound.beep()
-            return
-        }
-        post(pane: pane, title: windows.title(of: pane), body: "Bell")
+    /// `kukka notify` from a script: a notification unless `notifications.desktop` is off.
+    func notifyFromScript(title: String?, body: String) {
+        guard core.configBool("notifications.desktop") != false else { return }
+        post(pane: nil, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? "kukka", body: body)
     }
 
-    private func post(pane: PaneID, title: String, body: String) {
+    /// `notifications.bell`: sound, visual (the pane flashes), both or none; a bell in a
+    /// background app bounces the Dock icon with `bell_attention`.
+    func bell(pane: PaneID) {
+        let style = core.configString("notifications.bell") ?? "sound"
+        if style == "sound" || style == "both" { NSSound.beep() }
+        if style == "visual" || style == "both" { windows.view(for: pane)?.flash() }
+        if !NSApp.isActive, core.configBool("notifications.bell_attention") != false, !FocusPolicy.isSmokeTest {
+            NSApp.requestUserAttention(.informationalRequest)
+        }
+        if FocusPolicy.isSmokeTest { smokeLog.append("\(pane): bell (\(style))") }
+    }
+
+    private func post(pane: PaneID?, title: String, body: String) {
         if FocusPolicy.isSmokeTest {
-            smokeLog.append("\(pane): \(title): \(body)")
+            smokeLog.append("\(pane.map(\.description) ?? "script"): \(title): \(body)")
             return
         }
         if !NSApp.isActive {
@@ -69,8 +82,10 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             content.title = title
             content.body = body
             content.sound = .default
-            content.threadIdentifier = "pane-\(pane.raw)"
-            content.userInfo = ["pane": NSNumber(value: pane.raw)]
+            if let pane {
+                content.threadIdentifier = "pane-\(pane.raw)"
+                content.userInfo = ["pane": NSNumber(value: pane.raw)]
+            }
             let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request)
         }

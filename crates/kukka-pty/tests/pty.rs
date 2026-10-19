@@ -27,8 +27,28 @@ fn sh(script: &str) -> Command {
     Command::new("cmd.exe").arg("/c").arg(script)
 }
 
+/// Wine runs ConPTY, but its clients get no console handles and print nothing.
+#[cfg(windows)]
+fn under_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    // SAFETY: both names are static NUL-terminated strings; ntdll is always loaded.
+    unsafe {
+        GetModuleHandleW(w!("ntdll.dll"))
+            .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+    }
+}
+
+#[cfg(not(windows))]
+fn under_wine() -> bool {
+    false
+}
+
 #[test]
 fn runs_command_and_reports_exit_code() {
+    if under_wine() {
+        return;
+    }
     let pty = spawn(&sh("echo hello && exit 3"), PtySize::new(80, 24)).unwrap();
     let output = std::thread::spawn(move || read_to_end(pty.reader));
     let status = pty.child.wait().unwrap();
@@ -104,4 +124,47 @@ fn hangup_ends_the_child() {
     assert_eq!(status.signal, Some(1), "SIGHUP");
     // Hanging up a reaped child is a no-op.
     pty.child.hangup().unwrap();
+}
+
+/// An interactive shell runs each command as its own foreground job: the terminal knows
+/// which process is in front and where it works.
+#[cfg(unix)]
+#[test]
+fn reports_the_foreground_process_and_its_directory() {
+    use std::time::{Duration, Instant};
+
+    let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let command = Command::new("/bin/sh")
+        .arg("-i")
+        .env("PS1", "$ ")
+        .env("ENV", "")
+        .cwd(&dir);
+    let mut pty = spawn(&command, PtySize::new(80, 24)).unwrap();
+    // Keep draining the output so the shell never blocks on a full terminal.
+    let reader = std::thread::spawn(move || read_to_end(pty.reader));
+    let shell = pty.child.pid();
+    let wait_for = |what: &str, done: &dyn Fn(&kukka_pty::ProcessInfo) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(process) = pty.master.foreground_process(&pty.child)
+                && done(&process)
+            {
+                return process;
+            }
+            assert!(Instant::now() < deadline, "no {what}");
+            std::thread::yield_now();
+        }
+    };
+    let idle = wait_for("idle shell", &|p| p.pid == shell);
+    assert!(idle.name.ends_with("sh"), "{idle:?}");
+    assert_eq!(kukka_pty::process_cwd(shell), Some(dir.clone()));
+    pty.writer.write_all(b"sleep 30\n").unwrap();
+    let job = wait_for("sleep in front", &|p| p.name == "sleep");
+    assert_ne!(job.pid, shell);
+    assert_eq!(kukka_pty::process_cwd(job.pid), Some(dir));
+    assert!(kukka_pty::hostname().is_some());
+    pty.child.hangup().unwrap();
+    pty.child.wait().unwrap();
+    drop((pty.writer, pty.master));
+    reader.join().unwrap();
 }

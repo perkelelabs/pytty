@@ -1,4 +1,4 @@
-//! System theme (light/dark) and the chrome palette derived from it.
+//! Chrome theme (light/dark from the config or the OS, backdrop from opacity/blur) and the chrome palette derived from it.
 //!
 //! Dark mode detection follows Microsoft's documented approach for Win32 apps: read
 //! `UISettings::GetColorValue(Foreground)` and treat a light foreground as dark mode.
@@ -40,21 +40,50 @@ impl Color {
     }
 }
 
+/// What DWM draws behind a window's transparent pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Mica Alt: the material for apps with tabs in the title bar (opaque terminal).
+    MicaAlt,
+    /// Acrylic: blurs what is behind the window (translucent terminal with `window.blur`).
+    Acrylic,
+    /// Nothing: transparent pixels show the desktop unblurred (translucent terminal without
+    /// blur, the sliding dropdown), or no system backdrop exists (Windows 10).
+    None,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    /// Mica Alt backdrop is available (Windows 11 22H2+); otherwise the strip is painted solid.
-    pub backdrop: bool,
+    pub backdrop: Backdrop,
+    /// `window.opacity`: the strip is painted at this opacity when there is no backdrop.
+    pub opacity: f32,
+}
+
+/// The OS light/dark setting (reported to the core with `set_appearance`).
+pub fn system_appearance() -> kukka_core::Appearance {
+    if read_dark_mode().unwrap_or(true) { kukka_core::Appearance::Dark } else { kukka_core::Appearance::Light }
 }
 
 impl Theme {
-    pub fn system() -> Self {
-        let dark = read_dark_mode().unwrap_or(true);
-        Self { dark, backdrop: frame::system_backdrop_supported() }
-    }
-
-    pub fn appearance(&self) -> kukka_core::Appearance {
-        if self.dark { kukka_core::Appearance::Dark } else { kukka_core::Appearance::Light }
+    /// The chrome theme for a window: the config's `theme.appearance` (or the OS setting) and
+    /// `window.opacity` / `window.blur`. `slides` windows (the dropdown) never use Mica.
+    pub fn from_config(config: &kukka_core::Config, slides: bool) -> Self {
+        use kukka_core::config::AppearanceMode;
+        let dark = match config.theme.appearance {
+            AppearanceMode::System => system_appearance() == kukka_core::Appearance::Dark,
+            AppearanceMode::Dark => true,
+            AppearanceMode::Light => false,
+        };
+        let opacity = config.window.opacity.clamp(0.0, 1.0);
+        let backdrop = match (frame::system_backdrop_supported(), opacity < 1.0, config.window.blur) {
+            (false, ..) => Backdrop::None,
+            (true, true, true) => Backdrop::Acrylic,
+            (true, true, false) => Backdrop::None,
+            (true, false, _) if slides => Backdrop::None,
+            (true, false, _) => Backdrop::MicaAlt,
+        };
+        Self { dark, backdrop, opacity }
     }
 
     pub fn palette(&self) -> Palette {
@@ -62,9 +91,22 @@ impl Theme {
     }
 }
 
+/// The user's accent colour (Windows' default blue if it cannot be read).
+pub fn accent() -> Color {
+    UISettings::new()
+        .and_then(|s| s.GetColorValue(UIColorType::Accent))
+        .map(|c| Color::rgba(c.R, c.G, c.B, c.A))
+        .unwrap_or(Color::rgb(0x00, 0x78, 0xD4))
+}
+
 fn read_dark_mode() -> windows::core::Result<bool> {
     let fg = UISettings::new()?.GetColorValue(UIColorType::Foreground)?;
     Ok(Color::rgba(fg.R, fg.G, fg.B, fg.A).luminance() > 0.5)
+}
+
+/// The strip shows the backdrop through; without one it is painted, at the window opacity.
+fn strip(theme: &Theme, solid: Color) -> Color {
+    if theme.backdrop == Backdrop::None { solid.with_alpha(theme.opacity) } else { Color::TRANSPARENT }
 }
 
 /// Colours mirror Windows Terminal / WinUI 3 TabView and caption button resources.
@@ -93,7 +135,7 @@ impl Palette {
     fn dark(theme: &Theme) -> Self {
         let terminal_bg = Color::rgb(0x0C, 0x0C, 0x0C);
         Self {
-            strip: if theme.backdrop { Color::TRANSPARENT } else { Color::rgb(0x20, 0x20, 0x20) },
+            strip: strip(theme, Color::rgb(0x20, 0x20, 0x20)),
             tab_selected: terminal_bg,
             tab_hover: Color::rgba(0xFF, 0xFF, 0xFF, 0x0F),
             tab_pressed: Color::rgba(0xFF, 0xFF, 0xFF, 0x0A),
@@ -115,7 +157,7 @@ impl Palette {
     fn light(theme: &Theme) -> Self {
         let terminal_bg = Color::rgb(0xF9, 0xF9, 0xF9);
         Self {
-            strip: if theme.backdrop { Color::TRANSPARENT } else { Color::rgb(0xF3, 0xF3, 0xF3) },
+            strip: strip(theme, Color::rgb(0xF3, 0xF3, 0xF3)),
             tab_selected: terminal_bg,
             tab_hover: Color::rgba(0x00, 0x00, 0x00, 0x09),
             tab_pressed: Color::rgba(0x00, 0x00, 0x00, 0x06),

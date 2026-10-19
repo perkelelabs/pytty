@@ -20,6 +20,8 @@ pub struct KukkaApp {
     pub(crate) ws: Workspace,
     /// Config problems found at startup, delivered with the first `kukka_app_poll_events`.
     pub(crate) startup_warnings: Vec<String>,
+    /// The scripting socket (`kukka` CLI), once started.
+    pub(crate) ipc: Option<kukka_ipc::Server>,
 }
 
 /// `userdata` is the caller's; it is only handed back to the callback.
@@ -64,7 +66,31 @@ pub unsafe extern "C" fn kukka_app_new(
     });
     let (ws, startup_warnings) = Workspace::load(path, notifier);
     let startup_warnings = startup_warnings.iter().map(ToString::to_string).collect();
-    Box::into_raw(Box::new(KukkaApp { ws, startup_warnings }))
+    Box::into_raw(Box::new(KukkaApp { ws, startup_warnings, ipc: None }))
+}
+
+/// Starts the scripting server for the `kukka` CLI (docs/scripting.md) at `socket_path`,
+/// or the default location (`~/.local/state/kukka/ipc.sock`, `KUKKA_SOCKET`) when NULL.
+/// Sessions started afterwards get `KUKKA_SOCKET`. Requests run in `kukka_app_poll_events`.
+/// Returns false (logged) when the socket cannot be bound, e.g. another instance owns it.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `socket_path` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_start_ipc(app: *mut KukkaApp, socket_path: *const c_char) -> bool {
+    let app = unsafe { self::app(app) };
+    let path = unsafe { read_str(socket_path) }.map(PathBuf::from);
+    let server = match path {
+        Some(path) => kukka_ipc::Server::start_at(path, &mut app.ws),
+        None => kukka_ipc::Server::start(&mut app.ws),
+    };
+    match log_err("scripting socket", server) {
+        Some(server) => {
+            app.ipc = Some(server);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Closes every window and hangs up every session. No notify calls after it returns.
@@ -208,6 +234,18 @@ pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
     f32::from(unsafe { self::app(app) }.ws.config().window.padding)
 }
 
+/// The pane's badge text (owned, `kukka_string_free`), or NULL without one.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pane_badge(app: *mut KukkaApp, pane: u64) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .pane_badge(self::pane(pane))
+        .map_or(std::ptr::null_mut(), owned_string)
+}
+
 /// Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes
 /// its windows translucent with a blur behind the terminal.
 ///
@@ -216,6 +254,15 @@ pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_opacity(app: *mut KukkaApp) -> f32 {
     unsafe { self::app(app) }.ws.config().window.opacity.clamp(0.0, 1.0)
+}
+
+/// `[window] blur`: blur what is behind translucent windows.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_blur(app: *mut KukkaApp) -> bool {
+    unsafe { self::app(app) }.ws.config().window.blur
 }
 
 /// Whether closing windows with running programs should be confirmed (`[window] confirm_close`).

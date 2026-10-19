@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 bitflags = "2.13.2"
 kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "d2036baeb605d31d09a9e2ba6d0c923e04c34d54", version = "0.2.1" }

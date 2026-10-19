@@ -26,6 +26,7 @@ mod imp {
         pub toasts: OnceCell<adw::ToastOverlay>,
         pub title: OnceCell<adw::WindowTitle>,
         pub menu_button: OnceCell<gtk::MenuButton>,
+        pub banner: OnceCell<adw::Banner>,
         pub find_bar: OnceCell<gtk::SearchBar>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
         pub find_status: OnceCell<gtk::Label>,
@@ -198,9 +199,49 @@ impl KukkaWindow {
         }
     }
 
+    /// OSC 9;4 on the tab holding `pane`: a spinner while running, an error icon on failure.
+    pub fn set_pane_progress(&self, pane: PaneId, progress: Option<kukka_core::Progress>) {
+        use kukka_core::Progress;
+        let Some(page) = self.pages().into_iter().find(|p| {
+            p.child().downcast::<TabContent>().ok().is_some_and(|c| c.terminal(pane).is_some())
+        }) else {
+            return;
+        };
+        page.set_loading(matches!(progress, Some(Progress::Set(_) | Progress::Indeterminate)));
+        let icon = matches!(progress, Some(Progress::Error(_))).then(|| gio::ThemedIcon::new("dialog-error-symbolic"));
+        page.set_indicator_icon(icon.as_ref());
+        page.set_indicator_tooltip(match progress {
+            Some(Progress::Set(n)) => format!("{n}%"),
+            Some(Progress::Error(_)) => "Failed".to_owned(),
+            Some(Progress::Paused(_)) => "Paused".to_owned(),
+            _ => String::new(),
+        }.as_str());
+    }
+
+    /// Shows config problems (`path:line:column: message`) in a banner; empty hides it.
+    pub fn show_diagnostics(&self, diagnostics: &[String]) {
+        let banner = self.imp().banner.get().expect("built");
+        match diagnostics {
+            [] => banner.set_revealed(false),
+            [one] => banner.set_title(one),
+            [first, rest @ ..] => banner.set_title(&format!("{first} (and {} more)", rest.len())),
+        }
+        banner.set_revealed(!diagnostics.is_empty());
+    }
+
+    /// `window.opacity` below 1 needs a transparent window background behind the panes.
+    fn apply_opacity(&self) {
+        if with_ws(|ws| ws.config().window.opacity) < 1.0 {
+            self.add_css_class("kukka-translucent");
+        } else {
+            self.remove_css_class("kukka-translucent");
+        }
+    }
+
     /// Config reloaded: menus show the new shortcuts, terminals pick up fonts and padding.
     pub fn config_changed(&self) {
         let imp = self.imp();
+        self.apply_opacity();
         imp.menu_button.get().expect("built").set_menu_model(Some(&menus::primary()));
         self.tab_view().set_menu_model(Some(&menus::tab_context()));
         self.terminals().iter().for_each(TerminalWidget::config_changed);
@@ -301,6 +342,9 @@ impl KukkaWindow {
         header.pack_end(&adw::TabButton::builder().view(&tab_view).action_name("win.tab-overview").build());
 
         let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+        let banner = adw::Banner::builder().button_label("Open Configuration").use_markup(false).build();
+        banner.set_action_name(Some("win.do"));
+        banner.set_action_target_value(Some(&"open_config".to_variant()));
         let find_bar = self.build_find_bar();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&tab_view));
@@ -308,6 +352,7 @@ impl KukkaWindow {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
+        toolbar.add_top_bar(&banner);
         toolbar.add_top_bar(&find_bar);
         toolbar.set_content(Some(&toasts));
 
@@ -417,6 +462,8 @@ impl KukkaWindow {
         imp.toasts.set(toasts).expect("once");
         imp.title.set(title).expect("once");
         imp.menu_button.set(menu_button).expect("once");
+        imp.banner.set(banner).expect("once");
+        self.apply_opacity();
     }
 
     fn build_find_bar(&self) -> gtk::SearchBar {

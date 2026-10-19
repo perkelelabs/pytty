@@ -16,6 +16,11 @@ import KukkaCore
 ///                       Tab to New Window), merge (Merge All Windows), tofront (drag the
 ///                       focused tab to the first position)
 ///   wheel:<lines>       a mouse wheel event over the focused pane (positive: up / history)
+///   find:<pattern>      open the focused pane's find bar and search for the pattern
+///   findregex:<pattern> the same as a regular expression
+///   settings:<section> open the Settings window at a section; snapshots then capture it
+///                       (settings:close closes it and snapshots go back to the terminal)
+///   setconfig:<key>=<literal>  edit a config option as the Settings window does
 ///   clip:<text>         put text on the clipboard
 ///   pbdump:<path>       write the clipboard's text to a file
 ///   resize:<w>x<h>      set the key window's content size in points
@@ -126,6 +131,24 @@ enum DebugAutomation {
                 }
             default: NSLog("kukka debug: unknown native gesture \(arg)")
             }
+        case "find", "findregex":
+            guard let view = focusedView else { break }
+            view.showFindBar()
+            view.findBar?.setOptions(regex: verb == "findregex", caseSensitive: false)
+            view.findBar?.pattern = arg
+        case "settings":
+            let settings = AppDelegate.shared.settingsWindow
+            if arg == "close" {
+                settings.window?.close()
+                snapshotOverride = nil
+            } else {
+                settings.show()
+                settings.select(section: arg)
+                snapshotOverride = settings.window
+            }
+        case "setconfig":
+            guard let eq = arg.firstIndex(of: "=") else { break }
+            AppDelegate.shared.settingsWindow.model.set(String(arg[..<eq]), String(arg[arg.index(after: eq)...]))
         case "clip":
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(arg.replacingOccurrences(of: "\\n", with: "\n"), forType: .string)
@@ -181,6 +204,9 @@ enum DebugAutomation {
             append(memoryLine(label), to: path)
         case "stats":
             append(RenderStats.shared.takeSummary(), to: arg)
+        case "problem":
+            let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
+            try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
         case "hotkey":
@@ -261,8 +287,11 @@ enum DebugAutomation {
         }.joined()
     }
 
+    /// A window snapshots capture instead of the terminal (the Settings window).
+    private static var snapshotOverride: NSWindow?
+
     private static func snapshot(to path: String) {
-        guard let window = targetWindow else { return }
+        guard let window = snapshotOverride ?? targetWindow else { return }
         let id = CGWindowID(window.windowNumber)
         guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution])
         else {

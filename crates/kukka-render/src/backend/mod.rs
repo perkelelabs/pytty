@@ -4,6 +4,8 @@
 
 pub(crate) mod wgpu;
 
+use std::sync::LazyLock;
+
 use bytemuck::{Pod, Zeroable};
 use kukka_frame::ImageData;
 
@@ -60,7 +62,8 @@ pub(crate) struct Uniforms {
     pub grid_origin: [f32; 2],
     pub cell_size: [f32; 2],
     pub grid_size: [u32; 2],
-    /// sRGB colour and opacity of the padding around the grid.
+    /// sRGB colour and opacity of the padding around the grid, which is the frame's
+    /// background. An opacity below 1 makes the surface translucent.
     pub padding_color: [f32; 4],
 }
 
@@ -74,13 +77,14 @@ pub(crate) struct DrawList<'a> {
     pub over: &'a [Quad],
     pub images_below: &'a [ImageDraw],
     pub images_above: &'a [ImageDraw],
-    /// Whether any pixel may be translucent (selects a non-opaque surface).
-    pub translucent: bool,
 }
 
 pub(crate) trait Backend: Send {
     /// Largest texture side the device supports.
     fn max_texture_size(&self) -> u32;
+
+    /// GPU buffers and textures created so far (see [`crate::Renderer::gpu_allocations`]).
+    fn gpu_allocations(&self) -> u64;
 
     fn resize(&mut self, width: u32, height: u32);
 
@@ -103,7 +107,9 @@ pub(crate) trait Backend: Send {
 
     fn remove_image(&mut self, id: u64);
 
-    fn draw(&mut self, list: &DrawList<'_>) -> Result<(), RenderError>;
+    /// Draws and presents a frame; `false` when it was skipped (occluded, or with `wait`
+    /// false, no drawable free right now).
+    fn draw(&mut self, list: &DrawList<'_>, wait: bool) -> Result<bool, RenderError>;
 
     /// The pixels of the last frame (offscreen targets only).
     fn read_pixels(&mut self) -> Result<Image, RenderError>;
@@ -114,4 +120,44 @@ pub(crate) trait Backend: Send {
 
     #[cfg(target_os = "linux")]
     fn release_dmabuf(&mut self, id: u64);
+}
+
+/// Converts straight-alpha sRGB RGBA8 to alpha premultiplied in linear light, still
+/// sRGB-encoded. Sampling an sRGB texture filters in linear light, so with these texels it
+/// mixes colours by coverage and fully transparent pixels contribute nothing (with straight
+/// alpha their colour bleeds into the edges). `None` when every pixel is opaque.
+pub(crate) fn premultiply_linear(rgba: &[u8]) -> Option<Vec<u8>> {
+    let pixels = rgba.as_chunks::<4>().0;
+    if pixels.iter().all(|p| p[3] == 255) {
+        return None;
+    }
+    // [alpha][channel] -> premultiplied channel.
+    static TABLE: LazyLock<Box<[[u8; 256]; 256]>> = LazyLock::new(|| {
+        let decode = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let encode = |l: f32| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let mut table = Box::new([[0; 256]; 256]);
+        for (a, row) in table.iter_mut().enumerate() {
+            for (c, out) in row.iter_mut().enumerate() {
+                *out = (encode(decode(c as f32 / 255.0) * a as f32 / 255.0) * 255.0).round() as u8;
+            }
+        }
+        table
+    });
+    let mut out = Vec::with_capacity(rgba.len());
+    for &[r, g, b, a] in pixels {
+        let row = &TABLE[a as usize];
+        out.extend_from_slice(&[row[r as usize], row[g as usize], row[b as usize], a]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn premultiplies_in_linear_light() {
+        assert_eq!(super::premultiply_linear(&[10, 20, 30, 255]), None, "opaque images upload as they are");
+        let out = super::premultiply_linear(&[255, 0, 0, 0, 255, 255, 255, 128, 10, 20, 30, 255]).unwrap();
+        // Transparent red becomes nothing; half-covered white is half the light (sRGB 188).
+        assert_eq!(out, [0, 0, 0, 0, 188, 188, 188, 128, 10, 20, 30, 255]);
+    }
 }

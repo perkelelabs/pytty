@@ -1,0 +1,238 @@
+//! The wire protocol: JSON lines. Each request is one line,
+//! `{"v":1,"id":7,"cmd":"new-tab","cwd":"/tmp"}`, answered by one line,
+//! `{"v":1,"id":7,"ok":true,"result":{...}}` or `{"v":1,"id":7,"ok":false,"error":"..."}`.
+//! Requests on one connection are answered in order. See `docs/scripting.md`.
+
+use serde::{Deserialize, Serialize};
+
+/// The protocol version this build speaks. Servers reject other versions.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// One request line.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Request {
+    /// Protocol version.
+    pub v: u32,
+    /// Echoed in the response.
+    #[serde(default)]
+    pub id: u64,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+/// What to do. Pane, tab and window ids are the numbers `list` reports; a missing pane
+/// means the focused pane of the focused window.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "cmd", rename_all = "kebab-case")]
+pub enum Command {
+    /// Server and protocol version.
+    Hello,
+    /// Every window, tab and pane.
+    List,
+    NewWindow {
+        #[serde(flatten)]
+        spawn: Spawn,
+    },
+    /// A new tab in the window of `pane`.
+    NewTab {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(flatten)]
+        spawn: Spawn,
+    },
+    /// Split `pane`; `direction` is where the new pane goes (default right).
+    Split {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(default)]
+        direction: SplitDirection,
+        #[serde(flatten)]
+        spawn: Spawn,
+    },
+    /// Type `text` into the pane (as if typed), or paste it (bracketed) with `paste`.
+    SendText {
+        #[serde(default)]
+        pane: Option<u64>,
+        text: String,
+        #[serde(default)]
+        paste: bool,
+    },
+    /// Focus a pane (selecting its tab) and raise its window.
+    Focus {
+        #[serde(default)]
+        pane: Option<u64>,
+    },
+    /// Set the title of the pane's tab; `null` follows the terminal title again.
+    SetTitle {
+        #[serde(default)]
+        pane: Option<u64>,
+        title: Option<String>,
+    },
+    /// Set the pane's badge; `null` removes it.
+    SetBadge {
+        #[serde(default)]
+        pane: Option<u64>,
+        badge: Option<String>,
+    },
+    /// The pane's text: the visible screen, or with `scrollback` everything.
+    GetText {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(default)]
+        scrollback: bool,
+    },
+    /// Options with their values (one with `key`).
+    GetConfig {
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// Set one option in the config file (comments are kept); `null` resets it.
+    SetConfig {
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Run an action by id (`split:down`, `clear_scrollback`...) on a pane.
+    Perform {
+        #[serde(default)]
+        pane: Option<u64>,
+        action: String,
+    },
+    ToggleHotkeyWindow,
+    /// A desktop notification.
+    Notify {
+        #[serde(default)]
+        title: String,
+        body: String,
+    },
+}
+
+/// How to start a new pane's program.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Spawn {
+    /// Starting directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Program and arguments instead of the login shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// Profile for the new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitDirection {
+    #[default]
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+/// One response line.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Response {
+    pub v: u32,
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Response {
+    pub fn new(id: u64, result: Result<serde_json::Value, String>) -> Self {
+        match result {
+            Ok(value) => Self {
+                v: PROTOCOL_VERSION,
+                id,
+                ok: true,
+                result: Some(value),
+                error: None,
+            },
+            Err(error) => Self {
+                v: PROTOCOL_VERSION,
+                id,
+                ok: false,
+                result: None,
+                error: Some(error),
+            },
+        }
+    }
+}
+
+/// `list` result.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub focused: bool,
+    pub tabs: Vec<TabInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct TabInfo {
+    pub id: u64,
+    pub title: String,
+    pub active: bool,
+    pub panes: Vec<PaneInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct PaneInfo {
+    pub id: u64,
+    pub title: String,
+    pub focused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub pid: u32,
+    pub columns: u16,
+    pub rows: u16,
+    /// The profile an automatic switching rule applied, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_are_flat_json() {
+        let request: Request =
+            serde_json::from_str(r#"{"v":1,"id":3,"cmd":"split","direction":"down","cwd":"/tmp"}"#)
+                .unwrap();
+        assert_eq!(
+            request.command,
+            Command::Split {
+                pane: None,
+                direction: SplitDirection::Down,
+                spawn: Spawn {
+                    cwd: Some("/tmp".into()),
+                    ..Spawn::default()
+                },
+            }
+        );
+        let line = serde_json::to_string(&Request {
+            v: 1,
+            id: 1,
+            command: Command::SendText {
+                pane: Some(4),
+                text: "ls\n".into(),
+                paste: false,
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            line,
+            r#"{"v":1,"id":1,"cmd":"send-text","pane":4,"text":"ls\n","paste":false}"#
+        );
+        assert!(serde_json::from_str::<Request>(r#"{"v":1,"cmd":"fly"}"#).is_err());
+        let ok =
+            serde_json::to_string(&Response::new(1, Ok(serde_json::json!({"pane": 2})))).unwrap();
+        assert_eq!(ok, r#"{"v":1,"id":1,"ok":true,"result":{"pane":2}}"#);
+    }
+}

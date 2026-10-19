@@ -1,13 +1,13 @@
 //! Face selection: the primary faces come from fontique, everything they do not cover from
-//! the platform's own per-codepoint fallback.
+//! the other configured families, then from the platform's own per-codepoint fallback.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, FontWeight, FontWidth, GenericFamily, QueryFamily, QueryStatus,
-    SourceCache, SourceKind,
+    Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth, GenericFamily, QueryFamily,
+    QueryStatus, SourceCache, SourceKind,
 };
 use kukka_frame::CompactString;
 use rustc_hash::FxHashMap;
@@ -33,6 +33,11 @@ pub(crate) struct FaceSet<R: Rasterizer> {
     /// Regular and bold weight.
     weights: [f32; 2],
     size: f32,
+    /// Configured families other than the primary one, consulted in order before the
+    /// platform fallback (such as a symbols font for Nerd Font icons).
+    extra_families: Vec<String>,
+    /// Faces of `extra_families` per style, loaded on first use.
+    extra: [Option<Vec<FaceId>>; 4],
     /// Fallback faces per style, in the order they were discovered.
     fallbacks: [Vec<FaceId>; 4],
     loaded: FxHashMap<LoadKey, FaceId>,
@@ -41,6 +46,8 @@ pub(crate) struct FaceSet<R: Rasterizer> {
     /// ASCII coverage of each primary face, one bit per character.
     ascii: [u128; 4],
     system: PlatformFallback,
+    collection: Collection,
+    source_cache: SourceCache,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -54,7 +61,7 @@ struct LoadKey {
 
 impl<R: Rasterizer> FaceSet<R> {
     pub fn new(config: &FontConfig, size: f32, rasterizer: &mut R) -> Result<Self, Error> {
-        let (mut collection, mut source_cache) = shared_collection(&config.font_files);
+        let (mut collection, source_cache) = shared_collection(&config.font_files);
         let families: Vec<&str> = if config.families.is_empty() {
             DEFAULT_FAMILIES.to_vec()
         } else {
@@ -75,58 +82,101 @@ impl<R: Rasterizer> FaceSet<R> {
             .chain(any_family.as_deref().map(QueryFamily::Named))
             .collect();
 
-        let weights = [config.weight, config.bold_weight];
         let mut set = Self {
             faces: Vec::new(),
             primary: [FaceId(0); 4],
             family: String::new(),
-            weights,
+            weights: [config.weight, config.bold_weight],
             size,
+            extra_families: Vec::new(),
+            extra: Default::default(),
             fallbacks: Default::default(),
             loaded: FxHashMap::default(),
             files: FxHashMap::default(),
             resolved: FxHashMap::default(),
             ascii: [0; 4],
             system: PlatformFallback::new(),
+            collection,
+            source_cache,
         };
+        let mut primary_family = None;
         for style in FontStyle::ALL {
-            let slant = if style.italic() { fontique::FontStyle::Italic } else { fontique::FontStyle::Normal };
-            let attributes = Attributes::new(FontWidth::NORMAL, slant, FontWeight::new(weights[style.bold() as usize]));
-            let mut query = collection.query(&mut source_cache);
-            query.set_families(query_families.iter().cloned());
-            query.set_attributes(attributes);
-            let mut found = None;
-            query.matches_with(|font| {
-                found = Some(font.clone());
-                QueryStatus::Stop
-            });
-            drop(query);
-            let font = found.ok_or(Error::NoFont)?;
-            let family = collection.family(font.family.0).ok_or(Error::NoFont)?;
-            let path = match family.fonts().get(font.family.1).map(|f| f.source().kind()) {
-                Some(SourceKind::Path(path)) => Some(path.clone()),
-                _ => None,
-            };
-            if style == FontStyle::Regular {
-                set.family = family.name().to_owned();
-            }
-            let synthesis = font.synthesis;
-            let source = FaceSource {
-                data: &font.blob,
-                path: path.as_deref(),
-                index: font.index,
-                size,
-                variations: synthesis.variation_settings(),
-                synthetic_bold: synthesis.embolden(),
-                synthetic_italic: synthesis.skew().is_some(),
-            };
-            let id = set.push(Face::load(rasterizer, source)?)?;
+            let (id, family) = set.load_family(&query_families, style, rasterizer)?;
             set.primary[style as usize] = id;
+            if style == FontStyle::Regular {
+                set.family = set.collection.family(family).map(|f| f.name().to_owned()).unwrap_or_default();
+                primary_family = Some(family);
+            }
             let face = &set.faces[id.index()];
             set.ascii[style as usize] = (0u8..128).filter(|&c| face.covers(c as char)).fold(0, |m, c| m | 1 << c);
         }
-        log::debug!("primary font family: {}", set.family);
+        set.extra_families = config
+            .families
+            .iter()
+            .filter(|name| set.collection.family_id(name).is_some_and(|id| Some(id) != primary_family))
+            .cloned()
+            .collect();
+        log::debug!("primary font family: {}, then {:?}", set.family, set.extra_families);
         Ok(set)
+    }
+
+    /// Loads fontique's best match among `families` for `style`, synthesizing what the font
+    /// lacks. Returns the face and its family.
+    fn load_family(
+        &mut self,
+        families: &[QueryFamily<'_>],
+        style: FontStyle,
+        rasterizer: &mut R,
+    ) -> Result<(FaceId, FamilyId), Error> {
+        let slant = if style.italic() { fontique::FontStyle::Italic } else { fontique::FontStyle::Normal };
+        let weight = FontWeight::new(self.weights[style.bold() as usize]);
+        let mut query = self.collection.query(&mut self.source_cache);
+        query.set_families(families.iter().cloned());
+        query.set_attributes(Attributes::new(FontWidth::NORMAL, slant, weight));
+        let mut found = None;
+        query.matches_with(|font| {
+            found = Some(font.clone());
+            QueryStatus::Stop
+        });
+        drop(query);
+        let font = found.ok_or(Error::NoFont)?;
+        let family = self.collection.family(font.family.0).ok_or(Error::NoFont)?;
+        let path = match family.fonts().get(font.family.1).map(|f| f.source().kind()) {
+            Some(SourceKind::Path(path)) => Some(path.clone()),
+            _ => None,
+        };
+        let synthesis = font.synthesis;
+        let source = FaceSource {
+            data: &font.blob,
+            path: path.as_deref(),
+            index: font.index,
+            size: self.size,
+            variations: synthesis.variation_settings(),
+            synthetic_bold: synthesis.embolden(),
+            synthetic_italic: synthesis.skew().is_some(),
+        };
+        let id = self.push(Face::load(rasterizer, source)?)?;
+        Ok((id, font.family.0))
+    }
+
+    /// Faces of the configured families after the primary one, in order.
+    fn extra_faces(&mut self, style: FontStyle, rasterizer: &mut R) -> Vec<FaceId> {
+        if let Some(ids) = &self.extra[style as usize] {
+            return ids.clone();
+        }
+        let names = self.extra_families.clone();
+        let ids: Vec<FaceId> = names
+            .iter()
+            .filter_map(|name| match self.load_family(&[QueryFamily::Named(name)], style, rasterizer) {
+                Ok((id, _)) => Some(id),
+                Err(err) => {
+                    log::warn!("cannot load font family {name:?}: {err}");
+                    None
+                }
+            })
+            .collect();
+        self.extra[style as usize] = Some(ids.clone());
+        ids
     }
 
     fn push(&mut self, face: Face<R::Face>) -> Result<FaceId, Error> {
@@ -171,6 +221,10 @@ impl<R: Rasterizer> FaceSet<R> {
         let primary = self.primary[style as usize];
         if presentation != Presentation::Emoji && covers(&self.faces[primary.index()]) {
             return primary;
+        }
+        let configured = self.extra_faces(style, rasterizer);
+        if let Some(id) = configured.into_iter().find(|&id| fits(&self.faces[id.index()]) && covers(&self.faces[id.index()])) {
+            return id;
         }
         let known = self.fallbacks[style as usize]
             .iter()

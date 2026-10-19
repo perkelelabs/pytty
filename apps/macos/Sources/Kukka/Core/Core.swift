@@ -122,7 +122,7 @@ final class Core {
     }
     func setAppearance(dark: Bool) { kukka_app_set_appearance(handle, dark) }
     var windowPadding: Double { Double(kukka_app_window_padding(handle)) }
-    /// `[window] opacity`; below 1 windows are translucent with a blur behind.
+    /// `[window] opacity`; below 1 windows are translucent (blurred with `window.blur`).
     var windowOpacity: Double { Double(kukka_app_window_opacity(handle)) }
 
     func initialGrid(pane: PaneID, fontSize: Double, scale: Double) -> KukkaGrid {
@@ -194,6 +194,151 @@ final class Core {
         return String(cString: s)
     }
 
+    /// Starts the `kukka` CLI's socket; nil uses the default location. False when it is
+    /// taken (another instance) or cannot be created.
+    @discardableResult
+    func startIPC(socketPath: String?) -> Bool { kukka_app_start_ipc(handle, socketPath) }
+
+    func badge(_ pane: PaneID) -> String? {
+        guard let raw = kukka_app_pane_badge(handle, pane.raw) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
     func cursorBlinking(_ pane: PaneID) -> Bool { kukka_app_cursor_blinking(handle, pane.raw) }
     func setCursorBlink(_ pane: PaneID, on: Bool) { kukka_app_set_cursor_blink_on(handle, pane.raw, on) }
+}
+
+// MARK: - Search
+
+struct SearchStatus: Equatable {
+    var total: Int
+    /// Counted from the newest match; nil without a selection.
+    var selected: Int?
+    var truncated: Bool
+
+    init(total: Int, selected: Int?, truncated: Bool = false) {
+        self.total = total
+        self.selected = selected
+        self.truncated = truncated
+    }
+
+    init(_ s: KukkaSearchStatus) {
+        total = Int(s.total_matches)
+        selected = s.selected < 0 ? nil : Int(s.selected)
+        truncated = s.truncated
+    }
+}
+
+extension Core {
+    /// Searches a pane (empty pattern closes the search). Returns the status, or the error
+    /// message for an invalid regex (the previous search stays).
+    func search(_ pane: PaneID, pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<SearchStatus, SearchError> {
+        let mode = caseSensitive.map { $0 ? KUKKA_SEARCH_CASE_SENSITIVE : KUKKA_SEARCH_CASE_INSENSITIVE }
+            ?? KUKKA_SEARCH_CASE_SMART
+        var status = KukkaSearchStatus()
+        var error: UnsafeMutablePointer<CChar>?
+        guard kukka_app_search(handle, pane.raw, pattern, regex, mode, &status, &error) else {
+            defer { kukka_string_free(error) }
+            return .failure(SearchError(message: error.map { String(cString: $0) } ?? "invalid pattern"))
+        }
+        return .success(SearchStatus(status))
+    }
+
+    func searchStatus(_ pane: PaneID) -> SearchStatus { SearchStatus(kukka_app_search_status(handle, pane.raw)) }
+}
+
+struct SearchError: Error { let message: String }
+
+// MARK: - Config
+
+/// One option of the config schema (docs/config.md), values as TOML literals.
+struct ConfigOption: Identifiable {
+    var key: String
+    var section: String
+    var sectionTitle: String
+    var title: String
+    var help: String
+    var kind: KukkaOptionKind
+    var min: Double
+    var max: Double
+    var choices: [(value: String, label: String)]
+    var defaultValue: String
+    /// Empty when unset (the default applies).
+    var value: String
+
+    var id: String { key }
+    /// The value in effect.
+    var effective: String { value.isEmpty ? defaultValue : value }
+}
+
+struct ColorSchemeInfo: Hashable {
+    var name: String
+    var title: String
+    var dark: Bool
+}
+
+extension Core {
+    func configOptions() -> [ConfigOption] {
+        var result: [ConfigOption] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_config_options(handle, { userdata, option in
+                guard let userdata, let o = option?.pointee else { return }
+                let choices = UnsafeBufferPointer(start: o.choices, count: o.choice_count).map {
+                    (value: String(cString: $0.value), label: String(cString: $0.label))
+                }
+                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(
+                    key: String(cString: o.key), section: String(cString: o.section),
+                    sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
+                    help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
+                    defaultValue: String(cString: o.default_value), value: String(cString: o.value)))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The value in effect for `key` as a TOML literal, nil for an unknown key.
+    func config(_ key: String) -> String? {
+        guard let raw = kukka_app_config_get(handle, key) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// A string option's value without TOML quotes.
+    func configString(_ key: String) -> String? {
+        config(key).map { TOML.unquote($0) }
+    }
+
+    func configBool(_ key: String) -> Bool? { config(key).map { $0 == "true" } }
+    func configNumber(_ key: String) -> Double? { config(key).flatMap(Double.init) }
+
+    /// Writes one option (TOML literal, empty resets it). Returns the error message on failure.
+    @discardableResult
+    func setConfig(_ key: String, _ value: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        if kukka_app_set_config(handle, key, value, &error) { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "could not set \(key)"
+    }
+
+    var configPath: String? {
+        guard let raw = kukka_app_config_path(handle) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    func colorSchemes() -> [ColorSchemeInfo] {
+        var result: [ColorSchemeInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_color_schemes(handle, { userdata, scheme in
+                guard let userdata, let s = scheme?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ColorSchemeInfo].self).pointee.append(
+                    ColorSchemeInfo(name: String(cString: s.name), title: String(cString: s.title), dark: s.dark))
+            }, sink)
+        }
+        return result
+    }
+
+    func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }
+    var windowBlur: Bool { kukka_app_window_blur(handle) }
 }

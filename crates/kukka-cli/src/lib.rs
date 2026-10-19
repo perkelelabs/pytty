@@ -1,0 +1,442 @@
+//! The `kukka` command line: scripting the running app over [`kukka_ipc`].
+//!
+//! The GUI binaries on Windows and Linux are also called `kukka`; their `main` calls
+//! [`run`] first, which handles the arguments when they name a subcommand and returns
+//! `None` otherwise, so one binary is both the app and the CLI. On macOS the standalone
+//! binary from this crate (`kukka-cli`) ships in the app bundle as `Resources/bin/kukka`.
+
+use std::ffi::OsString;
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use kukka_ipc::protocol::{Command, PaneInfo, Spawn, SplitDirection, WindowInfo};
+use kukka_ipc::{Client, ClientError, PANE_ENV};
+use serde_json::Value;
+
+/// Control the running kukka.
+#[derive(Debug, Parser)]
+#[command(name = "kukka", version, about, long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Debug, clap::Args)]
+struct PaneArg {
+    /// Pane id from `kukka list` [default: the pane this runs in, else the focused pane]
+    #[arg(long, env = PANE_ENV)]
+    pane: Option<u64>,
+}
+
+#[derive(Debug, clap::Args)]
+struct SpawnArgs {
+    /// Starting directory
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+    /// Profile for the new session
+    #[arg(long)]
+    profile: Option<String>,
+    /// Program and arguments instead of your shell (after `--`)
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// List windows, tabs and panes
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a window
+    NewWindow(SpawnArgs),
+    /// Open a tab next to a pane
+    NewTab {
+        #[command(flatten)]
+        pane: PaneArg,
+        #[command(flatten)]
+        spawn: SpawnArgs,
+    },
+    /// Split a pane
+    Split {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Where the new pane goes
+        #[arg(long, short, value_enum, default_value_t = Side::Right)]
+        direction: Side,
+        #[command(flatten)]
+        spawn: SpawnArgs,
+    },
+    /// Type text into a pane (stdin when TEXT is omitted)
+    SendText {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Paste it (bracketed) instead of typing it
+        #[arg(long)]
+        paste: bool,
+        text: Option<String>,
+    },
+    /// Focus a pane and raise its window
+    Focus {
+        #[command(flatten)]
+        pane: PaneArg,
+    },
+    /// Set the title of a pane's tab (none: follow the terminal title again)
+    SetTitle {
+        #[command(flatten)]
+        pane: PaneArg,
+        title: Option<String>,
+    },
+    /// Set a pane's badge (none: remove it)
+    SetBadge {
+        #[command(flatten)]
+        pane: PaneArg,
+        badge: Option<String>,
+    },
+    /// Print a pane's text
+    GetText {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Include the scrollback
+        #[arg(long)]
+        scrollback: bool,
+    },
+    /// Print config options as JSON (all, or one)
+    GetConfig { key: Option<String> },
+    /// Set a config option in the file, keeping its comments
+    SetConfig {
+        key: String,
+        /// A TOML value (`14`, `true`, `"text"`, `["a", "b"]`); bare words are text
+        #[arg(required_unless_present = "reset")]
+        value: Option<String>,
+        /// Remove the option, restoring the default
+        #[arg(long, conflicts_with = "value")]
+        reset: bool,
+    },
+    /// Run an action by id (e.g. `split:down`, `clear_scrollback`)
+    Perform {
+        #[command(flatten)]
+        pane: PaneArg,
+        action: String,
+    },
+    /// Show or hide the hotkey window (also `kukka --toggle-quick-terminal`, which starts
+    /// kukka with it when kukka is not running)
+    ToggleHotkeyWindow,
+    /// Show a desktop notification
+    Notify {
+        #[arg(long, default_value = "")]
+        title: String,
+        body: String,
+    },
+    /// Print the running kukka's version and protocol
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Side {
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+/// Run the CLI when `args` (with the program name first) name a subcommand, `--help` or
+/// `--version` of the CLI; `None` means they are not for the CLI (start the app).
+pub fn run<I, T>(args: I) -> Option<ExitCode>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let first = args.get(1)?.to_str()?;
+    if first == TOGGLE_ALIAS {
+        return toggle_alias();
+    }
+    let known = Cli::command()
+        .get_subcommands()
+        .any(|c| c.get_name() == first)
+        || first == "help";
+    if !known {
+        return None;
+    }
+    attach_console();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return Some(if err.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+    };
+    Some(match execute(cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("kukka: {err}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+/// `kukka --toggle-quick-terminal`: the long-standing spelling of `toggle-hotkey-window`.
+const TOGGLE_ALIAS: &str = "--toggle-quick-terminal";
+
+/// Toggle the hotkey window of the running app; `None` when none runs, so the GUI starts
+/// (and shows its hotkey window, as the flag asks).
+fn toggle_alias() -> Option<ExitCode> {
+    let result = Client::connect().and_then(|mut c| c.call(Command::ToggleHotkeyWindow));
+    match result {
+        Ok(_) => Some(ExitCode::SUCCESS),
+        Err(ClientError::NotRunning { .. }) => None,
+        Err(err) => {
+            attach_console();
+            eprintln!("kukka: {err}");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Release builds of the Windows app have no console; borrow the calling shell's so CLI
+/// output shows up there.
+fn attach_console() {
+    #[cfg(windows)]
+    // SAFETY: plain Win32 call; failing (no parent console, or one already) is harmless.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
+}
+
+/// Print the CLI's help (for the standalone binary run without a subcommand).
+pub fn usage() -> ExitCode {
+    let _ = Cli::command().print_help();
+    ExitCode::from(2)
+}
+
+fn execute(cmd: Cmd) -> Result<(), ClientError> {
+    let request = match cmd {
+        Cmd::List { json } => {
+            let value = Client::connect()?.call(Command::List)?;
+            if json {
+                print_json(&value);
+            } else {
+                let windows: Vec<WindowInfo> = serde_json::from_value(value)
+                    .map_err(|e| ClientError::Protocol(e.to_string()))?;
+                print_tree(&windows);
+            }
+            return Ok(());
+        }
+        Cmd::NewWindow(spawn) => Command::NewWindow {
+            spawn: spawn_of(spawn)?,
+        },
+        Cmd::NewTab { pane, spawn } => Command::NewTab {
+            pane: pane.pane,
+            spawn: spawn_of(spawn)?,
+        },
+        Cmd::Split {
+            pane,
+            direction,
+            spawn,
+        } => Command::Split {
+            pane: pane.pane,
+            direction: match direction {
+                Side::Right => SplitDirection::Right,
+                Side::Down => SplitDirection::Down,
+                Side::Left => SplitDirection::Left,
+                Side::Up => SplitDirection::Up,
+            },
+            spawn: spawn_of(spawn)?,
+        },
+        Cmd::SendText { pane, paste, text } => {
+            let text = match text {
+                Some(text) => text,
+                None => {
+                    let mut text = String::new();
+                    std::io::stdin().read_to_string(&mut text)?;
+                    text
+                }
+            };
+            Command::SendText {
+                pane: pane.pane,
+                text,
+                paste,
+            }
+        }
+        Cmd::Focus { pane } => Command::Focus { pane: pane.pane },
+        Cmd::SetTitle { pane, title } => Command::SetTitle {
+            pane: pane.pane,
+            title,
+        },
+        Cmd::SetBadge { pane, badge } => Command::SetBadge {
+            pane: pane.pane,
+            badge,
+        },
+        Cmd::GetText { pane, scrollback } => {
+            let value = Client::connect()?.call(Command::GetText {
+                pane: pane.pane,
+                scrollback,
+            })?;
+            let text = value
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            print!("{text}");
+            if !text.ends_with('\n') && std::io::stdout().is_terminal() {
+                println!();
+            }
+            return Ok(());
+        }
+        Cmd::GetConfig { key } => Command::GetConfig { key },
+        Cmd::SetConfig { key, value, reset } => Command::SetConfig {
+            key,
+            value: match (reset, value) {
+                (true, _) | (_, None) => Value::Null,
+                (false, Some(text)) => toml_literal(&text),
+            },
+        },
+        Cmd::Perform { pane, action } => Command::Perform {
+            pane: pane.pane,
+            action,
+        },
+        Cmd::ToggleHotkeyWindow => Command::ToggleHotkeyWindow,
+        Cmd::Notify { title, body } => Command::Notify { title, body },
+        Cmd::Status => Command::Hello,
+    };
+    let value = Client::connect()?.call(request)?;
+    if !value.is_null() {
+        print_json(&value);
+    }
+    Ok(())
+}
+
+fn spawn_of(args: SpawnArgs) -> Result<Spawn, ClientError> {
+    let cwd = match args.cwd {
+        // The app runs elsewhere: make relative directories absolute here.
+        Some(dir) => Some(std::path::absolute(&dir)?.to_string_lossy().into_owned()),
+        None => None,
+    };
+    Ok(Spawn {
+        cwd,
+        command: (!args.command.is_empty()).then_some(args.command),
+        profile: args.profile,
+    })
+}
+
+/// A TOML literal as JSON; anything that does not parse is text (`dracula`).
+fn toml_literal(text: &str) -> Value {
+    let trimmed = text.trim();
+    if let Ok(b) = trimmed.parse::<bool>() {
+        return Value::Bool(b);
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Value::from(i);
+    }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && f.is_finite()
+    {
+        return Value::from(f);
+    }
+    if trimmed.starts_with('[') || trimmed.starts_with('"') {
+        // TOML strings and string arrays are valid JSON for the common cases.
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+            return value;
+        }
+    }
+    Value::String(text.to_owned())
+}
+
+fn print_json(value: &Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    );
+}
+
+fn print_tree(windows: &[WindowInfo]) {
+    for window in windows {
+        println!(
+            "window {}{}",
+            window.id,
+            if window.focused { " (focused)" } else { "" }
+        );
+        for tab in &window.tabs {
+            println!(
+                "  tab {}{}: {}",
+                tab.id,
+                if tab.active { " (active)" } else { "" },
+                tab.title
+            );
+            for pane in &tab.panes {
+                println!("    pane {}", describe(pane));
+            }
+        }
+    }
+}
+
+fn describe(pane: &PaneInfo) -> String {
+    let mut out = format!(
+        "{}{}: {} [{}x{}, pid {}]",
+        pane.id,
+        if pane.focused { "*" } else { "" },
+        pane.title,
+        pane.columns,
+        pane.rows,
+        pane.pid
+    );
+    if let Some(cwd) = &pane.cwd {
+        out.push_str(&format!(" {cwd}"));
+    }
+    if let Some(profile) = &pane.profile {
+        out.push_str(&format!(" profile={profile}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_subcommands_are_for_the_cli() {
+        assert!(run(["kukka"]).is_none());
+        assert!(run(["kukka", "-e", "vim"]).is_none());
+        assert_eq!(run(["kukka", "list", "--bogus"]), Some(ExitCode::from(2)));
+        assert_eq!(run(["kukka", "help"]), Some(ExitCode::SUCCESS));
+    }
+
+    #[test]
+    fn parses_commands() {
+        let cli = Cli::try_parse_from([
+            "kukka", "split", "-d", "down", "--cwd", "/tmp", "--", "htop", "-d", "5",
+        ])
+        .unwrap();
+        let Cmd::Split {
+            direction, spawn, ..
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert!(matches!(direction, Side::Down));
+        assert_eq!(spawn.command, ["htop", "-d", "5"]);
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn set_config_values() {
+        assert_eq!(toml_literal("14"), Value::from(14));
+        assert_eq!(toml_literal("1.5"), Value::from(1.5));
+        assert_eq!(toml_literal("true"), Value::Bool(true));
+        assert_eq!(toml_literal("dracula"), Value::from("dracula"));
+        assert_eq!(toml_literal("\"a b\""), Value::from("a b"));
+        assert_eq!(
+            toml_literal("[\"a\", \"b\"]"),
+            serde_json::json!(["a", "b"])
+        );
+    }
+}

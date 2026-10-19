@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use kukka_frame::Underline;
-use kukka_text::{BitmapFormat, FontConfig, FontStyle, Fonts, RunCell, Sprite};
+use kukka_text::{BitmapFormat, FontConfig, FontStyle, Fonts, GlyphBitmap, RunCell, Sprite};
 
 fn test_font_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/fonts")
@@ -15,6 +15,29 @@ fn jetbrains_mono(size: f32) -> Fonts {
         ..FontConfig::default()
     };
     Fonts::new(&config, 1.0).expect("test font loads")
+}
+
+/// JetBrains Mono with the test icon font as the second family.
+fn with_symbols(size: f32) -> Fonts {
+    let config = FontConfig {
+        families: vec!["JetBrains Mono".into(), "Kukka Test Symbols".into()],
+        font_files: vec![test_font_dir()],
+        size,
+        ..FontConfig::default()
+    };
+    Fonts::new(&config, 1.0).expect("test fonts load")
+}
+
+/// The inked part of a glyph (coverage above 16) whose pen sits `x` px right of the left
+/// edge of its cell: columns `left..right` from that edge and rows `top..bottom` down from
+/// the top of the cell.
+fn ink(bitmap: &GlyphBitmap, x: i32, baseline: u32) -> [i32; 4] {
+    let bpp = bitmap.format.bytes_per_pixel();
+    let alpha = |c: u32, r: u32| bitmap.data[((r * bitmap.width + c) as usize + 1) * bpp - 1];
+    let cols: Vec<i32> = (0..bitmap.width).filter(|&c| (0..bitmap.height).any(|r| alpha(c, r) > 16)).map(|c| c as i32).collect();
+    let rows: Vec<i32> = (0..bitmap.height).filter(|&r| (0..bitmap.width).any(|c| alpha(c, r) > 16)).map(|r| r as i32).collect();
+    let (left, top) = (x + bitmap.left, baseline as i32 - bitmap.top);
+    [left + cols[0], left + cols[cols.len() - 1] + 1, top + rows[0], top + rows[rows.len() - 1] + 1]
 }
 
 fn cells(text: &str) -> Vec<RunCell<'_>> {
@@ -97,7 +120,7 @@ fn fallback_finds_cjk_and_emoji() {
 
     let emoji = fonts.face_for("😀", FontStyle::Regular);
     let glyph = fonts.shape(emoji, &[RunCell { text: "😀", wide: true }])[0];
-    assert_eq!(glyph.fit, Some(2));
+    assert_eq!(glyph.fit.map(|fit| fit.cols), Some(2));
     let bitmap = fonts.rasterize(emoji, glyph.glyph, glyph.fit).unwrap();
     assert_eq!(bitmap.format, BitmapFormat::Rgba);
     let m = *fonts.metrics();
@@ -173,12 +196,41 @@ fn fallback_glyphs_stay_in_their_cells() {
         let face = fonts.face_for(text, FontStyle::Regular);
         let glyph = fonts.shape(face, &[RunCell { text, wide: false }])[0];
         let Some(bitmap) = fonts.rasterize(face, glyph.glyph, glyph.fit) else { continue };
-        // Ink columns, ignoring the transparent anti-aliasing margin some rasterizers add.
-        let bpp = bitmap.format.bytes_per_pixel();
-        let inked = |x: u32| (0..bitmap.height).any(|y| bitmap.data[((y * bitmap.width + x) as usize + 1) * bpp - 1] > 16);
-        let first = (0..bitmap.width).find(|&x| inked(x)).unwrap() as i32;
-        let last = (0..bitmap.width).rfind(|&x| inked(x)).unwrap() as i32;
-        let (left, right) = (glyph.x + bitmap.left + first, glyph.x + bitmap.left + last + 1);
+        // Ignoring the transparent anti-aliasing margin some rasterizers add.
+        let [left, right, ..] = ink(&bitmap, glyph.x, fonts.metrics().baseline);
         assert!(left >= -1 && right <= width + 1, "{text:?} spills out of its cell: {left}..{right} in 0..{width}");
     }
+}
+
+#[test]
+fn nerd_font_icons_fit_their_cells() {
+    let mut fonts = with_symbols(14.0);
+    let m = *fonts.metrics();
+    let (w, h) = (m.cell_width as i32, m.cell_height as i32);
+    // Ink box of an icon allowed `room` cells.
+    let mut place = |text: &str, room: u8| {
+        let face = fonts.face_for(text, FontStyle::Regular);
+        let glyph = fonts.shape(face, &[RunCell { text, wide: false }])[0];
+        let fit = glyph.fit.expect("icons are fitted");
+        assert!(fit.is_icon(), "{text:?} has a Nerd Font rule");
+        let bitmap = fonts.rasterize(face, glyph.glyph, Some(fit.with_room(room))).expect("visible");
+        ink(&bitmap, glyph.x, m.baseline)
+    };
+    // Icons from the second configured family fill their cell's width (or the icon height)
+    // and sit centred in it.
+    for icon in ["\u{F418}", "\u{E5FF}", "\u{E712}"] {
+        let [left, right, top, bottom] = place(icon, 1);
+        assert!(left >= -1 && right <= w + 1, "{icon:?} spills out of its cell: {left}..{right} of {w}");
+        assert!(right - left >= w - 2, "{icon:?} is sized to the cell: {left}..{right} of {w}");
+        assert!((top - (h - bottom)).abs() <= 2, "{icon:?} is centred: rows {top}..{bottom} of {h}");
+    }
+    // A wide icon gets bigger with a blank cell after it, but stays within the two cells.
+    let one = place("\u{F413}", 1);
+    let two = place("\u{F413}", 2);
+    assert!(two[1] - two[0] > one[1] - one[0] && two[1] <= 2 * w + 1, "{one:?} then {two:?}");
+    // Powerline extras stretch to the full cell height, against their side of the cell.
+    let [left, right, top, bottom] = place("\u{E0C0}", 1);
+    assert!(left <= 1 && right >= w - 1 && top <= 1 && bottom >= h - 1, "flame fills its cell: {left}..{right}, {top}..{bottom}");
+    let [_, right, top, bottom] = place("\u{E0B6}", 1);
+    assert!((right - w).abs() <= 1 && top <= 1 && bottom >= h - 1, "left half circle ends at the right edge: ..{right}, {top}..{bottom}");
 }

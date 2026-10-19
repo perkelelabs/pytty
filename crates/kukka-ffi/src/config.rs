@@ -1,0 +1,313 @@
+//! Config for settings UIs: the schema as data, editing one key, colour schemes, and the
+//! values frontends read themselves (hotkey, notifications, window chrome).
+
+use std::ffi::{CString, c_char, c_void};
+
+use kukka_core::action::Key;
+use kukka_core::config::{self, Choice};
+use kukka_core::{Appearance, ConfigValue, KeyChord, KeyCode, OptionKind};
+
+use crate::app::{KukkaApp, app};
+use crate::{c_string, owned_string, read_str};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaOptionKind {
+    Bool,
+    /// Whole number in `min..=max`.
+    Integer,
+    /// Number in `min..=max`.
+    Float,
+    Text,
+    /// One of `choices`.
+    Choice,
+    Color,
+    FontFamily,
+    Shortcut,
+    /// A colour scheme name; offer `kukka_app_color_schemes`.
+    ColorScheme,
+    TextList,
+    ColorList,
+    /// Edited in the file only.
+    Table,
+}
+
+/// One allowed value of a `CHOICE` option. Valid during the callback.
+#[repr(C)]
+pub struct KukkaChoice {
+    /// As written in the file.
+    pub value: *const c_char,
+    /// As shown in the UI.
+    pub label: *const c_char,
+}
+
+/// One option as a settings UI shows it. Strings valid during the callback; values are
+/// TOML literals (`14`, `true`, `"text"`, `["a"]`), empty when unset.
+#[repr(C)]
+pub struct KukkaConfigOption {
+    /// Dotted key, e.g. "font.size".
+    pub key: *const c_char,
+    /// "font"; "" for top-level options.
+    pub section: *const c_char,
+    pub section_title: *const c_char,
+    pub title: *const c_char,
+    pub help: *const c_char,
+    pub kind: KukkaOptionKind,
+    pub min: f64,
+    pub max: f64,
+    pub choices: *const KukkaChoice,
+    pub choice_count: usize,
+    pub default_value: *const c_char,
+    pub value: *const c_char,
+}
+
+pub type KukkaConfigOptionCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, option: *const KukkaConfigOption)>;
+
+fn kind(kind: OptionKind) -> (KukkaOptionKind, f64, f64, &'static [Choice]) {
+    match kind {
+        OptionKind::Bool => (KukkaOptionKind::Bool, 0.0, 0.0, &[]),
+        OptionKind::Integer { min, max } => (KukkaOptionKind::Integer, min as f64, max as f64, &[]),
+        OptionKind::Float { min, max } => (KukkaOptionKind::Float, min, max, &[]),
+        OptionKind::Text => (KukkaOptionKind::Text, 0.0, 0.0, &[]),
+        OptionKind::Choice(choices) => (KukkaOptionKind::Choice, 0.0, 0.0, choices),
+        OptionKind::Color => (KukkaOptionKind::Color, 0.0, 0.0, &[]),
+        OptionKind::FontFamily => (KukkaOptionKind::FontFamily, 0.0, 0.0, &[]),
+        OptionKind::Shortcut => (KukkaOptionKind::Shortcut, 0.0, 0.0, &[]),
+        OptionKind::ColorScheme => (KukkaOptionKind::ColorScheme, 0.0, 0.0, &[]),
+        OptionKind::TextList => (KukkaOptionKind::TextList, 0.0, 0.0, &[]),
+        OptionKind::ColorList => (KukkaOptionKind::ColorList, 0.0, 0.0, &[]),
+        OptionKind::Table => (KukkaOptionKind::Table, 0.0, 0.0, &[]),
+    }
+}
+
+/// Calls `callback` for every config option in schema order, with its current value.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_config_options(
+    app: *mut KukkaApp,
+    callback: KukkaConfigOptionCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    for option in app.ws.config().options() {
+        let (kind, min, max, choices) = kind(option.kind);
+        let choice_strings: Vec<(CString, CString)> =
+            choices.iter().map(|c| (c_string(c.value), c_string(c.label))).collect();
+        let c_choices: Vec<KukkaChoice> = choice_strings
+            .iter()
+            .map(|(v, l)| KukkaChoice { value: v.as_ptr(), label: l.as_ptr() })
+            .collect();
+        let strings = [
+            c_string(&option.key),
+            c_string(option.section),
+            c_string(option.section_title),
+            c_string(option.title),
+            c_string(&option.help),
+            c_string(&option.default.to_string()),
+            c_string(&option.value.to_string()),
+        ];
+        let c = KukkaConfigOption {
+            key: strings[0].as_ptr(),
+            section: strings[1].as_ptr(),
+            section_title: strings[2].as_ptr(),
+            title: strings[3].as_ptr(),
+            help: strings[4].as_ptr(),
+            kind,
+            min,
+            max,
+            choices: c_choices.as_ptr(),
+            choice_count: c_choices.len(),
+            default_value: strings[5].as_ptr(),
+            value: strings[6].as_ptr(),
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// The current value of `key` as a TOML literal (owned, `kukka_string_free`); the default
+/// when unset; NULL for an unknown key.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `key` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_config_get(app: *mut KukkaApp, key: *const c_char) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let Some(option) = unsafe { read_str(key) }.and_then(|k| app.ws.config().option(k)) else {
+        return std::ptr::null_mut();
+    };
+    let value = if option.value == ConfigValue::Unset { option.default } else { option.value };
+    owned_string(&value.to_string())
+}
+
+/// Sets one option in the config file (comments kept) and applies it; `value` is a TOML
+/// literal, empty to reset to the default. On failure returns false and, if `error` is not
+/// NULL, stores an owned message there (`kukka_string_free`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `key` and `value` are valid strings; `error`
+/// is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_config(
+    app: *mut KukkaApp,
+    key: *const c_char,
+    value: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let fail = |message: String| {
+        if !error.is_null() {
+            // SAFETY: guaranteed by the caller.
+            unsafe { *error = owned_string(&message) };
+        }
+        false
+    };
+    let (Some(key), Some(value)) = (unsafe { read_str(key) }, unsafe { read_str(value) }) else {
+        return fail("key and value must be UTF-8".into());
+    };
+    let value = match ConfigValue::parse(value) {
+        Ok(value) => value,
+        Err(err) => return fail(err),
+    };
+    match app.ws.set_config(key, value) {
+        Ok(()) => true,
+        Err(err) => fail(err.to_string()),
+    }
+}
+
+/// The config file path (owned), or NULL without one.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_config_path(app: *mut KukkaApp) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .config_path()
+        .map_or(std::ptr::null_mut(), |p| owned_string(&p.to_string_lossy()))
+}
+
+/// A colour scheme a picker lists. Strings valid during the callback.
+#[repr(C)]
+pub struct KukkaColorScheme {
+    /// What `theme.dark` / `theme.light` name it by.
+    pub name: *const c_char,
+    pub title: *const c_char,
+    pub dark: bool,
+    pub builtin: bool,
+}
+
+pub type KukkaColorSchemeCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, scheme: *const KukkaColorScheme)>;
+
+/// Built-in schemes and the files in the themes directory next to the config.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_color_schemes(
+    app: *mut KukkaApp,
+    callback: KukkaColorSchemeCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let themes = app.ws.config_path().map(kukka_core::Config::themes_dir);
+    for scheme in config::color_schemes(themes.as_deref()) {
+        let (name, title) = (c_string(&scheme.name), c_string(&scheme.title));
+        let c = KukkaColorScheme {
+            name: name.as_ptr(),
+            title: title.as_ptr(),
+            dark: scheme.appearance == Appearance::Dark,
+            builtin: scheme.builtin,
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// Whether window chrome should be dark: `theme.appearance` (system, dark, light) applied
+/// to the system appearance the frontend reports.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_chrome_is_dark(app: *mut KukkaApp, system_dark: bool) -> bool {
+    let system = if system_dark { Appearance::Dark } else { Appearance::Light };
+    unsafe { self::app(app) }.ws.config().appearance(system) == Appearance::Dark
+}
+
+/// A shortcut as a macOS virtual key code plus `KUKKA_MODS_*` bits, for global hotkeys.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KukkaShortcut {
+    /// False when the text is empty or not a valid shortcut.
+    pub valid: bool,
+    pub keycode: u16,
+    pub mods: u16,
+}
+
+/// Parses a shortcut (`ctrl+grave`, `cmd+shift+t`, `f12`) into the key's position on a US
+/// layout, which is what system-wide hotkey APIs register.
+///
+/// # Safety
+/// `text` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_parse_shortcut(text: *const c_char) -> KukkaShortcut {
+    let Some(chord) = unsafe { read_str(text) }.and_then(|t| t.parse::<KeyChord>().ok()) else {
+        return KukkaShortcut::default();
+    };
+    let code = match chord.key {
+        Key::Code(code) => Some(code),
+        Key::Char(c) => us_key(c),
+    };
+    let Some(keycode) = code.and_then(macos_keycode) else { return KukkaShortcut::default() };
+    KukkaShortcut { valid: true, keycode, mods: chord.mods.bits() }
+}
+
+/// The physical key typing `c` on a US layout.
+fn us_key(c: char) -> Option<KeyCode> {
+    let name = match c.to_ascii_lowercase() {
+        'a'..='z' => format!("Key{}", c.to_ascii_uppercase()),
+        '0'..='9' => format!("Digit{c}"),
+        '`' => "Backquote".into(),
+        '-' => "Minus".into(),
+        '=' => "Equal".into(),
+        '[' => "BracketLeft".into(),
+        ']' => "BracketRight".into(),
+        '\\' => "Backslash".into(),
+        ';' => "Semicolon".into(),
+        '\'' => "Quote".into(),
+        ',' => "Comma".into(),
+        '.' => "Period".into(),
+        '/' => "Slash".into(),
+        ' ' => "Space".into(),
+        _ => return None,
+    };
+    KeyCode::from_w3c(&name)
+}
+
+fn macos_keycode(code: KeyCode) -> Option<u16> {
+    (0..=0x7f_u16).find(|&native| KeyCode::from_macos(native) == code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_map_to_macos_keycodes() {
+        let s = unsafe { kukka_parse_shortcut(c"ctrl+grave".as_ptr()) };
+        assert!(s.valid);
+        assert_eq!(s.keycode, 0x32);
+        assert_eq!(s.mods, crate::KUKKA_MODS_CTRL);
+        let s = unsafe { kukka_parse_shortcut(c"cmd+shift+t".as_ptr()) };
+        assert_eq!((s.keycode, s.mods), (0x11, crate::KUKKA_MODS_SUPER | crate::KUKKA_MODS_SHIFT));
+        assert_eq!(unsafe { kukka_parse_shortcut(c"f12".as_ptr()) }.keycode, 0x6f);
+        assert!(!unsafe { kukka_parse_shortcut(c"".as_ptr()) }.valid);
+    }
+}

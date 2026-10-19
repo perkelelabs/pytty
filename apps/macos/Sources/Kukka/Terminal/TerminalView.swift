@@ -14,10 +14,10 @@ final class TerminalView: NSView {
         didSet { if fontSize != oldValue { reloadFont() } }
     }
 
-    /// Re-reads the font config at `fontSize` (zoom, config reload).
+    /// Re-reads the pane's font (window font size, config reload, profile switch).
     func reloadFont() {
         guard let surface else { return }
-        kukka_surface_set_font_size(surface, core.handle, Float(fontSize))
+        kukka_surface_reload_font(surface, core.handle, pane.raw)
         setNeedsDraw()
     }
 
@@ -27,6 +27,10 @@ final class TerminalView: NSView {
     var markedText = NSMutableAttributedString()
     /// Non-nil only while `keyDown` runs `interpretKeyEvents`: collects committed text.
     var keyTextAccumulator: [String]?
+    var badgeLabel: PassthroughLabel?
+    private var veil: CALayer?
+    /// The find bar, created on first use.
+    var findBar: FindBar?
     /// Shows IME marked text at the cursor until it is committed.
     var preeditLabel: NSTextField?
     var lastAccessibilityAnnouncement: TimeInterval = 0
@@ -85,6 +89,12 @@ final class TerminalView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateSurface()
+        if let veil, let layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            veil.frame = layer.bounds
+            CATransaction.commit()
+        }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -113,7 +123,7 @@ final class TerminalView: NSView {
             kukka_surface_resize(surface, w, h, Float(scale))
         } else {
             let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
-            surface = kukka_surface_new(core.handle, pane.raw, layerPtr, w, h, Float(scale), Float(fontSize))
+            surface = kukka_surface_new(core.handle, pane.raw, layerPtr, w, h, Float(scale))
             renderer.setSurface(surface)
         }
         setNeedsDraw()
@@ -149,8 +159,11 @@ final class TerminalView: NSView {
 
     /// New output (the renderer was already woken off the main thread).
     func outputDidChange() {
+        // The theme may have changed (appearance switch): keep the veil the background's colour.
+        if let veil, veil.opacity > 0 { setDimmed(Double(veil.opacity)) }
         updateBlinkTimer()
         announceOutputChanged()
+        refreshFindStatus()
     }
 
     /// Runs a blink timer only while the cursor actually blinks.
@@ -194,10 +207,88 @@ final class TerminalView: NSView {
         NSCursor.iBeam.set()
     }
 
+    /// The badge (`kukka set-badge`, profile badge): large translucent text at the top right.
+    func showBadge(_ text: String?) {
+        guard let text, !text.isEmpty else {
+            badgeLabel?.removeFromSuperview()
+            badgeLabel = nil
+            return
+        }
+        let label = badgeLabel ?? {
+            let l = PassthroughLabel(labelWithString: "")
+            l.font = .systemFont(ofSize: 36, weight: .bold)
+            l.textColor = NSColor.white.withAlphaComponent(0.25)
+            l.alignment = .right
+            l.autoresizingMask = [.minXMargin, .maxYMargin]
+            l.setAccessibilityElement(false)
+            addSubview(l)
+            badgeLabel = l
+            return l
+        }()
+        label.stringValue = text
+        label.sizeToFit()
+        label.setFrameOrigin(NSPoint(x: bounds.maxX - label.frame.width - 16, y: 12))
+    }
+
+    /// `window.dim_inactive_panes`: a veil of the pane's own background colour over a pane
+    /// that is not its tab's focused one (0 removes it). Kept out of the frames, so focus
+    /// changes never cause full redraws.
+    func setDimmed(_ amount: Double) {
+        guard amount > 0, let layer else {
+            veil?.removeFromSuperlayer()
+            veil = nil
+            return
+        }
+        let v = veil ?? {
+            let v = CALayer()
+            v.zPosition = 1
+            layer.addSublayer(v)
+            veil = v
+            return v
+        }()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        v.frame = layer.bounds
+        v.backgroundColor = backgroundColor.cgColor
+        v.opacity = Float(min(amount, 1))
+        CATransaction.commit()
+    }
+
+    /// The terminal's background as of the last frame.
+    private var backgroundColor: NSColor {
+        guard let m = metrics else { return .black }
+        let rgb = m.background
+        return NSColor(srgbRed: CGFloat(rgb >> 16 & 0xff) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255,
+                       blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
+    }
+
+    /// Visual bell: a brief white flash over the pane.
+    func flash() {
+        guard let layer else { return }
+        let flash = CALayer()
+        flash.frame = layer.bounds
+        flash.backgroundColor = NSColor.white.cgColor
+        flash.opacity = 0
+        layer.addSublayer(flash)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { flash.removeFromSuperlayer() }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.25
+        fade.toValue = 0
+        fade.duration = 0.2
+        flash.add(fade, forKey: "flash")
+        CATransaction.commit()
+    }
+
     // MARK: Core actions (menus, context menu, key equivalents)
 
     @IBAction func performCoreAction(_ sender: Any?) {
         guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
         core.perform(id, pane: pane)
     }
+}
+
+/// A label that never takes clicks (badge over the terminal).
+final class PassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

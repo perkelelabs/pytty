@@ -3,14 +3,14 @@
 //! recently used glyphs and the caller rebuilds every row, so no stale quad survives.
 
 use etagere::{AllocId, BucketedAtlasAllocator, size2};
-use kukka_text::{BitmapFormat, FaceId, Fonts, Sprite};
+use kukka_text::{BitmapFormat, FaceId, Fit, Fonts, Sprite};
 use rustc_hash::FxHashMap;
 
 use crate::backend::{AtlasKind, Backend};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GlyphKey {
-    Glyph { face: FaceId, glyph: u32, fit: Option<u8> },
+    Glyph { face: FaceId, glyph: u32, fit: Option<Fit> },
     Sprite(Sprite),
 }
 

@@ -11,9 +11,9 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{BOOL, Result, w};
@@ -317,6 +317,36 @@ pub fn content(dc: &ID2D1DeviceContext, size: (f32, f32), dividers: &[Rect], bg:
         p.fill(*d, divider);
     }
     Ok(())
+}
+
+/// What lies over a pane: dimming when it is an inactive split, and its badge.
+pub struct PaneOverlay<'a> {
+    pub size: (f32, f32),
+    pub dim: Option<Color>,
+    pub badge: Option<(&'a str, &'a IDWriteTextFormat, Color)>,
+}
+
+pub fn pane_overlay(dc: &ID2D1DeviceContext, v: &PaneOverlay<'_>, scale: Scale) -> Result<()> {
+    let p = Painter::new(dc)?;
+    let full = Rect::new(0.0, 0.0, v.size.0, v.size.1);
+    if let Some(dim) = v.dim {
+        p.fill(full, dim);
+    }
+    if let Some((text, format, color)) = v.badge {
+        // Top right, large and translucent, like iTerm2's badges.
+        let pad = scale.px(16.0);
+        p.text(text, format, Rect::new(pad, pad, (full.w - 2.0 * pad).max(0.0), (full.h / 3.0).max(0.0)), color);
+    }
+    Ok(())
+}
+
+/// Bold UI font for pane badges, right aligned, sized by the caller from the pane.
+pub fn badge_format(dwrite: &IDWriteFactory, size_px: f32) -> Result<IDWriteTextFormat> {
+    let family = pick_family(dwrite, &["Segoe UI Variable Display", "Segoe UI"]);
+    let format = text_format(dwrite, family, size_px, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+    // SAFETY: setting a property on our own format.
+    unsafe { format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)? };
+    Ok(format)
 }
 
 /// IME composition text drawn over the cursor cell: terminal colours, underlined, with

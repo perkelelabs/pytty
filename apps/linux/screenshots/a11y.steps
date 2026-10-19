@@ -1,0 +1,4 @@
+# Accessibility: run with GTK_A11Y=atspi; pyatspi reads the terminal like a screen reader.
+type echo accessible-$((40+2))\n
+expect accessible-42
+exec python3 -I /src/docker/a11y-check.py accessible-42

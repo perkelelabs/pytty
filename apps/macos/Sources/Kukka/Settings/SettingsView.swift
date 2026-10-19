@@ -1,0 +1,186 @@
+import AppKit
+import KukkaCore
+import KukkaModel
+import SwiftUI
+
+/// One Settings pane: the options of one config section as a grouped form, with the config
+/// problem banner on top and "Open Config File" at the bottom.
+struct SettingsSectionView: View {
+    let model: SettingsModel
+    let sectionID: String
+
+    var body: some View {
+        Form {
+            if let problem = model.problem {
+                Section {
+                    Label {
+                        Text(problem).font(.callout).textSelection(.enabled)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    }
+                    Button("Open Config File") { model.openConfigFile() }
+                }
+            }
+            if let section = model.sections.first(where: { $0.id == sectionID }) {
+                Section {
+                    ForEach(section.options) { option in
+                        OptionRow(model: model, option: option)
+                    }
+                }
+            }
+            Section {
+                HStack {
+                    Text(model.configPath.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No config file")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Spacer()
+                    Button("Open Config File") { model.openConfigFile() }
+                }
+            } footer: {
+                Text("Every option is in the config file; changes there apply as soon as it is saved.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
+    }
+}
+
+/// The control for one option, chosen by its kind in the schema.
+private struct OptionRow: View {
+    let model: SettingsModel
+    let option: ConfigOption
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            control
+            if let message = model.rejection(for: option.key) {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .help(option.help)
+    }
+
+    private var label: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(option.title)
+            // The schema's help uses Markdown code spans.
+            Text(LocalizedStringKey(option.help)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+    }
+
+    @ViewBuilder private var control: some View {
+        switch option.kind {
+        case KUKKA_OPTION_KIND_BOOL:
+            Toggle(isOn: Binding(get: { option.effective == "true" }, set: { model.set(option.key, bool: $0) })) { label }
+        case KUKKA_OPTION_KIND_INTEGER, KUKKA_OPTION_KIND_FLOAT:
+            NumberRow(model: model, option: option) { label }
+        case KUKKA_OPTION_KIND_CHOICE:
+            Picker(selection: Binding(get: { TOML.unquote(option.effective) }, set: { model.set(option.key, string: $0) })) {
+                ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
+            } label: { label }
+        case KUKKA_OPTION_KIND_COLOR_SCHEME:
+            let light = option.key.hasSuffix("light")
+            Picker(selection: Binding(get: { TOML.unquote(option.effective) }, set: { model.set(option.key, string: $0) })) {
+                ForEach(model.schemes.filter { $0.dark != light }, id: \.name) { Text($0.title).tag($0.name) }
+            } label: { label }
+        case KUKKA_OPTION_KIND_FONT_FAMILY:
+            Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
+                Text("System Monospaced").tag("")
+                ForEach(SettingsModel.monospacedFamilies, id: \.self) { Text($0).tag($0) }
+            } label: { label }
+        case KUKKA_OPTION_KIND_COLOR:
+            ColorRow(model: model, option: option) { label }
+        case KUKKA_OPTION_KIND_SHORTCUT:
+            LabeledContent {
+                ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, string: $0) }
+                    .frame(width: 180, height: 24)
+            } label: { label }
+        case KUKKA_OPTION_KIND_TEXT:
+            TextRow(model: model, option: option) { label }
+        default:
+            // Lists and tables: edited in the file.
+            LabeledContent {
+                Button("Edit in Config File") { model.openConfigFile() }
+            } label: { label }
+        }
+    }
+}
+
+private struct NumberRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        let integer = option.kind == KUKKA_OPTION_KIND_INTEGER
+        let value = Binding<Double>(
+            get: { Double(option.effective) ?? option.min },
+            set: { model.set(option.key, number: min(max($0, option.min), option.max), integer: integer) })
+        if !integer, option.max - option.min <= 1 {
+            // Fractions (opacity): a slider.
+            LabeledContent {
+                Slider(value: value, in: option.min...option.max).frame(width: 200)
+                Text(String(format: "%.2f", value.wrappedValue)).monospacedDigit().frame(width: 40)
+            } label: { label() }
+        } else {
+            LabeledContent {
+                TextField("", value: value, format: .number).frame(width: 70).multilineTextAlignment(.trailing)
+                Stepper("", value: value, in: option.min...option.max, step: integer ? 1 : 0.5).labelsHidden()
+            } label: { label() }
+        }
+    }
+}
+
+private struct TextRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+    @State private var text = ""
+
+    var body: some View {
+        LabeledContent {
+            TextField(option.defaultValue.isEmpty ? "Default" : TOML.unquote(option.defaultValue), text: $text)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 220)
+                .onSubmit { model.set(option.key, string: text) }
+        } label: { label() }
+        .onAppear { text = TOML.unquote(option.value) }
+    }
+}
+
+private struct ColorRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        LabeledContent {
+            if !option.value.isEmpty {
+                Button("Reset") { model.set(option.key, "") }.controlSize(.small)
+            }
+            ColorPicker("", selection: Binding(
+                get: { Color(nsColor: NSColor(hex: TOML.unquote(option.effective)) ?? .clear) },
+                set: { model.set(option.key, string: NSColor($0).hex) }),
+                supportsOpacity: false).labelsHidden()
+        } label: { label() }
+    }
+}
+
+extension NSColor {
+    /// `#rrggbb` / `#rgb`.
+    convenience init?(hex: String) {
+        var s = hex.trimmingCharacters(in: .whitespaces)
+        guard s.hasPrefix("#") else { return nil }
+        s.removeFirst()
+        if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        self.init(srgbRed: CGFloat(v >> 16 & 0xff) / 255, green: CGFloat(v >> 8 & 0xff) / 255,
+                  blue: CGFloat(v & 0xff) / 255, alpha: 1)
+    }
+
+    var hex: String {
+        let c = usingColorSpace(.sRGB) ?? self
+        func byte(_ x: CGFloat) -> Int { Int((x * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
+    }
+}

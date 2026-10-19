@@ -464,6 +464,21 @@ impl Tab {
         }
     }
 
+    /// A tab with a whole split tree (a restored session). Focus falls back to the first
+    /// pane when `focused` is not in the tree.
+    pub fn from_root(root: Node, focused: Option<PaneId>, zoomed: bool) -> Self {
+        let mut panes = Vec::new();
+        root.panes(&mut panes);
+        let first = panes[0];
+        Self {
+            id: TabId::new(),
+            focused: focused.filter(|p| panes.contains(p)).unwrap_or(first),
+            zoomed: zoomed && panes.len() > 1,
+            root,
+            title: None,
+        }
+    }
+
     pub fn id(&self) -> TabId {
         self.id
     }
@@ -689,6 +704,14 @@ impl WindowLayout {
             tabs: vec![tab],
             active: 0,
         }
+    }
+
+    /// A layout of existing tabs (a restored window); `None` without any.
+    pub fn from_tabs(tabs: Vec<Tab>, active: usize) -> Option<Self> {
+        (!tabs.is_empty()).then(|| Self {
+            active: active.min(tabs.len() - 1),
+            tabs,
+        })
     }
 
     pub fn tabs(&self) -> &[Tab] {

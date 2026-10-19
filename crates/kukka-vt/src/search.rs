@@ -1,16 +1,25 @@
 //! Search over the screen and scrollback: literal text or a regular expression, smart case,
 //! matching across soft-wrapped rows. Every match is kept (up to [`MAX_MATCHES`], the
-//! newest) so all of them can be highlighted. Later output is searched incrementally:
-//! scrollback rows never change, so only the active area and new rows are searched again,
-//! and matches follow the content when old scrollback is dropped.
+//! newest) so all of them can be highlighted.
+//!
+//! The work stays off the hot path. A sync, which frames and status calls do, searches only
+//! the rows that can have changed: the active area, which programs rewrite in place, and
+//! new output. Scrollback rows never change, so the history above is searched once, in
+//! chunks of [`HISTORY_CHUNK_ROWS`] by [`SearchState::step`], which the session runs on a
+//! worker thread. Matches follow the content when old scrollback is dropped.
 
-use libghostty_vt::fmt::Format;
-use libghostty_vt::screen::{CellWide, Screen, TrackedGridRef};
-use libghostty_vt::selection::{FormatOptions, Selection};
-use libghostty_vt::terminal::{Mode, Point, PointCoordinate, PointSpace};
-use libghostty_vt::{Terminal, ffi, unicode};
-use regex::{Regex, RegexBuilder};
 use std::collections::VecDeque;
+use std::ops::Range;
+
+use libghostty_vt::Terminal;
+use libghostty_vt::screen::{Screen, TrackedGridRef};
+use libghostty_vt::terminal::PointSpace;
+use regex::{Match, Regex, RegexBuilder};
+
+use crate::text::{
+    LineText, RowCells, ScreenPoint, is_wrapped, line_start, line_through, may_wrap, point,
+    row_cells, rows_text,
+};
 
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -38,7 +47,12 @@ impl SearchQuery {
         }
     }
 
-    fn compile(&self) -> Result<Regex, regex::Error> {
+    /// Check the pattern: [`Error::InvalidPattern`] if it is not a valid regular expression.
+    pub fn validate(&self) -> crate::Result<()> {
+        self.compile().map(drop)
+    }
+
+    fn compile(&self) -> crate::Result<Regex> {
         let source = if self.regex {
             self.pattern.clone()
         } else {
@@ -53,6 +67,7 @@ impl SearchQuery {
             .case_insensitive(insensitive)
             .size_limit(16 << 20)
             .build()
+            .map_err(|err| crate::Error::InvalidPattern(err.to_string()))
     }
 }
 
@@ -65,19 +80,19 @@ pub enum SearchCase {
     Insensitive,
 }
 
-/// A match in screen coordinates (column, row counted from the oldest scrollback row),
-/// both ends inclusive.
+/// A match in screen coordinates, both ends inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct MatchSpan {
-    pub(crate) start: (u16, u64),
-    pub(crate) end: (u16, u64),
+    pub(crate) start: ScreenPoint,
+    pub(crate) end: ScreenPoint,
 }
 
 impl MatchSpan {
     fn shifted(self, rows: impl Fn(u64) -> u64) -> Self {
+        let shift = |p: ScreenPoint| ScreenPoint::new(p.col, rows(p.row));
         Self {
-            start: (self.start.0, rows(self.start.1)),
-            end: (self.end.0, rows(self.end.1)),
+            start: shift(self.start),
+            end: shift(self.end),
         }
     }
 }
@@ -87,18 +102,35 @@ pub struct SearchStatus {
     pub total_matches: usize,
     /// Index of the selected match, newest first (for "k of n").
     pub selected: Option<usize>,
-    /// Caught up with the terminal as of now.
+    /// The whole scrollback has been searched; while false, older matches are still being
+    /// found in the background and `total_matches` grows.
     pub complete: bool,
     /// There were more matches than are kept: `total_matches` are the newest ones.
     pub truncated: bool,
 }
 
+/// A match in its line, for lists of results (Find Globally).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MatchPreview {
+    /// The logical line around the match (soft wraps joined), cut to some context on each
+    /// side.
+    pub text: String,
+    /// The match within `text`, in bytes.
+    pub range: Range<usize>,
+}
+
 /// Only this many matches, the newest, are kept.
 const MAX_MATCHES: usize = if cfg!(test) { 50 } else { 100_000 };
 
-/// How far above the active area a rescan looks for the start of the logical line it
-/// begins in.
-const MAX_LOOKBACK_ROWS: u64 = 256;
+/// History rows searched per background step: about a millisecond under the terminal lock.
+pub(crate) const HISTORY_CHUNK_ROWS: u64 = 2_000;
+
+/// When more rows than this changed since the last sync (a flood of output while nothing
+/// rendered), the search starts over: the active area now, the rest in the background.
+const MAX_SYNC_ROWS: u64 = 10_000;
+
+/// Characters of context on each side of a match in a [`MatchPreview`].
+const PREVIEW_CONTEXT: usize = 40;
 
 pub(crate) struct SearchState {
     regex: Regex,
@@ -109,9 +141,12 @@ pub(crate) struct SearchState {
     /// A tracked cell and its row (from `base`); where it is now on the screen tells how
     /// many rows were dropped.
     anchor: Option<(TrackedGridRef, u64)>,
-    /// First row (from `base`) of the last scanned logical line: output continuing it is
-    /// scanned from here.
+    /// First row (from `base`) of the last searched logical line: output continuing it is
+    /// searched from here.
     resume_row: u64,
+    /// Rows from here (counted from `base`) down are searched; the history above is still
+    /// to be searched by [`SearchState::step`].
+    searched_top: u64,
     /// The terminal generation, screen and width the matches describe.
     generation: u64,
     screen: Option<Screen>,
@@ -143,20 +178,35 @@ impl Matches {
         }
     }
 
+    /// Add matches older than all others, as many as fit under the cap.
+    fn prepend(&mut self, older: Vec<MatchSpan>) {
+        let room = MAX_MATCHES.saturating_sub(self.spans.len());
+        let skip = older.len().saturating_sub(room);
+        if skip > 0 {
+            self.truncated = true;
+        }
+        let added = older.len() - skip;
+        for span in older.into_iter().skip(skip).rev() {
+            self.spans.push_front(span);
+        }
+        self.selected = self.selected.map(|i| i + added);
+    }
+
     /// Index of the first match starting at or below row `row`.
     fn first_from(&self, row: u64) -> usize {
-        self.spans.partition_point(|m| m.start.1 < row)
+        self.spans.partition_point(|m| m.start.row < row)
     }
 }
 
 impl SearchState {
-    pub(crate) fn new(query: &SearchQuery) -> Result<Self, regex::Error> {
+    pub(crate) fn new(query: &SearchQuery) -> crate::Result<Self> {
         Ok(Self {
             regex: query.compile()?,
             matches: Matches::default(),
             base: 0,
             anchor: None,
             resume_row: 0,
+            searched_top: u64::MAX,
             generation: u64::MAX,
             screen: None,
             cols: 0,
@@ -168,37 +218,51 @@ impl SearchState {
         SearchStatus {
             total_matches: total,
             selected: self.matches.selected.map(|i| total - 1 - i),
-            complete: true,
+            complete: !self.pending(),
             truncated: self.matches.truncated,
         }
     }
 
-    /// Bring the matches up to date with the terminal at `generation`. Rows in the
-    /// scrollback never change, so only the active area, which programs rewrite in place,
-    /// and the output after the last scanned line are searched again.
+    /// History above the searched rows is left to [`SearchState::step`]. Once matches were
+    /// dropped for the cap, older ones would be dropped too.
+    pub(crate) fn pending(&self) -> bool {
+        self.searched_top > self.base && !self.matches.truncated
+    }
+
+    /// Bring the matches up to date with the terminal at `generation`: search the rows that
+    /// can have changed since the last sync.
     pub(crate) fn sync(&mut self, term: &Terminal<'static, 'static>, generation: u64, cols: u16) {
         if self.generation == generation {
             return;
         }
         let screen = term.active_screen().ok();
-        let incremental = self.screen == screen && self.cols == cols && self.follow_pruning();
-        if incremental {
-            let active_top = term
-                .scrollback_rows()
-                .map_or(0, |rows| u64::try_from(rows).unwrap_or(u64::MAX));
-            let resume = self.resume_row.saturating_sub(self.base);
-            self.scan(term, resume.min(line_start(term, active_top)));
+        let total = term
+            .total_rows()
+            .map_or(0, |rows| u64::try_from(rows).unwrap_or(u64::MAX));
+        let active_top = line_start(
+            term,
+            term.scrollback_rows()
+                .map_or(0, |rows| u64::try_from(rows).unwrap_or(u64::MAX)),
+        );
+        let same = self.screen == screen && self.cols == cols && self.follow_pruning();
+        let from = self.resume_row.saturating_sub(self.base).min(active_top);
+        let from = if same && total.saturating_sub(from) <= MAX_SYNC_ROWS {
+            from
         } else {
+            // The layout changed (reflow, other screen) or too much is new.
             self.matches = Matches::default();
             self.base = 0;
-            self.scan(term, 0);
-        }
+            self.searched_top = u64::MAX;
+            active_top
+        };
+        self.scan(term, from);
+        self.searched_top = self.searched_top.min(from + self.base);
         self.generation = generation;
         self.screen = screen;
         self.cols = cols;
     }
 
-    /// Account for rows dropped from the top of the scrollback since the last scan.
+    /// Account for rows dropped from the top of the scrollback since the last sync.
     /// Returns false when the anchor is gone and everything must be searched again.
     fn follow_pruning(&mut self) -> bool {
         let Some((anchor, row)) = &self.anchor else {
@@ -221,114 +285,132 @@ impl SearchState {
     /// Search screen rows `from..` again, replacing the matches that started there. A
     /// selected match among them stays selected if it is found again.
     fn scan(&mut self, term: &Terminal<'static, 'static>, from: u64) {
-        let matches = &mut self.matches;
-        let keep = matches.first_from(from + self.base);
-        let reselect = matches
+        let keep = self.matches.first_from(from + self.base);
+        let reselect = self
+            .matches
             .selected
             .filter(|&i| i >= keep)
-            .map(|i| matches.spans[i]);
-        matches.spans.truncate(keep);
+            .map(|i| self.matches.spans[i]);
+        self.matches.spans.truncate(keep);
         if reselect.is_some() {
-            matches.selected = None;
+            self.matches.selected = None;
         }
-        self.scan_rows(term, from);
-        let matches = &mut self.matches;
-        matches.cap();
+        let mut found = Vec::new();
+        let (last_line, dropped) = self.find_rows(term, from..u64::MAX, &mut found);
+        self.matches.spans.extend(found);
+        self.matches.truncated |= dropped;
+        self.matches.cap();
+        self.resume_row = last_line + self.base;
+        self.anchor = point(term, 0, last_line)
+            .and_then(|at| term.track_grid_ref(at).ok())
+            .map(|anchor| (anchor, last_line + self.base));
         if let Some(old) = reselect {
-            let key = |m: &MatchSpan| (m.start.1, m.start.0);
-            let at = matches.spans.partition_point(|m| key(m) < key(&old));
-            matches.selected = (matches.spans.get(at) == Some(&old)).then_some(at);
+            let at = self.matches.spans.partition_point(|m| m.start < old.start);
+            self.matches.selected = (self.matches.spans.get(at) == Some(&old)).then_some(at);
         }
     }
 
-    fn scan_rows(&mut self, term: &Terminal<'static, 'static>, from: u64) {
-        let Some(text) = rows_text(term, from) else {
-            return;
+    /// Search about `rows` rows of the history above the searched part. Call after
+    /// [`SearchState::sync`]. Returns whether more remains.
+    pub(crate) fn step(&mut self, term: &Terminal<'static, 'static>, rows: u64) -> bool {
+        if !self.pending() {
+            return false;
+        }
+        let to = self.searched_top - self.base;
+        let from = line_start(term, to.saturating_sub(rows.max(1)));
+        let mut found = Vec::new();
+        let (_, dropped) = self.find_rows(term, from..to, &mut found);
+        self.matches.truncated |= dropped;
+        self.matches.prepend(found);
+        self.searched_top = from + self.base;
+        self.pending()
+    }
+
+    /// Append the matches in screen rows `rows` (to the end of the screen at most), rows
+    /// counted from `base`, to `out`. Returns the first row of the last logical line and
+    /// whether older matches had to be dropped to bound memory.
+    fn find_rows(
+        &self,
+        term: &Terminal<'static, 'static>,
+        rows: Range<u64>,
+        out: &mut Vec<MatchSpan>,
+    ) -> (u64, bool) {
+        let mut dropped = false;
+        let mut last_line_start = rows.start;
+        let Some(text) = rows_text(term, rows.clone()) else {
+            return (last_line_start, dropped);
         };
-        let rows: Vec<&str> = text.split('\n').collect();
-        let mut line = String::new();
-        // (screen row, byte offset in `line`) for each row of the current logical line.
-        let mut line_rows: Vec<(u64, usize)> = Vec::new();
-        let mut last_line_start = from;
+        let row_texts: Vec<&str> = text.split('\n').collect();
         let cols = term.cols().unwrap_or(self.cols);
-        let mut cells = RowCells::new(term.mode(Mode::GRAPHEME_CLUSTER).unwrap_or(false));
-        for (i, row_text) in rows.iter().enumerate() {
-            let y = from + i as u64;
-            if line_rows.is_empty() {
+        let mut cells = row_cells(term);
+        let mut line = LineText::default();
+        for (i, row_text) in row_texts.iter().enumerate() {
+            let y = rows.start + i as u64;
+            if line.is_empty() {
                 last_line_start = y;
             }
-            line_rows.push((y, line.len()));
-            line.push_str(row_text);
-            let continues = i + 1 < rows.len() && may_wrap(row_text, cols) && is_wrapped(term, y);
-            if !continues {
-                self.find(term, &line, &line_rows, &mut cells);
-                line.clear();
-                line_rows.clear();
-            }
-        }
-        self.resume_row = last_line_start + self.base;
-        self.anchor = point(term, 0, last_line_start)
-            .and_then(|at| term.track_grid_ref(at).ok())
-            .map(|anchor| (anchor, last_line_start + self.base));
-    }
-
-    /// Record the matches in one logical line.
-    fn find(
-        &mut self,
-        term: &Terminal<'static, 'static>,
-        line: &str,
-        rows: &[(u64, usize)],
-        cells: &mut RowCells,
-    ) {
-        let base = self.base;
-        for found in self.regex.find_iter(line) {
-            if found.is_empty() {
+            line.push_row(y, row_text);
+            let continues =
+                i + 1 < row_texts.len() && may_wrap(row_text, cols) && is_wrapped(term, y);
+            if continues {
                 continue;
             }
-            let last = found.start()
-                + line[found.range()]
-                    .char_indices()
-                    .last()
-                    .map_or(0, |(i, _)| i);
-            let start = locate(term, line, rows, found.start(), cells).0;
-            let end = locate(term, line, rows, last, cells).1;
-            let spans = &mut self.matches.spans;
-            spans.push_back(MatchSpan { start, end }.shifted(|row| row + base));
-            // Bounds memory while a search with very many matches runs.
-            if spans.len() >= 2 * MAX_MATCHES {
-                self.matches.cap();
+            for found in self.regex.find_iter(line.text()).filter(|m| !m.is_empty()) {
+                let span = match_span(term, &line, &found, &mut cells);
+                out.push(span.shifted(|row| row + self.base));
+                // Bounds memory while a search with very many matches runs.
+                if out.len() >= 2 * MAX_MATCHES {
+                    out.drain(..out.len() - MAX_MATCHES);
+                    dropped = true;
+                }
             }
+            line.clear();
         }
+        (last_line_start, dropped)
     }
 
     /// The match after (`older` = false) or before the selected one, wrapping around.
     /// Without a selection, starts from the viewport (screen row `viewport_top`): the
     /// last match at or above its bottom row going up, the first at or below its top row
-    /// going down.
+    /// going down. Past the matches found so far, the history is searched further first.
     pub(crate) fn select(
         &mut self,
+        term: &Terminal<'static, 'static>,
         older: bool,
         viewport_top: u64,
         rows: u16,
     ) -> Option<MatchSpan> {
-        let len = self.matches.spans.len();
-        if len == 0 {
-            return None;
+        loop {
+            let len = self.matches.spans.len();
+            let top = viewport_top + self.base;
+            let next = match (self.matches.selected, older) {
+                (Some(i), true) => i.checked_sub(1),
+                (Some(i), false) => Some(i + 1).filter(|&j| j < len),
+                (None, true) => self
+                    .matches
+                    .first_from(top + u64::from(rows))
+                    .checked_sub(1),
+                (None, false) => Some(self.matches.first_from(top)).filter(|&j| j < len),
+            };
+            let index = match next {
+                Some(index) => index,
+                None if self.pending() => {
+                    self.step(term, HISTORY_CHUNK_ROWS);
+                    continue;
+                }
+                None if len == 0 => return None,
+                None if older => len - 1,
+                None => 0,
+            };
+            self.matches.selected = Some(index);
+            return self.selected_match();
         }
-        let top = viewport_top + self.base;
-        let index = match self.matches.selected {
-            Some(i) if older => (i + len - 1) % len,
-            Some(i) => (i + 1) % len,
-            None if older => self
-                .matches
-                .first_from(top + u64::from(rows))
-                .checked_sub(1)
-                .unwrap_or(len - 1),
-            None => Some(self.matches.first_from(top))
-                .filter(|&first| first < len)
-                .unwrap_or(0),
-        };
-        self.matches.selected = Some(index);
+    }
+
+    /// Select match `index`, counted from the newest like [`SearchStatus::selected`].
+    pub(crate) fn select_index(&mut self, index: usize) -> Option<MatchSpan> {
+        let len = self.matches.spans.len();
+        self.matches.selected = Some(len.checked_sub(index + 1)?);
         self.selected_match()
     }
 
@@ -340,13 +422,13 @@ impl SearchState {
         let spans = &self.matches.spans;
         let mut first = self.matches.first_from(top);
         // Multi-row matches may start above the viewport and end inside it.
-        while first > 0 && spans[first - 1].end.1 >= top {
+        while first > 0 && spans[first - 1].end.row >= top {
             first -= 1;
         }
         spans
             .range(first..)
-            .take_while(move |m| m.start.1 < bottom)
-            .filter(move |m| m.end.1 >= top)
+            .take_while(move |m| m.start.row < bottom)
+            .filter(move |m| m.end.row >= top)
             .map(move |m| m.shifted(|row| row - base))
     }
 
@@ -357,327 +439,69 @@ impl SearchState {
             .selected
             .map(|i| self.matches.spans[i].shifted(|row| row - base))
     }
-}
 
-/// Plain text of the screen from row `from` to the end, one line per row: blank cells
-/// between text are spaces, trailing blank rows are omitted.
-fn rows_text(term: &Terminal<'static, 'static>, from: u64) -> Option<String> {
-    let total = u64::try_from(term.total_rows().ok()?).ok()?;
-    let cols = term.cols().ok()?;
-    if from >= total || cols == 0 {
-        return None;
-    }
-    let start = term.grid_ref(point(term, 0, from)?).ok()?;
-    let end = term.grid_ref(point(term, cols - 1, total - 1)?).ok()?;
-    let selection = Selection::new(start, end, false);
-    let options = FormatOptions::new()
-        .with_emit_format(Format::Plain)
-        .with_unwrap(false)
-        .with_trim(false)
-        .with_selection(&selection);
-    let bytes = term.format_selection_alloc(None, options).ok()??;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// Whether a row's text could continue on the next row. A soft-wrapped row is full: it has
-/// text up to its last cell, or up to the cell before when a wide character did not fit
-/// (the formatter writes that spacer as nothing). Bounding the width from the text skips
-/// the row lookup for nearly every row.
-fn may_wrap(row_text: &str, cols: u16) -> bool {
-    max_width(row_text) + 1 >= usize::from(cols)
-}
-
-/// The most columns a row's text can take: wide characters take two, and a zero-width
-/// character can at most widen its cluster by one.
-fn max_width(row_text: &str) -> usize {
-    if row_text.is_ascii() {
-        return row_text.len();
-    }
-    row_text
-        .chars()
-        .map(|c| usize::from(char_width(c).max(1)))
-        .sum()
-}
-
-fn char_width(c: char) -> u8 {
-    if c.is_ascii() {
-        1
-    } else {
-        unicode::codepoint_width(c)
-    }
-}
-
-/// The first row of the logical line holding row `y`, looking at most
-/// [`MAX_LOOKBACK_ROWS`] up.
-fn line_start(term: &Terminal<'static, 'static>, y: u64) -> u64 {
-    let mut start = y;
-    while start > 0 && y - start < MAX_LOOKBACK_ROWS && is_wrapped(term, start - 1) {
-        start -= 1;
-    }
-    start
-}
-
-fn is_wrapped(term: &Terminal<'static, 'static>, y: u64) -> bool {
-    point(term, 0, y)
-        .and_then(|at| term.grid_ref(at).ok())
-        .and_then(|cell| cell.row().ok())
-        .and_then(|row| row.is_wrapped().ok())
-        .unwrap_or(false)
-}
-
-/// Column `x` of screen row `y`. Rows in the active area are addressed from its top:
-/// resolving a screen row walks the scrollback from its oldest row, which is slow deep in
-/// a long history.
-fn point(term: &Terminal<'static, 'static>, x: u16, y: u64) -> Option<Point> {
-    let active_top = u64::try_from(term.scrollback_rows().ok()?).ok()?;
-    Some(match y.checked_sub(active_top) {
-        Some(row) => Point::Active(PointCoordinate {
-            x,
-            y: u32::try_from(row).ok()?,
-        }),
-        None => Point::Screen(PointCoordinate {
-            x,
-            y: u32::try_from(y).ok()?,
-        }),
-    })
-}
-
-/// The cell (first and last column, screen row) holding byte `byte` of a logical line.
-fn locate(
-    term: &Terminal<'static, 'static>,
-    line: &str,
-    rows: &[(u64, usize)],
-    byte: usize,
-    cells: &mut RowCells,
-) -> ((u16, u64), (u16, u64)) {
-    let index = rows.partition_point(|&(_, start)| start <= byte) - 1;
-    let (y, start) = rows[index];
-    let end = rows.get(index + 1).map_or(line.len(), |&(_, next)| next);
-    let row_text = &line[start..end];
-    let offset = byte - start;
-    let (first, last) = if row_text.is_ascii() {
-        let col = u16::try_from(offset).unwrap_or(u16::MAX);
-        (col, col)
-    } else {
-        cells.columns(term, y, row_text, offset)
-    };
-    ((first, y), (last, y))
-}
-
-/// Where the cells of a row sit in the formatter's text, for rows that are not plain ASCII
-/// (wide characters, grapheme clusters). The layout is predicted from the text with the
-/// terminal's own width rules and checked against the terminal at each cell a match
-/// touches. Reading every cell is only the fallback: a lookup deep in the scrollback walks
-/// it from its oldest row.
-struct RowCells {
-    /// Rows are laid out in grapheme clusters (mode 2027).
-    clusters: bool,
-    row: Option<u64>,
-    /// (first byte, column, width) per cell, left to right.
-    cells: Vec<(usize, u16, u8)>,
-    /// `cells` was read from the terminal rather than predicted.
-    exact: bool,
-    codepoints: Vec<u32>,
-    text: Vec<char>,
-}
-
-impl RowCells {
-    fn new(clusters: bool) -> Self {
-        Self {
-            clusters,
-            row: None,
-            cells: Vec::new(),
-            exact: false,
-            codepoints: Vec::new(),
-            text: Vec::new(),
-        }
-    }
-
-    /// First and last column of the cell holding byte `byte` of row `y`, whose text is
-    /// `text`.
-    fn columns(
-        &mut self,
+    /// Match `index` (counted from the newest) in its line.
+    pub(crate) fn preview(
+        &self,
         term: &Terminal<'static, 'static>,
-        y: u64,
-        text: &str,
-        byte: usize,
-    ) -> (u16, u16) {
-        if self.row != Some(y) {
-            self.row = Some(y);
-            self.predict(text);
-        }
-        let mut index = self.index(byte);
-        if !self.exact && !self.check(term, y, text, index) {
-            self.load(term, y);
-            index = self.index(byte);
-        }
-        self.cells
-            .get(index)
-            .map_or((0, 0), |&(_, col, width)| (col, col + u16::from(width) - 1))
-    }
-
-    fn index(&self, byte: usize) -> usize {
-        self.cells
-            .partition_point(|&(start, ..)| start <= byte)
-            .saturating_sub(1)
-    }
-
-    /// Lay `text` out the way the terminal prints it: a zero-width character or cluster
-    /// joins the cell before it.
-    fn predict(&mut self, text: &str) {
-        self.exact = false;
-        self.cells.clear();
-        let mut col = 0;
-        if !self.clusters {
-            for (byte, c) in text.char_indices() {
-                push_cell(&mut self.cells, &mut col, byte, char_width(c));
-            }
-            return;
-        }
-        self.codepoints.clear();
-        self.codepoints.extend(text.chars().map(u32::from));
-        let (mut byte, mut i) = (0, 0);
-        while i < self.codepoints.len() {
-            let rest = &self.codepoints[i..];
-            let mut width = 0;
-            // SAFETY: the pointer and length describe the live slice `rest`, which the
-            // function only reads, and `width` is a valid place for its output.
-            let consumed = unsafe {
-                ffi::ghostty_unicode_grapheme_width(rest.as_ptr(), rest.len(), &raw mut width)
-            }
-            .clamp(1, rest.len());
-            push_cell(&mut self.cells, &mut col, byte, width);
-            byte += text[byte..]
-                .chars()
-                .take(consumed)
-                .map(char::len_utf8)
-                .sum::<usize>();
-            i += consumed;
-        }
-    }
-
-    /// Whether the terminal has cell `index` where it was predicted: same column, width
-    /// and text.
-    fn check(
-        &mut self,
-        term: &Terminal<'static, 'static>,
-        y: u64,
-        text: &str,
         index: usize,
-    ) -> bool {
-        let Some(&(start, col, width)) = self.cells.get(index) else {
-            return false;
-        };
-        let end = self
-            .cells
-            .get(index + 1)
-            .map_or(text.len(), |&(next, ..)| next);
-        read_cell(term, col, y, &mut self.text) == Some(width)
-            && self.text.iter().copied().eq(text[start..end].chars())
-    }
-
-    /// Read the layout of row `y` from the terminal, cell by cell.
-    fn load(&mut self, term: &Terminal<'static, 'static>, y: u64) {
-        self.exact = true;
-        self.cells.clear();
-        let mut byte = 0;
-        for x in 0..term.cols().unwrap_or(0) {
-            if let Some(width) = read_cell(term, x, y, &mut self.text) {
-                self.cells.push((byte, x, width));
-                byte += self.text.iter().map(|c| c.len_utf8()).sum::<usize>();
-            }
-        }
+    ) -> Option<MatchPreview> {
+        let len = self.matches.spans.len();
+        let base = self.base;
+        let span = self
+            .matches
+            .spans
+            .get(len.checked_sub(index + 1)?)?
+            .shifted(|row| row - base);
+        let line = line_through(term, span.start.row)?;
+        let mut cells = row_cells(term);
+        let range = self
+            .regex
+            .find_iter(line.text())
+            .filter(|m| !m.is_empty())
+            .find(|m| match_span(term, &line, m, &mut cells) == span)?
+            .range();
+        Some(preview_window(line.text(), range))
     }
 }
 
-fn push_cell(cells: &mut Vec<(usize, u16, u8)>, col: &mut u16, byte: usize, width: u8) {
-    if width == 0 && !cells.is_empty() {
-        return;
+/// `line` cut to [`PREVIEW_CONTEXT`] characters on each side of `range`, trimmed.
+fn preview_window(line: &str, range: Range<usize>) -> MatchPreview {
+    let before = &line[..range.start];
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(PREVIEW_CONTEXT - 1)
+        .map_or(0, |(i, _)| i);
+    let after = &line[range.end..];
+    let end = after
+        .char_indices()
+        .nth(PREVIEW_CONTEXT)
+        .map_or(line.len(), |(i, _)| range.end + i);
+    let window = &line[start..end];
+    let lead = window.len() - window.trim_start().len();
+    let text = window.trim().to_owned();
+    let match_start = range.start - start - lead.min(range.start - start);
+    MatchPreview {
+        range: match_start..match_start + range.len(),
+        text,
     }
-    let width = width.max(1);
-    cells.push((byte, *col, width));
-    *col = col.saturating_add(u16::from(width));
 }
 
-/// The width of the cell at column `x` of row `y`, with its text as the formatter writes
-/// it (a blank cell is one space) left in `text`. `None` for spacers.
-fn read_cell(
+/// The cells a match covers in its logical line.
+fn match_span(
     term: &Terminal<'static, 'static>,
-    x: u16,
-    y: u64,
-    text: &mut Vec<char>,
-) -> Option<u8> {
-    let grid_ref = term.grid_ref(point(term, x, y)?).ok()?;
-    let cell = grid_ref.cell().ok()?;
-    let width = match cell.wide().ok()? {
-        CellWide::Narrow => 1,
-        CellWide::Wide => 2,
-        CellWide::SpacerTail | CellWide::SpacerHead => return None,
-    };
-    text.clear();
-    if cell.has_text().unwrap_or(false) {
-        text.resize(8, '\0');
-        loop {
-            match grid_ref.graphemes(text) {
-                Ok(n) => break text.truncate(n),
-                Err(libghostty_vt::Error::OutOfSpace { required }) if required > text.len() => {
-                    text.resize(required, '\0');
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-    if text.is_empty() {
-        text.push(' ');
-    }
-    Some(width)
+    line: &LineText,
+    found: &Match<'_>,
+    cells: &mut RowCells,
+) -> MatchSpan {
+    let (start, end) = line.span(term, found.range(), cells);
+    MatchSpan { start, end }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn terminal(clusters: bool, bytes: &[u8]) -> Terminal<'static, 'static> {
-        let mut term = Terminal::new(8, 4).unwrap();
-        if clusters {
-            term.vt_write(b"\x1b[?2027h");
-        }
-        term.vt_write(bytes);
-        term
-    }
-
-    /// The predicted layout is the one the terminal printed, with grapheme clustering on and
-    /// off: blanks, wide characters (also one that wrapped), combining marks, emoji
-    /// sequences, flags.
-    #[test]
-    fn predicts_printed_layout() {
-        let samples = [
-            "a\x1b[3Cb  \r\n  x",
-            "abcdefg\u{65e5}xy",
-            "e\u{301}\u{65e5}\u{2764}\u{fe0f}z",
-            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}k\tq",
-            "x\u{1f1eb}\u{1f1ee}y\u{1f44d}\u{1f3fd}",
-            "\x1b[5Gab\x1b[1G\u{65e5}",
-            "\u{915}\u{94d}\u{937}a\u{e01}\u{e33}b",
-        ];
-        for clusters in [false, true] {
-            for sample in samples {
-                let term = terminal(clusters, sample.as_bytes());
-                let text = rows_text(&term, 0).unwrap();
-                for (y, row) in text.split('\n').enumerate() {
-                    let mut predicted = RowCells::new(clusters);
-                    predicted.predict(row);
-                    let mut exact = RowCells::new(clusters);
-                    exact.load(&term, y as u64);
-                    exact.cells.retain(|&(byte, ..)| byte < row.len());
-                    assert_eq!(
-                        predicted.cells, exact.cells,
-                        "{sample:?} row {y}, clusters {clusters}"
-                    );
-                }
-            }
-        }
-    }
 
     /// Past the cap the oldest matches go: the newest output matters most.
     #[test]
@@ -690,12 +514,18 @@ mod tests {
         }
         let mut state = SearchState::new(&SearchQuery::literal("x")).unwrap();
         state.sync(&term, 0, 8);
+        // Small steps: the history arrives in several chunks, newest first.
+        let mut steps = 0;
+        while state.step(&term, 16) {
+            steps += 1;
+        }
+        assert!(steps > 1, "{steps} steps");
         let status = state.status();
         assert_eq!(
             (status.total_matches, status.truncated),
             (MAX_MATCHES, true)
         );
-        let rows = |m: Option<&MatchSpan>| m.map(|m| m.start.1);
+        let rows = |m: Option<&MatchSpan>| m.map(|m| m.start.row);
         assert_eq!(
             rows(state.matches.spans.front()),
             Some((lines - MAX_MATCHES) as u64)
@@ -703,17 +533,18 @@ mod tests {
         assert_eq!(rows(state.matches.spans.back()), Some(lines as u64 - 1));
     }
 
-    /// A row printed under other width rules is read from the terminal instead.
     #[test]
-    fn reads_rows_the_prediction_misses() {
-        let mut term = terminal(true, "\u{2764}\u{fe0f}x".as_bytes());
-        term.vt_write(b"\x1b[?2027l");
-        let text = rows_text(&term, 0).unwrap();
-        let mut cells = RowCells::new(false);
+    fn previews_keep_some_context() {
+        let line = format!("{} needle {}", "a".repeat(100), "b".repeat(100));
+        let at = line.find("needle").unwrap();
+        let preview = preview_window(&line, at..at + 6);
+        let context = PREVIEW_CONTEXT - 1;
         assert_eq!(
-            cells.columns(&term, 0, &text, text.find('x').unwrap()),
-            (2, 2)
+            preview.text,
+            format!("{} needle {}", "a".repeat(context), "b".repeat(context))
         );
-        assert!(cells.exact);
+        assert_eq!(&preview.text[preview.range], "needle");
+        let preview = preview_window("   needle   x  ", 3..9);
+        assert_eq!((preview.text.as_str(), preview.range), ("needle   x", 0..6));
     }
 }

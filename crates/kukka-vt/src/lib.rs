@@ -13,22 +13,27 @@
 //! `Vt` is `Send` but not `Sync`: keep it behind a mutex to share it between the reader
 //! thread and the UI thread.
 
+mod accessibility;
 mod event;
 mod input;
 mod keycode;
 mod osc;
 mod render;
 mod search;
+mod status;
+mod text;
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use libghostty_vt::screen::TrackedGridRef;
-use libghostty_vt::selection::FormatOptions;
 use libghostty_vt::selection::gesture::{DragEvent, Gesture, PressEvent, ReleaseEvent};
+use libghostty_vt::selection::{FormatOptions, Selection};
 use libghostty_vt::terminal::{
-    ClipboardLocation, ClipboardMime, ColorScheme as GhosttyColorScheme, ConformanceLevel,
+    ClipboardLocation, ClipboardMime, ColorScheme as GhosttyColorScheme, CompressionActivity,
+    CompressionMode, CompressionResult, ConformanceLevel,
     DeviceAttributeFeature, DeviceAttributes, DeviceType, Mode, Point, PointCoordinate, PointSpace,
     PrimaryDeviceAttributes, ProgressState, ScrollViewport, SecondaryDeviceAttributes,
     SizeReportSize, TertiaryDeviceAttributes,
@@ -43,7 +48,10 @@ pub use render::{
     CellFlags, CursorState, Dirty, Highlight, PendingRender, RenderFrame, RenderView, RowPrompt,
     RowView, VtCell, VtColor,
 };
-pub use search::{SearchCase, SearchQuery, SearchStatus};
+pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
+pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
+pub use accessibility::AccessibilityText;
+pub use text::{LineText, ScreenPoint};
 
 use osc::OscSniffer;
 
@@ -126,6 +134,18 @@ pub fn default_palette() -> [Rgb; 256] {
 }
 
 /// Parse a colour as Ghostty does: `#rgb`, `#rrggbb`, `rgb:r/g/b` or an X11 name.
+/// The answer to an OSC 52 clipboard read ([`VtEvent::ClipboardRead`]): `text` for the
+/// clipboard the program asked about, to write to the PTY.
+pub fn clipboard_reply(target: ClipboardTarget, text: &str) -> Vec<u8> {
+    use base64::Engine;
+    let selection = match target {
+        ClipboardTarget::Standard => 'c',
+        ClipboardTarget::Primary => 'p',
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(text);
+    format!("\x1b]52;{selection};{data}\x1b\\").into_bytes()
+}
+
 pub fn parse_color(text: &str) -> Option<Rgb> {
     style::RgbColor::parse(text).ok().map(from_rgb)
 }
@@ -224,6 +244,11 @@ struct PromptMark {
     exit_code: Option<i32>,
 }
 
+/// Back to defaults for a new program, contents kept: soft reset (DECSTR), mouse reporting
+/// and focus events off, no bracketed paste or synchronized output, normal cursor keys and
+/// keypad, kitty keyboard flags cleared.
+const FRESH_START: &[u8] = b"\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?2026l\x1b[?1l\x1b>\x1b[=0;1u";
+
 /// Prompt marks kept per terminal; the oldest are dropped first.
 const MAX_PROMPT_MARKS: usize = 10_000;
 
@@ -242,9 +267,20 @@ pub struct Vt {
     drag: DragEvent<'static>,
     release: ReleaseEvent<'static>,
     search: Option<search::SearchState>,
+    /// The search status last handed out by `take_search_update`.
+    search_reported: SearchStatus,
+    /// The engine's compression activity when a compression pass last finished.
+    compressed_at: Option<CompressionActivity>,
+    /// The generation and viewport top `content_counter` was counted for.
+    content_seen: (u64, u64),
+    content_counter: u64,
     /// Bumped whenever the screen contents may have changed, so searches know to catch up.
     generation: u64,
     marks: Vec<PromptMark>,
+    /// Where the user started typing the current command (OSC 133 `B`).
+    command_start: Option<TrackedGridRef>,
+    /// Where the last command's output starts (OSC 133 `C`).
+    last_output: Option<TrackedGridRef>,
     // Declared last so it is dropped after everything that refers into it.
     term: Terminal<'static, 'static>,
 }
@@ -258,9 +294,56 @@ unsafe impl Send for Vt {}
 
 impl Vt {
     pub fn new(cols: u16, rows: u16) -> Result<Self> {
-        let cols = cols.max(1);
-        let rows = rows.max(1);
-        let mut term = Terminal::new(cols, rows)?;
+        Self::with_terminal(Terminal::new(cols.max(1), rows.max(1))?)
+    }
+
+    /// A terminal restored from a [`Vt::snapshot`]: screen and scrollback as they were,
+    /// ready for a new program. The modes a program set are back to their defaults (it
+    /// left the alternate screen, reports no mouse, takes plain keys) and the cursor starts
+    /// a fresh line. Snapshots from another engine version may not decode; start without
+    /// the contents then.
+    pub fn restore(snapshot: &[u8]) -> Result<Self> {
+        let term = libghostty_vt::snapshot::Decoder::new_buf(snapshot)?.decode()?;
+        let mut vt = Self::with_terminal(term)?;
+        // Not unconditionally: on the primary screen 1049 would restore a saved cursor.
+        if vt.alt_screen() {
+            vt.term.vt_write(b"\x1b[?1049l");
+        }
+        vt.term.vt_write(FRESH_START);
+        if vt.term.cursor_x().unwrap_or(0) > 0 {
+            vt.term.vt_write(b"\r\n");
+        }
+        Ok(vt)
+    }
+
+    /// Compress the scrollback, one bounded step: the engine's storage only, contents and
+    /// the byte budget stay. For when the terminal is idle. Returns whether more work
+    /// remains; once a pass finished, nothing more is done until the terminal changes.
+    pub fn compress_scrollback(&mut self) -> bool {
+        let activity = self.term.compression_activity().ok();
+        if activity.is_some() && activity == self.compressed_at {
+            return false;
+        }
+        match self.term.compress(CompressionMode::Incremental) {
+            Ok(CompressionResult::Pending) => true,
+            // Done, unsupported on this platform or failed: not again before a change.
+            _ => {
+                self.compressed_at = self.term.compression_activity().ok();
+                false
+            }
+        }
+    }
+
+    /// The whole terminal (screen, scrollback, modes) as an engine snapshot, for
+    /// [`Vt::restore`] after a restart.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.term.encode_snapshot(&mut out)?;
+        Ok(out)
+    }
+
+    fn with_terminal(mut term: Terminal<'static, 'static>) -> Result<Self> {
+        let (cols, rows) = (term.cols()?, term.rows()?);
         let effects = Rc::new(RefCell::new(Effects::default()));
         install_effects(&mut term, &effects)?;
         term.set_terminfo_name("xterm-256color")?;
@@ -278,8 +361,14 @@ impl Vt {
             drag: DragEvent::new()?,
             release: ReleaseEvent::new()?,
             search: None,
+            search_reported: SearchStatus::default(),
+            compressed_at: None,
+            content_seen: (u64::MAX, 0),
+            content_counter: 0,
             generation: 0,
             marks: Vec::new(),
+            command_start: None,
+            last_output: None,
             term,
         })
     }
@@ -293,9 +382,16 @@ impl Vt {
             let (used, event) = self.osc.next(bytes);
             self.term.vt_write(&bytes[..used]);
             bytes = &bytes[used..];
+            if let Some(reply) = self.osc.take_reply() {
+                self.effects.borrow_mut().replies.extend_from_slice(reply);
+            }
             if let Some(event) = event {
-                self.on_sniffed(&event);
-                self.effects.borrow_mut().events.push(event);
+                let command_line = self.on_sniffed(&event);
+                let mut effects = self.effects.borrow_mut();
+                effects.events.push(event);
+                effects
+                    .events
+                    .extend(command_line.map(VtEvent::CommandLine));
             }
         }
     }
@@ -305,9 +401,20 @@ impl Vt {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    fn on_sniffed(&mut self, event: &VtEvent) {
+    /// Track what a shell integration mark says; returns the command line when a command
+    /// starts.
+    fn on_sniffed(&mut self, event: &VtEvent) -> Option<String> {
         match event {
             VtEvent::Semantic(SemanticMark::PromptStart { .. }) => self.add_prompt_mark(),
+            VtEvent::Semantic(SemanticMark::CommandStart) => {
+                self.command_start = self.track_cursor();
+            }
+            VtEvent::Semantic(SemanticMark::CommandExecuted) => {
+                let command_line = self.command_line();
+                self.command_start = None;
+                self.last_output = self.track_cursor();
+                return command_line;
+            }
             VtEvent::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
                 if let Some(mark) = self.marks.last_mut() {
                     mark.exit_code = *exit_code;
@@ -315,14 +422,58 @@ impl Vt {
             }
             _ => {}
         }
+        None
+    }
+
+    fn track_cursor(&self) -> Option<TrackedGridRef> {
+        let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
+        let point = Point::Active(PointCoordinate { x, y: y.into() });
+        self.term.track_grid_ref(point).ok()
+    }
+
+    /// The text from the end of the prompt to the cursor, where the output starts.
+    fn command_line(&self) -> Option<String> {
+        let start = self.command_start.as_ref()?.snapshot(&self.term).ok()??;
+        let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
+        // The command ends before the cursor: on the row above when it is at the start of
+        // a row, as after the shell's newline.
+        let end = match x.checked_sub(1) {
+            Some(x) => PointCoordinate { x, y: y.into() },
+            None => PointCoordinate {
+                x: self.size.cols - 1,
+                y: u32::from(y.checked_sub(1)?),
+            },
+        };
+        let end = self.term.grid_ref(Point::Active(end)).ok()?;
+        let selection = Selection::new(start, end, false);
+        let options = FormatOptions::new()
+            .with_unwrap(true)
+            .with_trim(true)
+            .with_selection(&selection);
+        let bytes = self.term.format_selection_alloc(None, options).ok()??;
+        let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Select the output of the command at viewport cell `at` (OSC 133 marks), or with
+    /// `None` of the last command run. Returns whether there was one.
+    pub fn select_command_output(&mut self, at: Option<CellPoint>) -> Result<bool> {
+        let grid_ref = match at {
+            Some(at) => viewport_ref(&self.term, self.size, at)?,
+            None => match self.last_output.as_ref().map(|r| r.snapshot(&self.term)) {
+                Some(Ok(Some(grid_ref))) => grid_ref,
+                _ => return Ok(false),
+            },
+        };
+        let Some(selection) = self.term.select_output(grid_ref)? else {
+            return Ok(false);
+        };
+        self.term.set_selection(Some(&selection))?;
+        Ok(true)
     }
 
     fn add_prompt_mark(&mut self) {
-        let (Ok(x), Ok(y)) = (self.term.cursor_x(), self.term.cursor_y()) else {
-            return;
-        };
-        let point = Point::Active(PointCoordinate { x, y: y.into() });
-        let Ok(at) = self.term.track_grid_ref(point) else {
+        let Some(at) = self.track_cursor() else {
             return;
         };
         self.marks.retain(|mark| mark.at.has_value());
@@ -391,6 +542,24 @@ impl Vt {
         self.term.reset();
         self.marks.clear();
         self.touch();
+    }
+
+    /// The colours in effect: the defaults set with [`Vt::set_colors`] unless the program
+    /// changed them (OSC 4, 10, 11, 12).
+    pub fn colors(&self) -> TermColors {
+        let defaults = TermColors::default();
+        let rgb = |color: std::result::Result<Option<style::RgbColor>, libghostty_vt::Error>| {
+            color.ok().flatten().map(from_rgb)
+        };
+        TermColors {
+            foreground: rgb(self.term.fg_color()).unwrap_or(defaults.foreground),
+            background: rgb(self.term.bg_color()).unwrap_or(defaults.background),
+            cursor: rgb(self.term.cursor_color()),
+            palette: self
+                .term
+                .color_palette()
+                .map_or(defaults.palette, |palette| palette.0.map(from_rgb)),
+        }
     }
 
     pub fn set_colors(&mut self, colors: &TermColors) -> Result<()> {
@@ -729,6 +898,34 @@ impl Vt {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// The text of the viewport, or with `scrollback` of the whole history and screen:
+    /// soft wraps joined, trailing spaces trimmed (like copied text).
+    pub fn text(&self, scrollback: bool) -> Result<String> {
+        let selection = if scrollback {
+            self.term.select_all()?
+        } else {
+            let last = CellPoint {
+                col: self.size.cols.saturating_sub(1),
+                row: self.size.rows.saturating_sub(1),
+            };
+            let start = viewport_ref(&self.term, self.size, CellPoint { col: 0, row: 0 })?;
+            Some(Selection::new(
+                start,
+                viewport_ref(&self.term, self.size, last)?,
+                false,
+            ))
+        };
+        let Some(selection) = selection else {
+            return Ok(String::new());
+        };
+        let options = FormatOptions::new()
+            .with_unwrap(true)
+            .with_trim(true)
+            .with_selection(&selection);
+        let bytes = self.term.format_selection_alloc(None, options)?;
+        Ok(bytes.map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned()))
+    }
+
     /// The OSC 8 hyperlink under `at`, if any.
     pub fn hyperlink_at(&self, at: CellPoint) -> Option<String> {
         let grid_ref = viewport_ref(&self.term, self.size, at).ok()?;
@@ -744,17 +941,144 @@ impl Vt {
         (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
     }
 
+    /// The OSC 8 hyperlink under `at` and the run of cells with it on that row.
+    pub fn hyperlink_span(&self, at: CellPoint) -> Option<(String, ScreenPoint, ScreenPoint)> {
+        let uri = self.hyperlink_at(at)?;
+        let same = |col| self.hyperlink_at(CellPoint { col, row: at.row }).as_ref() == Some(&uri);
+        let (mut first, mut last) = (at.col, at.col);
+        while first > 0 && same(first - 1) {
+            first -= 1;
+        }
+        while last + 1 < self.size.cols && same(last + 1) {
+            last += 1;
+        }
+        let row = self.viewport_top() + u64::from(at.row);
+        Some((
+            uri,
+            ScreenPoint::new(first, row),
+            ScreenPoint::new(last, row),
+        ))
+    }
+
+    /// Screen row at the top of the viewport.
+    pub fn viewport_top(&self) -> u64 {
+        self.scrollbar().offset
+    }
+
+    /// The viewport as text for screen readers, with the cursor and the selection as
+    /// offsets into it.
+    pub fn accessibility_text(&self) -> AccessibilityText {
+        let cursor = self.term.scrollback_rows().ok().map(|scrollback| {
+            let at = self.cursor();
+            let scrollback = u64::try_from(scrollback).unwrap_or(u64::MAX);
+            ScreenPoint::new(at.col, scrollback + u64::from(at.row))
+        });
+        let selection = self.selection_range().map(|(start, end, _)| (start, end));
+        accessibility::accessibility_text(
+            &self.term,
+            self.viewport_top(),
+            self.size.rows,
+            cursor,
+            selection,
+        )
+    }
+
+    /// The selection's ends in screen coordinates, in reading order (a block: its top-left
+    /// and bottom-right corners), and whether it is a block.
+    pub fn selection_range(&self) -> Option<(ScreenPoint, ScreenPoint, bool)> {
+        let selection = self.term.selection().ok()??;
+        let point = |grid_ref| {
+            let p = self
+                .term
+                .point_from_grid_ref(&grid_ref, PointSpace::Screen)
+                .ok()??;
+            Some(ScreenPoint::new(p.x, u64::from(p.y)))
+        };
+        let (a, b) = (point(selection.start())?, point(selection.end())?);
+        Some(if selection.is_rectangle() {
+            (
+                ScreenPoint::new(a.col.min(b.col), a.row.min(b.row)),
+                ScreenPoint::new(a.col.max(b.col), a.row.max(b.row)),
+                true,
+            )
+        } else {
+            (a.min(b), a.max(b), false)
+        })
+    }
+
+    /// A number that changes whenever the visible text may have: output, resizes, resets,
+    /// scrolling. For accessibility change notifications.
+    pub fn content_generation(&mut self) -> u64 {
+        let now = (self.generation, self.viewport_top());
+        if self.content_seen != now {
+            self.content_seen = now;
+            self.content_counter += 1;
+        }
+        self.content_counter
+    }
+
+    /// Where a screen cell is in the viewport, if it is visible.
+    pub fn to_viewport(&self, at: ScreenPoint) -> Option<CellPoint> {
+        let row = at.row.checked_sub(self.viewport_top())?;
+        let row = u16::try_from(row)
+            .ok()
+            .filter(|&row| row < self.size.rows)?;
+        Some(CellPoint { col: at.col, row })
+    }
+
+    /// The logical line (soft wraps joined) through viewport cell `at`, and the byte offset
+    /// of that cell's text in it. `None` for a blank cell past the end of its row's text.
+    pub fn line_at(&self, at: CellPoint) -> Option<(LineText, usize)> {
+        let y = self.viewport_top() + u64::from(at.row.min(self.size.rows - 1));
+        let line = text::line_through(&self.term, y)?;
+        let col = at.col.min(self.size.cols - 1);
+        let byte = line.byte_at(&self.term, y, col, &mut text::row_cells(&self.term))?;
+        Some((line, byte))
+    }
+
+    /// The cells bytes `range` of `line` cover: the first and the last. `None` for an empty
+    /// range or one outside the text.
+    pub fn line_cells(
+        &self,
+        line: &LineText,
+        range: Range<usize>,
+    ) -> Option<(ScreenPoint, ScreenPoint)> {
+        let text = line.text();
+        let valid = !range.is_empty()
+            && range.end <= text.len()
+            && text.is_char_boundary(range.start)
+            && text.is_char_boundary(range.end);
+        valid.then(|| line.span(&self.term, range, &mut text::row_cells(&self.term)))
+    }
+
+    /// Select the cells from `start` to `end` (inclusive); `block` selects the rectangle.
+    pub fn select_cells(
+        &mut self,
+        start: ScreenPoint,
+        end: ScreenPoint,
+        block: bool,
+    ) -> Result<()> {
+        let at = |p: ScreenPoint| {
+            text::point(&self.term, p.col.min(self.size.cols - 1), p.row)
+                .ok_or(Error::Engine(libghostty_vt::Error::InvalidValue))
+        };
+        let (start, end) = (at(start)?, at(end)?);
+        let selection = Selection::new(self.term.grid_ref(start)?, self.term.grid_ref(end)?, block);
+        self.term.set_selection(Some(&selection))?;
+        Ok(())
+    }
+
     /// Start (or change) a search of the screen and scrollback: literal or regex, smart
     /// case by default, matching across soft wraps. An empty pattern clears the search.
-    /// Later output is searched as it arrives.
+    /// The screen and the newest history are searched now (a short scrollback entirely),
+    /// the rest by [`Vt::search_step`]; later output is searched as it arrives.
     pub fn search(&mut self, query: &SearchQuery) -> Result<SearchStatus> {
         if query.pattern.is_empty() {
             self.search = None;
             return Ok(SearchStatus::default());
         }
-        let state = search::SearchState::new(query)
-            .map_err(|err| Error::InvalidPattern(err.to_string()))?;
-        self.search = Some(state);
+        self.search = Some(search::SearchState::new(query)?);
+        self.search_step();
         Ok(self.search_progress())
     }
 
@@ -771,25 +1095,79 @@ impl Vt {
         search.status()
     }
 
+    /// History is left to search: keep calling [`Vt::search_step`], off the UI and render
+    /// threads.
+    pub fn search_pending(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(search::SearchState::pending)
+    }
+
+    /// Search the next part of the history, a bounded amount of work (about a millisecond).
+    /// Returns whether more remains.
+    pub fn search_step(&mut self) -> bool {
+        let Some(search) = &mut self.search else {
+            return false;
+        };
+        search.sync(&self.term, self.generation, self.size.cols);
+        search.step(&self.term, search::HISTORY_CHUNK_ROWS)
+    }
+
+    /// The search status if it changed since the last call (also when the search was
+    /// cleared), for change notifications. Does not search itself.
+    pub fn take_search_update(&mut self) -> Option<SearchStatus> {
+        let status = self
+            .search
+            .as_ref()
+            .map(search::SearchState::status)
+            .unwrap_or_default();
+        (status != self.search_reported).then(|| {
+            self.search_reported = status;
+            status
+        })
+    }
+
     /// Select the next match towards older output (`older`) or newer output, scrolling it
-    /// into view. Wraps around.
+    /// into view. Wraps around; history not searched yet is searched first.
     pub fn search_select(&mut self, older: bool) -> SearchStatus {
         let top = self.scrollbar().offset;
         let rows = self.size.rows;
-        let status = self.search_progress();
-        let Some(found) = self
+        self.search_progress();
+        let found = self
             .search
             .as_mut()
-            .and_then(|search| search.select(older, top, rows))
-        else {
-            return status;
-        };
-        if found.start.1 < top || found.end.1 >= top + u64::from(rows) {
-            let target = found.start.1.saturating_sub(u64::from(rows / 2));
-            self.term
-                .scroll_viewport(ScrollViewport::Row(usize::try_from(target).unwrap_or(0)));
+            .and_then(|search| search.select(&self.term, older, top, rows));
+        self.reveal_match(found)
+    }
+
+    /// Select match `index` (0 is the newest, as in [`SearchStatus::selected`]) and scroll
+    /// it into view.
+    pub fn search_select_index(&mut self, index: usize) -> SearchStatus {
+        self.search_progress();
+        let found = self
+            .search
+            .as_mut()
+            .and_then(|search| search.select_index(index));
+        self.reveal_match(found)
+    }
+
+    fn reveal_match(&mut self, found: Option<search::MatchSpan>) -> SearchStatus {
+        if let Some(found) = found {
+            let top = self.scrollbar().offset;
+            let rows = u64::from(self.size.rows);
+            if found.start.row < top || found.end.row >= top + rows {
+                let target = found.start.row.saturating_sub(rows / 2);
+                self.term
+                    .scroll_viewport(ScrollViewport::Row(usize::try_from(target).unwrap_or(0)));
+            }
         }
         self.search_progress()
+    }
+
+    /// Match `index` (0 is the newest) in its line, for a list of results.
+    pub fn search_preview(&mut self, index: usize) -> Option<MatchPreview> {
+        self.search_progress();
+        self.search.as_ref()?.preview(&self.term, index)
     }
 
     /// Start rendering: copies what changed into `view` and collects overlays. Only this

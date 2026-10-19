@@ -3,20 +3,65 @@
 //! overlays placed, and rows that did not change left untouched.
 
 use kukka_frame::{
-    Attrs, Cell, CellRect, Cursor, CursorShape, Frame, Overlay, OverlayKind, Rgb, Row, Style,
+    Attrs, Cell, CellRect, Cursor, CursorShape, Frame, Overlay, OverlayKind, Preedit, Rgb, Row,
+    Style,
 };
-use kukka_vt::{CellFlags, Dirty, RenderFrame, TermColors, VtCell, VtColor};
+use kukka_vt::{CellFlags, Dirty, RenderFrame, ScreenPoint, TermColors, Vt, VtCell, VtColor};
 
 use crate::theme::{Theme, ensure_contrast, mix};
 
 /// Per-call state the frame depends on besides the terminal.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FrameInputs {
+pub(crate) struct FrameInputs<'a> {
     pub(crate) focused: bool,
     /// Blink phase of a blinking cursor.
     pub(crate) cursor_blink_on: bool,
     /// Redraw everything (theme change, first frame).
     pub(crate) force_full: bool,
+    /// The link under the pointer, and the one the frame shows now.
+    pub(crate) hover: Option<HoverSpan>,
+    pub(crate) hover_drawn: Option<HoverSpan>,
+    /// Text the input method is composing, with the caret as a byte offset.
+    pub(crate) preedit: Option<(&'a str, usize)>,
+}
+
+/// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HoverSpan {
+    start: (u16, u16),
+    end: (u16, u16),
+}
+
+impl HoverSpan {
+    /// The visible part of the cells from `start` to `end`.
+    pub(crate) fn visible(vt: &Vt, start: ScreenPoint, end: ScreenPoint) -> Option<Self> {
+        let top = vt.viewport_top();
+        let size = vt.size();
+        let bottom = top + u64::from(size.rows);
+        if end.row < top || start.row >= bottom {
+            return None;
+        }
+        let row = |r: u64| u16::try_from(r - top).unwrap_or(u16::MAX);
+        let start = if start.row < top {
+            (0, 0)
+        } else {
+            (row(start.row), start.col)
+        };
+        let end = if end.row >= bottom {
+            (size.rows - 1, size.cols.saturating_sub(1))
+        } else {
+            (row(end.row), end.col)
+        };
+        Some(Self { start, end })
+    }
+
+    fn contains(self, row: u16, col: u16) -> bool {
+        (self.start..=self.end).contains(&(row, col))
+    }
+
+    fn rows(self) -> std::ops::RangeInclusive<u16> {
+        self.start.0..=self.end.0
+    }
 }
 
 /// Update `frame` from `render`. Returns whether anything visible changed.
@@ -24,7 +69,7 @@ pub(crate) fn fill(
     frame: &mut Frame,
     render: &mut RenderFrame<'_>,
     theme: &Theme,
-    inputs: FrameInputs,
+    inputs: FrameInputs<'_>,
 ) -> kukka_vt::Result<bool> {
     let cols = render.cols();
     let rows = render.rows();
@@ -63,21 +108,59 @@ pub(crate) fn fill(
         })?;
     }
     render.mark_clean()?;
+    let hover_changed = underline_hover(frame, inputs.hover, inputs.hover_drawn);
 
     let cursor = cursor(frame, render, theme, &colors, inputs);
     let overlays = overlays(render, theme);
+    // The composition sits at the cursor, also while the program hides it.
+    let preedit = inputs.preedit.and_then(|(text, caret)| {
+        let at = render.cursor().position?;
+        Some(Preedit {
+            text: text.to_owned(),
+            cursor_byte: caret.min(text.len()),
+            col: at.col,
+            row: at.row,
+            fg: colors.foreground,
+            bg: colors.background,
+        })
+    });
     let background = colors.background;
     let changed = full
         || any_row
+        || hover_changed
+        || preedit != frame.preedit
         || cursor != frame.cursor
         || overlays != frame.overlays
         || background != frame.background
         || theme.background_opacity != frame.background_opacity;
     frame.cursor = cursor;
+    frame.preedit = preedit;
     frame.overlays = overlays;
     frame.background = background;
     frame.background_opacity = theme.background_opacity;
     Ok(changed)
+}
+
+/// Mark the cells of the link under the pointer `HOVERED_LINK` (again, on rows the engine
+/// rewrote) and unmark the previous one; rows that change are flagged dirty.
+fn underline_hover(frame: &mut Frame, now: Option<HoverSpan>, drawn: Option<HoverSpan>) -> bool {
+    let mut changed = false;
+    let rows = now.into_iter().chain(drawn).flat_map(HoverSpan::rows);
+    for y in rows {
+        let Some(row) = frame.rows.get_mut(usize::from(y)) else {
+            continue;
+        };
+        for (x, cell) in row.cells.iter_mut().enumerate() {
+            let x = u16::try_from(x).unwrap_or(u16::MAX);
+            let hovered = now.is_some_and(|span| span.contains(y, x));
+            if cell.style.attrs.contains(Attrs::HOVERED_LINK) != hovered {
+                cell.style.attrs.set(Attrs::HOVERED_LINK, hovered);
+                row.dirty = true;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn blank_cell(colors: &TermColors) -> Cell {
@@ -156,7 +239,7 @@ fn cursor(
     render: &RenderFrame<'_>,
     theme: &Theme,
     colors: &TermColors,
-    inputs: FrameInputs,
+    inputs: FrameInputs<'_>,
 ) -> Option<Cursor> {
     let state = render.cursor();
     let at = state.position?;

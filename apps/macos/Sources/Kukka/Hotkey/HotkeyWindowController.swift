@@ -1,8 +1,10 @@
 import AppKit
+import KukkaModel
 
-/// Dropdown ("quake") terminal toggled by a global shortcut: slides down from the top of
-/// the screen with the pointer, floats over full-screen apps and every Space, and slides
-/// away when it loses focus, handing focus back to the previous app.
+/// Dropdown ("quake") terminal toggled by a global shortcut, configured by `[hotkey]`:
+/// slides in from a screen edge (or appears centred / full screen) on the chosen screen,
+/// can float over full-screen apps on every Space, and hides when it loses focus, handing
+/// focus back to the previous app.
 final class HotkeyWindowController {
     private let windows: TerminalWindows
     private let panel: NSWindow = HotkeyPanel()
@@ -11,16 +13,18 @@ final class HotkeyWindowController {
     private var previousApp: NSRunningApplication?
     private var animating = false
     private var resignObserver: NSObjectProtocol?
-
-    /// Fraction of the screen height the window covers.
-    var heightFraction: CGFloat = 0.4
+    /// Where it slides back to when hidden.
+    private var hiddenFrame = NSRect.zero
 
     init(windows: TerminalWindows) {
         self.windows = windows
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hide() }
+            MainActor.assumeIsolated {
+                guard let self, self.core.configBool("hotkey.hide_on_focus_loss") != false else { return }
+                self.hide()
+            }
         }
     }
 
@@ -29,6 +33,16 @@ final class HotkeyWindowController {
     }
 
     var isVisible: Bool { panel.isVisible }
+    private var core: Core { windows.core }
+
+    /// `hotkey.screen`: the screen with the pointer, with the focused window, or the primary.
+    private var targetScreen: NSScreen? {
+        switch core.configString("hotkey.screen") {
+        case "focused": NSApp.keyWindow?.screen ?? NSScreen.main
+        case "primary": NSScreen.screens.first
+        default: NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        }
+    }
 
     func toggle() {
         if panel.isVisible, panel.isKeyWindow { hide() } else { show() }
@@ -36,19 +50,22 @@ final class HotkeyWindowController {
 
     func show() {
         guard !animating else { return }
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
-        guard let screen else { return }
+        guard let screen = targetScreen else { return }
         if !NSApp.isActive { previousApp = NSWorkspace.shared.frontmostApplication }
         if windows.groups[coreWindow] == nil {
             windows.pendingPanel = panel
             coreWindow = windows.core.openWindow()
         }
 
-        let visible = screen.visibleFrame
-        let height = (screen.frame.height * heightFraction).rounded()
-        let target = NSRect(x: visible.minX, y: visible.maxY - height, width: visible.width, height: height)
+        panel.collectionBehavior = core.configBool("hotkey.all_workspaces") != false
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.moveToActiveSpace, .ignoresCycle]
+        let (target, hidden) = HotkeyGeometry.frames(
+            position: core.configString("hotkey.position") ?? "top",
+            percent: core.configNumber("hotkey.size") ?? 40,
+            visible: screen.visibleFrame, full: screen.frame)
+        hiddenFrame = hidden
         if !panel.isVisible {
-            panel.setFrame(target.offsetBy(dx: 0, dy: height), display: false)
+            panel.setFrame(hidden, display: false)
         }
         FocusPolicy.show(panel)
         FocusPolicy.activate()
@@ -61,8 +78,7 @@ final class HotkeyWindowController {
 
     func hide() {
         guard panel.isVisible, !animating else { return }
-        let frame = panel.frame
-        animate(to: frame.offsetBy(dx: 0, dy: frame.height)) { [weak self] in
+        animate(to: hiddenFrame == .zero ? panel.frame : hiddenFrame) { [weak self] in
             guard let self else { return }
             self.panel.orderOut(nil)
             if let app = self.previousApp, app != NSRunningApplication.current {
@@ -75,7 +91,7 @@ final class HotkeyWindowController {
     private func animate(to frame: NSRect, completion: @escaping @MainActor () -> Void) {
         animating = true
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
+            context.duration = (core.configNumber("hotkey.animation_ms") ?? 150) / 1000
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().setFrame(frame, display: true)
         } completionHandler: { [weak self] in

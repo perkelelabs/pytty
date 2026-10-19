@@ -1,4 +1,5 @@
 import AppKit
+import KukkaCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var shared: AppDelegate { NSApp.delegate as! AppDelegate }
@@ -6,17 +7,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var core: Core!
     private(set) var windows: TerminalWindows!
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
+    private lazy var settings = SettingsWindowController(model: SettingsModel(core: core))
+    var settingsWindow: SettingsWindowController { settings }
     private var hotKey: GlobalHotKey?
+    private var hotKeyShortcut: String?
     private var appearanceObservation: NSKeyValueObservation?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         core = Core()
+        // Before the first window, so every session gets KUKKA_SOCKET. Smoke runs use a
+        // private socket and never take over the real one.
+        core.startIPC(socketPath: FocusPolicy.isSmokeTest
+            ? NSTemporaryDirectory() + "kukka-smoke-\(ProcessInfo.processInfo.processIdentifier).sock" : nil)
         windows = TerminalWindows(core: core)
+        windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         NSApp.mainMenu = MainMenu.build(core)
-        windows.onConfigReloaded = { [weak self] in
-            guard let self, let menu = NSApp.mainMenu else { return }
-            MainMenu.refresh(menu, self.core)
-        }
+        windows.onConfigChanged = { [weak self] in self?.configChanged() }
         NSWindow.allowsAutomaticWindowTabbing = true
         // Our View menu has the core's full screen item; stop AppKit from adding another.
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
@@ -50,16 +56,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if core.openWindow() == 0 { NSLog("kukka: could not start a shell") }
     }
 
-    /// The core's light/dark themes follow the system appearance.
+    /// The config was (re)loaded or edited: menus, hotkey, appearance, Settings.
+    private func configChanged() {
+        if let menu = NSApp.mainMenu { MainMenu.refresh(menu, core) }
+        registerHotKey()
+        applyAppearance()
+        settings.model.problem = windows.configProblem
+        settings.model.reload()
+    }
+
+    // MARK: Appearance
+
+    /// The system appearance, even while `theme.appearance` forces the app's.
+    private var systemIsDark: Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    /// The core picks dark / light colour schemes from the system appearance it is told about;
+    /// `theme.appearance` can force one for the window chrome too.
     private func followAppearance() {
         applyAppearance()
-        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.applyAppearance() }
-        }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(systemAppearanceChanged),
+            name: NSNotification.Name("AppleInterfaceThemeChangedNotification"), object: nil)
+    }
+
+    @objc private func systemAppearanceChanged() {
+        // The defaults value updates just after the notification.
+        DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
 
     private func applyAppearance() {
-        core.setAppearance(dark: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        core.setAppearance(dark: systemIsDark)
+        let forced: NSAppearance? = switch core.configString("theme.appearance") {
+        case "dark": NSAppearance(named: .darkAqua)
+        case "light": NSAppearance(named: .aqua)
+        default: nil
+        }
+        if NSApp.appearance?.name != forced?.name { NSApp.appearance = forced }
+    }
+
+    // MARK: Settings and config
+
+    @IBAction func showSettings(_ sender: Any?) { settings.show() }
+
+    /// Opens the config file in the user's editor, creating it from the template if needed.
+    func openConfigFile() {
+        if let pane = windows.keyPane ?? windows.anyPane {
+            core.perform("open_config", pane: pane)
+        } else if let path = core.configPath {
+            NSWorkspace.shared.open(URL(filePath: path))
+        }
     }
 
     // MARK: Actions when no terminal is focused
@@ -68,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @IBAction func performCoreAction(_ sender: Any?) {
         switch (sender as? NSMenuItem)?.representedObject as? String {
         case "new_window", "new_tab": newWindow()
+        case "open_config": openConfigFile()
         case "quit": NSApp.terminate(nil)
         default: break
         }
@@ -75,15 +123,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Hotkey window
 
-    /// Default ctrl+` until the core config provides the shortcut.
+    /// Registers `hotkey.shortcut` (empty turns it off); re-registers when it changes.
     private func registerHotKey() {
-        hotKey = GlobalHotKey(keyCode: 0x32, modifiers: .control) { [weak self] in
+        let shortcut = core.configString("hotkey.shortcut") ?? ""
+        guard shortcut != hotKeyShortcut else { return }
+        hotKeyShortcut = shortcut
+        hotKey = nil
+        let parsed = kukka_parse_shortcut(shortcut)
+        guard parsed.valid else {
+            if !shortcut.isEmpty { NSLog("kukka: invalid hotkey.shortcut \(shortcut)") }
+            return
+        }
+        var flags: NSEvent.ModifierFlags = []
+        if parsed.mods & UInt16(KUKKA_MODS_CTRL) != 0 { flags.insert(.control) }
+        if parsed.mods & UInt16(KUKKA_MODS_ALT) != 0 { flags.insert(.option) }
+        if parsed.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { flags.insert(.shift) }
+        if parsed.mods & UInt16(KUKKA_MODS_SUPER) != 0 { flags.insert(.command) }
+        hotKey = GlobalHotKey(keyCode: parsed.keycode, modifiers: flags) { [weak self] in
             self?.hotkeyWindow.toggle()
         }
-        if hotKey == nil { NSLog("kukka: could not register the hotkey window shortcut") }
+        if hotKey == nil { NSLog("kukka: could not register the hotkey window shortcut \(shortcut)") }
     }
 
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
+
+    // MARK: Command line tool
+
+    /// Links `Kukka.app/Contents/Resources/bin/kukka` into /usr/local/bin, asking for an
+    /// administrator password when that directory is not writable.
+    @IBAction func installCommandLineTool(_ sender: Any?) {
+        let source = Bundle.main.bundleURL.appending(path: "Contents/Resources/bin/kukka").path
+        let target = "/usr/local/bin/kukka"
+        let command = "mkdir -p /usr/local/bin && ln -sf '\(source)' \(target)"
+        let fm = FileManager.default
+        try? fm.removeItem(atPath: target)
+        if (try? fm.createSymbolicLink(atPath: target, withDestinationPath: source)) != nil {
+            return info("The kukka command is installed.", "\(target) now runs the CLI of this app.")
+        }
+        let alert = NSAlert()
+        alert.messageText = "Install the kukka command?"
+        alert.informativeText = "This links \(target) to the CLI inside Kukka.app. /usr/local/bin needs an "
+            + "administrator password. You can also run:\n\nsudo \(command)"
+        alert.addButton(withTitle: "Install")
+        alert.addButton(withTitle: "Copy Command")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let script = "do shell script \"\(command.replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
+            var error: NSDictionary?
+            NSAppleScript(source: script)?.executeAndReturnError(&error)
+            if let error { info("The kukka command was not installed.", "\(error[NSAppleScript.errorMessage] ?? error)") }
+            else { info("The kukka command is installed.", "\(target) now runs the CLI of this app.") }
+        case .alertSecondButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("sudo \(command)", forType: .string)
+        default:
+            break
+        }
+    }
+
+    private func info(_ message: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.runModal()
+    }
 
     @IBAction func toggleSecureKeyboardEntry(_ sender: Any?) {
         SecureInput.shared.isRequested.toggle()
@@ -97,7 +201,7 @@ extension AppDelegate: NSMenuItemValidation {
             item.state = SecureInput.shared.isRequested ? .on : .off
             return true
         case #selector(performCoreAction(_:)):
-            return ["new_window", "new_tab", "quit"].contains(item.representedObject as? String ?? "")
+            return ["new_window", "new_tab", "open_config", "quit"].contains(item.representedObject as? String ?? "")
         default:
             return true
         }

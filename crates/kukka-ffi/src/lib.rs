@@ -11,23 +11,31 @@
 //! - `KukkaApp` and everything taking it are main-thread only. The notify callback is the
 //!   only thing called from other threads.
 //! - A panic in an `extern "C"` function aborts instead of unwinding into Swift.
+//!
+//! macOS only: on other platforms the crate is empty, so `cargo check --workspace` works
+//! everywhere (the Windows and Linux apps use kukka-core directly).
+#![cfg(target_os = "macos")]
 
 mod app;
+mod config;
 mod event;
 mod input;
+mod search;
 mod snapshot;
 mod surface;
 
 use std::ffi::{CStr, CString, c_char};
 
 pub use app::*;
+pub use config::*;
 pub use event::*;
 pub use input::*;
+pub use search::*;
 pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 2;
+pub const KUKKA_ABI_VERSION: u32 = 3;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]

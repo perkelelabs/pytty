@@ -9,7 +9,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use kukka_core::{Config, Frame, GridSize, Session};
+use kukka_core::{Frame, GridSize, Session};
 use kukka_render::{FontConfig, MetalLayer, Padding, Renderer, SurfaceTarget};
 
 use crate::app::{KukkaApp, app, pane};
@@ -50,20 +50,6 @@ struct Inner {
 // time, under the mutex) touches it.
 unsafe impl Send for Inner {}
 
-/// The renderer font for a window font size, from the `[font]` config.
-fn font_config(config: &Config, points: f32) -> FontConfig {
-    let mut font = FontConfig {
-        families: config.font.family.iter().cloned().collect(),
-        size: points,
-        line_height: config.font.line_height,
-        ..FontConfig::default()
-    };
-    if !config.font.ligatures {
-        font.features = vec!["-calt".into(), "-liga".into()];
-    }
-    font
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KukkaGrid {
@@ -88,7 +74,7 @@ pub unsafe extern "C" fn kukka_app_initial_grid(app: *mut KukkaApp, pane: u64, f
     let Some(size) = app.ws.session(self::pane(pane)).map(|s| s.size()) else {
         return KukkaGrid::default();
     };
-    let font = font_config(app.ws.config(), font_points);
+    let font = app.ws.config().font_config(font_points);
     let Some(fonts) = log_err("fonts", kukka_text::Fonts::new(&font, scale)) else {
         return KukkaGrid::default();
     };
@@ -103,7 +89,8 @@ pub unsafe extern "C" fn kukka_app_initial_grid(app: *mut KukkaApp, pane: u64, f
 }
 
 /// Creates the surface for `pane`, drawing into `layer` (the view's `CAMetalLayer`) at
-/// `width` x `height` device pixels and `scale`, with the window's font size in points.
+/// `width` x `height` device pixels and `scale`, with the pane's font (its profile's font at
+/// the window's size).
 /// The renderer itself is created by the first `kukka_surface_draw`. NULL for an unknown
 /// pane.
 ///
@@ -118,7 +105,6 @@ pub unsafe extern "C" fn kukka_surface_new(
     width: u32,
     height: u32,
     scale: f32,
-    font_points: f32,
 ) -> *mut KukkaSurface {
     let app = unsafe { self::app(app) };
     let (Some(layer), Some(session)) = (NonNull::new(layer), app.ws.session_handle(self::pane(pane))) else {
@@ -130,7 +116,7 @@ pub unsafe extern "C" fn kukka_surface_new(
         frame: Frame::default(),
         size: (width.max(1), height.max(1)),
         scale,
-        font: font_config(app.ws.config(), font_points),
+        font: app.ws.pane_font_config(self::pane(pane)),
         padding: f32::from(app.ws.config().window.padding),
         stale: true,
         font_stale: false,
@@ -211,19 +197,23 @@ pub unsafe extern "C" fn kukka_surface_resize(surface: *mut KukkaSurface, width:
     }
 }
 
-/// The window's font size changed (or the config was reloaded: re-reads `[font]` and the
-/// padding). Takes effect on the next draw.
+/// The pane's font may have changed (window font size, config reload, profile switch):
+/// re-reads it and the padding. Takes effect on the next draw.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `surface` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_surface_set_font_size(surface: *mut KukkaSurface, app: *mut KukkaApp, points: f32) {
+pub unsafe extern "C" fn kukka_surface_reload_font(surface: *mut KukkaSurface, app: *mut KukkaApp, pane: u64) {
     let app = unsafe { self::app(app) };
     let mut s = unsafe { &*surface }.lock();
-    s.font = font_config(app.ws.config(), points);
-    s.padding = f32::from(app.ws.config().window.padding);
-    s.font_stale = true;
-    s.stale = true;
+    let font = app.ws.pane_font_config(self::pane(pane));
+    let padding = f32::from(app.ws.config().window.padding);
+    if font != s.font || padding != s.padding {
+        s.font = font;
+        s.padding = padding;
+        s.font_stale = true;
+        s.stale = true;
+    }
 }
 
 /// Applies pending size and font changes, brings the frame up to date and renders it if
@@ -265,6 +255,8 @@ pub struct KukkaSurfaceMetrics {
     pub padding: u32,
     pub cols: u16,
     pub rows: u16,
+    /// The terminal background as 0xRRGGBB (from the last frame; for veils over the pane).
+    pub background: u32,
     /// The cursor cell's rectangle in device pixels from the top-left (IME placement).
     pub cursor_x: u32,
     pub cursor_y: u32,
@@ -291,6 +283,10 @@ pub unsafe extern "C" fn kukka_surface_metrics(surface: *mut KukkaSurface) -> Ku
         cursor_x: padding + u32::from(col) * cw,
         cursor_y: padding + u32::from(row) * ch,
         cursor_width: if wide { 2 * cw } else { cw },
+        background: {
+            let b = s.frame.background;
+            u32::from(b.r) << 16 | u32::from(b.g) << 8 | u32::from(b.b)
+        },
     }
 }
 

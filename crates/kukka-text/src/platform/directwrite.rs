@@ -16,7 +16,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FACE_TYPE,
     DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory, IDWriteFactory,
     IDWriteFactory2, IDWriteFactory5, IDWriteFactory6, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
@@ -120,7 +120,7 @@ impl Rasterizer for DirectWriteRasterizer {
             None
         };
         // Without colour support (older Windows) the outline still draws, monochrome.
-        let bitmap = color.or_else(|| self.coverage(&run));
+        let bitmap = color.or_else(|| self.coverage(&run, options));
         drop(ManuallyDrop::into_inner(run.fontFace));
         bitmap
     }
@@ -176,17 +176,19 @@ impl DirectWriteRasterizer {
     }
 
     /// Grayscale coverage from `CreateGlyphRunAnalysis`.
-    fn coverage(&self, run: &DWRITE_GLYPH_RUN) -> Option<GlyphBitmap> {
+    fn coverage(&self, run: &DWRITE_GLYPH_RUN, options: RasterOptions) -> Option<GlyphBitmap> {
+        let stretch = DWRITE_MATRIX { m11: options.x_scale, m22: 1.0, ..Default::default() };
         let analysis = unsafe {
             self.factory.CreateGlyphRunAnalysis(
                 run,
-                None,
+                (options.x_scale != 1.0).then_some(&stretch as *const DWRITE_MATRIX),
                 DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
                 DWRITE_MEASURING_MODE_NATURAL,
                 DWRITE_GRID_FIT_MODE_DEFAULT,
                 DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                0.0,
-                0.0,
+                // DirectWrite's y axis points down.
+                options.offset[0],
+                -options.offset[1],
             )
         }
         .ok()?;

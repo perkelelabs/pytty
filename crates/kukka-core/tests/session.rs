@@ -4,10 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kukka_core::frame_types::OverlayKind;
+use kukka_core::frame_types::{Attrs, OverlayKind};
 use kukka_core::{
-    Event, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, Scroll, SearchQuery, Session, SessionConfig, Theme,
+    CellPoint, Event, Frame, GridSize, KeyCode, KeyEvent, LinkTarget, Mods, MouseAction,
+    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchQuery, Session,
+    SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -69,6 +70,10 @@ fn without_pty() -> bool {
 impl Harness {
     /// `None` where no working PTY exists (the test then passes without running).
     fn spawn(command: &[&str]) -> Option<Self> {
+        Self::spawn_with(command, |_| {})
+    }
+
+    fn spawn_with(command: &[&str], configure: impl FnOnce(&mut SessionConfig)) -> Option<Self> {
         if without_pty() {
             return None;
         }
@@ -80,7 +85,7 @@ impl Harness {
                 signal.cv.notify_all();
             })
         };
-        let config = SessionConfig {
+        let mut config = SessionConfig {
             command: command.iter().map(|s| (*s).to_owned()).collect(),
             // A quiet, predictable interactive sh, and cmd.exe with the same `$ ` prompt.
             env: vec![
@@ -96,6 +101,7 @@ impl Harness {
             },
             ..SessionConfig::default()
         };
+        configure(&mut config);
         Some(Self {
             session: Session::spawn(config, wakeup).expect("spawn"),
             signal,
@@ -388,6 +394,430 @@ fn searches_and_scrolls_back() {
 }
 
 #[test]
+fn searches_the_history_in_the_background() {
+    let Some(mut h) = Harness::spawn(&script(
+        "i=0; while [ $i -lt 6000 ]; do echo \"row $i\"; i=$((i+1)); done; echo done; read x",
+        "(for /l %i in (0,1,5999) do @echo row %i)& echo done& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for("all the output", |h| h.lines().iter().any(|l| l == "done"));
+    let first = h
+        .session
+        .search_query(&SearchQuery::regex(r"^row \d*7$"))
+        .unwrap();
+    assert!(!first.complete, "{first:?}");
+    // The worker searches the rest and reports it.
+    h.wait_for("the finished search", |h| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::SearchUpdated(status) if status.complete))
+    });
+    let done = h.session.search_status().unwrap();
+    assert_eq!((done.total_matches, done.complete), (600, true));
+    h.session.write(b"\n");
+}
+
+#[test]
+fn links_are_underlined_opened_and_smart_selected() {
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'go to https://example.com/a_(b). now'; read x",
+        "echo go to https://example.com/a_(b). now& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for_text("now");
+    let url = "https://example.com/a_(b)";
+    let at = CellPoint { col: 10, row: 0 };
+    let hit = h.session.hit_test(at).unwrap();
+    assert_eq!(
+        (hit.text.as_str(), hit.start, hit.end, hit.rule.as_str()),
+        (url, ScreenPoint::new(6, 0), ScreenPoint::new(30, 0), "url")
+    );
+    assert_eq!(hit.target, Some(LinkTarget::Url(url.into())));
+
+    // Hovering underlines exactly the link's cells.
+    assert!(h.session.set_hover(Some(at)).is_some());
+    assert_eq!(h.session.mouse_shape(), MouseShape::Pointer);
+    let hovered = |h: &Harness| {
+        h.frame.rows[0]
+            .cells
+            .iter()
+            .map(|c| c.style.attrs.contains(Attrs::HOVERED_LINK))
+            .collect::<Vec<_>>()
+    };
+    h.wait_for("the underline", |h| hovered(h)[6..=30].iter().all(|&u| u));
+    assert!(!hovered(&h)[5] && !hovered(&h)[31]);
+    assert!(h.session.open_link(None));
+    h.wait_for("the open request", |h| {
+        h.events.contains(&Event::OpenUrl(url.into()))
+    });
+    assert_eq!(h.session.set_hover(None), None);
+    h.wait_for("no underline", |h| hovered(h).iter().all(|&u| !u));
+
+    // Four clicks in a row select the link (two: a word, three: the line).
+    for _ in 0..4 {
+        h.click(MouseAction::Press, 10, 0);
+        h.click(MouseAction::Release, 10, 0);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some(url));
+    h.session.write(b"\n");
+}
+
+// Semantic history resolves paths against the directory the shell reports (OSC 7).
+#[cfg(unix)]
+#[test]
+fn file_paths_with_positions_open_in_the_editor() {
+    let dir = std::env::temp_dir().join(format!("kukka-semantic-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let script = format!(
+        "printf '\\033]7;file://localhost{}\\007src/main.rs:12:5: error'; read x",
+        dir.display()
+    );
+    let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", &script]) else {
+        return;
+    };
+    h.wait_for_text("error");
+    let hit = h.session.hit_test(CellPoint { col: 3, row: 0 }).unwrap();
+    assert_eq!(hit.text, "src/main.rs:12:5");
+    assert_eq!(
+        hit.target,
+        Some(LinkTarget::File {
+            path: dir.join("src/main.rs"),
+            line: Some(12),
+            column: Some(5)
+        })
+    );
+    assert!(h.session.open_link(Some(CellPoint { col: 0, row: 0 })));
+    h.wait_for("the open request", |h| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::OpenFile { line: Some(12), .. }))
+    });
+    // Not a file: nothing to open there.
+    assert!(!h.session.open_link(Some(CellPoint { col: 20, row: 0 })));
+    h.session.write(b"\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// cmd.exe sends no OSC 133 marks and ConPTY would not pass them on.
+#[cfg(unix)]
+#[test]
+fn finished_commands_are_timed_and_announced() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "read go; printf '\\033]133;A\\007$ \\033]133;B\\007make all\\r\\n\\033]133;C\\007built\\r\\n\\033]133;D;2\\007'; read x",
+    ]) else {
+        return;
+    };
+    // Every finished command is announced while the pane is in the background.
+    h.session
+        .set_command_notifications(Some(Duration::ZERO), true);
+    h.session.focus(false);
+    h.session.write(b"\n");
+    h.wait_for("the finished command", |h| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::CommandFinished { .. }))
+    });
+    let Some(Event::CommandFinished {
+        exit_code,
+        command_line,
+        ..
+    }) = h
+        .events
+        .iter()
+        .find(|e| matches!(e, Event::CommandFinished { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (*exit_code, command_line.as_deref()),
+        (Some(2), Some("make all"))
+    );
+    assert!(h.events.contains(&Event::Notification {
+        title: "make all".into(),
+        body: "Failed with exit status 2 after 0 s".into()
+    }));
+    assert!(h.session.select_command_output(None).unwrap());
+    assert_eq!(h.session.selected_text().as_deref(), Some("built"));
+    h.session.write(b"\n");
+}
+
+// cmd.exe cannot print these sequences, and ConPTY would not pass them on.
+#[cfg(unix)]
+#[test]
+fn programs_report_their_status() {
+    use kukka_core::{BlockedKind, ProgramState};
+
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033]7501;state=blocked:kind=question:app=agent:msg=UHJvY2VlZD8=\\033\\\\'; read a; printf '\\033]7501;state=done:app=agent\\033\\\\'; read b",
+    ]) else {
+        return;
+    };
+    let latest = |h: &Harness| {
+        h.events.iter().rev().find_map(|e| match e {
+            Event::StatusChanged(status) => Some(status.clone()),
+            _ => None,
+        })
+    };
+    h.wait_for("the question", |h| latest(h).is_some());
+    let status = h.session.status();
+    let record = status.attention().unwrap();
+    assert_eq!(
+        (
+            record.state,
+            record.kind,
+            record.app.as_deref(),
+            record.msg.as_deref()
+        ),
+        (
+            ProgramState::Blocked,
+            Some(BlockedKind::Question),
+            Some("agent"),
+            Some("Proceed?")
+        )
+    );
+    // The answer: the program reports it is done, and the user typing in the pane has
+    // seen that.
+    h.type_text("y\n");
+    h.wait_for("done", |h| {
+        latest(h).is_some_and(|s| s.attention().is_some_and(|r| r.state == ProgramState::Done))
+    });
+    h.type_text("\n");
+    h.wait_for("nothing left to see", |h| {
+        latest(h).is_some_and(|s| s.records.is_empty())
+    });
+}
+
+#[test]
+fn shows_the_input_method_composition_at_the_cursor() {
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    let cursor = h.frame.cursor.map(|c| (c.col, c.row)).unwrap();
+    h.session.set_preedit(Some(("\u{65e5}\u{672c}", 3)));
+    h.wait_for("the composition", |h| h.frame.preedit.is_some());
+    let preedit = h.frame.preedit.clone().unwrap();
+    let theme = Theme::default();
+    assert_eq!(
+        (
+            preedit.text.as_str(),
+            preedit.cursor_byte,
+            (preedit.col, preedit.row)
+        ),
+        ("\u{65e5}\u{672c}", 3, cursor)
+    );
+    assert_eq!(
+        (preedit.fg, preedit.bg),
+        (theme.foreground, theme.background)
+    );
+    h.session.set_preedit(None);
+    h.wait_for("no composition", |h| h.frame.preedit.is_none());
+}
+
+// cmd.exe cannot print OSC 11.
+#[cfg(unix)]
+#[test]
+fn reports_the_colours_programs_set() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033]11;#102030\\007done'; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("done");
+    let colors = h.session.colors();
+    assert_eq!(
+        colors.background,
+        kukka_core::frame_types::Rgb::new(0x10, 0x20, 0x30)
+    );
+    assert_eq!(colors.foreground, Theme::default().foreground);
+    h.session.write(b"\n");
+}
+
+#[test]
+fn exposes_the_screen_to_screen_readers() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("row 59");
+    let a11y = h.session.accessibility_text();
+    assert_eq!(a11y.line_starts.len(), 24);
+    let line = |a11y: &kukka_core::AccessibilityText, row: usize| {
+        let start = a11y.line_starts[row];
+        a11y.text
+            .chars()
+            .skip(start)
+            .take_while(|&c| c != '\n')
+            .collect::<String>()
+    };
+    assert_eq!(line(&a11y, 22), "row 59");
+    // Select two rows; the selection follows the viewport as it scrolls.
+    let (start, end) = (CellPoint { col: 0, row: 20 }, CellPoint { col: 5, row: 21 });
+    h.session.select(start, end, false).unwrap();
+    let selection = h.session.selection().unwrap();
+    assert_eq!(
+        (selection.start, selection.end, selection.block),
+        (start, end, false)
+    );
+    let selected = h.session.accessibility_text().selection.unwrap();
+    assert_eq!(selected.len(), "row 57\nrow 58".chars().count());
+    let generation = h.session.content_generation();
+    h.session.scroll(Scroll::Lines(-3));
+    assert_ne!(h.session.content_generation(), generation);
+    assert_eq!(
+        h.session.selection().unwrap().start,
+        CellPoint { col: 0, row: 23 }
+    );
+    // Scrolled further, the selection is out of view.
+    h.session.scroll(Scroll::Lines(-10));
+    assert_eq!(h.session.selection(), None);
+}
+
+// An interactive sh runs each command as a foreground job, which cmd.exe does not.
+#[cfg(unix)]
+#[test]
+fn knows_what_runs_and_where() {
+    let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let Some(mut h) = Harness::spawn_with(&["/bin/sh", "-i"], |config| {
+        config.cwd = Some(dir.clone());
+    }) else {
+        return;
+    };
+    h.wait_for("the prompt", |h| {
+        h.lines().iter().any(|l| l.starts_with('$'))
+    });
+    let until = |what: &str, done: &dyn Fn(&Session) -> bool| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done(&h.session) {
+            assert!(Instant::now() < deadline, "no {what}");
+            std::thread::yield_now();
+        }
+    };
+    until("idle shell", &|s| !s.is_busy());
+    assert!(h.session.foreground_process().unwrap().name.ends_with("sh"));
+    // Without OSC 7 the shell's own directory.
+    assert_eq!(h.session.working_directory(), Some(dir.clone()));
+    h.type_text("sleep 30\n");
+    // The shell's child takes the foreground before it runs `sleep`.
+    until("the job", &|s| {
+        s.foreground_process().is_some_and(|p| p.name == "sleep")
+    });
+    assert!(h.session.is_busy());
+    h.session.hangup();
+}
+
+#[cfg(unix)]
+#[test]
+fn reported_directories_count_only_on_this_machine() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "read a; printf '\\033]7;file://elsewhere.example/srv/data\\007remote'; read b; printf '\\033]7;file://localhost/\\007local'; read c",
+    ]) else {
+        return;
+    };
+    let shell_dir = h.session.working_directory();
+    h.session.write(b"\n");
+    h.wait_for_text("remote");
+    assert_eq!(
+        h.session.working_directory(),
+        shell_dir,
+        "a remote host's directory is not used"
+    );
+    h.session.write(b"\n");
+    h.wait_for_text("local");
+    assert_eq!(h.session.working_directory(), Some("/".into()));
+    h.session.write(b"\n");
+}
+
+// cmd.exe cannot print OSC 52, and ConPTY would not pass it on.
+#[cfg(unix)]
+#[test]
+fn clipboard_reads_are_answered_once_allowed() {
+    use kukka_core::ClipboardTarget;
+
+    // cat -v shows the answer through the terminal's echo.
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033]52;c;?\\007'; echo asked; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("the request", |h| {
+        h.events.contains(&Event::ClipboardReadRequest {
+            target: ClipboardTarget::Standard,
+            confirm: true,
+        })
+    });
+    assert!(
+        !h.session
+            .answer_clipboard_read(ClipboardTarget::Primary, Some("no"))
+    );
+    assert!(
+        h.session
+            .answer_clipboard_read(ClipboardTarget::Standard, Some("hi"))
+    );
+    h.wait_for_text("52;c;aGk=");
+    assert!(
+        !h.session
+            .answer_clipboard_read(ClipboardTarget::Standard, Some("again")),
+        "answered once"
+    );
+}
+
+#[test]
+fn compressed_scrollback_reads_back() {
+    let Some(mut h) = Harness::spawn(&script(
+        "i=0; while [ $i -lt 3000 ]; do echo \"row $i\"; i=$((i+1)); done; echo done; read x",
+        "(for /l %i in (0,1,2999) do @echo row %i)& echo done& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for("all the output", |h| h.lines().iter().any(|l| l == "done"));
+    h.session.compress_scrollback();
+    h.session.scroll(Scroll::Top);
+    h.wait_for("the oldest row", |h| h.lines()[0] == "row 0");
+    let found = h
+        .session
+        .search_query(&SearchQuery::regex(r"^row \d+$"))
+        .unwrap();
+    assert!(found.total_matches > 0);
+    h.session.write(b"\n");
+}
+
+// cmd.exe cannot print OSC 1337.
+#[cfg(unix)]
+#[test]
+fn reports_where_the_shell_runs_and_its_badge() {
+    use kukka_core::RemoteHost;
+
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033]1337;RemoteHost=ci@build.example\\007\\033]1337;SetBadgeFormat=YnVpbGQ=\\007done'; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("done");
+    let remote = RemoteHost {
+        user: Some("ci".into()),
+        host: "build.example".into(),
+    };
+    assert_eq!(h.session.remote_host(), Some(remote.clone()));
+    assert!(h.events.contains(&Event::RemoteHostChanged(Some(remote))));
+    assert!(h.events.contains(&Event::BadgeFormat("build".into())));
+    h.session.write(b"\n");
+}
+
+#[test]
 fn wheel_scrolls_the_viewport() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {
         return;
@@ -402,6 +832,24 @@ fn wheel_scrolls_the_viewport() {
     };
     assert_eq!(h.session.mouse(&wheel).unwrap(), MouseOutcome::Scrolled);
     h.wait_for("scrolled up 3 lines", |h| h.lines()[0] == "row 34");
+}
+
+// The system ConPTY lays clusters out per codepoint, so this is checked on Unix.
+#[cfg(unix)]
+#[test]
+fn clusters_graphemes_by_default() {
+    // Man, ZWJ, woman: one wide cell.
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\360\\237\\221\\250\\342\\200\\215\\360\\237\\221\\251x\\n'; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("x");
+    let x = h.frame.rows[0].cells.iter().position(|c| c.text == "x");
+    assert_eq!(x, Some(2));
+    h.session.write(b"\n");
 }
 
 #[test]

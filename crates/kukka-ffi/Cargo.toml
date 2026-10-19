@@ -12,6 +12,7 @@ crate-type = ["staticlib", "lib"]
 
 [dependencies]
 kukka-core = { path = "../kukka-core" }
+kukka-ipc = { path = "../kukka-ipc" }
 kukka-render = { path = "../kukka-render" }
 kukka-text = { path = "../kukka-text" }
 

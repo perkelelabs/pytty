@@ -4,7 +4,9 @@ use std::str::FromStr;
 use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont};
 use rustc_hash::{FxHashMap, FxHasher};
 
+use crate::collection::is_ignorable;
 use crate::face::{Face, FaceId};
+use crate::icons;
 
 /// One cell handed to the shaper.
 #[derive(Clone, Copy, Debug)]
@@ -26,10 +28,34 @@ pub struct ShapedGlyph {
     pub x: i32,
     /// Pen position above the baseline, px.
     pub y: i32,
-    /// Scale the glyph down to fit and centre it in this many cells (colour glyphs, and
-    /// fallback glyphs wider than their cells; then `x` is 0). Pass it on to
+    /// How rasterization fits the glyph to its cells (then `x` is 0). Pass it on to
     /// [`Fonts::rasterize`](crate::Fonts::rasterize).
-    pub fit: Option<u8>,
+    pub fit: Option<Fit>,
+}
+
+/// How a glyph is fitted to its cells: Nerd Font icons and similar symbols by their rule
+/// (sized to the cell, centred, stretched), colour glyphs and fallback glyphs wider than their
+/// cells scaled down to fit and centred (colour glyphs also vertically).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fit {
+    /// The glyph's own cells.
+    pub cols: u8,
+    /// Cells it may draw into, at least `cols`.
+    pub room: u8,
+    pub(crate) rule: Option<u16>,
+}
+
+impl Fit {
+    /// The same fit with room for `room` cells, such as [`symbol_cols`](crate::symbol_cols)
+    /// for a symbol followed by a blank cell.
+    pub fn with_room(self, room: u8) -> Self {
+        Self { room: room.max(self.cols), ..self }
+    }
+
+    /// Whether a Nerd Font rule places the glyph.
+    pub fn is_icon(self) -> bool {
+        self.rule.is_some()
+    }
 }
 
 struct CachedRun {
@@ -162,11 +188,12 @@ impl Shaper {
             let cols = if cells[cell].wide { 2u8 } else { 1 };
             let span = (cols as u32 * cell_width) as f32;
             let advance = positions[i].x_advance as f32 * scale;
-            // Colour glyphs and too-wide fallback glyphs are fitted and centred by their pixels
-            // at rasterization; narrower fallback glyphs are centred here.
+            // Icons, colour glyphs and too-wide fallback glyphs are fitted at rasterization;
+            // narrower fallback glyphs are centred here.
             let single_fallback = fallback && end - i == 1;
-            let (shift, fit) = if face.color || (single_fallback && advance > span + 0.5) {
-                (0.0, Some(cols))
+            let rule = if end - i == 1 { single_char(cells[cell].text).and_then(icons::rule_for) } else { None };
+            let (shift, fit) = if rule.is_some() || face.color || (single_fallback && advance > span + 0.5) {
+                (0.0, Some(Fit { cols, room: cols, rule }))
             } else if single_fallback {
                 ((span - advance) / 2.0, None)
             } else {
@@ -187,4 +214,10 @@ impl Shaper {
         }
         out.into_boxed_slice()
     }
+}
+
+/// The one character of `text` besides ignorables (variation selectors), if it has one.
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars().filter(|&c| !is_ignorable(c));
+    chars.next().filter(|_| chars.next().is_none())
 }

@@ -414,8 +414,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Wine (on macOS) delivers no directory change notifications.
+    #[cfg(windows)]
+    fn under_wine() -> bool {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows::core::{s, w};
+        // SAFETY: both names are static NUL-terminated strings; ntdll is always loaded.
+        unsafe {
+            GetModuleHandleW(w!("ntdll.dll"))
+                .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn under_wine() -> bool {
+        false
+    }
+
     #[test]
     fn watcher_reports_changes_but_not_own_writes() {
+        if under_wine() {
+            eprintln!("skipped: Wine has no directory change notifications");
+            return;
+        }
         let dir = temp_dir("watch");
         let path = dir.join("config.toml");
         let file = ConfigFile::new(path.clone());

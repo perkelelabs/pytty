@@ -13,8 +13,8 @@ link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 | Feature | How |
 |---|---|
 | Per-monitor DPI v2 | Manifest `dpiAwareness=PerMonitorV2`; layout in DIPs via `Scale`; `WM_DPICHANGED` applies the suggested rect and rebuilds text formats |
-| Mica Alt backdrop | `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TABBEDWINDOW` (Microsoft's recommendation for tabs in the title bar), Windows 11 22H2+ (build 22621). Older: solid strip colour |
-| Dark mode | `DWMWA_USE_IMMERSIVE_DARK_MODE` from `UISettings` foreground colour (documented Win32 approach); re-read on `WM_SETTINGCHANGE("ImmersiveColorSet")` |
+| Backdrop | `DWMWA_SYSTEMBACKDROP_TYPE` (Windows 11 22H2+, build 22621) from `[window]`: opaque terminal -> Mica Alt (`DWMSBT_TABBEDWINDOW`, Microsoft's recommendation for tabs in the title bar); `opacity < 1` with `blur` -> Acrylic (`DWMSBT_TRANSIENTWINDOW`, blurs what is behind); `opacity < 1` without blur -> none (see-through). Without a backdrop the strip is painted at the window opacity |
+| Dark mode | `theme.appearance`: `system` follows the OS (`UISettings` foreground colour, the documented Win32 approach; re-read on `WM_SETTINGCHANGE("ImmersiveColorSet")` and reported to the core with `set_appearance`), `dark`/`light` force the chrome and terminal; `DWMWA_USE_IMMERSIVE_DARK_MODE` follows |
 | Rounded corners | `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` (Windows 11); dropdown window is square |
 | Tab strip in the title bar | Custom `WM_NCCALCSIZE` + `WM_NCHITTEST` (below); tabs drawn with Direct2D/DirectWrite in a DComp surface |
 | Caption buttons | Drawn by us with Segoe Fluent Icons (Segoe MDL2 Assets on Windows 10), 46x40 DIP, red close hover, dimmed when inactive |
@@ -111,8 +111,12 @@ tab.
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
-| `Bell` | `FlashWindowEx` on the taskbar button while unfocused |
-| `Notification` (OSC 9 / 777) | Toast, unless that pane is focused in the foreground window (below); clicking it focuses the pane and raises its window. Falls back to the taskbar flash |
+| `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` lights the tab strip for 120 ms, `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
+| `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
+| `ClipboardWrite` (OSC 52) | Written only with `clipboard.osc52_write` |
+| `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
+| `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) and `pane_badge(pane)` |
+| Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
 | Native close (`WM_CLOSE`) | `close_window`, which answers with `WindowClosed` |
@@ -132,7 +136,7 @@ tab.
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
 | Drag and drop | OLE `IDropTarget` (files via `CF_HDROP`, text via `CF_UNICODETEXT`) with the shell's `IDropTargetHelper` drag image; paths are quoted when they contain spaces |
-| Global hotkey | `RegisterHotKey(Win+Alt+<key left of 1>)` on a message-only window; the key is resolved from scan code 0x29 so it is the same physical key on every layout (Win+` is taken by Windows Terminal) |
+| Global hotkey | `hotkey.shortcut` (core chord syntax, default `ctrl+grave`) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). Registration fails visibly in the log when another app owns the chord |
 
 ### IME decision: IMM32, not TSF
 
@@ -147,19 +151,80 @@ code; revisit only if users hit gaps.
 - **Normal**: `WS_OVERLAPPEDWINDOW`, taskbar button, caption buttons. The first window is sized
   to `[window] columns x rows` once its first renderer knows the cell size (clamped to the work
   area). `new_window` opens another; the process exits when the last normal window closes.
-- **Dropdown (quake)**: `WS_POPUP` + `WS_EX_TOOLWINDOW` (no taskbar button), created on first
-  hotkey press as its own core window, docked to the top of the monitor under the pointer,
-  no caption buttons, strip is not a drag area. It slides in and out over 200 ms (Windows
-  Terminal's default): the window is positioned and laid out while hidden, the root visual is
-  parked at `-height`, then a DComp cubic animation (ease-out in, ease-in out) runs on the
-  compositor, so no UI-thread timer drives frames; the slide-out ends in a `SW_HIDE` timer. It
-  has no system backdrop, so the part the content has not reached yet is transparent. With
-  "Show animations in Windows" off (`SPI_GETCLIENTAREAANIMATION`) it just shows and hides.
-  `WS_THICKFRAME` with an empty frame (`WM_NCCALCSIZE` returns the whole window) makes only the
-  bottom edge a resize handle; the chosen height is kept as a share of the work area (40% at
-  first) for the session. Not yet: configurable hotkey and persisted height (config is core's).
+- **Dropdown (hotkey window)**: `WS_POPUP` + `WS_EX_TOOLWINDOW` (no taskbar button), created
+  on first hotkey press as its own core window, no caption buttons, strip is not a drag area.
+  `[hotkey]` drives it (`src/dropdown.rs`, unit-tested): `position` top/bottom/left/right
+  (docked to that edge of the work area), `center` or `fullscreen` (monitor rect); `screen`
+  with the pointer, with the focused window, or primary; `size` percent of the work area. It
+  slides in from its edge and out again over `animation_ms`: the window is positioned and laid
+  out while hidden, the root visual is parked outside it, then a DComp cubic animation
+  (ease-out in, ease-in out) runs on the compositor, so no UI-thread timer drives frames; the
+  slide-out ends in a `SW_HIDE` timer. It has no Mica, so the part the content has not reached
+  yet is transparent. `animation_ms = 0`, centred/full-screen positions, or "Show animations in
+  Windows" off (`SPI_GETCLIENTAREAANIMATION`) just show and hide. `hide_on_focus_loss` hides it
+  on deactivation (not when focus moves into its own find bar). `WS_THICKFRAME` with an empty
+  frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
+  a resize handle; the new size is written to `hotkey.size` with `set_config`. Not yet:
+  `hotkey.profile`, `all_workspaces` (virtual desktops).
 - **Fullscreen** (core action `toggle_fullscreen`, `F11` by default): saves style and
   placement, switches to `WS_POPUP` over the monitor rect, hides the strip.
+
+## Pane overlays
+
+Each pane visual has one child visual drawn with Direct2D above the renderer's swap chain
+(DComp draws children over a visual's content): in split tabs every pane but the focused one is
+covered with its terminal background at `window.dim_inactive_panes` (0.3 by default; 0 is off),
+and a pane with a badge (`pane_badge`: scripted, else its profile's) shows it top right in large
+bold translucent text (pane height / 8, 24 to 96 DIP), as iTerm2 does. Without either the
+overlay's surface is released.
+
+## Find bar
+
+`find` (`Ctrl+Shift+F`, core `ShowFind`) opens a Windows Terminal style search box at the top
+right of the pane (`src/win/findbar.rs`): an Edit control with a "Find" cue banner, `.*`
+(regex) and `Aa` (match case; off means the core's smart case) push-like toggles, a count
+label ("3/17", "No results", "Invalid" for a regex that does not compile; `labels.rs`, tested),
+previous/next and close buttons with Segoe Fluent glyphs. Every edit or toggle calls
+`Workspace::search_query`; Enter/F3 and the down arrow run `find_next` (towards older output),
+Shift+Enter and the up arrow `find_previous`; Esc or close sends an empty query (removes the
+highlights) and returns focus to the terminal. The count follows `SearchUpdated` and a 250 ms
+`search_status()` poll while the bar is open (output keeps arriving). Highlights are frame
+overlays drawn by the renderer.
+
+The terminal window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`), so child controls would
+be invisible: the bar is an owned popup that follows its pane (re-placed after every layout,
+move and DPI change, hidden while the pane's tab is not selected or the dropdown is hidden).
+The owner keeps its active title bar while focus is in its bar, and the dropdown does not hide
+when focus moves into it. Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
+themes (as Explorer and the file dialog do) plus `WM_CTLCOLOR*`; Win11 small rounded corners;
+icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`).
+Debug-script steps: `find <text>`, `findnext`, `findprev`, `findclose`; `shot` composites the
+bar into the capture.
+
+## Settings window
+
+Rendered entirely from the core's schema (`ws.config().options()`; `src/win/settings.rs`, model
+in `src/settings_model.rs`, unit-tested), so a new option shows up without frontend changes.
+Windows 11 Settings layout with classic Win32 controls: a navigation list of sections (owner-drawn
+list box with rounded selection and the accent pill; top-level options are "General") and an
+"Open config file" link (SysLink) on the left; the section title and option cards (rounded,
+title, one line of help, control on the right) in a scrolling page on the right; a status line
+for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
+schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
+list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
+`themes\`), `FontFamily` editable combo of the system's monospaced families (DirectWrite
+`IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
+(`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
+banner shows it) and write `Unset`. Changes commit on selection, click, Enter or leaving the
+field through `Workspace::set_config` (validated, comments kept, applied at once); a rejected
+value shows the core's message and the field reverts. `ConfigReloaded` refreshes every field
+except the focused one; `ConfigFailed` shows the file's problem with line and column. Tab
+navigation through `IsDialogMessageW` in the message loop; dark mode through the
+`DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
+
+Opened from the window menu ("Settings", Alt+Space or right-click on the tab strip) and Ctrl+,
+(a frontend check until the core has an `open_settings` action, requested). Debug-script steps:
+`settings`, `shotsettings <png>`.
 
 ## Toast notifications
 
@@ -184,8 +249,9 @@ committed.
 
 ## Not done yet
 
-- Find bar (`ShowFind` is logged; waits for core regex search), `confirm_close` and UI
-  Automation (both wait for core APIs: busy-pane detection, selection range get/set), mouse
+- `confirm_close` and UI Automation (both wait for core APIs: busy-pane detection, selection
+  range get/set), tooltips on the find bar's buttons, a shortcut recorder and colour list
+  editing in Settings, mouse
   pointer shapes requested by programs (OSC 22), a drag image while a tab is dragged out,
   toast clicks after kukka exited (needs a COM `CustomActivator`).
 - The IME preedit overlay goes away once `Frame::preedit` lands (the renderer will draw it).
@@ -197,7 +263,7 @@ committed.
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
@@ -205,6 +271,8 @@ committed.
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
 | `src/win/paint.rs` | Tab strip, caption buttons, dividers, IME preedit (Direct2D/DirectWrite) |
+| `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
+| `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
 
 ## Scripted self-test and CI
@@ -224,8 +292,8 @@ instead of fatal.
 libghostty-vt build lives in a path crate's `OUT_DIR`), `cargo test --workspace` natively (so
 PTY tests use real ConPTY), the render goldens (generated and uploaded as an artifact while no
 Windows goldens are committed), `kukka.exe`, `fetch-conpty.sh`, then a self-test that types
-`echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, and uploads
-both window captures and the log. Prerequisites in core, reported: the headless session harness
+`echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
+find bar, opens Settings, and uploads the captures and the log. Prerequisites in core, reported: the headless session harness
 is `#![cfg(unix)]`, and libghostty-vt-sys does not pass `-Dtarget=*-windows-msvc` on native
 Windows hosts.
 
@@ -238,7 +306,9 @@ Windows hosts.
 - Resources: the `.exe` contains the icon group (8 PNG sizes, 16-256), version info and the
   manifest; check with any PE resource viewer.
 - Debug-script runs under Wine work too (steps, `shot`, exit codes), but the screen stays
-  empty because Wine's ConPTY delivers no output.
+  empty because Wine's ConPTY delivers no output, and Wine's `PrintWindow` leaves the find
+  bar's child controls out. Wine shows real windows on the Mac desktop and can take focus,
+  so do not run GUI scripts under Wine while someone is typing on that machine.
 - Wine smoke run (see [building.md](building.md#windows)): `KUKKA_SMOKE_EXIT_MS=<ms>` makes the
   app start without a GPU (Wine's DirectComposition returns `E_NOTIMPL`), logs the first pane's
   screen and quits after that many milliseconds, exit code 0. Result with Wine 7.7: config

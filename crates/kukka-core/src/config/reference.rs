@@ -46,8 +46,15 @@ dark_theme = \"nord\"                # instead of theme.dark
 light_theme = \"nord-light\"         # instead of theme.light
 colors = { background = \"#101820\" } # over all other colours
 font_family = \"Iosevka\"
-font_size = 14.0
+font_size = 14.0                    # scaled by window zoom
+badge = \"WORK\"                      # large translucent label in the pane
+when = [{ host = \"*.corp.example.com\" }, { cwd = \"~/work/**\", command = \"*vim\" }]
 ```
+
+`when` switches panes to the profile automatically while a rule matches and back when none
+does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
+profile's colours, schemes, font and badge then apply to the pane. Details in
+[scripting.md](scripting.md#automatic-profile-switching).
 
 ## Keybindings
 

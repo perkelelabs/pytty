@@ -117,14 +117,38 @@ config. The Swift side mirrors it and does platform work only:
 
 ## Other native pieces
 
-- **Notifications and attention** (`Attention.swift`). OSC 9 / 777 notifications and the
-  bell post a `UNUserNotificationCenter` notification unless the pane is the one being
-  looked at (app active, window key, pane focused); a watched pane's bell just beeps.
-  Permission is requested on the first post, not at launch. While the app is inactive each
-  notification bumps the Dock badge (cleared on activation) and bounces the Dock icon once.
-  Clicking a notification focuses its pane, selects its tab and brings the window front.
-  Banners also show while the app is active, for other panes. Long-command notifications
-  wait for a core event (command finished with duration).
+- **Find bar** (`FindBar.swift`, `TerminalView+Find.swift`). cmd+f (core `find` ->
+  `SHOW_FIND`) opens a floating bar at the top right of the pane: search field, "Aa" (match
+  case; off is smart case) and ".*" (regex) toggles, "3 of 17", previous / next, Done.
+  Every edit calls `kukka_app_search` (the core highlights all matches in the frames); an
+  invalid regex shows "Invalid" with the message as tooltip and keeps the previous search.
+  Return / Shift-Return and the arrows run the core's `find_next` / `find_previous`
+  (wraparound, scroll into view, `SEARCH_UPDATED`); Escape and Done close it and clear the
+  highlights. New output refreshes the count (`kukka_app_search_status`). cmd+e (Use
+  Selection for Find) searches the selection and puts it on the system find pasteboard.
+- **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
+  config section (Font, Window, Terminal, Theme, Colors, Hotkey Window, Notifications,
+  Clipboard), each a grouped SwiftUI form generated from the core's schema
+  (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value).
+  Controls follow the kind: switch, stepper or slider (ranges up to 1), picker (choices,
+  colour schemes filtered by light/dark, monospaced font families), colour well, shortcut
+  recorder, text field; lists and tables get "Edit in Config File". Every change goes
+  through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
+  value shows the core's message under the option. Writing a value that is already in effect
+  is skipped, so opening Settings never touches the file. "Open Config File" uses the
+  core's `open_config` action (it writes the template if the file is missing).
+- **Config problems.** Startup diagnostics, `CONFIG_FAILED` and reload warnings (with
+  `path:line:column`) show as a non-modal banner at the top of every terminal window and in
+  Settings, with "Open Config File"; a clean reload removes it.
+- **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
+  notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
+  default only for panes not being looked at (`only_when_unfocused`; looked at = app
+  active, window key, pane focused). The bell follows `bell` (`sound`, `visual` flashes the
+  pane, `both`, `none`) and bounces the Dock icon of a background app with
+  `bell_attention`. Permission is requested on the first post, not at launch. While the app
+  is inactive each notification bumps the Dock badge (cleared on activation) and bounces
+  the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
+  the window front. Long-command notifications wait for a core event.
 - **Progress** (OSC 9;4): each native tab shows its pane's progress as the tab's
   `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
   symbol on error); the Dock tile draws the app icon with a progress bar (average of the
@@ -137,19 +161,41 @@ config. The Swift side mirrors it and does platform work only:
   while VoiceOver runs. A core accessibility text API (exact selection range, scrollback)
   is requested.
 - **Translucent windows.** With `[window] opacity` below 1 the tab window becomes
-  non-opaque with an `NSVisualEffectView` (behind-window blending) under the terminal; the
-  renderer draws the background colour at that opacity on top. Updated on config reload.
+  non-opaque and the renderer draws the background colour at that opacity; with
+  `window.blur` an `NSVisualEffectView` (behind-window blending) under the terminal blurs
+  what shows through. Updated on config reload.
 
 - **Secure Keyboard Entry** (app menu) uses Carbon `EnableSecureEventInput`, released while
   the app is inactive so it never leaks to other apps; the choice persists in UserDefaults.
-- **Hotkey window.** `GlobalHotKey` wraps Carbon `RegisterEventHotKey`: still the API to use on
-  macOS 26 because it needs no Accessibility / Input Monitoring permission (CGEventTap and
-  NSEvent global monitors do; Ghostty uses an event tap and must prompt). Since macOS 15 a
-  hotkey needs a modifier besides Shift/Option. Default is ctrl+` until the config has a
-  setting. The window is a borderless floating `NSPanel` on all Spaces and over full-screen
-  apps, holding its own core window (active tab only); it slides down from the top of the
-  screen under the pointer and away on focus loss, returning focus to the previous app.
-- **Appearance.** The core's `[light_theme]` follows `NSApp.effectiveAppearance`.
+- **Hotkey window**, per `[hotkey]`. `GlobalHotKey` wraps Carbon `RegisterEventHotKey`:
+  still the API to use on macOS 26 because it needs no Accessibility / Input Monitoring
+  permission (CGEventTap and NSEvent global monitors do; Ghostty uses an event tap and must
+  prompt). Since macOS 15 a hotkey needs a modifier besides Shift/Option. `shortcut`
+  (default `ctrl+grave`, empty turns it off) is parsed by `kukka_parse_shortcut` into the
+  key's US-layout position and re-registered on every config change. The window is a
+  borderless floating `NSPanel` holding its own core window (active tab only): `position`
+  (top, bottom, left, right, center, fullscreen), `size` in percent and `screen` (pointer,
+  focused, primary) give its frame (`HotkeyGeometry`, unit tested), `animation_ms` the
+  slide, `all_workspaces` whether it joins every Space and full-screen apps,
+  `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
+  the previous app.
+- **Appearance.** The system appearance (from `AppleInterfaceStyle`, also while the app's is
+  forced) goes to the core, which picks `theme.dark` / `theme.light`; `theme.appearance`
+  `dark` or `light` also forces the window chrome (`NSApp.appearance`).
+- **Per-pane fonts.** Each pane's renderer uses `pane_font_config` (its profile's font at
+  the window's size); `PANE_APPEARANCE_CHANGED` (automatic profile switching) reloads it.
+  The pane's badge (`kukka set-badge`, a profile's badge; `kukka_app_pane_badge`) is drawn
+  as large translucent text at the top right of the pane and follows the same event.
+  `ACTIVATE_WINDOW` (jump to a search match in another window) brings that window front.
+- **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
+  right after the core is created, so every session gets `KUKKA_SOCKET`; requests run in the
+  event poll. `kukka toggle-hotkey-window` and `kukka notify` arrive as
+  `TOGGLE_HOTKEY_WINDOW` / `APP_NOTIFICATION`. Smoke runs use a private socket in the temp
+  directory and never take over the real one. `build-core.sh` builds the CLI
+  (`crates/kukka-cli`, universal in release) and `bundle.sh` signs it into
+  `Kukka.app/Contents/Resources/bin/kukka`; "Install Command Line Tool…" in the app menu
+  links it to `/usr/local/bin/kukka` (asking for an administrator password when needed, or
+  copying the `sudo ln -sf` command).
 - **Entitlements.** Not sandboxed. Hardened runtime with camera, microphone, contacts,
   calendars, location, photos and Apple Events entitlements plus usage strings: TCC attributes
   requests from programs run in the terminal to the app, and without these they are denied.
@@ -176,9 +222,8 @@ config. The Swift side mirrors it and does platform work only:
   parameter for new windows and tabs; removed from Info.plist until then.
 - Close confirmation for running programs (`[window] confirm_close`) needs a "has a running
   foreground program" query.
-- Find bar (`SHOW_FIND` beeps for now), long-command notifications, preedit drawn by the
-  renderer, hotkey shortcut from the config, the Settings window (needs a core "set config
-  key" API).
+- Long-command notifications, preedit drawn by the renderer, dimming inactive panes
+  (`window.dim_inactive_panes`; owner to be decided).
 
 ## Verifying (debug builds)
 
@@ -201,7 +246,10 @@ gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapsh
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
-`menu:<txt>`, `hotkey`, `quit`. `KUKKA_CONFIG=<file>` points the app at a test config
+`find:<pattern>` / `findregex:<pattern>`, `settings:<section>` (snapshots then capture the
+Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
+banner state), `menu:<txt>`, `hotkey`, `quit`. `KUKKA_TRACE_EVENTS=1` logs every core event.
+`KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
 runs a script file (or stdin) against the debug app:
 

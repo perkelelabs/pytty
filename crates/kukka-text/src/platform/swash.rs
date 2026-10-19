@@ -4,7 +4,7 @@ use fontique::Blob;
 use skrifa::instance::{Location, LocationRef};
 use skrifa::{FontRef, MetadataProvider};
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-use swash::zeno::{Angle, Format, Transform};
+use swash::zeno::{Angle, Format, Transform, Vector};
 
 use crate::raster::{
     BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW, synthetic_bold_width,
@@ -73,9 +73,14 @@ impl Rasterizer for SwashRasterizer {
         if embolden > 0.0 {
             render.embolden(embolden);
         }
-        if skew != 0.0 {
-            render.transform(Some(Transform::skew(Angle::from_radians(skew.atan()), Angle::ZERO)));
-        }
+        // Stretched before the synthetic italic skew.
+        let stretch = (options.x_scale != 1.0).then(|| Transform::scale(options.x_scale, 1.0));
+        let italic = (skew != 0.0).then(|| Transform::skew(Angle::from_radians(skew.atan()), Angle::ZERO));
+        render.transform(match (stretch, italic) {
+            (Some(stretch), Some(italic)) => Some(stretch.then(&italic)),
+            (stretch, italic) => stretch.or(italic),
+        });
+        render.offset(Vector::new(options.offset[0], options.offset[1]));
         let image = render.render(&mut scaler, u16::try_from(glyph).ok()?)?;
         let placement = image.placement;
         if placement.width == 0 || placement.height == 0 {

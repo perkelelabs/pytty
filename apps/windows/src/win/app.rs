@@ -19,12 +19,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_NOREPEAT, MOD_WIN, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey,
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, LoadCursorW, LoadIconW,
+    GWLP_USERDATA, GetMessageW, IsDialogMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, LoadCursorW, LoadIconW,
     MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
@@ -32,10 +32,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 
 use super::compositor::Gpu;
-use super::theme::Theme;
+use super::theme;
 use super::util::{log, pcwstr, wide};
+use super::hotkey;
 use super::notify::{self, Toaster};
 use super::render::RenderThread;
+use super::settings::Settings;
 use super::window::{self, Window, WindowKind};
 use super::clipboard;
 
@@ -47,9 +49,6 @@ const TIMER_SMOKE_EXIT: usize = 1;
 /// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
 /// after that many milliseconds (Wine and CI smoke runs).
 const SMOKE_EXIT_ENV: &str = "KUKKA_SMOKE_EXIT_MS";
-/// Scan code of the key left of `1` (`~` on US, `§` on Finnish/Swedish): the conventional
-/// dropdown-terminal key, resolved per layout at startup.
-const SCAN_BACKTICK: u32 = 0x29;
 /// Resource id of the icon group embedded by build/main.rs.
 const IDI_APP: u16 = 1;
 
@@ -73,6 +72,11 @@ pub struct App {
     debug_script: RefCell<Option<window::Script>>,
     exit_code: Cell<i32>,
     toaster: RefCell<Option<Toaster>>,
+    /// The registered `hotkey.shortcut`, to re-register only when it changes.
+    hotkey: RefCell<String>,
+    settings: RefCell<Option<Rc<Settings>>>,
+    /// Scripting server (`kukka-ipc`), polled on every notification.
+    ipc: RefCell<Option<kukka_ipc::Server>>,
 }
 
 impl App {
@@ -95,12 +99,15 @@ impl App {
             debug_script: RefCell::new(window::Script::from_env()),
             exit_code: Cell::new(0),
             toaster: RefCell::new(None),
+            hotkey: RefCell::new(String::new()),
+            settings: RefCell::new(None),
+            ipc: RefCell::new(None),
         });
         notify::register(hinstance);
         app.register_classes()?;
         app.create_message_window()?;
-        app.register_hotkey();
         app.load_workspace();
+        app.register_hotkey();
         Ok(app)
     }
 
@@ -123,7 +130,12 @@ impl App {
         for line in diagnostics {
             log!("config: {line}");
         }
-        workspace.set_appearance(Theme::system().appearance());
+        workspace.set_appearance(theme::system_appearance());
+        // Scripting: `kukka <command>` from any terminal talks to us over a named pipe.
+        match kukka_ipc::Server::start(&mut workspace) {
+            Ok(server) => *self.ipc.borrow_mut() = Some(server),
+            Err(err) => log!("scripting server unavailable: {err}"),
+        }
         *self.workspace.borrow_mut() = Some(workspace);
     }
 
@@ -176,6 +188,59 @@ impl App {
     /// Input or layout changed something visible: let the render thread look.
     pub fn wake_renderer(&self) {
         self.renderer.wake();
+    }
+
+    /// The Settings window (one per app): bring it forward or open it.
+    pub fn open_settings(self: &Rc<Self>) {
+        let existing = self.settings.borrow().clone();
+        if let Some(settings) = existing {
+            settings.bring_to_front();
+            return;
+        }
+        match Settings::open(self, self.settings_dark()) {
+            Ok(settings) => *self.settings.borrow_mut() = Some(settings),
+            Err(err) => log!("settings window failed: {err}"),
+        }
+    }
+
+    pub fn settings_closed(&self) {
+        *self.settings.borrow_mut() = None;
+    }
+
+    /// The Settings window follows the same appearance as the terminal chrome.
+    pub fn settings_dark(&self) -> bool {
+        theme::Theme::from_config(self.ws().config(), false).dark
+    }
+
+    pub fn settings_window(&self) -> Option<HWND> {
+        self.settings_hwnd()
+    }
+
+    fn settings_hwnd(&self) -> Option<HWND> {
+        self.settings.borrow().as_ref().map(|s| s.hwnd())
+    }
+
+    /// The `open_config` action (writes the template if the file is missing).
+    pub fn open_config(self: &Rc<Self>) {
+        let pane = {
+            let ws = self.ws();
+            ws.windows().into_iter().find_map(|w| ws.focused_pane(w))
+        };
+        match pane {
+            Some(pane) => {
+                let result = self.ws().perform_id("open_config", pane);
+                if let Err(err) = result {
+                    log!("open_config failed: {err}");
+                }
+                self.pump();
+            }
+            None => {
+                let path = self.ws().config_path().map(std::path::Path::to_path_buf);
+                if let Some(path) = path {
+                    open_file(&path);
+                }
+            }
+        }
     }
 
     pub fn take_debug_script(&self) -> Option<window::Script> {
@@ -261,9 +326,44 @@ impl App {
 
     /// Apply everything the workspace queued.
     pub fn pump(self: &Rc<Self>) {
+        // Scripting requests first: their workspace changes show up in this poll.
+        let requests = match self.ipc.borrow().as_ref() {
+            Some(ipc) => ipc.process(&mut self.ws()),
+            None => Vec::new(),
+        };
+        for request in requests {
+            self.app_request(request);
+        }
         let events = self.ws().poll_events();
         for event in events {
             self.apply(event);
+        }
+    }
+
+    /// An action asked for platform UI.
+    fn show_ui(self: &Rc<Self>, _window: WindowId, ui: kukka_core::workspace::AppUi) {
+        use kukka_core::workspace::AppUi;
+        match ui {
+            AppUi::Preferences => self.open_settings(),
+            AppUi::ToggleHotkeyWindow => self.toggle_dropdown(),
+            other => log!("{other:?} is not implemented on Windows yet"),
+        }
+    }
+
+    /// What a script asked of the app itself (not of the workspace).
+    fn app_request(self: &Rc<Self>, request: kukka_ipc::AppRequest) {
+        match request {
+            kukka_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_dropdown(),
+            kukka_ipc::AppRequest::Notify { title, body } => {
+                let target = self.live_windows().into_iter().next();
+                let Some(window) = target else { return };
+                let pane = self.ws().focused_pane(window.core_id());
+                let Some(pane) = pane else { return };
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                    log!("toast failed: {err}");
+                    window.request_attention();
+                }
+            }
         }
     }
 
@@ -309,6 +409,12 @@ impl App {
                     window.font_changed();
                 }
             }
+            WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
+            WorkspaceEvent::ActivateWindow(id) => {
+                if let Some(window) = self.window(id) {
+                    window.activate();
+                }
+            }
             WorkspaceEvent::ToggleFullscreen(id) => {
                 if let Some(window) = self.window(id) {
                     window.toggle_fullscreen();
@@ -319,12 +425,30 @@ impl App {
                 for line in warnings {
                     log!("config: {line}");
                 }
+                self.register_hotkey();
                 for window in self.live_windows() {
-                    window.font_changed();
+                    window.config_changed();
+                }
+                let settings = self.settings.borrow().clone();
+                if let Some(settings) = settings {
+                    settings.set_dark(self.settings_dark());
+                    settings.config_reloaded();
                 }
             }
-            WorkspaceEvent::ConfigFailed(message) => log!("config not reloaded: {message}"),
+            WorkspaceEvent::ConfigFailed(problem) => {
+                log!("config not reloaded: {problem}");
+                let settings = self.settings.borrow().clone();
+                if let Some(settings) = settings {
+                    settings.config_failed(&problem.to_string());
+                }
+            }
             WorkspaceEvent::Quit => self.quit(0),
+            // TODO(windows): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
+            WorkspaceEvent::PaneAppearanceChanged { pane } => {
+                if let Some(window) = self.window_of_pane(pane) {
+                    window.pane_appearance_changed(pane);
+                }
+            }
         }
     }
 
@@ -358,18 +482,19 @@ impl App {
             }
             Event::Bell => {
                 if let Some(window) = window {
-                    window.bell();
+                    let cfg = self.ws().config().notifications.clone();
+                    window.bell(cfg.bell, cfg.bell_attention);
                 }
             }
             Event::Notification { title, body } => {
                 let Some(window) = window else { return };
-                // Someone looking at that very pane needs no toast.
-                if window.is_showing(pane) {
+                let cfg = self.ws().config().notifications.clone();
+                if !cfg.desktop || (cfg.only_when_unfocused && window.is_showing(pane)) {
                     return;
                 }
                 if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
                     log!("toast failed ({err}); flashing the taskbar instead");
-                    window.bell();
+                    window.request_attention();
                 }
             }
             Event::Progress(progress) => {
@@ -379,6 +504,9 @@ impl App {
             }
             Event::ChildExited(status) => log!("pane {} exited: {status:?}", pane.get()),
             Event::ClipboardWrite { target: ClipboardTarget::Standard, text } => {
+                if !self.ws().config().clipboard.osc52_write {
+                    return;
+                }
                 if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
                     log!("OSC 52 clipboard write failed: {err}");
                 }
@@ -484,6 +612,7 @@ impl App {
                 return Err(windows::core::Error::from_thread());
             }
             super::findbar::FindBar::register_class(self.hinstance)?;
+            Settings::register_classes(self.hinstance)?;
         }
         Ok(())
     }
@@ -513,15 +642,26 @@ impl App {
         Ok(())
     }
 
+    /// (Re-)register `hotkey.shortcut` as the global dropdown hotkey; empty turns it off.
     fn register_hotkey(&self) {
-        // SAFETY: layout query, then a hotkey on our message window.
-        unsafe {
-            let vk = MapVirtualKeyW(SCAN_BACKTICK, MAPVK_VSC_TO_VK_EX);
-            if let Err(err) =
-                RegisterHotKey(Some(self.message_hwnd.get()), HOTKEY_DROPDOWN, MOD_WIN | MOD_ALT | MOD_NOREPEAT, vk)
-            {
-                log!("global hotkey Win+Alt+` unavailable: {err}");
-            }
+        let shortcut = self.ws().config().hotkey.shortcut.clone();
+        if *self.hotkey.borrow() == shortcut {
+            return;
+        }
+        let hwnd = self.message_hwnd.get();
+        // SAFETY: (un)registering a hotkey on our own message window.
+        let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_DROPDOWN) };
+        *self.hotkey.borrow_mut() = shortcut.clone();
+        if shortcut.trim().is_empty() {
+            return;
+        }
+        let Some((mods, vk)) = hotkey::to_win32(&shortcut) else {
+            log!("hotkey.shortcut `{shortcut}` has no key on this keyboard layout");
+            return;
+        };
+        // SAFETY: as above.
+        if let Err(err) = unsafe { RegisterHotKey(Some(hwnd), HOTKEY_DROPDOWN, mods | MOD_NOREPEAT, vk) } {
+            log!("global hotkey `{shortcut}` unavailable (another app owns it?): {err}");
         }
     }
 
@@ -648,6 +788,12 @@ fn run_app() -> Result<i32> {
     // SAFETY: standard message loop on the UI thread.
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            // Tab / Enter / Esc navigation between the Settings window's controls.
+            if let Some(settings) = app.settings_hwnd()
+                && IsDialogMessageW(settings, &msg).as_bool()
+            {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

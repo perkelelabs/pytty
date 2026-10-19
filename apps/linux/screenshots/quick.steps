@@ -1,0 +1,10 @@
+# Quick terminal: run with COMPOSITOR=sway (layer-shell). The main window fills with numbers
+# first, so the quick terminal (top 45 %, fresh prompt) is visible over it in the grim capture.
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nsize = 45\n' > ~/.config/kukka/config.toml
+do reload_config
+type seq 1 60\n
+expect 60
+gaction app.toggle-quick-terminal
+expect-windows 2
+windows
+exec grim /src/build/linux/quick-output.png

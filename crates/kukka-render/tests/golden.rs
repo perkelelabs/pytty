@@ -38,6 +38,8 @@ fn cases() -> Vec<(&'static str, Frame)> {
         ("overlay", support::overlay_scene()),
         ("transparent", support::transparent_scene()),
         ("image", support::image_scene()),
+        ("image_layers", support::image_layers_scene()),
+        ("icons", support::icons_scene()),
     ]
 }
 
@@ -150,4 +152,27 @@ fn incremental_matches_full_redraw() {
     full.rows[0] = frame.rows[0].clone();
     let expected = render(&mut self::renderer(), &full);
     assert!(incremental == expected, "incremental frame differs from a full redraw");
+}
+
+/// Images upload once and stay cached by id until dropped. A dropped id draws nothing even if
+/// a placement still names it, and uploading it again brings it back.
+#[test]
+fn images_are_cached_until_dropped() {
+    let mut renderer = renderer();
+    let frame = support::image_scene();
+    let with_image = render(&mut renderer, &frame);
+    let mut no_images = frame.clone();
+    no_images.images.clear();
+    no_images.new_images.clear();
+    let without = render(&mut self::renderer(), &no_images);
+    assert!(with_image != without, "the scene shows its image");
+
+    let mut cached = frame.clone();
+    cached.new_images.clear();
+    assert!(render(&mut renderer, &cached) == with_image, "drawn from the cache");
+    let mut dropped = cached.clone();
+    dropped.dropped_images = vec![7];
+    assert!(render(&mut renderer, &dropped) == without, "a dropped image no longer draws");
+    assert!(render(&mut renderer, &cached) == without, "nor in later frames");
+    assert!(render(&mut renderer, &frame) == with_image, "uploading the id again brings it back");
 }

@@ -1,0 +1,9 @@
+# Scripting socket: the `kukka` CLI inside a pane sets a badge, splits, and toggles the
+# quick terminal over IPC; the inactive pane is dimmed by window.dim_inactive_panes.
+type /target/debug/kukka-linux set-badge PROD && echo badge-set\n
+expect badge-set
+do split:right
+type /target/debug/kukka-linux --toggle-quick-terminal && echo toggled\n
+expect toggled
+expect-windows 2
+windows

@@ -151,8 +151,8 @@ fn vs_image(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32>) -> Imag
     return out;
 }
 
+// Texels are premultiplied in linear light (see `premultiply_linear`).
 @fragment
 fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
-    let c = textureSample(image, image_sampler, in.uv);
-    return vec4<f32>(c.rgb * c.a, c.a);
+    return textureSample(image, image_sampler, in.uv);
 }

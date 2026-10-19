@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
@@ -23,11 +23,12 @@ use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowRect, HTBOTTOM, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
+    DefWindowProcW, GetWindowRect, HTBOTTOM, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, WM_NCCALCSIZE, WM_NCHITTEST,
 };
 
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
+use crate::dropdown::Edge;
 
 /// Windows 11 22H2: first build with `DWMWA_SYSTEMBACKDROP_TYPE`.
 const BACKDROP_MIN_BUILD: u32 = 22621;
@@ -62,10 +63,10 @@ fn set_attr<T>(hwnd: HWND, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBU
     }
 }
 
-/// Apply theme-dependent DWM attributes. Call on creation and on theme change. Windows
-/// without `backdrop` get none, so areas without content are fully transparent (the dropdown
-/// slides its content in over the desktop).
-pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: bool) {
+/// Apply theme-dependent DWM attributes. Call on creation and on theme change. With
+/// `Backdrop::None` areas without content are fully transparent (a translucent terminal
+/// without blur, the dropdown sliding its content in over the desktop).
+pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: super::theme::Backdrop) {
     set_attr(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &windows::core::BOOL::from(dark));
     if is_windows_11() {
         let corners: DWM_WINDOW_CORNER_PREFERENCE = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
@@ -73,7 +74,11 @@ pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: bool) {
     }
     if system_backdrop_supported() {
         // "Mica Alt": the backdrop Microsoft recommends for apps with tabs in the title bar.
-        let kind: DWM_SYSTEMBACKDROP_TYPE = if backdrop { DWMSBT_TABBEDWINDOW } else { DWMSBT_NONE };
+        let kind: DWM_SYSTEMBACKDROP_TYPE = match backdrop {
+            super::theme::Backdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
+            super::theme::Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            super::theme::Backdrop::None => DWMSBT_NONE,
+        };
         set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind);
     }
 }
@@ -145,14 +150,21 @@ fn leave_room_for_autohide_taskbar(hwnd: HWND, rect: &mut RECT) {
     }
 }
 
+/// A dropdown window: which edge (if any) the user can drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dock {
+    Resizable(Edge),
+    Fixed,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HitParams<'a> {
     pub chrome: &'a ChromeLayout,
     pub maximized: bool,
     pub fullscreen: bool,
     pub dpi: u32,
-    /// Dropdown (quake) windows: no move, resize only at the bottom.
-    pub docked: bool,
+    /// Dropdown (hotkey) windows: no move; only the edge facing the screen centre resizes.
+    pub dock: Option<Dock>,
 }
 
 /// `WM_NCHITTEST`. `lp` carries screen coordinates.
@@ -160,23 +172,27 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
     if p.fullscreen {
         return LRESULT(HTCLIENT as isize);
     }
-    if p.docked {
-        // The dropdown has no frame (its client area is the whole window); only its bottom
+    if let Some(dock) = p.dock {
+        // The dropdown has no frame (its client area is the whole window); only its inner
         // edge resizes it.
-        let (_, sy) = super::util::lparam_point(lp);
-        let mut rect = RECT::default();
+        let (sx, sy) = super::util::lparam_point(lp);
+        let mut r = RECT::default();
         // SAFETY: hwnd is our live window.
-        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
-        let code = if sy >= rect.bottom - resize_band(p.dpi) { HTBOTTOM } else { HTCLIENT };
+        let _ = unsafe { GetWindowRect(hwnd, &mut r) };
+        let band = resize_band(p.dpi);
+        let code = match dock {
+            Dock::Resizable(Edge::Bottom) if sy >= r.bottom - band => HTBOTTOM,
+            Dock::Resizable(Edge::Top) if sy < r.top + band => HTTOP,
+            Dock::Resizable(Edge::Right) if sx >= r.right - band => HTRIGHT,
+            Dock::Resizable(Edge::Left) if sx < r.left + band => HTLEFT,
+            _ => HTCLIENT,
+        };
         return LRESULT(code as isize);
     }
     // Left, right and bottom borders are untouched; the default handles them.
     // SAFETY: forwarding the unmodified message.
     let default = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wp, lp) };
     if default.0 != HTCLIENT as isize {
-        if p.docked && default.0 != HTBOTTOM as isize {
-            return LRESULT(HTCLIENT as isize);
-        }
         return default;
     }
 
@@ -185,7 +201,7 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
     // SAFETY: hwnd is our live window.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
 
-    if !p.maximized && !p.docked && pt.y < resize_band(p.dpi) {
+    if !p.maximized && pt.y < resize_band(p.dpi) {
         let mut rect = RECT::default();
         // SAFETY: hwnd is our live window.
         let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
@@ -207,7 +223,7 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
         ChromeHit::Button(CaptionButton::Minimize) => HTMINBUTTON,
         ChromeHit::Button(CaptionButton::Maximize) => HTMAXBUTTON,
         ChromeHit::Button(CaptionButton::Close) => HTCLOSE,
-        ChromeHit::Caption if p.docked => HTCLIENT,
+        ChromeHit::Caption if p.dock.is_some() => HTCLIENT,
         ChromeHit::Caption => HTCAPTION,
         ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::None => HTCLIENT,
     };

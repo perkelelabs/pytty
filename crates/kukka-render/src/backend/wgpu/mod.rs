@@ -3,15 +3,20 @@
 #[cfg(target_os = "linux")]
 mod dmabuf;
 mod gpu;
+#[cfg(target_os = "macos")]
+mod metal;
 mod output;
+mod staging;
 
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 
 use kukka_frame::ImageData;
 use gpu::Gpu;
-use output::Output;
+use output::{Output, Present};
 use rustc_hash::FxHashMap;
+use staging::Staging;
 use wgpu::util::DeviceExt;
 
 use super::{AtlasKind, Backend, DrawList, Quad, Uniforms};
@@ -20,6 +25,9 @@ use crate::{Image, RenderError, SurfaceTarget};
 const QUAD_SIZE: u64 = size_of::<Quad>() as u64;
 const IMAGE_RECT_SIZE: u64 = size_of::<[f32; 4]>() as u64;
 const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
+/// Frames the GPU may lag behind before `draw` waits for the oldest: presentation paces
+/// window targets, nothing paces offscreen ones.
+const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
 pub(crate) struct WgpuBackend {
     gpu: Arc<Gpu>,
@@ -45,6 +53,14 @@ pub(crate) struct WgpuBackend {
     images: FxHashMap<u64, wgpu::BindGroup>,
     sampler: wgpu::Sampler,
     max_texture_size: u32,
+    /// Persistent upload memory for everything a frame writes.
+    staging: Staging,
+    /// Commands of the frame being built: uploads, then the draw.
+    encoder: Option<wgpu::CommandEncoder>,
+    in_flight: VecDeque<wgpu::SubmissionIndex>,
+    /// GPU buffers and textures created, besides staging buffers.
+    allocations: u64,
+    image_rects_scratch: Vec<[f32; 4]>,
 }
 
 struct Pipelines {
@@ -64,18 +80,28 @@ impl GrowingBuffer {
         Self { label, buffer: vertex_buffer(device, label, 4096) }
     }
 
-    /// Writes `parts` back to back from the start of the buffer.
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, parts: &[&[u8]]) {
+    /// Writes `parts` back to back from the start of the buffer. Returns whether the buffer
+    /// had to grow.
+    fn write(
+        &mut self,
+        device: &wgpu::Device,
+        staging: &mut Staging,
+        encoder: &mut wgpu::CommandEncoder,
+        parts: &[&[u8]],
+    ) -> bool {
         let len: usize = parts.iter().map(|p| p.len()).sum();
-        if len as u64 > self.buffer.size() {
+        let grow = len as u64 > self.buffer.size();
+        if grow {
             self.buffer = vertex_buffer(device, self.label, (len as u64).next_power_of_two());
         }
-        let mut offset = 0;
-        for part in parts.iter().filter(|p| !p.is_empty()) {
-            queue.write_buffer(&self.buffer, offset, part);
-            offset += part.len() as u64;
-        }
+        staging.write_buffer(device, encoder, &self.buffer, 0, parts);
+        grow
     }
+}
+
+/// The command encoder of the frame being built, created by its first upload.
+fn frame_encoder<'a>(slot: &'a mut Option<wgpu::CommandEncoder>, device: &wgpu::Device) -> &'a mut wgpu::CommandEncoder {
+    slot.get_or_insert_with(|| device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka frame") }))
 }
 
 fn vertex_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -106,19 +132,6 @@ fn texture(
     })
 }
 
-fn write_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, origin: [u32; 2], size: [u32; 2], bpp: u32, data: &[u8]) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d { x: origin[0], y: origin[1], z: 0 },
-            aspect: wgpu::TextureAspect::All,
-        },
-        data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * bpp), rows_per_image: None },
-        wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-    );
-}
 
 impl WgpuBackend {
     pub fn new(target: SurfaceTarget, width: u32, height: u32) -> Result<Self, RenderError> {
@@ -197,7 +210,38 @@ impl WgpuBackend {
             images: FxHashMap::default(),
             sampler,
             max_texture_size,
+            staging: Staging::new(),
+            encoder: None,
+            in_flight: VecDeque::new(),
+            // Uniforms, backgrounds, two atlases, rows and two growing buffers.
+            allocations: 7,
+            image_rects_scratch: Vec::new(),
         })
+    }
+
+    /// Submits the frame's commands (uploads, and the draw with `present` if there is one),
+    /// then recycles the staging memory and keeps the GPU at most a few frames behind.
+    fn submit(&mut self, encoder: wgpu::CommandEncoder, present: Option<Present>) -> Result<(), RenderError> {
+        self.staging.finish();
+        let _queue = self.gpu.lock_queue();
+        let submission = self.queue.submit([encoder.finish()]);
+        if let Some(present) = present {
+            self.output.present(&self.queue, present);
+        }
+        #[cfg(target_os = "linux")]
+        if let Output::Dmabuf(exporter) = &mut self.output {
+            exporter.finish(&self.device, submission.clone());
+        }
+        self.staging.recall();
+        self.in_flight.push_back(submission);
+        if self.in_flight.len() > MAX_FRAMES_IN_FLIGHT
+            && let Some(oldest) = self.in_flight.pop_front()
+        {
+            self.device
+                .poll(wgpu::PollType::Wait { submission_index: Some(oldest), timeout: None })
+                .map_err(|e| RenderError::Device(e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn rebind(&mut self) {
@@ -332,6 +376,10 @@ impl Backend for WgpuBackend {
         self.max_texture_size
     }
 
+    fn gpu_allocations(&self) -> u64 {
+        self.allocations + self.staging.created
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         let size = (width.min(self.max_texture_size), height.min(self.max_texture_size));
         self.pending_size = (size != (self.width, self.height)).then_some(size);
@@ -340,27 +388,26 @@ impl Backend for WgpuBackend {
     fn resize_atlas(&mut self, kind: AtlasKind, size: u32) {
         let old = &self.atlases[kind as usize];
         let new = texture(&self.device, "kukka atlas", [size, size], ATLAS_FORMATS[kind as usize], wgpu::TextureUsages::COPY_SRC);
+        self.allocations += 1;
         let copy = wgpu::Extent3d {
             width: old.width().min(size),
             height: old.height().min(size),
             depth_or_array_layers: 1,
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_texture(old.as_image_copy(), new.as_image_copy(), copy);
-        {
-            let _queue = self.gpu.lock_queue();
-            self.queue.submit([encoder.finish()]);
-        }
+        // In the frame's commands, after the glyphs uploaded into the old atlas so far.
+        frame_encoder(&mut self.encoder, &self.device).copy_texture_to_texture(old.as_image_copy(), new.as_image_copy(), copy);
         self.atlases[kind as usize] = new;
         self.rebind();
     }
 
     fn upload_atlas(&mut self, kind: AtlasKind, origin: [u32; 2], size: [u32; 2], data: &[u8]) {
         let bpp = if kind == AtlasKind::Alpha { 1 } else { 4 };
-        write_texture(&self.queue, &self.atlases[kind as usize], origin, size, bpp, data);
+        let encoder = frame_encoder(&mut self.encoder, &self.device);
+        self.staging.write_texture(&self.device, encoder, &self.atlases[kind as usize], origin, size, bpp, data);
     }
 
     fn resize_grid(&mut self, cols: u16, rows: u16, row_capacity: u32) {
+        self.allocations += 2;
         self.backgrounds = texture(
             &self.device,
             "kukka backgrounds",
@@ -374,17 +421,16 @@ impl Backend for WgpuBackend {
     }
 
     fn upload_backgrounds(&mut self, row: u16, colors: &[[u8; 4]]) {
-        if !colors.is_empty() {
-            write_texture(&self.queue, &self.backgrounds, [0, row as u32], [colors.len() as u32, 1], 4, bytemuck::cast_slice(colors));
-        }
+        let encoder = frame_encoder(&mut self.encoder, &self.device);
+        let size = [colors.len() as u32, 1];
+        self.staging.write_texture(&self.device, encoder, &self.backgrounds, [0, row as u32], size, 4, bytemuck::cast_slice(colors));
     }
 
     fn upload_row(&mut self, row: u16, quads: &[Quad]) {
         let quads = &quads[..quads.len().min(self.row_capacity as usize)];
-        if !quads.is_empty() {
-            let offset = row as u64 * self.row_capacity as u64 * QUAD_SIZE;
-            self.queue.write_buffer(&self.rows, offset, bytemuck::cast_slice(quads));
-        }
+        let offset = row as u64 * self.row_capacity as u64 * QUAD_SIZE;
+        let encoder = frame_encoder(&mut self.encoder, &self.device);
+        self.staging.write_buffer(&self.device, encoder, &self.rows, offset, &[bytemuck::cast_slice(quads)]);
     }
 
     fn upload_image(&mut self, image: &ImageData) {
@@ -394,9 +440,13 @@ impl Backend for WgpuBackend {
             return;
         }
         let texture = texture(&self.device, "kukka image", [w, h], wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::empty());
+        let rgba = &image.rgba[..(image.width * image.height * 4) as usize];
+        let premultiplied = super::premultiply_linear(rgba);
+        // A one-off upload: wgpu's own staging, freed afterwards, beats growing the ring.
+        self.allocations += 2;
         self.queue.write_texture(
             texture.as_image_copy(),
-            &image.rgba,
+            premultiplied.as_deref().unwrap_or(rgba),
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(image.width * 4), rows_per_image: None },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
@@ -416,27 +466,28 @@ impl Backend for WgpuBackend {
         self.images.remove(&id);
     }
 
-    fn draw(&mut self, list: &DrawList<'_>) -> Result<(), RenderError> {
+    fn draw(&mut self, list: &DrawList<'_>, wait: bool) -> Result<bool, RenderError> {
         if let Some((width, height)) = self.pending_size.take() {
             self.output.resize(&self.gpu, width, height);
             (self.width, self.height) = (width, height);
         }
-        // Waiting for a drawable happens outside the queue lock, so other panes keep going.
-        let Some(target) = self.output.acquire(&self.gpu, list.translucent)? else {
-            return Ok(());
-        };
-        self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&list.uniforms));
+        let encoder = frame_encoder(&mut self.encoder, &self.device);
+        self.staging.write_buffer(&self.device, encoder, &self.uniforms, 0, &[bytemuck::bytes_of(&list.uniforms)]);
         let (under, over) = (bytemuck::cast_slice(list.under), bytemuck::cast_slice(list.over));
-        self.misc.write(&self.device, &self.queue, &[under, over]);
-        let rects: Vec<[f32; 4]> = list
-            .images_below
-            .iter()
-            .chain(list.images_above)
-            .map(|d| [d.pos[0], d.pos[1], d.size[0], d.size[1]])
-            .collect();
-        self.image_rects.write(&self.device, &self.queue, &[bytemuck::cast_slice(&rects)]);
+        let mut grown = self.misc.write(&self.device, &mut self.staging, encoder, &[under, over]) as u64;
+        let rects = &mut self.image_rects_scratch;
+        rects.clear();
+        rects.extend(list.images_below.iter().chain(list.images_above).map(|d| [d.pos[0], d.pos[1], d.size[0], d.size[1]]));
+        grown += self.image_rects.write(&self.device, &mut self.staging, encoder, &[bytemuck::cast_slice(rects)]) as u64;
+        self.allocations += grown;
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka frame") });
+        // Waiting for a drawable happens outside the queue lock, so other panes keep going.
+        let mut encoder = self.encoder.take().expect("created above");
+        let Some(target) = self.output.acquire(&self.gpu, list.uniforms.padding_color, wait)? else {
+            // Nothing to draw into (occluded, or no drawable free); the uploads still go out.
+            self.submit(encoder, None)?;
+            return Ok(false);
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("kukka grid"),
@@ -507,18 +558,8 @@ impl Backend for WgpuBackend {
                 pass.draw(0..4, under..under + over);
             }
         }
-        let _queue = self.gpu.lock_queue();
-        let submission = self.queue.submit([encoder.finish()]);
-        if let Some(texture) = target.present {
-            self.queue.present(texture);
-        }
-        #[cfg(target_os = "linux")]
-        if let Output::Dmabuf(exporter) = &mut self.output {
-            exporter.finish(&self.device, submission);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = submission;
-        Ok(())
+        self.submit(encoder, target.present)?;
+        Ok(true)
     }
 
     fn read_pixels(&mut self) -> Result<Image, RenderError> {
@@ -528,6 +569,7 @@ impl Backend for WgpuBackend {
         let (width, height) = (texture.width(), texture.height());
         let row_bytes = width * 4;
         let padded = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        self.allocations += 1;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kukka readback"),
             size: padded as u64 * height as u64,

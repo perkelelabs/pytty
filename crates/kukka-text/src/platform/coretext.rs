@@ -104,10 +104,12 @@ impl Rasterizer for CoreTextRasterizer {
 
     fn rasterize(&mut self, face: &CoreTextFace, glyph: u32, size: f32, options: RasterOptions) -> Option<GlyphBitmap> {
         let resized;
-        let font = if size == face.size {
+        let font = if size == face.size && options.x_scale == 1.0 {
             &face.font
         } else {
-            resized = unsafe { face.font.copy_with_attributes(size as CGFloat, &face.matrix, None) };
+            // Stretched before the synthetic italic skew.
+            let matrix = CGAffineTransform { a: face.matrix.a * options.x_scale as CGFloat, ..face.matrix };
+            resized = unsafe { face.font.copy_with_attributes(size as CGFloat, &matrix, None) };
             &resized
         };
         let mut glyph = glyph as CGGlyph;
@@ -121,10 +123,11 @@ impl Rasterizer for CoreTextRasterizer {
         let bold = if face.synthetic_bold && !options.color { synthetic_bold_width(size) as CGFloat } else { 0.0 };
         // Room for anti-aliasing, the synthetic bold stroke and font smoothing dilation.
         let pad = 1.0 + bold / 2.0 + if options.thicken { 1.0 } else { 0.0 };
-        let x0 = (rect.origin.x - pad).floor();
-        let y0 = (rect.origin.y - pad).floor();
-        let x1 = (rect.origin.x + rect.size.width + pad).ceil();
-        let y1 = (rect.origin.y + rect.size.height + pad).ceil();
+        let [ox, oy] = options.offset.map(CGFloat::from);
+        let x0 = (rect.origin.x + ox - pad).floor();
+        let y0 = (rect.origin.y + oy - pad).floor();
+        let x1 = (rect.origin.x + ox + rect.size.width + pad).ceil();
+        let y1 = (rect.origin.y + oy + rect.size.height + pad).ceil();
         let (width, height) = ((x1 - x0) as usize, (y1 - y0) as usize);
 
         let (format, space, bitmap_info) = if options.color {
@@ -156,7 +159,7 @@ impl Rasterizer for CoreTextRasterizer {
             CGContext::set_text_drawing_mode(c, CGTextDrawingMode::FillStroke);
             CGContext::set_line_width(c, bold);
         }
-        let mut origin = CGPoint { x: -x0, y: -y0 };
+        let mut origin = CGPoint { x: ox - x0, y: oy - y0 };
         unsafe { font.draw_glyphs(NonNull::from(&mut glyph), NonNull::from(&mut origin), 1, &ctx) };
         drop(ctx);
 

@@ -31,6 +31,9 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Di
 windows-core = "0.62"
 windows-numerics = "0.3"
 
+[target."cfg(windows)".dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_LibraryLoader"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 swash = "0.2"
 yeslogic-fontconfig-sys = "6"

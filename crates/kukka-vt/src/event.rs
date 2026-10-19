@@ -20,12 +20,27 @@ pub enum VtEvent {
         /// Empty clears the clipboard.
         text: String,
     },
+    /// OSC 52 with `?`: the program asks for the clipboard's contents. Answer, if at all,
+    /// with [`crate::clipboard_reply`].
+    ClipboardRead { target: ClipboardTarget },
     /// OSC 133 shell integration.
     Semantic(SemanticMark),
+    /// The command line the user ran, read off the screen between the end of the prompt
+    /// (OSC 133 `B`) and the start of the output (`C`). Follows `CommandExecuted`.
+    CommandLine(String),
+    /// OSC 7501 program status report (Program Status Protocol), validated.
+    ProgramStatus(crate::ProgramStatusReport),
+    /// OSC 21337 iTerm2 session status.
+    SessionStatus(crate::SessionStatusReport),
+    /// The program reset the terminal (RIS, `ESC c`).
+    FullReset,
     /// OSC 1337 `Key=Value` (iTerm2 extensions), passed through for the core to act on.
     /// CurrentDir and Copy are also reported as [`VtEvent::PwdChanged`] and
-    /// [`VtEvent::ClipboardWrite`].
+    /// [`VtEvent::ClipboardWrite`], SetBadgeFormat as [`VtEvent::BadgeFormat`].
     ITerm2 { key: String, value: Option<String> },
+    /// OSC 1337 SetBadgeFormat, decoded: the badge (iTerm2 format, `\(...)` interpolations
+    /// left as they are); empty removes it.
+    BadgeFormat(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

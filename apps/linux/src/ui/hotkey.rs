@@ -10,16 +10,17 @@ use futures_util::StreamExt;
 use gtk::glib;
 
 use super::app::KukkaApplication;
+use super::keys;
 
 const QUICK_TERMINAL: &str = "quick-terminal";
-/// Suggested trigger, in the XDG shortcuts format. F12 is the classic drop-down terminal key.
-const PREFERRED_TRIGGER: &str = "F12";
-
-pub fn spawn(app: &KukkaApplication) -> glib::JoinHandle<()> {
+/// Binds `hotkey.shortcut` (core syntax, e.g. `ctrl+grave`) through the portal and toggles
+/// the quick terminal when it fires. Aborting the returned handle drops the session.
+pub fn spawn(app: &KukkaApplication, shortcut: &str) -> glib::JoinHandle<()> {
     app.set_hotkey_status("Connecting to the desktop portal");
     let app = app.downgrade();
+    let trigger = keys::xdg_trigger(shortcut);
     glib::spawn_future_local(async move {
-        if let Err(err) = listen(&app).await
+        if let Err(err) = listen(&app, trigger.as_deref()).await
             && let Some(app) = app.upgrade()
         {
             app.set_hotkey_status(format!("Unavailable: {err}"));
@@ -27,7 +28,7 @@ pub fn spawn(app: &KukkaApplication) -> glib::JoinHandle<()> {
     })
 }
 
-async fn listen(app: &glib::WeakRef<KukkaApplication>) -> ashpd::Result<()> {
+async fn listen(app: &glib::WeakRef<KukkaApplication>, trigger: Option<&str>) -> ashpd::Result<()> {
     let portal = GlobalShortcuts::new().await?;
     let session = portal.create_session(Default::default()).await?;
     let parent = match app.upgrade().and_then(|a| a.active_window()) {
@@ -35,7 +36,7 @@ async fn listen(app: &glib::WeakRef<KukkaApplication>) -> ashpd::Result<()> {
         None => None,
     };
     let shortcut = NewShortcut::new(QUICK_TERMINAL, "Show or hide the kukka quick terminal")
-        .preferred_trigger(PREFERRED_TRIGGER);
+        .preferred_trigger(trigger);
     let bound = portal
         .bind_shortcuts(&session, &[shortcut], parent.as_ref(), Default::default())
         .await?

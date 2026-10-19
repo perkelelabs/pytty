@@ -4,7 +4,10 @@
 //! OSC that the terminal does not: ESC, CAN and SUB end strings, DCS/SOS/PM/APC payloads are
 //! skipped, and 8-bit C1 bytes are plain data (the stream is UTF-8).
 
-use crate::event::{SemanticMark, VtEvent};
+use crate::event::{ClipboardTarget, SemanticMark, VtEvent};
+use crate::status::{
+    PROGRAM_STATUS_REPLY, ProgramStatusSequence, parse_program_status, parse_session_status,
+};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -29,6 +32,8 @@ pub(crate) struct OscSniffer {
     payload: Vec<u8>,
     /// Still collecting: the OSC number is one we report and the payload fits.
     capturing: bool,
+    /// An answer for the program (feature detection), to send after the sequence.
+    reply: Option<&'static [u8]>,
 }
 
 impl Default for OscSniffer {
@@ -37,6 +42,7 @@ impl Default for OscSniffer {
             state: State::Ground,
             payload: Vec::new(),
             capturing: false,
+            reply: None,
         }
     }
 }
@@ -79,6 +85,10 @@ impl OscSniffer {
                 (State::Osc, _) => self.collect(byte),
                 (_, ESC) => self.state = State::Escape,
                 (State::Escape, b']') => self.start_osc(),
+                (State::Escape, b'c') => {
+                    self.state = State::Ground;
+                    return (i, Some(VtEvent::FullReset));
+                }
                 (State::Escape, b'P' | b'X' | b'^' | b'_') => self.state = State::Skip,
                 (State::Escape, _) => self.state = State::Ground,
                 (State::Skip, _) => {}
@@ -86,6 +96,11 @@ impl OscSniffer {
             }
         }
         (bytes.len(), None)
+    }
+
+    /// An answer the last sequence asked for.
+    pub(crate) fn take_reply(&mut self) -> Option<&'static [u8]> {
+        self.reply.take()
     }
 
     fn start_osc(&mut self) {
@@ -105,7 +120,10 @@ impl OscSniffer {
         // Decide at the first `;` from the OSC number whether this one is worth keeping.
         if byte == b';'
             && !self.payload.contains(&b';')
-            && !matches!(&self.payload[..], b"133" | b"1337")
+            && !matches!(
+                &self.payload[..],
+                b"52" | b"133" | b"1337" | b"7501" | b"21337"
+            )
         {
             self.capturing = false;
             return;
@@ -121,11 +139,40 @@ impl OscSniffer {
         let payload = String::from_utf8_lossy(&self.payload);
         if let Some(rest) = payload.strip_prefix("133;") {
             parse_osc133(rest).map(VtEvent::Semantic)
+        } else if let Some(rest) = payload.strip_prefix("52;") {
+            // Writes go through the engine; only reads (`?`) are reported here.
+            let (selection, data) = rest.split_once(';')?;
+            (data == "?").then(|| VtEvent::ClipboardRead {
+                target: match selection.chars().next() {
+                    Some('p' | 's') => ClipboardTarget::Primary,
+                    _ => ClipboardTarget::Standard,
+                },
+            })
+        } else if let Some(rest) = payload.strip_prefix("7501;") {
+            match parse_program_status(rest)? {
+                ProgramStatusSequence::Query => {
+                    self.reply = Some(PROGRAM_STATUS_REPLY);
+                    None
+                }
+                ProgramStatusSequence::Report(report) => Some(VtEvent::ProgramStatus(report)),
+            }
+        } else if let Some(rest) = payload.strip_prefix("21337;") {
+            Some(VtEvent::SessionStatus(parse_session_status(rest)))
         } else if let Some(rest) = payload.strip_prefix("1337;") {
             let (key, value) = match rest.split_once('=') {
                 Some((key, value)) => (key, Some(value.to_owned())),
                 None => (rest, None),
             };
+            if key == "SetBadgeFormat" {
+                use base64::Engine;
+                let encoded = value.unwrap_or_default();
+                let decoded = base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT
+                    .decode(encoded.trim())
+                    .ok()?;
+                return Some(VtEvent::BadgeFormat(
+                    String::from_utf8_lossy(&decoded).into_owned(),
+                ));
+            }
             (!key.is_empty()).then(|| VtEvent::ITerm2 {
                 key: key.to_owned(),
                 value,
@@ -227,13 +274,28 @@ mod tests {
     #[test]
     fn utf8_c1_bytes_are_data() {
         // "Ü" is C3 9C; 0x9C must not end the OSC.
-        let got = events(&["\x1b]1337;SetBadgeFormat=Ü\x07".as_bytes()]);
+        let got = events(&["\x1b]1337;SetUserVar=Ü\x07".as_bytes()]);
         assert_eq!(
             got,
             vec![VtEvent::ITerm2 {
-                key: "SetBadgeFormat".into(),
+                key: "SetUserVar".into(),
                 value: Some("Ü".into())
             }]
+        );
+    }
+
+    #[test]
+    fn decodes_badges() {
+        // "\\(user.name) 🚀" in base64; an empty format removes the badge.
+        let got = events(&[
+            b"\x1b]1337;SetBadgeFormat=XCh1c2VyLm5hbWUpIPCfmoA=\x07\x1b]1337;SetBadgeFormat=\x07",
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                VtEvent::BadgeFormat("\\(user.name) \u{1f680}".into()),
+                VtEvent::BadgeFormat(String::new()),
+            ]
         );
     }
 

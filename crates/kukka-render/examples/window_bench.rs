@@ -4,12 +4,16 @@
 //! - typing: one changed row per frame at keystroke pace (a drawable is always free), so the
 //!   time is the whole render path (build, acquire, encode, submit, present);
 //! - streaming: back-to-back full redraws, paced by Fifo presentation (frame interval);
-//! - resize: the window grows step by step while a second thread keeps capturing it. The
-//!   layer background is magenta, so a capture whose bottom-right corner is magenta caught the
-//!   grown window still showing the previous, smaller drawable (a visible gap). Runs without
-//!   redrawing (the detector's control), with asynchronous presentation, and with
-//!   `presentsWithTransaction` (the new size and its frame commit together), and like the
-//!   app's render thread (the frame for the new size follows on the next display refresh);
+//! - resize: the window grows step by step while a second thread keeps capturing it. With a
+//!   magenta layer background, a capture whose bottom-right corner is magenta caught the grown
+//!   window still showing the previous, smaller drawable (a visible gap). Runs without
+//!   redrawing (the detector's control), drawing right after the resize, drawing on the next
+//!   display refresh like the app's render thread, and with `presentsWithTransaction` (the new
+//!   size and its frame commit together). A last run uses the layer background the renderer
+//!   sets (the terminal background) instead of magenta;
+//! - panes: four panes rendered from one thread at 120 Hz with every row changing, through
+//!   `render` (waits for each pane's drawable in turn) and through `try_render` (skips panes
+//!   without a free drawable, never waits);
 //! - present latency: Metal clears into the same layer (wgpu's drawable count, format and
 //!   sync), timestamped by Metal's presented handler, from commit to the frame being on
 //!   screen. wgpu presents through the same `presentDrawable`, so this is the display
@@ -19,8 +23,10 @@
 //! The window never activates or becomes key (accessory app, `orderFrontRegardless`).
 //!
 //! ```text
-//! cargo run --release -p kukka-render --example window_bench
+//! cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]
 //! ```
+//!
+//! A section name runs only that section.
 
 #[cfg(target_os = "macos")]
 #[path = "../tests/support/mod.rs"]
@@ -62,7 +68,7 @@ mod macos {
         MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable,
         MTLLoadAction, MTLRenderPassDescriptor, MTLStoreAction,
     };
-    use objc2_quartz_core::{CACurrentMediaTime, CAMetalDrawable, CAMetalLayer, CATransaction, kCAGravityTopLeft};
+    use objc2_quartz_core::{CACurrentMediaTime, CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAGravityTopLeft};
 
     use super::support;
 
@@ -121,8 +127,6 @@ mod macos {
         layer.setContentsScale(scale);
         // Like the app: never stretch an outdated drawable.
         layer.setContentsGravity(unsafe { kCAGravityTopLeft });
-        // Shows wherever the drawable does not reach (see `resizing`).
-        layer.setBackgroundColor(Some(&CGColor::new_srgb(1.0, 0.0, 1.0, 1.0)));
         let view = window.contentView().unwrap();
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
@@ -146,19 +150,32 @@ mod macos {
         for _ in 0..10 {
             pane.renderer.render(&frame).unwrap();
         }
-
-        typing(&mut pane, &mut frame);
-        streaming(&mut pane, &mut frame);
-        for mode in [Resize::NoRedraw, Resize::Async, Resize::NextRefresh, Resize::Transaction] {
-            resizing(&mut pane, mode);
+        let only = std::env::args().nth(1);
+        let section = |name: &str| only.as_deref().is_none_or(|o| o == name);
+        if section("render") {
+            typing(&mut pane, &mut frame);
+            streaming(&mut pane, &mut frame);
+        }
+        if section("resize") {
+            for mode in [Resize::NoRedraw, Resize::Async, Resize::NextRefresh, Resize::Transaction] {
+                resizing(&mut pane, mode, Backdrop::Magenta);
+            }
+            resizing(&mut pane, Resize::NextRefresh, Backdrop::Terminal);
         }
         drop(pane.renderer);
-        let keystrokes = Some(Duration::from_millis(40));
-        for present in [Present::Vsync, Present::NoVsync, Present::Transaction] {
-            present_latency(&pane.layer, present, keystrokes);
+        if section("panes") {
+            panes(&pane.window, true);
+            panes(&pane.window, false);
+            pane.window.contentView().unwrap().setLayer(Some(&pane.layer));
         }
-        present_latency(&pane.layer, Present::Vsync, None);
-        present_latency(&pane.layer, Present::NoVsync, None);
+        if section("latency") {
+            let keystrokes = Some(Duration::from_millis(40));
+            for present in [Present::Vsync, Present::NoVsync, Present::Transaction] {
+                present_latency(&pane.layer, present, keystrokes);
+            }
+            present_latency(&pane.layer, Present::Vsync, None);
+            present_latency(&pane.layer, Present::NoVsync, None);
+        }
         pane.window.close();
     }
 
@@ -237,6 +254,15 @@ mod macos {
         Transaction,
     }
 
+    /// The layer's background colour during a resize run.
+    #[derive(Clone, Copy, Debug)]
+    enum Backdrop {
+        /// Unmistakable in captures.
+        Magenta,
+        /// What the renderer sets: the frame's background.
+        Terminal,
+    }
+
     #[derive(Clone, Copy, PartialEq)]
     enum Corner {
         Painted,
@@ -246,10 +272,19 @@ mod macos {
 
     /// Grows the window step by step while another thread keeps capturing it, and counts the
     /// steps in which a capture shows the grown window with a gap at its corner.
-    fn resizing(pane: &mut Pane, mode: Resize) {
+    fn resizing(pane: &mut Pane, mode: Resize, backdrop: Backdrop) {
         pane.resize(BASE.0, BASE.1);
         pane.draw();
         pump(0.1);
+        let bg = support::theme::BG;
+        let (r, g, b) = match backdrop {
+            Backdrop::Magenta => (1.0, 0.0, 1.0),
+            Backdrop::Terminal => (bg.r as f64 / 255.0, bg.g as f64 / 255.0, bg.b as f64 / 255.0),
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        pane.layer.setBackgroundColor(Some(&CGColor::new_srgb(r, g, b, 1.0)));
+        CATransaction::commit();
         set_layer(&pane.layer, true, mode == Resize::Transaction);
         let id = pane.window.windowNumber() as u32;
         let fps = pane.window.screen().map_or(60, |s| s.maximumFramesPerSecond()).max(1);
@@ -303,7 +338,7 @@ mod macos {
         let stale = per_step.iter().filter(|step| step.last() != Some(&Corner::Painted)).count();
         let other = samples.iter().filter(|(_, c)| *c == Corner::Other).count();
         println!(
-            "resize, {mode:?}: gap caught in {gaps}/{steps} steps, not painted 60 ms later in {stale}/{steps} ({} captures, {other} unrecognised)",
+            "resize, {mode:?}, {backdrop:?} backdrop: gap caught in {gaps}/{steps} steps, not painted 60 ms later in {stale}/{steps} ({} captures, {other} unrecognised)",
             samples.len()
         );
     }
@@ -351,6 +386,55 @@ mod macos {
         } else {
             Corner::Other
         })
+    }
+
+    /// Four panes rendered from one thread at 120 Hz, every row changing every frame.
+    /// `blocking` renders with `render`, else with `try_render`.
+    fn panes(window: &NSWindow, blocking: bool) {
+        let scale = window.backingScaleFactor();
+        let view = window.contentView().unwrap();
+        let root = CALayer::new();
+        view.setLayer(Some(&root));
+        let size = view.frame().size;
+        let (w, h) = (size.width / 2.0, size.height / 2.0);
+        let mut panes = Vec::new();
+        for i in 0..4 {
+            let layer = CAMetalLayer::new();
+            layer.setContentsScale(scale);
+            layer.setFrame(CGRect::new(CGPoint::new((i % 2) as f64 * w, (i / 2) as f64 * h), CGSize::new(w, h)));
+            root.addSublayer(&layer);
+            let px = ((w * scale) as u32, (h * scale) as u32);
+            // SAFETY: the layers outlive their renderers (dropped together, renderer first).
+            let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&*layer).cast()) });
+            let renderer = Renderer::new(target, px, scale as f32, FontConfig::default()).unwrap();
+            let (cols, rows) = renderer.grid_size_for(px.0, px.1);
+            panes.push((renderer, support::busy_scene(cols, rows), layer));
+        }
+        pump(0.2);
+        let tick = Duration::from_secs_f64(1.0 / 120.0);
+        let (mut busy, mut shown, mut skipped) = (Vec::new(), 0, 0);
+        let start = Instant::now();
+        for t in 1..=240 {
+            let begin = Instant::now();
+            for (renderer, frame, _) in &mut panes {
+                frame.rows.rotate_left(1);
+                frame.full_redraw = true;
+                let presented = if blocking { renderer.render(frame).map(|_| true) } else { renderer.try_render(frame) };
+                if presented.unwrap() {
+                    shown += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            busy.push(begin.elapsed());
+            if let Some(left) = (start + tick * t).checked_duration_since(Instant::now()) {
+                std::thread::sleep(left);
+            }
+        }
+        let elapsed = start.elapsed().as_secs_f64();
+        let call = if blocking { "render" } else { "try_render" };
+        stats(&format!("4 panes on one thread with {call}, time per 120 Hz tick"), busy);
+        println!("  {:.0} frames per pane per second shown, {skipped} pane frames skipped", shown as f64 / 4.0 / elapsed);
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]

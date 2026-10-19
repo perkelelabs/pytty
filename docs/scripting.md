@@ -1,0 +1,136 @@
+# Scripting
+
+kukka is scripted through the `kukka` command line, which talks to the running app over a
+local socket. There is no Python runtime or plugin API: anything that can run a program or
+write a line of JSON can drive it.
+
+```sh
+kukka list                                  # windows, tabs, panes (--json for scripts)
+kukka new-tab --cwd ~/src/kukka -- nvim     # program after `--`
+kukka split --direction down -- htop
+kukka send-text 'make test\n'               # typed into this pane (or the focused one)
+kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin
+kukka set-title "deploy"                    # this pane's tab; no argument resets it
+kukka set-badge PROD                        # big translucent label; no argument removes it
+kukka get-text --scrollback > log.txt
+kukka set-config theme.dark dracula         # edits config.toml, keeping your comments
+kukka set-config font.size --reset
+kukka perform clear_scrollback              # any action id from core-api.md#actions
+kukka focus --pane 12
+kukka toggle-hotkey-window                  # also `kukka --toggle-quick-terminal`
+kukka notify --title Build "finished"
+kukka status                                # version and protocol of the running app
+```
+
+`--pane N` takes ids from `kukka list`. Without it, a command acts on the pane it runs in
+(every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Relative
+`--cwd` directories are resolved by the CLI. Errors go to stderr with exit status 1; usage
+errors exit with 2.
+
+`kukka --toggle-quick-terminal` is an alias of `toggle-hotkey-window` that also starts kukka
+with the hotkey window shown when it is not running (bind it as a desktop shortcut where
+there is no global shortcuts portal). The Windows app has no console of its own; CLI output
+is written to the console of the shell that ran it, which may print after its next prompt.
+
+## The binary
+
+| Platform | `kukka` is |
+|---|---|
+| Linux, Windows | the app itself: `kukka` with a subcommand runs the CLI and exits, anything else starts the app (`kukka_cli::run(args)` at the top of `main`) |
+| macOS | a separate binary (cargo target `kukka-cli`) in `Kukka.app/Contents/Resources/bin/kukka`; the app's "Install Command Line Tool" menu item links it into your `PATH` (or `ln -s /Applications/Kukka.app/Contents/Resources/bin/kukka /usr/local/bin/kukka`) |
+
+## The socket
+
+| Platform | Location |
+|---|---|
+| Linux | `$XDG_RUNTIME_DIR/kukka/ipc.sock` |
+| macOS (and Linux without `XDG_RUNTIME_DIR`) | `~/.local/state/kukka/ipc.sock` (`$XDG_STATE_HOME/kukka`) |
+| Windows | named pipe `\\.\pipe\kukka-<user>` |
+
+`KUKKA_SOCKET` overrides it; the app sets it for every session, so the CLI inside a pane
+always reaches the app that owns the pane. Only your user can connect: on Unix the socket
+directory is mode 0700 and the socket 0600, and the server also checks the peer's user id;
+on Windows the pipe's security descriptor grants access to its owner and SYSTEM only. A
+second app instance does not displace a live server; a stale socket left by a crash is
+replaced.
+
+## Protocol (version 1)
+
+JSON lines over the socket: one request object per line, one response line each, in order.
+
+```json
+{"v":1,"id":7,"cmd":"split","pane":3,"direction":"down","cwd":"/tmp","command":["htop"]}
+{"v":1,"id":7,"ok":true,"result":{"pane":9}}
+{"v":1,"id":8,"ok":false,"error":"no pane 99"}
+```
+
+`v` is the protocol version (other versions are refused with an error naming the supported
+one); `id` is echoed back. Fields not listed are ignored. Pane, tab and window ids are the
+numbers `list` returns; a missing `pane` means the focused pane of the focused window.
+
+| `cmd` | Fields | Result |
+|---|---|---|
+| `hello` | | `{version, protocol, pid}` |
+| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, cwd?, pid, columns, rows, profile?, badge?}]}]}]` |
+| `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
+| `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
+| `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |
+| `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing) | `null` |
+| `focus` | `pane?` | `null`; selects the tab and raises the window |
+| `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null` |
+| `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
+| `get-text` | `pane?`, `scrollback?` | `{text}` |
+| `get-config` | `key?` | `{key, value, default, title, help}`, or a list of them |
+| `set-config` | `key`, `value` (JSON; `null` resets) | `null`; see [config.md](config.md) |
+| `perform` | `pane?`, `action` (an action id) | `{performed}` |
+| `toggle-hotkey-window` | | `null` |
+| `notify` | `title?`, `body` | `null` |
+
+Requests run on the app's UI thread between frames; a request waits at most 30 seconds for
+it (e.g. while a modal dialog is open) before failing.
+
+## In a frontend
+
+```rust
+let ipc = kukka_ipc::Server::start(&mut ws)?;   // after Workspace::load; log errors
+// On the UI thread, for every notification, before ws.poll_events():
+for request in ipc.process(&mut ws) {
+    match request {
+        AppRequest::ToggleHotkeyWindow => hotkey_window.toggle(),
+        AppRequest::Notify { title, body } => notify(&title, &body),
+    }
+}
+```
+
+Requests wake the UI thread through the workspace's notifier (`Notify::Workspace`), and
+their effects arrive as ordinary workspace events (`LayoutChanged`, `ActivateWindow`,
+`PaneAppearanceChanged`, `ConfigReloaded`...).
+
+## Automatic profile switching
+
+Profiles can switch on by themselves (the scripting-free way to make production shells
+red). Each profile lists rules; a pane switches to the profile of the best matching rule
+and back to its own profile when none matches:
+
+```toml
+[profiles.prod]
+colors = { background = "#2b0b0b" }
+badge = "PROD"
+when = [{ host = "*.prod.example.com" }, { user = "root" }]
+
+[profiles.notes]
+dark_theme = "nord"
+font_family = "iA Writer Mono S"
+when = [{ cwd = "~/notes/**" }]
+```
+
+Every field set in a rule must match: `host` (case-insensitive), `user`, `cwd` (`*` within
+one directory, `**` across, `dir/**` includes `dir`) and `command` (the foreground
+program's name), all globs. Host beats user beats directory beats command, and rules with
+more fields win. Rules are checked when the shell reports a new directory or host (OSC 7,
+OSC 1337 `CurrentDir` / `RemoteHost`), when a command starts or ends (shell integration
+marks) and when the title changes; `command` is the foreground process (the shell itself at
+the prompt), `host` and `user` come from OSC 1337 `RemoteHost`, else the OSC 7 host.
+Without a remote host the local host name and user are used. The profile's colours,
+schemes, `font_family`, `font_size` and `badge` apply to the pane; `command`, `cwd` and
+`env` only matter when a session starts.

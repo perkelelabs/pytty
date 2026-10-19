@@ -2,6 +2,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
+use kukka_core::workspace::AppUi;
 use kukka_core::{ClipboardTarget, Event, PaneId, Progress, WindowId, WorkspaceEvent};
 
 use crate::app::{KukkaApp, app};
@@ -50,6 +51,33 @@ pub enum KukkaEventKind {
     /// The config failed to load (`text`); the old one stays in effect.
     ConfigFailed,
     Quit,
+    /// `pane`'s profile (automatic switching) or badge changed: reload its font
+    /// (`kukka_surface_reload_font`) and badge (`kukka_app_pane_badge`).
+    PaneAppearanceChanged,
+    /// Bring `window` to the front and give it keyboard focus (a search match there).
+    ActivateWindow,
+    /// `kukka toggle-hotkey-window` from the CLI.
+    ToggleHotkeyWindow,
+    /// `kukka notify`: show a desktop notification (`title`, `text` = body).
+    AppNotification,
+    /// Show a piece of app UI for `window`: `code` is a `KukkaUi`.
+    ShowUi,
+}
+
+/// The app UI a `SHOW_UI` event asks for.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaUi {
+    /// The Settings window.
+    Preferences,
+    /// The list of keyboard shortcuts.
+    Shortcuts,
+    CommandPalette,
+    /// A find field over every pane.
+    FindGlobally,
+    ToggleHotkeyWindow,
+    /// Something newer than this library knows.
+    Other,
 }
 
 #[repr(C)]
@@ -100,6 +128,18 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
     };
     for warning in std::mem::take(&mut app.startup_warnings) {
         emit(&Builder::new(KukkaEventKind::ConfigWarning).text(&warning));
+    }
+    // Scripting requests run first, so their effects arrive as events below.
+    let requests = app.ipc.as_ref().map(|ipc| ipc.process(&mut app.ws)).unwrap_or_default();
+    for request in requests {
+        match request {
+            kukka_ipc::AppRequest::ToggleHotkeyWindow => emit(&Builder::new(KukkaEventKind::ToggleHotkeyWindow)),
+            kukka_ipc::AppRequest::Notify { title, body } => {
+                let mut e = Builder::new(KukkaEventKind::AppNotification).text(&body);
+                e.title = Some(c_string(&title));
+                emit(&e);
+            }
+        }
     }
     let events = app.ws.poll_events();
     for event in events {
@@ -196,6 +236,25 @@ pub unsafe extern "C" fn kukka_app_poll_events(app: *mut KukkaApp, callback: Kuk
             }
             WorkspaceEvent::ConfigFailed(message) => Builder::new(KukkaEventKind::ConfigFailed).text(&message.to_string()),
             WorkspaceEvent::Quit => Builder::new(KukkaEventKind::Quit),
+            WorkspaceEvent::PaneAppearanceChanged { pane } => {
+                let mut e = Builder::new(KukkaEventKind::PaneAppearanceChanged);
+                e.pane = pane.get();
+                e.window = window_of(pane);
+                e
+            }
+            WorkspaceEvent::Ui { window, ui } => {
+                let mut e = Builder::new(KukkaEventKind::ShowUi).window(window);
+                e.code = match ui {
+                    AppUi::Preferences => KukkaUi::Preferences,
+                    AppUi::Shortcuts => KukkaUi::Shortcuts,
+                    AppUi::CommandPalette => KukkaUi::CommandPalette,
+                    AppUi::FindGlobally => KukkaUi::FindGlobally,
+                    AppUi::ToggleHotkeyWindow => KukkaUi::ToggleHotkeyWindow,
+                    _ => KukkaUi::Other,
+                } as i32;
+                e
+            }
+            WorkspaceEvent::ActivateWindow(w) => Builder::new(KukkaEventKind::ActivateWindow).window(w),
         };
         emit(&builder);
     }
@@ -259,5 +318,39 @@ impl Builder {
             index: self.index,
             code: self.code,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn collect(userdata: *mut c_void, event: *const KukkaEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(KukkaEventKind, String)>>() };
+        let e = unsafe { &*event };
+        let text = if e.text.is_null() {
+            String::new()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(e.text) }.to_string_lossy().into_owned()
+        };
+        out.push((e.kind, text));
+    }
+
+    #[test]
+    fn broken_config_is_reported_on_first_poll() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[font]\nsize = \"big\"\n").unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut events: Vec<(KukkaEventKind, String)> = Vec::new();
+        unsafe { kukka_app_poll_events(app, Some(collect), (&raw mut events).cast()) };
+        unsafe { crate::kukka_app_free(app) };
+        assert!(
+            events.iter().any(|(k, t)| *k == KukkaEventKind::ConfigWarning && t.contains("big")),
+            "{events:?}"
+        );
     }
 }

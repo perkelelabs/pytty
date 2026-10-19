@@ -94,6 +94,7 @@ extension TerminalView: NSMenuItemValidation {
         case #selector(copy(_:)): id = "copy"
         case #selector(paste(_:)): id = "paste"
         case #selector(selectAll(_:)): id = "select_all"
+        case #selector(useSelectionForFind(_:)): return core.hasSelection(pane)
         default: return true
         }
         let state = core.actionState(id, pane: pane)

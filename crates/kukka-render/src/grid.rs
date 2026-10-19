@@ -3,7 +3,7 @@
 //! re-uploaded.
 
 use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Style, Underline};
-use kukka_text::{CellMetrics, FaceId, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite};
+use kukka_text::{CellMetrics, FaceId, Fit, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite, symbol_cols};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -298,11 +298,24 @@ impl RowBuilder<'_> {
         glyphs.clear();
         glyphs.extend_from_slice(fonts.shape(face, run));
         let result = glyphs.iter().try_for_each(|g| {
-            let key = GlyphKey::Glyph { face, glyph: g.glyph, fit: g.fit };
-            self.glyph(quads, cells, key, start + g.col as usize, g.x, g.y, fonts, atlas)
+            let col = start + g.col as usize;
+            let fit = g.fit.map(|fit| self.room(fit, cells, col));
+            self.glyph(quads, cells, GlyphKey::Glyph { face, glyph: g.glyph, fit }, col, g.x, g.y, fonts, atlas)
         });
         *self.glyphs = glyphs;
         result
+    }
+
+    /// `fit` for the glyph in `col`: a one-cell symbol may draw into a blank cell after it.
+    fn room(&self, fit: Fit, cells: &[Cell], col: usize) -> Fit {
+        if fit.cols != 1 {
+            return fit;
+        }
+        let base = |cell: &Cell| cell.text.chars().next().unwrap_or(' ');
+        let Some(c) = cells.get(col).map(base) else { return fit };
+        let previous = col.checked_sub(1).and_then(|p| cells.get(p)).map(base);
+        let next = (col + 1 < self.cols as usize).then(|| cells.get(col + 1).map_or(' ', base));
+        fit.with_room(symbol_cols(c, previous, next))
     }
 
     /// Adds the quad of one glyph whose pen sits `x` px right of the left edge of `col`

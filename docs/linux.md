@@ -25,17 +25,19 @@ config; GTK mirrors it:
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
 | `src/shell.rs` | POSIX quoting for dropped file paths |
-| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, quick terminal |
+| `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
+| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
 | `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
-| `src/ui/preferences.rs` | `AdwPreferencesDialog`: colour scheme, quick terminal, open the config file |
+| `src/ui/preferences.rs` | `AdwPreferencesDialog` generated from the config schema |
 | `src/ui/hotkey.rs` | GlobalShortcuts portal client (ashpd) |
 | `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
 | `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
+| `../../docker/a11y-check.py` | AT-SPI check run from the `a11y` preset |
 | `data/` | Desktop file and scalable app icon |
 
 ## Widget tree
@@ -55,8 +57,62 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
 ```
 
 Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
-`ws.actions()` and their core shortcuts) and `AdwAboutDialog`. Light/dark follows
-`AdwStyleManager` and is forwarded with `set_appearance`, so `[light_theme]` applies.
+`ws.actions()` and their core shortcuts) and `AdwAboutDialog`.
+
+## Configuration
+
+- **Preferences are generated from the schema.** `ws.config().options()` lists every option
+  with its section, title, help, kind, default and value; `preferences.rs` only decides which
+  sections go on which page (Appearance, Terminal, Hotkey Window, Other) and maps each
+  `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
+  `Choice` and `ColorScheme` (from `color_schemes`) to `AdwComboRow`, `Color` to a
+  `GtkColorDialogButton`, `FontFamily` to a monospace-filtered `GtkFontDialogButton`,
+  `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and tables are edited in
+  the file. Every edit is `ws.set_config(key, value)`: validated, written with the user's
+  comments kept, applied at once (`ConfigReloaded`). Errors show as a toast in the dialog.
+- **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
+  show as an `AdwBanner` in every window (`path:line:column: message`, "Open
+  Configuration" runs `open_config`) and clear on the next clean load.
+- **Fonts**: `ws.font_config(window)`; the frontend has no font mapping of its own.
+- **Appearance**: `theme.appearance` drives `AdwStyleManager` (system, force dark, force
+  light) for the chrome; while it follows the system, `notify::dark` feeds
+  `set_appearance`, so the core picks `theme.dark` or `theme.light` live.
+- **Window**: `window.opacity` below 1 makes the window background transparent (CSS class
+  `kukka-translucent`) so the renderer's translucent background shows through.
+  `window.blur` is not available to GTK clients (KDE's blur protocol is not exposed; GNOME
+  has none).
+- **Notifications** (`[notifications]`): OSC 9/777 and long-command notices (OSC 133 C to D
+  taking at least `long_command_seconds`) become a `GNotification` when the pane is not in
+  view (window inactive or another pane focused), a toast otherwise unless
+  `only_when_unfocused`. `bell` plays the system bell (`gtk_widget_error_bell`), flashes
+  the pane, both or neither; `bell_attention` sends a notification for bells in background
+  panes (GTK 4 has no urgency hint).
+- **Progress** (OSC 9;4): the pane's tab shows a spinner (`AdwTabPage:loading`), an error
+  icon on failure and the percentage as tooltip; the average determinate progress goes to
+  `com.canonical.Unity.LauncherEntry.Update` on the session bus (`application://dev.kukka.Kukka.desktop`),
+  which Dash to Dock, Ubuntu Dock and KDE's task manager show on the app icon.
+- **Clipboard** (`[clipboard]`): `osc52_write` gates OSC 52 writes; `copy_on_select` and
+  `confirm_paste` are applied by the core.
+
+## Accessibility
+
+`TerminalWidget` has the `terminal` role and implements `GtkAccessibleText` (GTK 4.14+),
+so AT-SPI clients (Orca, Accerciser) read it like text: contents by range, character, word
+and line, and the caret at the core's cursor cell. Screen text comes from the frame (blank
+cells as spaces, wide-character spacers dropped, trailing blanks trimmed; `a11y_text.rs`,
+unit-tested). After output, at most every 250 ms, the widget reports one replaced range
+(the minimal diff, usually appended text) and caret moves, so screen readers hear only
+what changed. Interim: visible screen only and no selection; the core's
+`accessibility_text()` / `selection()` will replace the frame-derived text.
+
+## Scripting socket
+
+`KukkaApplication` starts `kukka_ipc::Server` after `Workspace::load` (if another instance
+owns the socket it logs and carries on) and drains it at the start of every event pump,
+before `poll_events`; `AppRequest::ToggleHotkeyWindow` toggles the quick terminal and
+`AppRequest::Notify` sends a `GNotification`. The installed `kukka` binary is also the CLI
+(`kukka_cli::run` in `main.rs`, docs/scripting.md); `kukka --toggle-quick-terminal` uses the
+socket when an instance is running and falls back to GApplication activation otherwise.
 
 ## Tabs and windows
 
@@ -115,8 +171,11 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
-- **Dim inactive panes.** Panes other than the tab's focused one get a 40 % background veil
-  (frontend-side until the core has a setting).
+- **Dim inactive panes.** Panes other than the tab's focused one get a background veil of
+  `window.dim_inactive_panes` opacity (0 turns it off).
+- **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
+  set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer and `ws.pane_badge(pane)`,
+  drawn large, bold and translucent in the pane's top-right corner.
 - **Cursor blink** runs a 600 ms timer only while the pane has focus and
   `cursor_blinking()` is true.
 - **Find** (`ShowFind`): `search_query` on every edit with the regex and case toggles;
@@ -170,18 +229,23 @@ Research (2026-10): a global hotkey on Linux has two halves, with different supp
    dialog and owns the final binding, which the user changes in desktop settings (or through
    `ConfigureShortcuts`, portal v2). `Activated` carries an `activation_token` we pass to
    `gtk_window_set_startup_id` so Wayland focus-stealing prevention lets the window take focus.
-   Enable it in Preferences > Quick Terminal; status shows the bound trigger or the error.
+   The trigger is `hotkey.shortcut` (default `ctrl+grave`, converted to the XDG format,
+   e.g. `CTRL+grave`); the session is re-created when it changes, and an empty shortcut
+   turns it off. Preferences > Hotkey Window shows the portal status.
 2. **Fallback everywhere** (Sway, X11 WMs, or portal disabled): `kukka --toggle-quick-terminal`
    forwards the `app.toggle-quick-terminal` action to the running instance over D-Bus
    (GApplication), so it can be bound as a custom shortcut in any desktop. The desktop file
    also exposes it as a jump-list action.
-3. **Drop-down placement**: Wayland gives clients no window positioning. A real quake-style
-   panel needs `wlr-layer-shell` (via `gtk4-layer-shell`), which KDE, wlroots compositors and
-   Hyprland support but **GNOME/Mutter does not**. Ghostty documents the same limitation.
-   Current state: the quick terminal is a normal window (1100x420) that toggles shown/hidden;
-   next step is a layer-shell surface anchored to the top edge where the protocol exists
-   (`gtk4-layer-shell` crate 0.8, needs `gtk4-layer-shell-devel`), keeping the plain window
-   on GNOME and X11.
+3. **Drop-down placement**: Wayland gives clients no window positioning, so a quake-style
+   panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland support but
+   **GNOME/Mutter does not** (Ghostty documents the same limitation). Where
+   `gtk_layer_is_supported()` (`gtk4-layer-shell` 0.8 over the C library 1.3), the quick
+   terminal is a layer surface on the top layer, keyboard on demand, anchored per
+   `hotkey.position` (an edge spanning the screen, centred, or full screen) and sized by
+   `hotkey.size` percent of the monitor; `hotkey.screen = primary` pins it to the first
+   monitor, `pointer`/`focused` leave it to the compositor. Elsewhere (GNOME, X11) it is a
+   plain window of the same size. `hide_on_focus_loss` hides it on deactivation everywhere.
+   `animation_ms` and `all_workspaces` need compositor support we do not have yet.
 
 ## Verification
 
@@ -190,15 +254,23 @@ scripts/linux.sh test                        # unit tests (workspace) + desktop-
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
-scripts/linux.sh screenshot prefs "" light   # presets: apps/linux/screenshots/*.steps
+scripts/linux.sh screenshot prefs "" light   # schema-generated preferences (light style)
+scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
+scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
+GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
+COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
+scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
 ```
 
-`screenshot` starts headless weston (desktop shell, so windows can be resized), runs the
+`screenshot` starts headless weston (desktop shell, so windows can be resized; no
+layer-shell, like GNOME) or, with `COMPOSITOR=sway`, headless sway (wlroots, layer-shell;
+`grim` captures the whole output), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
-`find` / `find-regex`, `resize w h`, `shot <name>`. Screenshots wait until no pane has a
+`find` / `find-regex`, `resize w h`, `exec <shell command>`, `expect-windows <n>`,
+`windows`, `shot <name>`. Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf

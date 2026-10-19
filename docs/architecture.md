@@ -50,7 +50,7 @@ through the C ABI.
 |---|---|---|
 | VT engine | `libghostty-vt` from libghostty-rs git `d2036ba` (Ghostty `3425025e`, 2026-10-04; MIT) | crates.io 0.2.2 pins a July Ghostty without search, notifications, progress, render hold and dirty-row iteration. Needs Zig 0.16. The -sys crate is vendored in `third_party/` so Windows MSVC builds cross-compile from macOS. API is unstable upstream: everything goes through `kukka-vt`. Fallback engine: `alacritty_terminal` 0.26. |
 | PTY | own `kukka-pty` on `rustix` 1.1 / `windows` 0.62 | Do not use portable-pty's ConPTY flags: bit 0x8 now means GLYPH_WIDTH_GRAPHEMES. |
-| GPU | `wgpu` 30 behind a narrow backend trait | Allows a native Metal backend later if wgpu resize/latency issues bite. |
+| GPU | `wgpu` 30 behind a narrow backend trait | On macOS the renderer acquires and presents `CAMetalLayer` drawables itself (fetched ahead on a helper thread) while wgpu renders into them; a full native Metal backend was evaluated 2026-10-19 and is not needed ([rendering.md](rendering.md#latency-and-live-resize-measured)). |
 | Shaping | `harfrust` 0.14 | Same shaper on all platforms = identical ligatures. rustybuzz is archived. |
 | Font parsing, COLRv1 | `skrifa` 0.48 / `read-fonts` | |
 | Rasterization | CoreText (macOS), DirectWrite + Direct2D colour glyphs (Windows), `swash` 0.2 (Linux) | Behind `Rasterizer` trait. COLR v0/v1 on Linux via skrifa `ColorPainter` + `tiny-skia` 0.12 (swash has no COLRv1). Sprites (box drawing etc.) drawn with `tiny-skia`. Details: [rendering.md](rendering.md). |
@@ -77,7 +77,7 @@ Per terminal session:
 
 | Platform | Surface handed to wgpu |
 |---|---|
-| macOS | layer-backed NSView whose `makeBackingLayer` returns a `CAMetalLayer` (`SurfaceTargetUnsafe::CoreAnimationLayer`); frontend sets `contentsScale`. |
+| macOS | layer-backed NSView whose `makeBackingLayer` returns a `CAMetalLayer`; the renderer presents its drawables itself (wgpu renders into them); frontend sets `contentsScale`. |
 | Windows | HWND + DirectComposition visual (`CompositionVisual`), enables transparency + Mica; `desired_maximum_frame_latency = 1`. |
 | Linux | wgpu Vulkan renders to an exportable VkImage (`SurfaceTarget::Dmabuf`, our own ash code), handed to `GdkDmabufTextureBuilder` inside `GtkGraphicsOffload`. Fallback: `Offscreen` + `GdkMemoryTexture`. Never GtkGLArea. |
 

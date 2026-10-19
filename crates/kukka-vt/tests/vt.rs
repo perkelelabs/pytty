@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use kukka_vt::{
-    CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, Progress,
-    RenderView, Rgb, Scroll, SearchCase, SearchQuery, SemanticMark, Vt, VtCell, VtColor, VtEvent,
+    CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, ProgramState,
+    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchQuery, SearchStatus,
+    SemanticMark, Vt, VtCell, VtColor, VtEvent,
 };
 
 /// Render every row and return the text of each, trailing blanks trimmed.
@@ -117,6 +118,177 @@ fn reports_events_in_order() {
 }
 
 #[test]
+fn describes_the_screen_for_screen_readers() {
+    let mut vt = Vt::new(10, 4).unwrap();
+    // A wide emoji outside the BMP (two UTF-16 units), wide CJK, a prompt with the cursor
+    // after its trailing space.
+    vt.feed("a\u{1f600}b\r\n\u{65e5}\u{672c}x\r\n$ ".as_bytes());
+    let a11y = vt.accessibility_text();
+    assert_eq!(a11y.text, "a\u{1f600}b\n\u{65e5}\u{672c}x\n$ \n");
+    assert_eq!(a11y.line_starts, [0, 4, 8, 11]);
+    assert_eq!(a11y.line_starts_utf16, [0, 5, 9, 12]);
+    assert_eq!((a11y.cursor, a11y.cursor_utf16), (Some(10), Some(11)));
+    assert_eq!(a11y.selection, None);
+    // Selecting the cells of 本x.
+    vt.select_cells(ScreenPoint::new(2, 1), ScreenPoint::new(4, 1), false)
+        .unwrap();
+    assert_eq!(
+        vt.selection_range(),
+        Some((ScreenPoint::new(2, 1), ScreenPoint::new(4, 1), false))
+    );
+    let a11y = vt.accessibility_text();
+    assert_eq!(
+        (a11y.selection, a11y.selection_utf16),
+        (Some(5..7), Some(6..8))
+    );
+    // The generation moves when the visible text may have changed, not otherwise.
+    let generation = vt.content_generation();
+    assert_eq!(vt.content_generation(), generation);
+    vt.feed(b"y");
+    assert!(vt.content_generation() > generation);
+}
+
+#[test]
+fn reads_command_lines_and_selects_output() {
+    let mut vt = Vt::new(20, 8).unwrap();
+    let command = |line: &str, output: &str, code: u8| {
+        format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07{line}\r\n\x1b]133;C\x07{output}\r\n\x1b]133;D;{code}\x07"
+        )
+    };
+    vt.feed(command("echo one", "one", 0).as_bytes());
+    // A command line long enough to wrap.
+    vt.feed(command("printf '%s\\n' two three", "two\r\nthree", 1).as_bytes());
+    let events = vt.take_events();
+    let lines: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            VtEvent::CommandLine(line) => Some(line.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["echo one", "printf '%s\\n' two three"]);
+    let executed = events
+        .iter()
+        .position(|e| *e == VtEvent::Semantic(SemanticMark::CommandExecuted))
+        .unwrap();
+    assert_eq!(
+        events[executed + 1],
+        VtEvent::CommandLine("echo one".into())
+    );
+    // The last command's output, and the first one's by pointing at it.
+    assert!(vt.select_command_output(None).unwrap());
+    assert_eq!(vt.selection_text().as_deref(), Some("two\nthree"));
+    assert!(
+        vt.select_command_output(Some(CellPoint { col: 1, row: 1 }))
+            .unwrap()
+    );
+    assert_eq!(vt.selection_text().as_deref(), Some("one"));
+}
+
+#[test]
+fn reports_program_status() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    // Feature detection is answered; reports arrive in order with the reset between them.
+    vt.feed(b"\x1b]7501;?\x1b\\x\x1b]7501;state=working:app=cargo\x07\x1bc\x1b]21337;status=Waiting;indicator=#ffa500\x07");
+    assert_eq!(vt.take_replies(), b"\x1b]7501;?\x1b\\");
+    let events = vt.take_events();
+    assert!(matches!(
+        &events[0],
+        VtEvent::ProgramStatus(report)
+            if report.state == ProgramState::Working && report.app.as_deref() == Some("cargo")
+    ));
+    // The engine also reports the progress the reset removed.
+    let reset = events
+        .iter()
+        .position(|e| *e == VtEvent::FullReset)
+        .unwrap();
+    let VtEvent::SessionStatus(status) = events.last().unwrap() else {
+        panic!("{events:?}");
+    };
+    assert!(reset > 0 && reset < events.len() - 1, "{events:?}");
+    assert_eq!(
+        (status.status.as_deref(), status.indicator.as_deref()),
+        (Some("Waiting"), Some("#ffa500"))
+    );
+}
+
+#[test]
+fn reports_clipboard_reads_for_the_embedder_to_answer() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.feed(b"\x1b]52;c;?\x07\x1b]52;p;?\x1b\\\x1b]52;c;aGk=\x07");
+    assert_eq!(
+        vt.take_events(),
+        [
+            VtEvent::ClipboardRead {
+                target: ClipboardTarget::Standard
+            },
+            VtEvent::ClipboardRead {
+                target: ClipboardTarget::Primary
+            },
+            VtEvent::ClipboardWrite {
+                target: ClipboardTarget::Standard,
+                text: "hi".into()
+            },
+        ]
+    );
+    // The engine answers nothing by itself.
+    assert!(vt.take_replies().is_empty());
+    assert_eq!(
+        kukka_vt::clipboard_reply(ClipboardTarget::Standard, "hi"),
+        b"\x1b]52;c;aGk=\x1b\\"
+    );
+}
+
+#[test]
+fn restores_contents_from_a_snapshot() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    for i in 0..10 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    // A program left mouse reporting and bracketed paste on, mid-line.
+    vt.feed(b"\x1b[?1000h\x1b[?2004h$ partial");
+    let snapshot = vt.snapshot().unwrap();
+    let mut restored = Vt::restore(&snapshot).unwrap();
+    let mut view = RenderView::new().unwrap();
+    assert_eq!(screen(&mut restored, &mut view)[2], "$ partial");
+    assert_eq!(restored.cursor(), CellPoint { col: 0, row: 3 });
+    assert!(!restored.mouse_tracking() && !restored.bracketed_paste());
+    let found = search_everything(&mut restored, &SearchQuery::literal("line 0"));
+    assert_eq!(found.total_matches, 1, "the scrollback came along");
+    // A full-screen program was running: back on the shell's screen.
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.feed(b"$ vim\r\n\x1b[?1049h\x1b[Hediting");
+    let mut restored = Vt::restore(&vt.snapshot().unwrap()).unwrap();
+    assert!(!restored.alt_screen());
+    let lines = screen(&mut restored, &mut view);
+    assert_eq!(lines[0], "$ vim");
+    assert!(!lines.iter().any(|l| l.contains("editing")));
+    // Not a snapshot: an error, not a panic.
+    assert!(Vt::restore(b"nonsense").is_err());
+}
+
+#[test]
+fn compresses_idle_scrollback_without_losing_it() {
+    let mut vt = long_history(20_000);
+    let mut steps = 0;
+    while vt.compress_scrollback() {
+        steps += 1;
+        assert!(steps < 100_000, "compression never finishes");
+    }
+    // Finished: nothing to do until the terminal changes.
+    assert!(!vt.compress_scrollback());
+    // The history reads back as it was.
+    let found = search_everything(&mut vt, &SearchQuery::literal("needle"));
+    assert_eq!(found.total_matches, 200);
+    vt.scroll(Scroll::Top);
+    let mut view = RenderView::new().unwrap();
+    assert_eq!(screen(&mut vt, &mut view)[0], "needle 0");
+    vt.feed(b"more output\r\n");
+    vt.compress_scrollback();
+}
+
+#[test]
 fn answers_queries() {
     let mut vt = Vt::new(80, 24).unwrap();
     vt.feed(b"hello\x1b[6n\x1b[c\x1b[>q");
@@ -228,6 +400,13 @@ fn selects_words_and_lines() {
 }
 
 /// Search highlights in the current viewport as (row, first column, last column, active).
+/// Search and let the history search finish, as the session's worker does.
+fn search_everything(vt: &mut Vt, query: &SearchQuery) -> SearchStatus {
+    vt.search(query).unwrap();
+    while vt.search_step() {}
+    vt.search_progress()
+}
+
 fn highlights(vt: &mut Vt, view: &mut RenderView) -> Vec<(u16, u16, u16, bool)> {
     let frame = vt.begin_render(view).unwrap().finish().unwrap();
     let mut out: Vec<_> = frame
@@ -444,10 +623,134 @@ fn matches_follow_dropped_scrollback() {
     let kept = vt.search_progress();
     let kept_highlights = highlights(&mut vt, &mut view);
     // Searching afresh finds exactly the same.
-    let fresh = vt.search(&query).unwrap();
+    let fresh = search_everything(&mut vt, &query);
     assert_eq!(kept.total_matches, fresh.total_matches);
     assert_eq!(kept_highlights, highlights(&mut vt, &mut view));
     assert!(kept.total_matches > 0 && kept.total_matches <= most);
+}
+
+/// `count` lines, every hundredth with `needle <i>`.
+fn long_history(count: u32) -> Vt {
+    let mut vt = Vt::new(20, 5).unwrap();
+    vt.set_scrollback_limit(None).unwrap();
+    let mut text = String::new();
+    for i in 0..count {
+        if i % 100 == 0 {
+            text.push_str(&format!("needle {i}\r\n"));
+        } else {
+            text.push_str(&format!("line {i}\r\n"));
+        }
+    }
+    vt.feed(text.as_bytes());
+    vt
+}
+
+#[test]
+fn searches_long_history_in_the_background() {
+    let mut vt = long_history(20_000);
+    let query = SearchQuery::literal("needle");
+    let first = vt.search(&query).unwrap();
+    assert!(!first.complete && vt.search_pending(), "{first:?}");
+    assert!(first.total_matches > 0 && first.total_matches < 200);
+    assert_eq!(vt.take_search_update(), Some(first));
+    assert_eq!(vt.take_search_update(), None);
+    // The newest match stays selected while older ones are found.
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    let mut steps = 0;
+    while vt.search_step() {
+        steps += 1;
+    }
+    let done = vt.search_progress();
+    assert!(steps > 1, "{steps} steps");
+    assert_eq!(
+        (done.total_matches, done.complete, done.selected),
+        (200, true, Some(0))
+    );
+    assert_eq!(vt.take_search_update(), Some(done));
+}
+
+#[test]
+fn finding_older_searches_the_history_first() {
+    let mut vt = long_history(20_000);
+    let first = vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert!(!first.complete);
+    // Walk from the newest match to the oldest: the history is searched on the way, so
+    // nothing wraps around early.
+    for k in 0..200 {
+        let status = vt.search_select(true);
+        assert_eq!(status.selected, Some(k));
+    }
+    let status = vt.search_progress();
+    assert_eq!((status.total_matches, status.complete), (200, true));
+    let preview = vt.search_preview(199).unwrap();
+    assert_eq!(&preview.text[preview.range.clone()], "needle");
+    assert_eq!(preview.text, "needle 0");
+    // Then around to the newest again.
+    assert_eq!(vt.search_select(true).selected, Some(0));
+}
+
+#[test]
+fn selects_matches_by_index_and_previews_them() {
+    let mut vt = long_history(1_000);
+    let mut view = RenderView::new().unwrap();
+    let status = vt.search(&SearchQuery::regex(r"needle \d+00")).unwrap();
+    assert_eq!((status.total_matches, status.complete), (9, true));
+    // Match 3 counted from the newest is "needle 600", far up in the scrollback.
+    assert_eq!(vt.search_select_index(3).selected, Some(3));
+    assert_eq!(screen(&mut vt, &mut view)[2], "needle 600");
+    assert!(highlights(&mut vt, &mut view).contains(&(2, 0, 9, true)));
+    let preview = vt.search_preview(3).unwrap();
+    assert_eq!(
+        (preview.text.as_str(), preview.range),
+        ("needle 600", 0..10)
+    );
+    assert_eq!(vt.search_preview(9), None);
+}
+
+#[test]
+fn a_flood_of_output_restarts_the_search_in_the_background() {
+    let mut vt = long_history(100);
+    let query = SearchQuery::literal("needle");
+    assert_eq!(vt.search(&query).unwrap().total_matches, 1);
+    // Far more output than a frame would search at once, with nothing rendered meanwhile.
+    let mut text = String::new();
+    for i in 0..30_000 {
+        text.push_str(&format!("needle {i}\r\n"));
+    }
+    vt.feed(text.as_bytes());
+    let now = vt.search_progress();
+    assert!(!now.complete && now.total_matches < 1_000, "{now:?}");
+    while vt.search_step() {}
+    assert_eq!(vt.search_progress().total_matches, 30_001);
+}
+
+#[test]
+fn grapheme_clustering_survives_resets() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    let mut view = RenderView::new().unwrap();
+    let x_column = |vt: &mut Vt, view: &mut RenderView| {
+        row_cells(vt, view, 0).iter().position(|c| c.text == "x")
+    };
+    // Man, ZWJ, woman: one wide cell with clustering, two without.
+    let line = "\u{1f468}\u{200d}\u{1f469}x";
+    vt.feed(line.as_bytes());
+    assert_eq!(x_column(&mut vt, &mut view), Some(4));
+    vt.set_grapheme_clustering(true).unwrap();
+    vt.reset();
+    vt.feed(line.as_bytes());
+    assert_eq!(x_column(&mut vt, &mut view), Some(2));
+    // A program can still turn it off until the next reset.
+    vt.feed(b"\x1b[?2027l\r\n");
+    vt.feed(line.as_bytes());
+    assert_eq!(
+        row_cells(&mut vt, &mut view, 1)
+            .iter()
+            .position(|c| c.text == "x"),
+        Some(4)
+    );
+    vt.reset();
+    vt.feed(line.as_bytes());
+    assert_eq!(x_column(&mut vt, &mut view), Some(2));
 }
 
 #[test]
@@ -500,4 +803,45 @@ fn reports_hyperlinks() {
     let cells = row_cells(&mut vt, &mut view, 0);
     assert!(cells[0].flags.contains(CellFlags::HYPERLINK));
     assert!(!cells[5].flags.contains(CellFlags::HYPERLINK));
+    // The whole run of cells with the link.
+    assert_eq!(
+        vt.hyperlink_span(CellPoint { col: 2, row: 0 }),
+        Some((
+            "https://example.com".to_owned(),
+            ScreenPoint::new(0, 0),
+            ScreenPoint::new(3, 0)
+        ))
+    );
+}
+
+#[test]
+fn maps_cells_to_line_text_and_back() {
+    let mut vt = Vt::new(10, 4).unwrap();
+    // A URL soft-wrapped over three rows, then wide characters.
+    vt.feed("see https://ex.am/ple ok\r\n\u{65e5}\u{672c} x".as_bytes());
+    let (line, byte) = vt.line_at(CellPoint { col: 5, row: 1 }).unwrap();
+    assert_eq!(line.text(), "see https://ex.am/ple ok");
+    assert_eq!(byte, 15);
+    assert_eq!(
+        vt.line_cells(&line, 4..21),
+        Some((ScreenPoint::new(4, 0), ScreenPoint::new(0, 2)))
+    );
+    assert_eq!(vt.line_cells(&line, 4..4), None);
+    // Both columns of a wide character map to it.
+    let (line, byte) = vt.line_at(CellPoint { col: 3, row: 3 }).unwrap();
+    assert_eq!((line.text(), byte), ("\u{65e5}\u{672c} x", 3));
+    assert_eq!(vt.line_at(CellPoint { col: 5, row: 3 }).unwrap().1, 7);
+    assert_eq!(vt.line_at(CellPoint { col: 8, row: 3 }), None);
+    assert_eq!(
+        vt.line_cells(&line, 3..6),
+        Some((ScreenPoint::new(2, 3), ScreenPoint::new(3, 3)))
+    );
+    // Selecting the URL's cells copies it whole.
+    vt.select_cells(ScreenPoint::new(4, 0), ScreenPoint::new(0, 2), false)
+        .unwrap();
+    assert_eq!(vt.selection_text().as_deref(), Some("https://ex.am/ple"));
+    assert_eq!(
+        vt.to_viewport(ScreenPoint::new(4, 2)),
+        Some(CellPoint { col: 4, row: 2 })
+    );
 }

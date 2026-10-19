@@ -281,7 +281,7 @@ impl RenderFrame<'_> {
         let top = overlays.scrollbar.offset;
         let mut out = Vec::new();
         let mut push = |span: &MatchSpan, active: bool| {
-            for y in span.start.1..=span.end.1 {
+            for y in span.start.row..=span.end.row {
                 let Some(row) = y
                     .checked_sub(top)
                     .and_then(|row| u16::try_from(row).ok())
@@ -289,9 +289,13 @@ impl RenderFrame<'_> {
                 else {
                     continue;
                 };
-                let start = if y == span.start.1 { span.start.0 } else { 0 };
-                let end = if y == span.end.1 {
-                    span.end.0
+                let start = if y == span.start.row {
+                    span.start.col
+                } else {
+                    0
+                };
+                let end = if y == span.end.row {
+                    span.end.col
                 } else {
                     cols.saturating_sub(1)
                 };

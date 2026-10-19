@@ -3,26 +3,31 @@
 //!
 //! Threads per session: a reader (blocking `read` on the PTY, then a short lock to parse),
 //! a writer (drains a channel so the UI never blocks on a full PTY), and a waiter (reports
-//! the child's exit). The UI thread only takes the terminal lock briefly: to encode input
-//! and to capture render state in [`Session::fill_frame`].
+//! the child's exit); while a search still has history to go through, a search worker. The
+//! UI thread only takes the terminal lock briefly: to encode input and to capture render
+//! state in [`Session::fill_frame`].
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use kukka_frame::Frame;
-use kukka_pty::{Child, ExitStatus, PtyMaster, PtyReader, PtySize, PtyWriter};
+use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
-    CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode, KeyEvent, Mods,
-    MouseAction, MouseButton, MouseEvent, OptionAsAlt, Progress, RenderView, Scroll, SearchQuery,
-    SearchStatus, SemanticMark, Vt, VtEvent,
+    AccessibilityText, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode,
+    KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape, OptionAsAlt,
+    Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus, SemanticMark, TermColors,
+    Vt, VtEvent,
 };
-use parking_lot::{Condvar, Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
-use crate::frame::{self, FrameInputs};
+use crate::config::Osc52Read;
+use crate::frame::{self, FrameInputs, HoverSpan};
+use crate::links::{self, Hit, LinkRules, LinkTarget};
+use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
 
 /// Called from a session thread when there is something new to render or poll. Fired at
@@ -57,6 +62,18 @@ pub struct SessionConfig {
     /// Grapheme clustering (mode 2027) by default, also after resets: emoji sequences and
     /// flags take one cell of their cluster width. Matches ConPTY's grapheme widths.
     pub grapheme_clustering: bool,
+    /// Smart selection and link rules (hovering, opening, quadruple click).
+    pub link_rules: Arc<LinkRules>,
+    /// Commands (OSC 133) running at least this long post a [`Event::Notification`] when
+    /// they finish; `None` never does.
+    pub notify_long_commands: Option<Duration>,
+    /// ... only while the pane does not have keyboard focus.
+    pub notify_only_unfocused: bool,
+    /// Whether programs may read the clipboard (OSC 52).
+    pub clipboard_read: Osc52Read,
+    /// Whether programs may write the clipboard (OSC 52); when not, no
+    /// [`Event::ClipboardWrite`] is sent.
+    pub clipboard_write: bool,
 }
 
 impl Default for SessionConfig {
@@ -73,6 +90,11 @@ impl Default for SessionConfig {
             option_as_alt: OptionAsAlt::None,
             double_click: Duration::from_millis(500),
             grapheme_clustering: true,
+            link_rules: Arc::default(),
+            notify_long_commands: Some(Duration::from_secs(10)),
+            notify_only_unfocused: true,
+            clipboard_read: Osc52Read::Ask,
+            clipboard_write: true,
         }
     }
 }
@@ -96,15 +118,120 @@ pub enum Event {
         target: ClipboardTarget,
         text: String,
     },
+    /// The program asks for the clipboard's contents (OSC 52 read). With `confirm`, ask the
+    /// user first. Answer with [`Session::answer_clipboard_read`]: the text, or `None` to
+    /// refuse. Not sent when reads are denied.
+    ClipboardReadRequest {
+        target: ClipboardTarget,
+        confirm: bool,
+    },
     /// Shell-integration mark (OSC 133): prompt start, command start/executed/finished.
     Semantic(SemanticMark),
-    /// OSC 1337 `Key=Value` (iTerm2 extensions) not handled by the core yet.
+    /// What the pane's programs report about their state changed (OSC 7501, OSC 21337,
+    /// OSC 9;4): the whole status, for tab indicators. Only the latest is queued.
+    StatusChanged(PaneStatus),
+    /// A command finished (OSC 133 `C` to `D`): its exit code, how long it ran and, when
+    /// the shell marks where it starts (`B`), the command line.
+    CommandFinished {
+        exit_code: Option<i32>,
+        duration: Duration,
+        command_line: Option<String>,
+    },
+    /// OSC 1337 `Key=Value` (iTerm2 extensions) not handled by the core yet. RemoteHost
+    /// also updates [`Session::remote_host`].
     ITerm2 {
         key: String,
         value: Option<String>,
     },
+    /// The program set the pane's badge (OSC 1337 SetBadgeFormat, iTerm2's format with
+    /// `\(...)` interpolations as sent); empty removes it.
+    BadgeFormat(String),
+    /// The host (and user) the shell runs on changed: OSC 1337 RemoteHost, or an OSC 7
+    /// directory on another machine. `None`: back on this machine (OSC 7 only).
+    RemoteHostChanged(Option<RemoteHost>),
+    /// The search's match count, selection or completeness changed: new output, the
+    /// history search in the background, find next/previous. Only the latest is queued.
+    SearchUpdated(SearchStatus),
+    /// Open a URL (a link was opened): with the system's handler.
+    OpenUrl(String),
+    /// Open a file (semantic history: a path, maybe with a position, was opened) in the
+    /// configured editor or with the system's handler.
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
     /// The child process exited. The terminal stays readable.
     ChildExited(ExitStatus),
+}
+
+/// The machine (and user) a shell reports it runs on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteHost {
+    pub user: Option<String>,
+    pub host: String,
+}
+
+impl RemoteHost {
+    /// `user@host` or `host`, as OSC 1337 RemoteHost sends it.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (user, host) = match text.rsplit_once('@') {
+            Some((user, host)) => (Some(user).filter(|u| !u.is_empty()), host),
+            None => (None, text),
+        };
+        (!host.is_empty()).then(|| Self {
+            user: user.map(str::to_owned),
+            host: host.to_owned(),
+        })
+    }
+
+    /// The host is this machine (empty, `localhost` or this host's name).
+    pub fn is_local(&self) -> bool {
+        is_local_host(&self.host)
+    }
+}
+
+/// Where the current [`RemoteHost`] came from: OSC 1337 RemoteHost names the user too and
+/// wins over OSC 7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostSource {
+    ITerm2,
+    Osc7,
+}
+
+#[derive(Default)]
+struct HostTracker {
+    current: Option<(RemoteHost, HostSource)>,
+}
+
+impl HostTracker {
+    /// Take in what the shell reported; the new host when it changed.
+    fn reported(
+        &mut self,
+        host: Option<RemoteHost>,
+        source: HostSource,
+    ) -> Option<Option<RemoteHost>> {
+        let next = match source {
+            HostSource::ITerm2 => Some((host?, source)),
+            HostSource::Osc7 => match host.filter(|host| !host.is_local()) {
+                // A local OSC 7 directory: back home, unless RemoteHost said where we are.
+                None => match &self.current {
+                    Some((_, HostSource::ITerm2)) => return None,
+                    _ => None,
+                },
+                // OSC 7 does not name the user; keep the one RemoteHost gave.
+                Some(host) => match &self.current {
+                    Some((current, HostSource::ITerm2)) if current.host == host.host => {
+                        return None;
+                    }
+                    _ => Some((host, source)),
+                },
+            },
+        };
+        let changed = next.as_ref().map(|(h, _)| h) != self.current.as_ref().map(|(h, _)| h);
+        self.current = next;
+        changed.then(|| self.current.as_ref().map(|(h, _)| h.clone()))
+    }
 }
 
 /// A working directory as a terminal reports it: possibly on another host.
@@ -147,7 +274,14 @@ impl Event {
             VtEvent::Progress(progress) => Self::Progress(progress),
             VtEvent::ClipboardWrite { target, text } => Self::ClipboardWrite { target, text },
             VtEvent::Semantic(mark) => Self::Semantic(mark),
+            // Part of `CommandFinished` and `StatusChanged`; reads go by the policy.
+            VtEvent::CommandLine(_)
+            | VtEvent::ClipboardRead { .. }
+            | VtEvent::ProgramStatus(_)
+            | VtEvent::SessionStatus(_)
+            | VtEvent::FullReset => return None,
             VtEvent::ITerm2 { key, value } => Self::ITerm2 { key, value },
+            VtEvent::BadgeFormat(format) => Self::BadgeFormat(format),
         })
     }
 }
@@ -157,6 +291,14 @@ pub enum PasteOutcome {
     Pasted,
     /// The text could run commands; ask the user, then call [`Session::paste_unchecked`].
     NeedsConfirmation,
+}
+
+/// A selection in viewport cells: reading order, or a block's corners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SelectionRange {
+    pub start: CellPoint,
+    pub end: CellPoint,
+    pub block: bool,
 }
 
 /// What [`Session::mouse`] did with an event.
@@ -197,6 +339,36 @@ struct Shared {
     /// Set when the reader hit end of file: everything the child wrote has been parsed.
     reader_done: Mutex<bool>,
     reader_done_cv: Condvar,
+    /// A search worker thread is running.
+    searching: AtomicBool,
+    /// The session's view has keyboard focus.
+    focused: AtomicBool,
+    commands: Mutex<CommandTracker>,
+    status: Mutex<StatusTracker>,
+    clipboard: Mutex<ClipboardReads>,
+    remote: Mutex<HostTracker>,
+    /// When the program last wrote output, for compressing the scrollback of idle sessions.
+    last_output: Mutex<Instant>,
+}
+
+/// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
+struct ClipboardReads {
+    policy: Osc52Read,
+    /// Writes are passed on.
+    writes: bool,
+    /// Requests not answered yet, oldest first.
+    pending: Vec<ClipboardTarget>,
+}
+
+/// Unanswered clipboard reads kept per session; a program asking more often is ignored.
+const MAX_PENDING_CLIPBOARD_READS: usize = 4;
+
+/// Times commands from OSC 133 `C` to `D`.
+struct CommandTracker {
+    /// The running command: when it started and its command line.
+    running: Option<(Instant, Option<String>)>,
+    notify_after: Option<Duration>,
+    notify_only_unfocused: bool,
 }
 
 impl Shared {
@@ -210,6 +382,122 @@ impl Shared {
             hold_since: Mutex::new(None),
             reader_done: Mutex::new(false),
             reader_done_cv: Condvar::new(),
+            searching: AtomicBool::new(false),
+            focused: AtomicBool::new(true),
+            commands: Mutex::new(CommandTracker {
+                running: None,
+                notify_after: None,
+                notify_only_unfocused: true,
+            }),
+            status: Mutex::new(StatusTracker::default()),
+            clipboard: Mutex::new(ClipboardReads {
+                policy: Osc52Read::Ask,
+                writes: true,
+                pending: Vec::new(),
+            }),
+            last_output: Mutex::new(Instant::now()),
+            remote: Mutex::new(HostTracker::default()),
+        }
+    }
+
+    /// Compress the scrollback a bounded step at a time, handing the terminal to the reader
+    /// and renderer in between, until done or (with `only_while_idle`) output arrives.
+    fn compress_scrollback(&self, only_while_idle: bool) {
+        loop {
+            let more = {
+                let mut vt = self.vt.lock();
+                let more = vt.compress_scrollback();
+                MutexGuard::unlock_fair(vt);
+                more
+            };
+            if !more || (only_while_idle && !self.idle()) {
+                return;
+            }
+        }
+    }
+
+    /// No output for [`COMPRESS_AFTER_IDLE`].
+    fn idle(&self) -> bool {
+        self.last_output.lock().elapsed() >= COMPRESS_AFTER_IDLE
+    }
+
+    /// Turn the engine's events into session events: command timing, long-command
+    /// notifications.
+    fn vt_events(&self, events: Vec<VtEvent>) {
+        let mut out = Vec::new();
+        let mut status_changed = false;
+        let mut commands = self.commands.lock();
+        for event in events {
+            status_changed |= self.status.lock().apply(&event);
+            match &event {
+                VtEvent::Semantic(SemanticMark::CommandExecuted) => {
+                    commands.running = Some((Instant::now(), None));
+                }
+                VtEvent::ClipboardWrite { .. } if !self.clipboard.lock().writes => continue,
+                VtEvent::ITerm2 { key, value } if key == "RemoteHost" => {
+                    let reported = value.as_deref().and_then(RemoteHost::parse);
+                    if let Some(host) = self.remote.lock().reported(reported, HostSource::ITerm2) {
+                        out.push(Event::RemoteHostChanged(host));
+                    }
+                }
+                VtEvent::PwdChanged(raw) => {
+                    let host = Cwd::parse(raw)
+                        .and_then(|cwd| cwd.host)
+                        .map(|host| RemoteHost { user: None, host });
+                    if let Some(host) = self.remote.lock().reported(host, HostSource::Osc7) {
+                        out.push(Event::RemoteHostChanged(host));
+                    }
+                }
+                VtEvent::ClipboardRead { target } => {
+                    let mut clipboard = self.clipboard.lock();
+                    let confirm = match clipboard.policy {
+                        Osc52Read::Deny => None,
+                        Osc52Read::Ask => Some(true),
+                        Osc52Read::Allow => Some(false),
+                    };
+                    if let Some(confirm) = confirm
+                        && clipboard.pending.len() < MAX_PENDING_CLIPBOARD_READS
+                    {
+                        clipboard.pending.push(*target);
+                        out.push(Event::ClipboardReadRequest {
+                            target: *target,
+                            confirm,
+                        });
+                    }
+                }
+                VtEvent::CommandLine(line) => {
+                    if let Some((_, command_line)) = &mut commands.running {
+                        *command_line = Some(line.clone());
+                    }
+                }
+                VtEvent::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
+                    if let Some((started, command_line)) = commands.running.take() {
+                        let duration = started.elapsed();
+                        let notify = commands.notify_after.is_some_and(|after| duration >= after)
+                            && !(commands.notify_only_unfocused
+                                && self.focused.load(Ordering::Acquire));
+                        if notify {
+                            out.push(command_notification(
+                                *exit_code,
+                                duration,
+                                command_line.as_deref(),
+                            ));
+                        }
+                        out.push(Event::CommandFinished {
+                            exit_code: *exit_code,
+                            duration,
+                            command_line,
+                        });
+                    }
+                }
+                _ => {}
+            }
+            out.extend(Event::from_vt(event));
+        }
+        drop(commands);
+        self.push_events(out);
+        if status_changed {
+            self.update_status(|_| true);
         }
     }
 
@@ -246,6 +534,32 @@ impl Shared {
     fn mark_dirty(&self) {
         self.render_dirty.store(true, Ordering::Release);
         self.notify();
+    }
+
+    /// Queue an event that replaces one of its kind the frontend has not picked up yet
+    /// (status snapshots, where only the latest matters).
+    fn push_latest(&self, event: Event) {
+        let kind = std::mem::discriminant(&event);
+        let mut queue = self.events.lock();
+        queue.retain(|queued| std::mem::discriminant(queued) != kind);
+        queue.push(event);
+        drop(queue);
+        self.notify();
+    }
+
+    /// Report the pane status after `change` if it changed anything.
+    fn update_status(&self, change: impl FnOnce(&mut StatusTracker) -> bool) {
+        let mut status = self.status.lock();
+        if change(&mut status) {
+            let snapshot = status.snapshot();
+            drop(status);
+            self.push_latest(Event::StatusChanged(snapshot));
+        }
+    }
+
+    /// The session was closed: nobody is listening any more.
+    fn closed(&self) -> bool {
+        self.wakeup.read().is_none()
     }
 
     fn push_events(&self, events: impl IntoIterator<Item = Event>) {
@@ -288,6 +602,8 @@ struct RenderSide {
     view: RenderView,
     theme: Theme,
     theme_dirty: bool,
+    /// The link underline in the frame now, so it can be taken off again.
+    hover_drawn: Option<HoverSpan>,
 }
 
 /// Pointer and focus state, touched by input calls.
@@ -301,6 +617,17 @@ struct InputSide {
     pointer: (f32, f32),
     /// Fraction of a line left over from precise scrolling.
     scroll_remainder: f64,
+    links: Arc<LinkRules>,
+    /// The link under the pointer, drawn underlined.
+    hover: Option<Hit>,
+    /// Clicks in a row (1 to 4), the last one's time and place.
+    clicks: u8,
+    last_click: Option<(Duration, CellPoint)>,
+    /// A quadruple click selected a smart selection match; the rest of the gesture is
+    /// ignored.
+    smart_selected: bool,
+    /// Text the input method is composing, with the caret as a byte offset.
+    preedit: Option<(String, usize)>,
 }
 
 /// A running terminal session. All methods take `&self`; it is `Send + Sync`, so it can be
@@ -320,12 +647,26 @@ pub struct Session {
 impl Session {
     /// Start `config.command` (or the login shell) on a new PTY.
     pub fn spawn(config: SessionConfig, wakeup: Wakeup) -> Result<Self> {
+        Self::spawn_inner(config, wakeup, None)
+    }
+
+    /// [`Session::spawn`] with the terminal contents of a [`Session::snapshot`] above the new
+    /// program (restoring a session after a restart). A snapshot that does not decode
+    /// (another engine version) is left out.
+    pub fn spawn_restored(config: SessionConfig, wakeup: Wakeup, snapshot: &[u8]) -> Result<Self> {
+        Self::spawn_inner(config, wakeup, Some(snapshot))
+    }
+
+    fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
         let size = GridSize {
             cols: config.size.cols.max(1),
             rows: config.size.rows.max(1),
             ..config.size
         };
-        let mut vt = Vt::new(size.cols, size.rows)?;
+        let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
+            Some(vt) => vt,
+            None => Vt::new(size.cols, size.rows)?,
+        };
         vt.resize(size)?;
         vt.set_colors(&config.theme.term_colors())?;
         vt.set_color_scheme(config.theme.color_scheme());
@@ -349,6 +690,17 @@ impl Session {
         let pty = kukka_pty::spawn(&command, pty_size(size))?;
 
         let shared = Arc::new(Shared::new(vt, Some(wakeup)));
+        compress_when_idle(&shared);
+        {
+            let mut commands = shared.commands.lock();
+            commands.notify_after = config.notify_long_commands;
+            commands.notify_only_unfocused = config.notify_only_unfocused;
+        }
+        {
+            let mut clipboard = shared.clipboard.lock();
+            clipboard.policy = config.clipboard_read;
+            clipboard.writes = config.clipboard_write;
+        }
         let (input, input_rx) = mpsc::channel::<Vec<u8>>();
         let child = Arc::new(pty.child);
         spawn_thread("kukka-pty-reader", {
@@ -370,6 +722,7 @@ impl Session {
                     // Report the exit after the child's last output, so its final title,
                     // notifications and text arrive first.
                     shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
+                    shared.update_status(StatusTracker::program_ended);
                     shared.push_events([Event::ChildExited(status)]);
                 }
             }
@@ -380,6 +733,7 @@ impl Session {
                 view: RenderView::new()?,
                 theme: config.theme,
                 theme_dirty: true,
+                hover_drawn: None,
             }),
             pointer: Mutex::new(InputSide {
                 focused: true,
@@ -388,6 +742,12 @@ impl Session {
                 buttons_down: 0,
                 pointer: (0.0, 0.0),
                 scroll_remainder: 0.0,
+                links: config.link_rules,
+                hover: None,
+                clicks: 0,
+                last_click: None,
+                smart_selected: false,
+                preedit: None,
             }),
             cursor_blinking: AtomicBool::new(false),
             shared,
@@ -421,6 +781,7 @@ impl Session {
             return Ok(false);
         }
         let _ = self.input.send(bytes);
+        self.shared.update_status(StatusTracker::seen);
         self.shared.mark_dirty();
         Ok(true)
     }
@@ -563,12 +924,30 @@ impl Session {
             (MouseAction::Press, Some(MouseButton::WheelUp)) => self.wheel(vt, -WHEEL_LINES)?,
             (MouseAction::Press, Some(MouseButton::WheelDown)) => self.wheel(vt, WHEEL_LINES)?,
             (MouseAction::Press, Some(MouseButton::Left)) => {
-                vt.selection_press(at, pos, self.epoch.elapsed(), self.double_click)?;
+                let now = self.epoch.elapsed();
+                vt.selection_press(at, pos, now, self.double_click)?;
                 input.selecting = true;
+                input.smart_selected = false;
+                // Word and line selection are the engine's; the fourth click in a row
+                // selects the smart selection match under the pointer.
+                let repeated = input.last_click.is_some_and(|(time, cell)| {
+                    now.saturating_sub(time) <= self.double_click && cell == at
+                });
+                input.clicks = if repeated { input.clicks % 4 + 1 } else { 1 };
+                input.last_click = Some((now, at));
+                if input.clicks == 4 {
+                    let cwd = Cwd::parse(&vt.pwd());
+                    if let Some(hit) = links::hit_test(vt, at, &input.links, cwd.as_ref(), false) {
+                        vt.select_cells(hit.start, hit.end, false)?;
+                        input.smart_selected = true;
+                    }
+                }
                 MouseOutcome::Selection
             }
             (MouseAction::Motion, _) if input.selecting => {
-                vt.selection_drag(at, pos, event.mods.contains(Mods::ALT))?;
+                if !input.smart_selected {
+                    vt.selection_drag(at, pos, event.mods.contains(Mods::ALT))?;
+                }
                 MouseOutcome::Selection
             }
             (MouseAction::Release, Some(MouseButton::Left)) if input.selecting => {
@@ -584,10 +963,30 @@ impl Session {
     /// asked; the cursor is drawn hollow while unfocused).
     pub fn focus(&self, focused: bool) {
         self.pointer.lock().focused = focused;
+        self.shared.focused.store(focused, Ordering::Release);
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
         self.write(&bytes);
         self.shared.mark_dirty();
+    }
+
+    /// Show the text an input method is composing at the cursor (underlined, over the
+    /// cells), with the caret at byte `caret` of it; `None` when the composition ends.
+    /// Frames carry it as `Frame::preedit`.
+    pub fn set_preedit(&self, preedit: Option<(&str, usize)>) {
+        let preedit = preedit.map(|(text, caret)| (text.to_owned(), caret));
+        let mut input = self.pointer.lock();
+        if input.preedit != preedit {
+            input.preedit = preedit;
+            drop(input);
+            self.shared.mark_dirty();
+        }
+    }
+
+    /// The colours in effect: the theme's, unless the program changed them (OSC 10, 11,
+    /// 12, 4), e.g. to tint window chrome to match.
+    pub fn colors(&self) -> TermColors {
+        self.shared.vt.lock().colors()
     }
 
     /// Blink phase for a blinking cursor; the frontend drives it with a timer while
@@ -651,7 +1050,37 @@ impl Session {
     /// Full terminal reset (RIS): modes, colours, screen and scrollback.
     pub fn reset(&self) {
         self.shared.vt.lock().reset();
+        self.shared.update_status(StatusTracker::reset);
         self.shared.mark_dirty();
+    }
+
+    /// Compress the scrollback now, all of it (idle sessions are compressed in the
+    /// background anyway): on a low-memory warning from the system.
+    pub fn compress_scrollback(&self) {
+        self.shared.compress_scrollback(false);
+    }
+
+    /// The terminal's contents (screen, scrollback) as an engine snapshot, for
+    /// [`Session::spawn_restored`] after a restart. `None` if the engine cannot encode it.
+    pub fn snapshot(&self) -> Option<Vec<u8>> {
+        self.shared.vt.lock().snapshot().ok()
+    }
+
+    /// The machine (and user) the shell reports it runs on: OSC 1337 RemoteHost, or the
+    /// host of an OSC 7 directory on another machine. `None` until reported (on this
+    /// machine without shell integration).
+    pub fn remote_host(&self) -> Option<RemoteHost> {
+        self.shared
+            .remote
+            .lock()
+            .current
+            .as_ref()
+            .map(|(host, _)| host.clone())
+    }
+
+    /// What the pane's programs report about their state (see [`Event::StatusChanged`]).
+    pub fn status(&self) -> PaneStatus {
+        self.shared.status.lock().snapshot()
     }
 
     pub fn select_all(&self) -> Result<()> {
@@ -666,6 +1095,69 @@ impl Session {
         Ok(())
     }
 
+    /// Select the viewport cells from `start` to `end` (inclusive, reading order);
+    /// `block` selects the rectangle between them instead.
+    pub fn select(&self, start: CellPoint, end: CellPoint, block: bool) -> Result<()> {
+        {
+            let mut vt = self.shared.vt.lock();
+            let top = vt.viewport_top();
+            let screen = |p: CellPoint| ScreenPoint::new(p.col, top + u64::from(p.row));
+            vt.select_cells(screen(start), screen(end), block)?;
+        }
+        self.shared.mark_dirty();
+        Ok(())
+    }
+
+    /// The selection in viewport cells, cut to the viewport; `None` without one or when it
+    /// is scrolled out of view.
+    pub fn selection(&self) -> Option<SelectionRange> {
+        let vt = self.shared.vt.lock();
+        let (start, end, block) = vt.selection_range()?;
+        let size = vt.size();
+        let top = vt.viewport_top();
+        let bottom = top + u64::from(size.rows);
+        if end.row < top || start.row >= bottom {
+            return None;
+        }
+        let row = |r: u64| u16::try_from(r - top).unwrap_or(u16::MAX);
+        let start = if start.row < top {
+            CellPoint {
+                col: if block { start.col } else { 0 },
+                row: 0,
+            }
+        } else {
+            CellPoint {
+                col: start.col,
+                row: row(start.row),
+            }
+        };
+        let end = if end.row >= bottom {
+            CellPoint {
+                col: if block { end.col } else { size.cols - 1 },
+                row: size.rows - 1,
+            }
+        } else {
+            CellPoint {
+                col: end.col,
+                row: row(end.row),
+            }
+        };
+        Some(SelectionRange { start, end, block })
+    }
+
+    /// The viewport as text for screen readers (VoiceOver, UI Automation, AT-SPI): one line
+    /// per row, with line starts, the cursor and the selection as offsets in scalar values
+    /// and UTF-16 units. Computed on demand.
+    pub fn accessibility_text(&self) -> AccessibilityText {
+        self.shared.vt.lock().accessibility_text()
+    }
+
+    /// Changes whenever the visible text may have changed (output, resize, reset,
+    /// scrolling): compare after frames to post text-changed notifications.
+    pub fn content_generation(&self) -> u64 {
+        self.shared.vt.lock().content_generation()
+    }
+
     pub fn has_selection(&self) -> bool {
         self.shared.vt.lock().has_selection()
     }
@@ -675,23 +1167,43 @@ impl Session {
         self.shared.vt.lock().selection_text()
     }
 
+    /// The visible text, or with `scrollback` everything (scripting's `get-text`).
+    pub fn text(&self, scrollback: bool) -> Result<String> {
+        Ok(self.shared.vt.lock().text(scrollback)?)
+    }
+
     /// Search screen and scrollback for literal text (smart case); empty clears.
     pub fn search(&self, needle: &str) -> Result<SearchStatus> {
         self.search_query(&SearchQuery::literal(needle))
     }
 
     /// Search screen and scrollback: literal or regex, smart or fixed case; all matches are
-    /// highlighted and later output is searched as it arrives. An empty pattern clears the
+    /// highlighted and later output is searched as it arrives. The history is searched on
+    /// a worker thread, reported with [`Event::SearchUpdated`]. An empty pattern clears the
     /// search; an invalid regex is an error.
     pub fn search_query(&self, query: &SearchQuery) -> Result<SearchStatus> {
-        let status = self.shared.vt.lock().search(query)?;
+        let mut vt = self.shared.vt.lock();
+        let status = vt.search(query)?;
+        self.follow_search(vt);
         self.shared.mark_dirty();
         Ok(status)
     }
 
     /// Select the next older (or newer) match and scroll to it.
     pub fn search_next(&self, older: bool) -> Result<SearchStatus> {
-        let status = self.shared.vt.lock().search_select(older);
+        let mut vt = self.shared.vt.lock();
+        let status = vt.search_select(older);
+        self.follow_search(vt);
+        self.shared.mark_dirty();
+        Ok(status)
+    }
+
+    /// Select match `index` (0 is the newest, as in [`SearchStatus::selected`]) and scroll
+    /// to it.
+    pub fn search_select(&self, index: usize) -> Result<SearchStatus> {
+        let mut vt = self.shared.vt.lock();
+        let status = vt.search_select_index(index);
+        self.follow_search(vt);
         self.shared.mark_dirty();
         Ok(status)
     }
@@ -702,7 +1214,31 @@ impl Session {
 
     /// Catch the search up with new output.
     pub fn search_status(&self) -> Result<SearchStatus> {
-        Ok(self.shared.vt.lock().search_progress())
+        let mut vt = self.shared.vt.lock();
+        let status = vt.search_progress();
+        self.follow_search(vt);
+        Ok(status)
+    }
+
+    /// Match `index` (0 is the newest) in its line, for a list of results.
+    pub fn search_preview(&self, index: usize) -> Option<MatchPreview> {
+        self.shared.vt.lock().search_preview(index)
+    }
+
+    /// After a search call: report a changed status and keep the history search going.
+    fn follow_search(&self, mut vt: MutexGuard<'_, Vt>) {
+        let news = search_news(&mut vt);
+        drop(vt);
+        self.report_search(news);
+    }
+
+    fn report_search(&self, (update, pending): (Option<SearchStatus>, bool)) {
+        if let Some(status) = update {
+            self.shared.push_latest(Event::SearchUpdated(status));
+        }
+        if pending {
+            start_search_worker(&self.shared);
+        }
     }
 
     /// The OSC 8 link under a surface position.
@@ -711,12 +1247,171 @@ impl Session {
         vt.hyperlink_at(cell_at(vt.size(), x, y))
     }
 
+    /// The viewport cell under a surface position (pixels, padding included).
+    pub fn cell_at(&self, x: f32, y: f32) -> CellPoint {
+        cell_at(self.shared.vt.lock().size(), x, y)
+    }
+
+    /// Where a screen cell (from a [`Hit`]) is in the viewport, if visible.
+    pub fn to_viewport(&self, at: ScreenPoint) -> Option<CellPoint> {
+        self.shared.vt.lock().to_viewport(at)
+    }
+
+    /// What is at a viewport cell: an OSC 8 hyperlink, else the first smart selection rule
+    /// matching there (URL, email, existing file with `:line:column`, git hash, IP...).
+    pub fn hit_test(&self, at: CellPoint) -> Option<Hit> {
+        let links = self.pointer.lock().links.clone();
+        let vt = self.shared.vt.lock();
+        links::hit_test(&vt, at, &links, Cwd::parse(&vt.pwd()).as_ref(), false)
+    }
+
+    /// Underline the link at a viewport cell (only links that can be opened), or nothing
+    /// with `None`. Returns the link: show a pointing hand while there is one.
+    pub fn set_hover(&self, at: Option<CellPoint>) -> Option<Hit> {
+        let mut input = self.pointer.lock();
+        let hit = at.and_then(|at| {
+            let vt = self.shared.vt.lock();
+            links::hit_test(&vt, at, &input.links, Cwd::parse(&vt.pwd()).as_ref(), true)
+        });
+        if hit != input.hover {
+            input.hover.clone_from(&hit);
+            drop(input);
+            self.shared.mark_dirty();
+        }
+        hit
+    }
+
+    /// Open the link at a viewport cell; with `None` the underlined one, else the selection
+    /// when it names a URL or an existing file. Emits [`Event::OpenUrl`] or
+    /// [`Event::OpenFile`]; returns whether there was something to open.
+    pub fn open_link(&self, at: Option<CellPoint>) -> bool {
+        let Some(target) = self.link_target(at) else {
+            return false;
+        };
+        self.shared.push_events([match target {
+            LinkTarget::Url(url) => Event::OpenUrl(url),
+            LinkTarget::File { path, line, column } => Event::OpenFile { path, line, column },
+        }]);
+        true
+    }
+
+    /// What [`Session::open_link`] would open.
+    pub fn link_target(&self, at: Option<CellPoint>) -> Option<LinkTarget> {
+        let input = self.pointer.lock();
+        let vt = self.shared.vt.lock();
+        let cwd = Cwd::parse(&vt.pwd());
+        match at {
+            Some(at) => links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)?.target,
+            None => match &input.hover {
+                Some(hit) => hit.target.clone(),
+                None => links::text_target(&vt.selection_text()?, &input.links, cwd.as_ref()),
+            },
+        }
+    }
+
+    /// When finished commands post notifications (config reload): after running at least
+    /// `after` (`None`: never), and with `only_unfocused` only while the pane is unfocused.
+    pub fn set_command_notifications(&self, after: Option<Duration>, only_unfocused: bool) {
+        let mut commands = self.shared.commands.lock();
+        commands.notify_after = after;
+        commands.notify_only_unfocused = only_unfocused;
+    }
+
+    /// Answer a [`Event::ClipboardReadRequest`]: `Some(text)` sends the clipboard's text
+    /// to the program, `None` refuses (nothing is sent). Returns false when the program had
+    /// not asked for that clipboard.
+    pub fn answer_clipboard_read(&self, target: ClipboardTarget, text: Option<&str>) -> bool {
+        let mut clipboard = self.shared.clipboard.lock();
+        let Some(index) = clipboard.pending.iter().position(|&t| t == target) else {
+            return false;
+        };
+        clipboard.pending.remove(index);
+        drop(clipboard);
+        if let Some(text) = text {
+            self.write(&kukka_vt::clipboard_reply(target, text));
+        }
+        true
+    }
+
+    /// Whether programs may read the clipboard (config reload).
+    pub fn set_clipboard_read(&self, policy: Osc52Read) {
+        self.shared.clipboard.lock().policy = policy;
+    }
+
+    /// Whether programs may write the clipboard (config reload).
+    pub fn set_clipboard_write(&self, allowed: bool) {
+        self.shared.clipboard.lock().writes = allowed;
+    }
+
+    /// Select the output of the command at a viewport cell (OSC 133 marks), or with `None`
+    /// of the last command run. Returns whether there was one.
+    pub fn select_command_output(&self, at: Option<CellPoint>) -> Result<bool> {
+        let selected = self.shared.vt.lock().select_command_output(at)?;
+        if selected {
+            self.shared.mark_dirty();
+        }
+        Ok(selected)
+    }
+
+    /// Replace the smart selection and link rules (config reload).
+    pub fn set_link_rules(&self, rules: Arc<LinkRules>) {
+        let mut input = self.pointer.lock();
+        input.links = rules;
+        input.hover = None;
+        drop(input);
+        self.shared.mark_dirty();
+    }
+
+    /// The pointer shape to show over the terminal: a pointing hand over an underlined link,
+    /// else what the program asked for (OSC 22), else the text cursor.
+    pub fn mouse_shape(&self) -> MouseShape {
+        if self.pointer.lock().hover.is_some() {
+            return MouseShape::Pointer;
+        }
+        self.shared.vt.lock().mouse_shape()
+    }
+
     pub fn title(&self) -> String {
         self.shared.vt.lock().title()
     }
 
     pub fn cwd(&self) -> Option<Cwd> {
         Cwd::parse(&self.shared.vt.lock().pwd())
+    }
+
+    /// The program in the foreground: the shell itself when nothing else runs. `None`
+    /// when it cannot be told.
+    pub fn foreground_process(&self) -> Option<ProcessInfo> {
+        self.master.foreground_process(&self.child)
+    }
+
+    /// A program other than the shell runs in the pane (ask before closing it): one in the
+    /// terminal's foreground, or a command the shell reported started (OSC 133 `C`) and
+    /// not finished.
+    pub fn is_busy(&self) -> bool {
+        if self.child.exit_status().is_some() {
+            return false;
+        }
+        self.foreground_process()
+            .is_some_and(|process| process.pid != self.child.pid())
+            || self.shared.commands.lock().running.is_some()
+    }
+
+    /// Where the pane is: the directory the shell reported (OSC 7) when it is on this
+    /// machine, else the working directory of the foreground process or the shell (macOS,
+    /// Linux). New tabs and splits start here.
+    pub fn working_directory(&self) -> Option<PathBuf> {
+        let reported = self
+            .cwd()
+            .filter(|cwd| cwd.host.as_deref().is_none_or(is_local_host))
+            .map(|cwd| cwd.path)
+            .filter(|path| path.is_dir());
+        reported.or_else(|| {
+            let shell = self.child.pid();
+            self.foreground_process()
+                .and_then(|process| kukka_pty::process_cwd(process.pid))
+                .or_else(|| kukka_pty::process_cwd(shell))
+        })
     }
 
     pub fn child_pid(&self) -> u32 {
@@ -763,21 +1458,26 @@ impl Session {
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
         self.shared.render_dirty.store(false, Ordering::Release);
-        let (focused, cursor_blink_on) = {
+        let (focused, cursor_blink_on, hover, preedit) = {
             let input = self.pointer.lock();
-            (input.focused, input.blink_on)
+            let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
+            (input.focused, input.blink_on, hover, input.preedit.clone())
         };
         let mut side = self.render.lock();
         let side = &mut *side;
-        let pending = {
+        let (pending, search, hover) = {
             let mut vt = self.shared.vt.lock();
             if vt.render_held() && self.shared.hold_active() {
                 // Try again next refresh; the hold times out.
                 self.shared.render_dirty.store(true, Ordering::Release);
                 return Ok(false);
             }
-            vt.begin_render(&mut side.view)?
+            // Rendering brings the search up to date with new output.
+            let pending = vt.begin_render(&mut side.view)?;
+            let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
+            (pending, search_news(&mut vt), hover)
         };
+        self.report_search(search);
         let mut render = pending.finish()?;
         let changed = frame::fill(
             frame,
@@ -787,8 +1487,14 @@ impl Session {
                 focused,
                 cursor_blink_on,
                 force_full: side.theme_dirty,
+                hover,
+                hover_drawn: side.hover_drawn,
+                preedit: preedit
+                    .as_ref()
+                    .map(|(text, caret)| (text.as_str(), *caret)),
             },
         )?;
+        side.hover_drawn = hover;
         self.cursor_blinking
             .store(render.cursor().blinking, Ordering::Release);
         side.theme_dirty = false;
@@ -799,6 +1505,119 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Whether an OSC 7 host is this machine: empty, `localhost`, or this host's name (short
+/// or full).
+fn is_local_host(host: &str) -> bool {
+    let short = |name: &str| name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || kukka_pty::hostname().is_some_and(|name| short(&name) == short(host))
+}
+
+/// The notification for a long command that finished.
+fn command_notification(
+    exit_code: Option<i32>,
+    duration: Duration,
+    command_line: Option<&str>,
+) -> Event {
+    let took = human_duration(duration);
+    Event::Notification {
+        title: command_line.unwrap_or("Command").to_owned(),
+        body: match exit_code {
+            Some(0) | None => format!("Finished after {took}"),
+            Some(code) => format!("Failed with exit status {code} after {took}"),
+        },
+    }
+}
+
+/// `45 s`, `2 min 13 s`, `1 h 5 min`.
+fn human_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (h, m) {
+        (0, 0) => format!("{s} s"),
+        (0, _) => format!("{m} min {s} s"),
+        _ => format!("{h} h {m} min"),
+    }
+}
+
+/// Scrollback is compressed once a session has had no output for this long.
+const COMPRESS_AFTER_IDLE: Duration = Duration::from_secs(10);
+
+/// Sessions whose scrollback the compressor thread looks after.
+static COMPRESSOR: OnceLock<Mutex<Vec<Weak<Shared>>>> = OnceLock::new();
+
+/// Look after a session's scrollback: one thread for the whole process compresses the
+/// scrollback of sessions that are idle, a bounded step at a time (the byte budget bounds
+/// memory either way; compressed history takes less of it).
+fn compress_when_idle(shared: &Arc<Shared>) {
+    let mut started = false;
+    let sessions = COMPRESSOR.get_or_init(|| {
+        started = true;
+        Mutex::new(Vec::new())
+    });
+    sessions.lock().push(Arc::downgrade(shared));
+    if started {
+        let _ = spawn_thread("kukka-compress", || {
+            loop {
+                std::thread::sleep(COMPRESS_AFTER_IDLE);
+                let live: Vec<Arc<Shared>> = {
+                    let mut sessions = COMPRESSOR.get().expect("set").lock();
+                    sessions.retain(|session| session.strong_count() > 0);
+                    sessions.iter().filter_map(Weak::upgrade).collect()
+                };
+                for shared in live.iter().filter(|s| !s.closed() && s.idle()) {
+                    shared.compress_scrollback(true);
+                }
+            }
+        });
+    }
+}
+
+/// The search status if it changed, and whether history is left to search.
+fn search_news(vt: &mut Vt) -> (Option<SearchStatus>, bool) {
+    (vt.take_search_update(), vt.search_pending())
+}
+
+/// Search the history on a worker thread, one bounded step per lock (handed fairly to the
+/// reader and renderer in between), until done. At most one worker per session.
+fn start_search_worker(shared: &Arc<Shared>) {
+    if shared.searching.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let worker = shared.clone();
+    let spawned = spawn_thread("kukka-search", move || {
+        loop {
+            let (more, update) = {
+                let mut vt = worker.vt.lock();
+                let more = vt.search_step();
+                let update = vt.take_search_update();
+                MutexGuard::unlock_fair(vt);
+                (more, update)
+            };
+            if let Some(status) = update {
+                worker.push_latest(Event::SearchUpdated(status));
+                // Matches found in the history may be on screen.
+                worker.render_dirty.store(true, Ordering::Release);
+            }
+            if more && !worker.closed() {
+                continue;
+            }
+            worker.searching.store(false, Ordering::Release);
+            // A search started between the last step and clearing the flag saw it set.
+            if worker.closed()
+                || !worker.vt.lock().search_pending()
+                || worker.searching.swap(true, Ordering::AcqRel)
+            {
+                break;
+            }
+        }
+    });
+    if spawned.is_err() {
+        shared.searching.store(false, Ordering::Release);
     }
 }
 
@@ -818,6 +1637,7 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) 
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
+        *shared.last_output.lock() = Instant::now();
         let (reply, events, held) = {
             let mut vt = shared.vt.lock();
             vt.feed(&buf[..n]);
@@ -826,7 +1646,7 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, replies: &Sender<Vec<u8>>) 
         if !reply.is_empty() {
             let _ = replies.send(reply);
         }
-        shared.push_events(events.into_iter().filter_map(Event::from_vt));
+        shared.vt_events(events);
         if shared.update_hold(held) {
             shared.mark_dirty();
         }
@@ -910,6 +1730,126 @@ mod tests {
         *shared.wakeup.write() = None;
         shared.notify();
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn long_commands_are_announced_only_in_the_background() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        shared.commands.lock().notify_after = Some(Duration::ZERO);
+        let run = |shared: &Shared| {
+            shared.vt_events(vec![
+                VtEvent::Semantic(SemanticMark::CommandExecuted),
+                VtEvent::CommandLine("cargo build".into()),
+                VtEvent::Semantic(SemanticMark::CommandFinished {
+                    exit_code: Some(0),
+                    aid: None,
+                }),
+            ]);
+            std::mem::take(&mut *shared.events.lock())
+        };
+        let focused = run(&shared);
+        assert!(focused.iter().any(|e| matches!(
+            e,
+            Event::CommandFinished { command_line: Some(line), .. } if line == "cargo build"
+        )));
+        assert!(
+            !focused
+                .iter()
+                .any(|e| matches!(e, Event::Notification { .. }))
+        );
+        shared.focused.store(false, Ordering::Release);
+        assert!(run(&shared).contains(&Event::Notification {
+            title: "cargo build".into(),
+            body: "Finished after 0 s".into()
+        }));
+        // Without a `C` there is nothing to time.
+        shared.vt_events(vec![VtEvent::Semantic(SemanticMark::CommandFinished {
+            exit_code: Some(0),
+            aid: None,
+        })]);
+        assert_eq!(shared.events.lock().len(), 1);
+    }
+
+    #[test]
+    fn clipboard_reads_follow_the_policy() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        let read = VtEvent::ClipboardRead {
+            target: ClipboardTarget::Standard,
+        };
+        let requests = |shared: &Shared| {
+            std::mem::take(&mut *shared.events.lock())
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::ClipboardReadRequest { confirm, .. } => Some(confirm),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        shared.vt_events(vec![read.clone()]);
+        assert_eq!(requests(&shared), [true], "asks by default");
+        shared.clipboard.lock().policy = Osc52Read::Allow;
+        shared.vt_events(vec![read.clone()]);
+        assert_eq!(requests(&shared), [false]);
+        shared.clipboard.lock().policy = Osc52Read::Deny;
+        shared.vt_events(vec![read.clone()]);
+        assert!(requests(&shared).is_empty());
+        // A program asking over and over is ignored once a few requests are pending.
+        shared.clipboard.lock().policy = Osc52Read::Allow;
+        shared.vt_events(vec![read; 10]);
+        assert_eq!(requests(&shared).len(), MAX_PENDING_CLIPBOARD_READS - 2);
+    }
+
+    #[test]
+    fn follows_the_host_the_shell_reports() {
+        let mut tracker = HostTracker::default();
+        let host = |text: &str| RemoteHost::parse(text);
+        // OSC 7 from another machine, then RemoteHost naming the user there.
+        let remote = host("build.example").unwrap();
+        assert_eq!(
+            tracker.reported(Some(remote.clone()), HostSource::Osc7),
+            Some(Some(remote))
+        );
+        let with_user = host("ci@build.example").unwrap();
+        assert_eq!(with_user.user.as_deref(), Some("ci"));
+        assert_eq!(
+            tracker.reported(Some(with_user.clone()), HostSource::ITerm2),
+            Some(Some(with_user.clone()))
+        );
+        // OSC 7 on the same host keeps the user; a local one does not undo RemoteHost.
+        assert_eq!(
+            tracker.reported(host("build.example"), HostSource::Osc7),
+            None
+        );
+        assert_eq!(tracker.reported(host("localhost"), HostSource::Osc7), None);
+        // Without RemoteHost, a local OSC 7 directory means back home.
+        let mut tracker = HostTracker::default();
+        tracker.reported(host("far.example"), HostSource::Osc7);
+        assert_eq!(tracker.reported(None, HostSource::Osc7), Some(None));
+        assert_eq!(tracker.reported(None, HostSource::Osc7), None, "no change");
+        assert_eq!(RemoteHost::parse(""), None);
+        assert!(host("localhost").unwrap().is_local());
+    }
+
+    #[test]
+    fn clipboard_writes_can_be_refused() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        let write = VtEvent::ClipboardWrite {
+            target: ClipboardTarget::Standard,
+            text: "hi".into(),
+        };
+        shared.clipboard.lock().writes = false;
+        shared.vt_events(vec![write.clone()]);
+        assert!(shared.events.lock().is_empty());
+        shared.clipboard.lock().writes = true;
+        shared.vt_events(vec![write]);
+        assert_eq!(shared.events.lock().len(), 1);
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(human_duration(Duration::from_secs(45)), "45 s");
+        assert_eq!(human_duration(Duration::from_secs(133)), "2 min 13 s");
+        assert_eq!(human_duration(Duration::from_secs(3900)), "1 h 5 min");
     }
 
     #[test]

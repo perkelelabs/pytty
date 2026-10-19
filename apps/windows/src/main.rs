@@ -7,14 +7,20 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod chrome;
+mod dropdown;
 mod geometry;
 mod keymap;
 mod labels;
+mod settings_model;
 #[cfg(windows)]
 mod win;
 
 #[cfg(windows)]
-fn main() {
+fn main() -> std::process::ExitCode {
+    // `kukka <subcommand>` is the scripting CLI (docs/scripting.md); anything else is the app.
+    if let Some(code) = kukka_cli::run(std::env::args_os()) {
+        return code;
+    }
     match win::run() {
         Ok(code) => std::process::exit(code),
         Err(message) => {

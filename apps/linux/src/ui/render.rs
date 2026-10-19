@@ -22,17 +22,6 @@ pub struct PaneRenderer {
     output: Output,
 }
 
-/// Renderer font settings from the core config at the window's current size (points).
-pub fn font_config(font: &kukka_core::config::FontConfig, points: f32) -> FontConfig {
-    FontConfig {
-        families: font.family.iter().cloned().collect(),
-        size: points,
-        line_height: font.line_height,
-        features: if font.ligatures { Vec::new() } else { vec!["-calt".into(), "-liga".into()] },
-        ..FontConfig::default()
-    }
-}
-
 impl PaneRenderer {
     pub fn new(size_px: (u32, u32), scale: f32, font: FontConfig) -> Result<Self, RenderError> {
         let offscreen = std::env::var("KUKKA_RENDER").is_ok_and(|v| v == "offscreen");

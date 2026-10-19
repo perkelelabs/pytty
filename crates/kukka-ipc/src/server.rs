@@ -1,0 +1,467 @@
+//! The app side: accept connections on a background thread, queue requests for the UI
+//! thread, run them against the workspace in [`Server::process`], and answer.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use interprocess::local_socket::prelude::*;
+use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream};
+use kukka_core::{
+    Action, ConfigValue, Direction, Notifier, Notify, PaneId, SpawnOptions, Workspace,
+};
+use serde_json::{Value, json};
+
+use crate::protocol::{
+    Command, PROTOCOL_VERSION, PaneInfo, Request, Response, Spawn, SplitDirection, TabInfo,
+    WindowInfo,
+};
+
+/// How long a connection waits for the UI thread before giving up on a request.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Something only the frontend can do, returned by [`Server::process`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppRequest {
+    ToggleHotkeyWindow,
+    /// Show a desktop notification.
+    Notify {
+        title: String,
+        body: String,
+    },
+}
+
+struct Pending {
+    command: Command,
+    reply: mpsc::Sender<Result<Value, String>>,
+}
+
+type Queue = Arc<parking_lot::Mutex<VecDeque<Pending>>>;
+
+/// The running IPC server. Dropping it stops answering (the listener thread lives on until
+/// the process exits; requests then time out).
+pub struct Server {
+    path: PathBuf,
+    queue: Queue,
+}
+
+impl Server {
+    /// Listen at [`crate::socket_path`]. Waiting requests wake the UI thread through the
+    /// workspace's notifier (`Notify::Workspace`); new sessions get `KUKKA_SOCKET`. Fails
+    /// with `AddrInUse` when another kukka is already serving there.
+    pub fn start(ws: &mut Workspace) -> io::Result<Self> {
+        let path = crate::socket_path().ok_or_else(|| io::Error::other("no home directory"))?;
+        Self::start_at(path, ws)
+    }
+
+    /// Listen at `path` (a socket path, or `\\.\pipe\name` on Windows).
+    pub fn start_at(path: PathBuf, ws: &mut Workspace) -> io::Result<Self> {
+        let listener = bind(&path)?;
+        ws.set_session_env(crate::SOCKET_ENV, &path.to_string_lossy());
+        let notifier = ws.notifier();
+        let queue: Queue = Arc::default();
+        let accept_queue = queue.clone();
+        std::thread::Builder::new()
+            .name("kukka-ipc".into())
+            .spawn(move || {
+                for conn in listener.incoming().filter_map(Result::ok) {
+                    let queue = accept_queue.clone();
+                    let notifier = notifier.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("kukka-ipc-conn".into())
+                        .spawn(move || serve(conn, &queue, &notifier));
+                }
+            })?;
+        Ok(Self { path, queue })
+    }
+
+    /// Where it listens (sessions get it as `KUKKA_SOCKET`).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Run the queued requests against the workspace (UI thread; before `poll_events`, so
+    /// their events come out of that). Returns what the frontend must do itself.
+    pub fn process(&self, ws: &mut Workspace) -> Vec<AppRequest> {
+        let pending: Vec<Pending> = self.queue.lock().drain(..).collect();
+        let mut app = Vec::new();
+        for Pending { command, reply } in pending {
+            let _ = reply.send(execute(ws, command, &mut app));
+        }
+        app
+    }
+}
+
+fn bind(path: &Path) -> io::Result<Listener> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        // Only the user may reach the socket, whatever the directory was created with.
+        let mut perms = std::fs::metadata(dir)?.permissions();
+        if perms.mode() & 0o077 != 0 && dir.file_name().is_some_and(|n| n == "kukka") {
+            perms.set_mode(0o700);
+            std::fs::set_permissions(dir, perms)?;
+        }
+    }
+    let options = || -> io::Result<ListenerOptions<'static>> {
+        let name = path
+            .to_path_buf()
+            .to_fs_name::<GenericFilePath>()?
+            .into_owned();
+        let options = ListenerOptions::new().name(name);
+        #[cfg(windows)]
+        let options = {
+            use interprocess::os::windows::local_socket::ListenerOptionsExt;
+            use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+            // Full access for the owner and SYSTEM, nobody else.
+            let sddl = widestring::U16CString::from_str("D:P(A;;GA;;;OW)(A;;GA;;;SY)")
+                .map_err(io::Error::other)?;
+            options.security_descriptor(SecurityDescriptor::deserialize(&sddl)?)
+        };
+        Ok(options)
+    };
+    let listener = match options()?.create_sync() {
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+            // A live server answers; a stale socket left by a crash does not.
+            let name = path.to_path_buf().to_fs_name::<GenericFilePath>()?;
+            if Stream::connect(name).is_ok() {
+                return Err(err);
+            }
+            options()?.try_overwrite(true).create_sync()?
+        }
+        result => result?,
+    };
+    // Connecting needs write permission on the socket. (Setting the mode before bind is
+    // not supported on macOS; the umask already denies others write access meanwhile.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(listener)
+}
+
+/// Answer the requests of one connection, in order.
+fn serve(conn: Stream, queue: &Queue, notifier: &Notifier) {
+    #[cfg(unix)]
+    {
+        // Defence in depth on top of the socket's permissions.
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if conn
+            .peer_creds()
+            .ok()
+            .and_then(|c| c.euid())
+            .is_some_and(|uid| uid != me)
+        {
+            return;
+        }
+    }
+    let mut reader = BufReader::new(conn);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Request>(&line) {
+            Err(err) => {
+                let id = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(Value::as_u64))
+                    .unwrap_or(0);
+                Response::new(id, Err(format!("bad request: {err}")))
+            }
+            Ok(request) if request.v != PROTOCOL_VERSION => Response::new(
+                request.id,
+                Err(format!(
+                    "protocol version {} is not supported; this kukka speaks {PROTOCOL_VERSION}",
+                    request.v
+                )),
+            ),
+            Ok(request) => {
+                let (reply, answer) = mpsc::channel();
+                queue.lock().push_back(Pending {
+                    command: request.command,
+                    reply,
+                });
+                notifier(Notify::Workspace);
+                let result = answer
+                    .recv_timeout(ANSWER_TIMEOUT)
+                    .unwrap_or_else(|_| Err("kukka did not answer in time".into()));
+                Response::new(request.id, result)
+            }
+        };
+        let Ok(mut text) = serde_json::to_string(&response) else {
+            return;
+        };
+        text.push('\n');
+        if reader.get_mut().write_all(text.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Run one command on the UI thread.
+fn execute(
+    ws: &mut Workspace,
+    command: Command,
+    app: &mut Vec<AppRequest>,
+) -> Result<Value, String> {
+    let err = |e: kukka_core::Error| e.to_string();
+    match command {
+        Command::Hello => Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": PROTOCOL_VERSION,
+            "pid": std::process::id(),
+        })),
+        Command::List => Ok(serde_json::to_value(list(ws)).map_err(|e| e.to_string())?),
+        Command::NewWindow { spawn } => {
+            let window = ws
+                .open_window_with(None, &spawn_options(spawn))
+                .map_err(err)?;
+            Ok(json!({ "window": window.get(), "pane": ws.focused_pane(window).map(PaneId::get) }))
+        }
+        Command::NewTab { pane, spawn } => {
+            let target = target(ws, pane)?;
+            ws.perform_with(Action::NewTab, target, &spawn_options(spawn))
+                .map_err(err)?;
+            let window = ws.window_of(target);
+            let pane = window.and_then(|w| ws.focused_pane(w));
+            let tab = window
+                .and_then(|w| ws.snapshot(w))
+                .and_then(|s| s.tabs.get(s.active_tab).map(|t| t.id.get()));
+            Ok(json!({ "tab": tab, "pane": pane.map(PaneId::get) }))
+        }
+        Command::Split {
+            pane,
+            direction,
+            spawn,
+        } => {
+            let target = target(ws, pane)?;
+            let direction = match direction {
+                SplitDirection::Right => Direction::Right,
+                SplitDirection::Down => Direction::Down,
+                SplitDirection::Left => Direction::Left,
+                SplitDirection::Up => Direction::Up,
+            };
+            if !ws
+                .perform_with(Action::Split(direction), target, &spawn_options(spawn))
+                .map_err(err)?
+            {
+                return Err("could not split the pane".into());
+            }
+            let pane = ws.window_of(target).and_then(|w| ws.focused_pane(w));
+            Ok(json!({ "pane": pane.map(PaneId::get) }))
+        }
+        Command::SendText { pane, text, paste } => {
+            let target = target(ws, pane)?;
+            if paste {
+                ws.paste_unchecked(target, &text).map_err(err)?;
+            } else {
+                ws.session(target)
+                    .ok_or("no such pane")?
+                    .write(text.as_bytes());
+            }
+            Ok(Value::Null)
+        }
+        Command::Focus { pane } => {
+            let target = target(ws, pane)?;
+            ws.activate_pane(target);
+            Ok(Value::Null)
+        }
+        Command::SetTitle { pane, title } => {
+            let target = target(ws, pane)?;
+            let tab = tab_of(ws, target).ok_or("no such pane")?;
+            ws.set_tab_title(tab, title);
+            Ok(Value::Null)
+        }
+        Command::SetBadge { pane, badge } => {
+            let target = target(ws, pane)?;
+            ws.set_pane_badge(target, badge);
+            Ok(Value::Null)
+        }
+        Command::GetText { pane, scrollback } => {
+            let target = target(ws, pane)?;
+            let text = ws
+                .session(target)
+                .ok_or("no such pane")?
+                .text(scrollback)
+                .map_err(err)?;
+            Ok(json!({ "text": text }))
+        }
+        Command::GetConfig { key } => {
+            let options = ws.config().options();
+            let options: Vec<Value> = options
+                .iter()
+                .filter(|o| key.as_ref().is_none_or(|k| *k == o.key))
+                .map(|o| {
+                    json!({
+                        "key": o.key,
+                        "value": to_json(&o.value),
+                        "default": to_json(&o.default),
+                        "title": o.title,
+                        "help": o.help,
+                    })
+                })
+                .collect();
+            match (key, options.len()) {
+                (Some(key), 0) => Err(format!("{key}: no such option")),
+                (Some(_), _) => Ok(options.into_iter().next().unwrap_or_default()),
+                (None, _) => Ok(Value::Array(options)),
+            }
+        }
+        Command::SetConfig { key, value } => {
+            let value = from_json(value)?;
+            ws.set_config(&key, value).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        Command::Perform { pane, action } => {
+            let target = target(ws, pane)?;
+            let done = ws.perform_id(&action, target).map_err(err)?;
+            Ok(json!({ "performed": done }))
+        }
+        Command::ToggleHotkeyWindow => {
+            app.push(AppRequest::ToggleHotkeyWindow);
+            Ok(Value::Null)
+        }
+        Command::Notify { title, body } => {
+            app.push(AppRequest::Notify { title, body });
+            Ok(Value::Null)
+        }
+    }
+}
+
+/// The pane a request names, else the focused pane of the focused (or first) window.
+fn target(ws: &Workspace, pane: Option<u64>) -> Result<PaneId, String> {
+    match pane {
+        Some(id) => {
+            let pane = PaneId::from_raw(id);
+            ws.session(pane)
+                .map(|_| pane)
+                .ok_or_else(|| format!("no pane {id}"))
+        }
+        None => ws
+            .focused_window()
+            .or_else(|| ws.windows().first().copied())
+            .and_then(|w| ws.focused_pane(w))
+            .ok_or_else(|| "no window is open".into()),
+    }
+}
+
+fn tab_of(ws: &Workspace, pane: PaneId) -> Option<kukka_core::TabId> {
+    let snapshot = ws.snapshot(ws.window_of(pane)?)?;
+    snapshot
+        .tabs
+        .iter()
+        .find(|tab| panes_of(tab).contains(&pane))
+        .map(|tab| tab.id)
+}
+
+fn panes_of(tab: &kukka_core::TabSnapshot) -> Vec<PaneId> {
+    tab.nodes
+        .iter()
+        .filter_map(|node| match node.kind {
+            kukka_core::LayoutNodeKind::Pane(pane) => Some(pane),
+            kukka_core::LayoutNodeKind::Split { .. } => None,
+        })
+        .collect()
+}
+
+fn list(ws: &Workspace) -> Vec<WindowInfo> {
+    let focused_window = ws.focused_window();
+    ws.windows()
+        .into_iter()
+        .filter_map(|window| ws.snapshot(window))
+        .map(|snapshot| WindowInfo {
+            id: snapshot.id.get(),
+            focused: focused_window == Some(snapshot.id),
+            tabs: snapshot
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| TabInfo {
+                    id: tab.id.get(),
+                    title: tab.title.clone(),
+                    active: index == snapshot.active_tab,
+                    panes: panes_of(tab)
+                        .into_iter()
+                        .filter_map(|pane| {
+                            let session = ws.session(pane)?;
+                            let size = session.size();
+                            Some(PaneInfo {
+                                id: pane.get(),
+                                title: ws.pane_title(pane),
+                                focused: tab.focused == pane,
+                                cwd: session.cwd().map(|c| c.path.to_string_lossy().into_owned()),
+                                pid: session.child_pid(),
+                                columns: size.cols,
+                                rows: size.rows,
+                                profile: ws.pane_profile(pane).map(str::to_owned),
+                                badge: ws.pane_badge(pane).map(str::to_owned),
+                            })
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn spawn_options(spawn: Spawn) -> SpawnOptions {
+    SpawnOptions {
+        cwd: spawn.cwd.map(PathBuf::from),
+        command: spawn.command,
+        profile: spawn.profile,
+    }
+}
+
+fn to_json(value: &ConfigValue) -> Value {
+    match value {
+        ConfigValue::Unset => Value::Null,
+        ConfigValue::Bool(b) => json!(b),
+        ConfigValue::Integer(i) => json!(i),
+        ConfigValue::Float(f) => json!(f),
+        ConfigValue::Text(s) => json!(s),
+        ConfigValue::List(items) => json!(items),
+        ConfigValue::Table(pairs) => Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect(),
+        ),
+    }
+}
+
+fn from_json(value: Value) -> Result<ConfigValue, String> {
+    Ok(match value {
+        Value::Null => ConfigValue::Unset,
+        Value::Bool(b) => ConfigValue::Bool(b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => ConfigValue::Integer(i),
+            None => ConfigValue::Float(n.as_f64().ok_or("number out of range")?),
+        },
+        Value::String(s) => ConfigValue::Text(s),
+        Value::Array(items) => ConfigValue::List(
+            items
+                .into_iter()
+                .map(|v| match v {
+                    Value::String(s) => Ok(s),
+                    other => Err(format!("expected strings in the list, got {other}")),
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Object(_) => return Err("tables are edited in the config file".into()),
+    })
+}

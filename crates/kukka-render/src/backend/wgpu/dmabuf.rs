@@ -9,13 +9,11 @@ use ash::vk;
 use wgpu::hal::api::Vulkan;
 
 use super::output::FrameTarget;
-use crate::{DmabufFrame, RenderError};
+use crate::{DMABUF_FOURCC, DMABUF_MODIFIER, DmabufFrame, RenderError};
 
 pub(super) const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The memory layout [`DMABUF_FOURCC`] describes.
 const VK_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
-/// `DRM_FORMAT_ABGR8888`: bytes R, G, B, A, the layout of Vulkan R8G8B8A8.
-const FOURCC_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
-const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// GTK holds one frame while we render the next; a third covers a slow compositor.
 const MAX_BUFFERS: usize = 4;
 
@@ -104,8 +102,8 @@ impl Exporter {
         Some(DmabufFrame {
             id,
             fd: buffer.fd.as_raw_fd(),
-            fourcc: FOURCC_ABGR8888,
-            modifier: DRM_FORMAT_MOD_LINEAR,
+            fourcc: DMABUF_FOURCC,
+            modifier: DMABUF_MODIFIER,
             offset: buffer.offset,
             stride: buffer.stride,
             width: buffer.width,

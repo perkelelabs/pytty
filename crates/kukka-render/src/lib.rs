@@ -93,6 +93,15 @@ pub enum SurfaceTarget {
     Dmabuf,
 }
 
+/// DRM fourcc of exported dmabufs: `AB24` (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in
+/// memory, the layout of Vulkan R8G8B8A8), sRGB-encoded, premultiplied alpha.
+#[cfg(target_os = "linux")]
+pub const DMABUF_FOURCC: u32 = u32::from_le_bytes(*b"AB24");
+
+/// DRM format modifier of exported dmabufs: `DRM_FORMAT_MOD_LINEAR`.
+#[cfg(target_os = "linux")]
+pub const DMABUF_MODIFIER: u64 = 0;
+
 /// A frame exported as a dmabuf. The fd stays owned by the renderer; hand it to
 /// `GdkDmabufTextureBuilder` (dup it if GTK should own a copy) and call
 /// [`Renderer::release_dmabuf`] with `id` once GTK releases the texture.
@@ -101,9 +110,9 @@ pub enum SurfaceTarget {
 pub struct DmabufFrame {
     pub id: u64,
     pub fd: std::os::fd::RawFd,
-    /// DRM fourcc: `AB24` (`DRM_FORMAT_ABGR8888`, bytes R, G, B, A), sRGB-encoded,
-    /// premultiplied alpha.
+    /// Always [`DMABUF_FOURCC`].
     pub fourcc: u32,
+    /// Always [`DMABUF_MODIFIER`].
     pub modifier: u64,
     pub offset: u32,
     pub stride: u32,
@@ -226,8 +235,23 @@ impl Renderer {
         [p.left, p.top, p.right, p.bottom].map(|v| (v * self.scale_factor).round() as i32)
     }
 
-    /// Draws `frame` and presents it.
+    /// Draws `frame` and presents it. On macOS this waits until Core Animation frees a
+    /// drawable if it holds all of them (up to a second, then the frame is skipped); a render
+    /// thread serving several panes should use [`try_render`](Self::try_render) instead.
     pub fn render(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        self.draw(frame, true).map(|_| ())
+    }
+
+    /// Like [`render`](Self::render), but never waits for a drawable. When Core Animation
+    /// still holds every drawable (macOS), the frame is taken in (its changes uploaded) but
+    /// not presented, and this returns `Ok(false)`; call it again later, at the next
+    /// display-link tick for example, and that frame shows this one's content even if nothing
+    /// changed. Also `false` while the window is occluded. Other targets never wait.
+    pub fn try_render(&mut self, frame: &Frame) -> Result<bool, RenderError> {
+        self.draw(frame, false)
+    }
+
+    fn draw(&mut self, frame: &Frame, wait: bool) -> Result<bool, RenderError> {
         for &id in &frame.dropped_images {
             self.backend.remove_image(id);
         }
@@ -270,15 +294,23 @@ impl Renderer {
         };
         self.atlas.flush(self.backend.as_mut());
         let row_lengths = self.grid.upload(self.backend.as_mut());
-        self.backend.draw(&DrawList {
+        let list = DrawList {
             uniforms,
             row_lengths,
             under: &self.under,
             over: &self.over,
             images_below: &self.images_below,
             images_above: &self.images_above,
-            translucent: frame.background_opacity < 1.0,
-        })
+        };
+        self.backend.draw(&list, wait)
+    }
+
+    /// GPU buffers and textures this renderer has created, counting the staging memory wgpu
+    /// creates for one-off uploads (images). It stays constant while frames only change
+    /// content: per-frame uploads go through persistent staging buffers. For tests and
+    /// diagnostics.
+    pub fn gpu_allocations(&self) -> u64 {
+        self.backend.gpu_allocations()
     }
 
     /// Pixels of the last rendered frame. Offscreen targets only.

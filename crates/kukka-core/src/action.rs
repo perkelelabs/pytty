@@ -56,6 +56,8 @@ pub enum Action {
     Find,
     FindNext,
     FindPrevious,
+    /// Open the underlined link, or the selection when it is a URL or an existing file.
+    OpenLink,
     ScrollLineUp,
     ScrollLineDown,
     ScrollPageUp,
@@ -64,6 +66,8 @@ pub enum Action {
     ScrollToBottom,
     /// Jump to the shell prompt before (negative) or after the viewport.
     ScrollToPrompt(i8),
+    /// Select the output of the last command (OSC 133).
+    SelectLastOutput,
     ClearScrollback,
     ResetTerminal,
     IncreaseFontSize,
@@ -72,6 +76,16 @@ pub enum Action {
     ToggleFullscreen,
     OpenConfig,
     ReloadConfig,
+    /// The settings window.
+    Preferences,
+    /// The list of keyboard shortcuts.
+    ShowShortcuts,
+    /// Search and run actions by name.
+    CommandPalette,
+    /// Find in every pane of every window.
+    FindGlobally,
+    /// Show or hide the hotkey window.
+    ToggleHotkeyWindow,
     Quit,
     /// Removes a default binding in the config file.
     Unbind,
@@ -102,6 +116,12 @@ impl Action {
         ("find", Action::Find, "Find"),
         ("find_next", Action::FindNext, "Find Next"),
         ("find_previous", Action::FindPrevious, "Find Previous"),
+        ("open_link", Action::OpenLink, "Open Link"),
+        (
+            "select_last_output",
+            Action::SelectLastOutput,
+            "Select Output of Last Command",
+        ),
         ("scroll_line_up", Action::ScrollLineUp, "Scroll Up One Line"),
         (
             "scroll_line_down",
@@ -135,6 +155,19 @@ impl Action {
             "Toggle Full Screen",
         ),
         ("open_config", Action::OpenConfig, "Open Configuration"),
+        ("preferences", Action::Preferences, "Settings"),
+        (
+            "show_shortcuts",
+            Action::ShowShortcuts,
+            "Keyboard Shortcuts",
+        ),
+        ("command_palette", Action::CommandPalette, "Command Palette"),
+        ("find_globally", Action::FindGlobally, "Find in All Panes"),
+        (
+            "toggle_hotkey_window",
+            Action::ToggleHotkeyWindow,
+            "Hotkey Window",
+        ),
         (
             "reload_config",
             Action::ReloadConfig,
@@ -186,6 +219,7 @@ impl Action {
             Action::Find,
             Action::FindNext,
             Action::FindPrevious,
+            Action::OpenLink,
             Action::ScrollLineUp,
             Action::ScrollLineDown,
             Action::ScrollPageUp,
@@ -194,6 +228,7 @@ impl Action {
             Action::ScrollToBottom,
             Action::ScrollToPrompt(-1),
             Action::ScrollToPrompt(1),
+            Action::SelectLastOutput,
             Action::ClearScrollback,
             Action::ResetTerminal,
             Action::IncreaseFontSize,
@@ -202,6 +237,11 @@ impl Action {
             Action::ToggleFullscreen,
             Action::OpenConfig,
             Action::ReloadConfig,
+            Action::Preferences,
+            Action::ShowShortcuts,
+            Action::CommandPalette,
+            Action::FindGlobally,
+            Action::ToggleHotkeyWindow,
             Action::Quit,
         ]);
         all
@@ -668,6 +708,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+end", Action::ScrollToBottom),
     ("cmd+shift+up", Action::ScrollToPrompt(-1)),
     ("cmd+shift+down", Action::ScrollToPrompt(1)),
+    ("cmd+shift+a", Action::SelectLastOutput),
     ("cmd+k", Action::ClearScrollback),
     ("cmd+=", Action::IncreaseFontSize),
     ("cmd+shift+=", Action::IncreaseFontSize),
@@ -675,8 +716,12 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+0", Action::ResetFontSize),
     ("cmd+ctrl+f", Action::ToggleFullscreen),
     ("cmd+enter", Action::ToggleFullscreen),
-    ("cmd+,", Action::OpenConfig),
+    ("cmd+,", Action::Preferences),
+    ("cmd+alt+,", Action::OpenConfig),
     ("cmd+shift+,", Action::ReloadConfig),
+    ("cmd+shift+p", Action::CommandPalette),
+    ("cmd+shift+f", Action::FindGlobally),
+    ("cmd+/", Action::ShowShortcuts),
     ("cmd+q", Action::Quit),
 ];
 
@@ -735,8 +780,12 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+-", Action::DecreaseFontSize),
     ("ctrl+0", Action::ResetFontSize),
     ("f11", Action::ToggleFullscreen),
-    ("ctrl+,", Action::OpenConfig),
+    ("ctrl+,", Action::Preferences),
+    ("ctrl+alt+,", Action::OpenConfig),
     ("ctrl+shift+,", Action::ReloadConfig),
+    ("ctrl+shift+p", Action::CommandPalette),
+    ("ctrl+shift+alt+f", Action::FindGlobally),
+    ("ctrl+shift+/", Action::ShowShortcuts),
 ];
 
 #[cfg(test)]

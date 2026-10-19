@@ -14,6 +14,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     private let container = PaneContainerView()
     /// Blurs what is behind the window when the background is translucent.
     private let blur = NSVisualEffectView()
+    private var banner: ConfigBanner?
     private var closingFromCore = false
 
     init(tabID: UInt64, window: NSWindow) {
@@ -60,13 +61,36 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window?.title = tab.title
     }
 
-    /// `[window] opacity` below 1: a non-opaque window with vibrancy behind the terminal
-    /// (the renderer draws the background colour at that opacity on top).
-    func setTranslucent(_ translucent: Bool) {
-        guard let window, blur.isHidden == translucent else { return }
+    /// `[window] opacity` below 1: a non-opaque window (the renderer draws the background
+    /// colour at that opacity), with vibrancy behind the terminal when `window.blur` is on.
+    func applyWindowConfig(_ core: Core) {
+        guard let window else { return }
+        let translucent = core.windowOpacity < 1
         window.isOpaque = !translucent
         window.backgroundColor = translucent ? .clear : .windowBackgroundColor
-        blur.isHidden = !translucent
+        blur.isHidden = !(translucent && core.windowBlur)
+    }
+
+    /// The non-modal config problem banner at the top of the window; nil hides it.
+    func showConfigBanner(_ problem: String?) {
+        guard let root = window?.contentView else { return }
+        guard let problem else {
+            banner?.removeFromSuperview()
+            banner = nil
+            return
+        }
+        let view = banner ?? ConfigBanner()
+        view.message = problem
+        if banner == nil {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
+                view.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                view.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -32),
+            ])
+            banner = view
+        }
     }
 
     /// OSC 9;4 progress in the native tab: a small pie (determinate) or spinner, a warning

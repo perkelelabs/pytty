@@ -24,6 +24,7 @@
 # padding = 6                 # points around the grid
 # opacity = 1.0
 # blur = false                # blur behind a translucent background
+# dim_inactive_panes = 0.3    # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 
 [terminal]
@@ -90,6 +91,19 @@
 # osc52_read = "ask"          # programs reading the clipboard: ask, deny, allow
 # osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
 
+[links]
+# editor = "code --goto {path}:{line}:{column}"  # opens clicked paths; default: system handler
+# editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
+# rules = []                  # or [[links.rules]] tables, tried before the built-in rules:
+# [[links.rules]]
+# name = "jira"
+# regex = '\b[A-Z]+-\d+\b'
+# url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
+
+[restore]
+# enabled = true              # reopen last session's windows, tabs and splits
+# contents = true             # with each terminal's screen and scrollback (state dir)
+
 # [profiles.work]
 # command = ["/bin/bash", "-l"]
 # cwd = "~/work"
@@ -99,6 +113,8 @@
 # colors = { background = "#101820" }
 # font_family = "Iosevka"
 # font_size = 14.0
+# badge = "WORK"
+# when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**" }]  # switch automatically
 
 [keybindings]
 # Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).

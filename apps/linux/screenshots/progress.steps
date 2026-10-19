@@ -1,0 +1,5 @@
+# OSC 9;4 progress: spinner on the tab, Unity LauncherEntry signal captured by dbus-monitor.
+exec dbus-monitor --session "interface='com.canonical.Unity.LauncherEntry'" > /src/build/linux/progress-dbus.txt 2>&1 &
+do new_tab
+type printf '\\e]9;4;1;40\\e\\\\'; echo started\n
+expect started

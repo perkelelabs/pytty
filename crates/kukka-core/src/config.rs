@@ -7,8 +7,10 @@
 //! `themes/` next to it. State (session restore, recent searches) never goes in the config:
 //! it belongs in [`Config::state_dir`].
 
+mod auto;
 mod diagnostic;
 mod file;
+mod link_rules;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -16,7 +18,7 @@ mod schemes;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use etcetera::BaseStrategy;
@@ -24,8 +26,10 @@ use kukka_frame::Rgb;
 use kukka_vt::{CursorStyle, GridSize, OptionAsAlt};
 use serde::{Deserialize, Serialize};
 
+pub use auto::{AutoProfiles, PaneContext, ProfileRule};
 pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
+pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
@@ -59,6 +63,8 @@ pub struct Config {
     pub hotkey: HotkeyConfig,
     pub notifications: NotificationsConfig,
     pub clipboard: ClipboardConfig,
+    pub links: LinksConfig,
+    pub restore: RestoreConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -109,6 +115,8 @@ section! {
         opacity: f32 = 1.0, "Opacity", float(0.0, 1.0);
         /// Blur what shows through a translucent background (where the platform can).
         blur: bool = false, "Blur background";
+        /// Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off.
+        dim_inactive_panes: f32 = 0.3, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
     }
@@ -304,6 +312,28 @@ section! {
     }
 }
 
+section! {
+    /// `[links]`: smart selection rules and the editor for semantic history.
+    pub struct LinksConfig {
+        /// Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
+        editor: String = String::new(), "Editor";
+        /// Run the editor in a new tab (for terminal editors such as vim).
+        editor_in_terminal: bool = false, "Editor runs in a tab";
+        /// Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones.
+        rules: Vec<LinkRuleConfig> = Vec::new(), "Rules";
+    }
+}
+
+section! {
+    /// `[restore]`: windows, tabs and splits come back at the next launch.
+    pub struct RestoreConfig {
+        /// Reopen the windows, tabs, splits and directories of the last session at launch.
+        enabled: bool = true, "Restore windows";
+        /// Also restore each terminal's screen and scrollback (stored in the state directory).
+        contents: bool = true, "Restore terminal contents";
+    }
+}
+
 /// A named set of overrides for new sessions.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -319,7 +349,12 @@ pub struct Profile {
     /// Layered over all other colours.
     pub colors: Option<ColorLayer>,
     pub font_family: Option<String>,
+    /// Points at the default zoom; window zoom scales it.
     pub font_size: Option<f32>,
+    /// Text drawn large and translucent in the pane's corner, e.g. `"PROD"`.
+    pub badge: Option<String>,
+    /// Switch panes to this profile automatically while one of these rules matches.
+    pub when: Vec<ProfileRule>,
 }
 
 /// Where a config came from, for locating problems, and the colour schemes it names.
@@ -329,6 +364,22 @@ struct Source {
     path: Option<PathBuf>,
     text: Option<Arc<str>>,
     schemes: BTreeMap<String, Result<ColorScheme, String>>,
+    /// Profile rules, compiled on first use.
+    rules: OnceLock<Arc<auto::CompiledRules>>,
+    /// Link rules, compiled on first use.
+    links: OnceLock<link_rules::CompiledLinks>,
+}
+
+impl Source {
+    fn rules(&self, config: &Config) -> &auto::CompiledRules {
+        self.rules
+            .get_or_init(|| auto::CompiledRules::compile(config))
+    }
+
+    fn links(&self, config: &Config) -> &link_rules::CompiledLinks {
+        self.links
+            .get_or_init(|| link_rules::CompiledLinks::compile(config))
+    }
 }
 
 impl PartialEq for Source {
@@ -438,6 +489,8 @@ impl Config {
             path: path.map(Path::to_path_buf),
             text: Some(text.into()),
             schemes,
+            rules: OnceLock::new(),
+            links: OnceLock::new(),
         };
         Ok(config)
     }
@@ -483,6 +536,8 @@ impl Config {
             hotkey,
             notifications,
             clipboard,
+            links,
+            restore,
             profiles: _,
             keybindings: _,
             source: _,
@@ -531,6 +586,12 @@ impl Config {
             section("clipboard", "Clipboard"),
             &mut out,
         );
+        links.collect_options(&defaults.links, section("links", "Links"), &mut out);
+        restore.collect_options(
+            &defaults.restore,
+            section("restore", "Session Restore"),
+            &mut out,
+        );
         out
     }
 
@@ -547,8 +608,26 @@ impl Config {
     /// The renderer's font settings at `points` (a window's current size; use
     /// `self.font.size` for new windows).
     pub fn font_config(&self, points: f32) -> kukka_text::FontConfig {
+        self.profile_font_config(None, points)
+    }
+
+    /// The font for a pane using `profile` (its `font_family`, and its `font_size` scaled
+    /// by the window's zoom) at the window's `points`.
+    pub fn profile_font_config(
+        &self,
+        profile: Option<&str>,
+        points: f32,
+    ) -> kukka_text::FontConfig {
         let font = &self.font;
-        let mut families: Vec<String> = font.family.iter().cloned().collect();
+        let profile = profile.and_then(|name| self.profiles.get(name));
+        let points = match profile.and_then(|p| p.font_size) {
+            Some(size) if font.size > 0.0 => size * points / font.size,
+            _ => points,
+        };
+        let family = profile
+            .and_then(|p| p.font_family.as_ref())
+            .or(font.family.as_ref());
+        let mut families: Vec<String> = family.into_iter().cloned().collect();
         if families.is_empty() && !font.fallback.is_empty() {
             // Keep the platform's monospace font first when only fallbacks are set.
             families = match kukka_text::DEFAULT_FAMILIES {
@@ -701,6 +780,8 @@ impl Config {
     /// shortcuts and actions, invalid colours, missing schemes and profiles, secrets.
     pub fn diagnostics(&self, platform: Platform) -> Vec<ConfigDiagnostic> {
         let mut out = self.keybindings(platform).1;
+        out.extend(self.rule_diagnostics());
+        out.extend(self.link_diagnostics());
         let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
         for profile in profiles {
             for system in [Appearance::Dark, Appearance::Light] {
@@ -798,7 +879,19 @@ impl Config {
                 OptionAsAltName::Both => OptionAsAlt::Both,
             },
             double_click: Duration::from_millis(u64::from(terminal.double_click_ms)),
+            grapheme_clustering: terminal.grapheme_clustering,
+            link_rules: self.link_rules(),
+            notify_long_commands: self.long_command_threshold(),
+            notify_only_unfocused: self.notifications.only_when_unfocused,
+            clipboard_read: self.clipboard.osc52_read,
+            clipboard_write: self.clipboard.osc52_write,
         }
+    }
+
+    /// How long a command must run before its end is notified (`None`: never).
+    pub fn long_command_threshold(&self) -> Option<Duration> {
+        let seconds = self.notifications.long_command_seconds;
+        (seconds > 0).then(|| Duration::from_secs(u64::from(seconds)))
     }
 }
 

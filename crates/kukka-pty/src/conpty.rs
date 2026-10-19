@@ -14,6 +14,9 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{HANDLE, HMODULE, WAIT_FAILED};
 use windows::Win32::System::Console::{COORD, HPCON};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
 };
@@ -26,7 +29,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR, s, w};
 
-use crate::{Command, ExitStatus, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 /// `CreatePseudoConsole` flag from microsoft/terminal `src/inc/conpty-static.h`. Older
 /// system conhosts gave bit 0x8 another meaning, so it is only passed to the sideloaded
@@ -386,6 +389,76 @@ impl Master {
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         self.0.resize(size)
     }
+
+    /// Consoles have no foreground process group: follow the processes started under the
+    /// shell, newest first, to the end of the chain.
+    pub(crate) fn foreground_process(&self, shell: u32) -> Option<ProcessInfo> {
+        let processes = processes()?;
+        let name_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.2.clone());
+        let mut current = ProcessInfo {
+            pid: shell,
+            name: name_of(shell)?,
+        };
+        // The pseudo console's own host process is not a program the user started.
+        let host = |name: &str| {
+            name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe")
+        };
+        // Bounded: recycled pids can make the parent links loop.
+        for _ in 0..64 {
+            let Some((pid, _, name)) = processes.iter().rev().find(|&&(pid, parent, ref name)| {
+                parent == current.pid && pid != parent && !host(name)
+            }) else {
+                break;
+            };
+            current = ProcessInfo {
+                pid: *pid,
+                name: name.clone(),
+            };
+        }
+        Some(current)
+    }
+}
+
+/// (pid, parent pid, executable name) of every process, in the order the system lists
+/// them.
+fn processes() -> Option<Vec<(u32, u32, String)>> {
+    // SAFETY: a process snapshot needs no other arguments; it is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    // SAFETY: the snapshot handle was just created and is owned from here on.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).ok()?,
+        ..PROCESSENTRY32W::default()
+    };
+    let mut out = Vec::new();
+    // SAFETY: `entry` is a writable PROCESSENTRY32W with `dwSize` set.
+    let mut more = unsafe { Process32FirstW(raw(&snapshot), &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        out.push((
+            entry.th32ProcessID,
+            entry.th32ParentProcessID,
+            String::from_utf16_lossy(&entry.szExeFile[..len]),
+        ));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(raw(&snapshot), &mut entry) }.is_ok();
+    }
+    Some(out)
+}
+
+/// Another process's directory lives in its memory; not read on Windows.
+pub(crate) fn process_cwd(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+pub(crate) fn hostname() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
 }
 
 pub(crate) struct Child {

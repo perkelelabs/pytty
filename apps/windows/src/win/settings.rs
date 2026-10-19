@@ -1,0 +1,1282 @@
+//! The Settings window, rendered from the core's config schema (`ws.config().options()`), so
+//! nothing about individual options is hardcoded here. Windows 11 Settings layout: a
+//! navigation list of sections on the left, option cards on the right (title, one line of
+//! help, a native control), "Open config file" at the bottom of the list. Every change goes
+//! through `Workspace::set_config`, which validates it, keeps the file's comments and applies
+//! it at once; errors show in a status line. Values refresh on `ConfigReloaded`.
+//!
+//! Controls: switch -> checkbox, number -> edit (+ up-down for integers), choice and colour
+//! scheme -> drop-down list, font family -> editable combo of the system's monospaced fonts,
+//! colour -> edit + swatch opening the system colour picker, text / shortcut / list -> edit
+//! (lists comma-separated), the 16-colour palette and tables -> "Edit in file".
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use kukka_core::config::{ConfigOption, ConfigValue, OptionKind};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS,
+    DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetStockObject,
+    HBRUSH, HDC, HFONT, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
+};
+use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX};
+use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+use windows::Win32::UI::Controls::{
+    BST_CHECKED, DRAWITEMSTRUCT, EM_SETCUEBANNER, ICC_LINK_CLASS, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CLICK, NM_RETURN, NMHDR, ODS_SELECTED,
+    SetWindowTheme, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_HOTTRACK,
+    UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASS, WC_LINK,
+};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+use super::app::App;
+use super::util::{hiword, log, loword, pcwstr, wide};
+use crate::settings_model::{self, Section};
+
+pub const CLASS_NAME: PCWSTR = w!("KukkaSettings");
+const PAGE_CLASS: PCWSTR = w!("KukkaSettingsPage");
+
+/// DIPs.
+const SIZE: (f32, f32) = (920.0, 660.0);
+const NAV_WIDTH: f32 = 260.0;
+const NAV_ITEM: f32 = 36.0;
+const PAD: f32 = 24.0;
+const TITLE_H: f32 = 56.0;
+const CARD_H: f32 = 64.0;
+const CARD_GAP: f32 = 4.0;
+const CONTROL_W: f32 = 260.0;
+const CONTROL_H: f32 = 30.0;
+const STATUS_H: f32 = 28.0;
+
+const ID_NAV: u16 = 10;
+const ID_LINK: u16 = 11;
+const ID_STATUS: u16 = 12;
+const ID_TITLE: u16 = 13;
+/// Row controls: `ID_ROW + index * 4 + part`.
+const ID_ROW: u16 = 100;
+
+/// Win11 Settings colours.
+struct Palette {
+    bg: COLORREF,
+    card: COLORREF,
+    selected: COLORREF,
+    text: COLORREF,
+    dim: COLORREF,
+    error: COLORREF,
+    accent: COLORREF,
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16))
+}
+
+fn palette(dark: bool) -> Palette {
+    let accent = super::theme::accent();
+    let accent = rgb((accent.r * 255.0) as u8, (accent.g * 255.0) as u8, (accent.b * 255.0) as u8);
+    if dark {
+        Palette {
+            bg: rgb(0x20, 0x20, 0x20),
+            card: rgb(0x2B, 0x2B, 0x2B),
+            selected: rgb(0x2D, 0x2D, 0x2D),
+            text: rgb(0xFF, 0xFF, 0xFF),
+            dim: rgb(0x9E, 0x9E, 0x9E),
+            error: rgb(0xFF, 0x99, 0xA4),
+            accent,
+        }
+    } else {
+        Palette {
+            bg: rgb(0xF3, 0xF3, 0xF3),
+            card: rgb(0xFB, 0xFB, 0xFB),
+            selected: rgb(0xEA, 0xEA, 0xEA),
+            text: rgb(0x1A, 0x1A, 0x1A),
+            dim: rgb(0x5C, 0x5C, 0x5C),
+            error: rgb(0xC4, 0x2B, 0x1C),
+            accent,
+        }
+    }
+}
+
+/// One option's controls on the page.
+struct Row {
+    option: ConfigOption,
+    title: HWND,
+    help: HWND,
+    /// The main control (checkbox, edit, combo, button).
+    control: HWND,
+    /// Up-down for integers, swatch for colours.
+    extra: Option<HWND>,
+    /// Scheme names behind a colour-scheme combo's entries.
+    schemes: Vec<String>,
+    /// Text last committed, so focus changes without edits write nothing.
+    committed: String,
+}
+
+#[derive(Default)]
+struct Gdi {
+    body: HFONT,
+    small: HFONT,
+    title: HFONT,
+    bg: HBRUSH,
+    card: HBRUSH,
+    selected: HBRUSH,
+    accent: HBRUSH,
+}
+
+impl Gdi {
+    fn delete(&mut self) {
+        // SAFETY: deleting GDI objects this window created.
+        unsafe {
+            for font in [self.body, self.small, self.title] {
+                if !font.is_invalid() {
+                    let _ = DeleteObject(font.into());
+                }
+            }
+            for brush in [self.bg, self.card, self.selected, self.accent] {
+                if !brush.is_invalid() {
+                    let _ = DeleteObject(brush.into());
+                }
+            }
+        }
+        *self = Self::default();
+    }
+}
+
+pub struct Settings {
+    app: Weak<App>,
+    hwnd: Cell<HWND>,
+    nav: Cell<HWND>,
+    title: Cell<HWND>,
+    page: Cell<HWND>,
+    status: Cell<HWND>,
+    link: Cell<HWND>,
+    dpi: Cell<u32>,
+    dark: Cell<bool>,
+    gdi: RefCell<Gdi>,
+    sections: RefCell<Vec<Section>>,
+    current: Cell<usize>,
+    rows: RefCell<Vec<Row>>,
+    scroll: Cell<i32>,
+    status_is_error: Cell<bool>,
+}
+
+impl Settings {
+    pub fn register_classes(hinstance: HINSTANCE) -> windows::core::Result<()> {
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS | ICC_LINK_CLASS,
+        };
+        // SAFETY: class registration with static names and valid procedures.
+        unsafe {
+            let _ = InitCommonControlsEx(&icc);
+            let icon = LoadIconW(Some(hinstance), PCWSTR(std::ptr::without_provenance(1))).ok(); // MAKEINTRESOURCE(IDI_APP)
+            for (name, proc_) in [(CLASS_NAME, Some(main_proc as _)), (PAGE_CLASS, Some(page_proc as _))] {
+                let class = WNDCLASSEXW {
+                    cbSize: size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: proc_,
+                    hInstance: hinstance,
+                    hIcon: icon.unwrap_or_default(),
+                    hCursor: LoadCursorW(None, IDC_ARROW)?,
+                    lpszClassName: name,
+                    ..Default::default()
+                };
+                if RegisterClassExW(&class) == 0 {
+                    return Err(windows::core::Error::from_thread());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open(app: &Rc<App>, dark: bool) -> windows::core::Result<Rc<Self>> {
+        let settings = Rc::new(Self {
+            app: Rc::downgrade(app),
+            hwnd: Cell::default(),
+            nav: Cell::default(),
+            title: Cell::default(),
+            page: Cell::default(),
+            status: Cell::default(),
+            link: Cell::default(),
+            dpi: Cell::new(96),
+            dark: Cell::new(dark),
+            gdi: RefCell::default(),
+            sections: RefCell::new(Vec::new()),
+            current: Cell::new(0),
+            rows: RefCell::new(Vec::new()),
+            scroll: Cell::new(0),
+            status_is_error: Cell::new(false),
+        });
+        let raw = Rc::into_raw(settings.clone());
+        let title = wide("kukka Settings");
+        // SAFETY: creating our own top-level window; the reference goes to GWLP_USERDATA in
+        // WM_NCCREATE and is released in WM_NCDESTROY.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_CONTROLPARENT,
+                CLASS_NAME,
+                pcwstr(&title),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                None,
+                None,
+                Some(app.hinstance()),
+                Some(raw.cast()),
+            )
+        };
+        let hwnd = match hwnd {
+            Ok(hwnd) => hwnd,
+            Err(err) => {
+                if settings.hwnd.get().is_invalid() {
+                    // SAFETY: WM_NCCREATE never ran; reclaim the reference.
+                    drop(unsafe { Rc::from_raw(raw) });
+                }
+                return Err(err);
+            }
+        };
+        settings.build(app.hinstance())?;
+        // SAFETY: sizing and showing our own window.
+        unsafe {
+            let s = settings.dpi.get() as f32 / 96.0;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                (SIZE.0 * s) as i32,
+                (SIZE.1 * s) as i32,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        Ok(settings)
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd.get()
+    }
+
+    pub fn bring_to_front(&self) {
+        // SAFETY: activating our own window.
+        unsafe {
+            if IsIconic(self.hwnd()).as_bool() {
+                let _ = ShowWindow(self.hwnd(), SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.hwnd());
+        }
+    }
+
+    fn build(&self, hinstance: HINSTANCE) -> windows::core::Result<()> {
+        let hwnd = self.hwnd();
+        // SAFETY: children of our own window.
+        unsafe {
+            self.dpi.set(GetDpiForWindow(hwnd));
+            let nav = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("LISTBOX"),
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL
+                    | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                Some(HMENU(usize::from(ID_NAV) as _)),
+                Some(hinstance),
+                None,
+            )?;
+            let link_text = wide("<a>Open config file</a>");
+            let link = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_LINK,
+                pcwstr(&link_text),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                Some(HMENU(usize::from(ID_LINK) as _)),
+                Some(hinstance),
+                None,
+            )?;
+            let label = |id: u16| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_LEFT.0 | SS_NOPREFIX.0 | SS_ENDELLIPSIS.0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(hwnd),
+                    Some(HMENU(usize::from(id) as _)),
+                    Some(hinstance),
+                    None,
+                )
+            };
+            let title = label(ID_TITLE)?;
+            let status = label(ID_STATUS)?;
+            let page = CreateWindowExW(
+                WS_EX_CONTROLPARENT,
+                PAGE_CLASS,
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP,
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                Some(hinstance),
+                Some((self as *const Self).cast()),
+            )?;
+            self.nav.set(nav);
+            self.link.set(link);
+            self.title.set(title);
+            self.status.set(status);
+            self.page.set(page);
+        }
+        self.style();
+        self.load_sections();
+        self.select(0);
+        Ok(())
+    }
+
+    // ---- theme, fonts, layout ----------------------------------------------------------------
+
+    fn px(&self, dip: f32) -> i32 {
+        (dip * self.dpi.get() as f32 / 96.0).round() as i32
+    }
+
+    /// Fonts, brushes and control themes for the current DPI and appearance.
+    fn style(&self) {
+        let dark = self.dark.get();
+        let p = palette(dark);
+        let ui = if super::frame::is_windows_11() { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
+        let display = if super::frame::is_windows_11() { w!("Segoe UI Variable Display") } else { w!("Segoe UI") };
+        let font = |face: PCWSTR, dip: f32, weight: i32| {
+            // SAFETY: creating a font object owned by this window.
+            unsafe {
+                CreateFontW(
+                    -self.px(dip),
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
+                    0,
+                    face,
+                )
+            }
+        };
+        let mut gdi = self.gdi.borrow_mut();
+        gdi.delete();
+        // SAFETY: brush creation.
+        unsafe {
+            *gdi = Gdi {
+                body: font(ui, 14.0, FW_NORMAL.0 as i32),
+                small: font(ui, 12.0, FW_NORMAL.0 as i32),
+                title: font(display, 28.0, FW_SEMIBOLD.0 as i32),
+                bg: CreateSolidBrush(p.bg),
+                card: CreateSolidBrush(p.card),
+                selected: CreateSolidBrush(p.selected),
+                accent: CreateSolidBrush(p.accent),
+            };
+        }
+        let (body, title) = (gdi.body, gdi.title);
+        drop(gdi);
+        // SAFETY: attributes and fonts of our own windows.
+        unsafe {
+            let value = windows::core::BOOL::from(dark);
+            let _ = DwmSetWindowAttribute(
+                self.hwnd(),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&value as *const windows::core::BOOL).cast(),
+                size_of::<windows::core::BOOL>() as u32,
+            );
+            let explorer = if dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+            for h in [self.nav.get(), self.page.get()] {
+                let _ = SetWindowTheme(h, explorer, PCWSTR::null());
+            }
+            for (h, f) in [(self.nav.get(), body), (self.link.get(), body), (self.status.get(), body), (self.title.get(), title)] {
+                SendMessageW(h, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
+            }
+            SendMessageW(self.nav.get(), LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(self.px(NAV_ITEM) as isize)));
+            let _ = InvalidateRect(Some(self.hwnd()), None, true);
+        }
+    }
+
+    fn layout(&self) {
+        let mut rect = RECT::default();
+        // SAFETY: geometry of our own windows.
+        unsafe {
+            let _ = GetClientRect(self.hwnd(), &mut rect);
+            let (w, h) = (rect.right, rect.bottom);
+            let (nav_w, pad) = (self.px(NAV_WIDTH), self.px(PAD));
+            let link_h = self.px(32.0);
+            let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
+                let _ = SetWindowPos(hwnd, None, x, y, w.max(0), h.max(0), SWP_NOZORDER | SWP_NOACTIVATE);
+            };
+            place(self.nav.get(), self.px(8.0), pad, nav_w - self.px(16.0), h - pad * 2 - link_h);
+            place(self.link.get(), pad, h - pad - link_h + self.px(8.0), nav_w - pad, link_h);
+            let right = nav_w;
+            place(self.title.get(), right + pad, self.px(12.0), w - right - 2 * pad, self.px(TITLE_H));
+            let status_h = self.px(STATUS_H);
+            let page_y = self.px(12.0 + TITLE_H);
+            place(self.page.get(), right, page_y, w - right, h - page_y - status_h - self.px(8.0));
+            place(self.status.get(), right + pad, h - status_h - self.px(4.0), w - right - 2 * pad, status_h);
+        }
+        self.layout_rows();
+    }
+
+    // ---- sections and rows ---------------------------------------------------------------
+
+    fn load_sections(&self) {
+        let Some(app) = self.app.upgrade() else { return };
+        let sections = settings_model::sections(app.ws().config().options());
+        let nav = self.nav.get();
+        // SAFETY: filling our own list box.
+        unsafe {
+            SendMessageW(nav, LB_RESETCONTENT, None, None);
+            for section in &sections {
+                let text = wide(section.title);
+                SendMessageW(nav, LB_ADDSTRING, None, Some(LPARAM(text.as_ptr() as isize)));
+            }
+        }
+        *self.sections.borrow_mut() = sections;
+    }
+
+    fn select(&self, index: usize) {
+        self.current.set(index);
+        // SAFETY: our own list box.
+        unsafe { SendMessageW(self.nav.get(), LB_SETCURSEL, Some(WPARAM(index)), None) };
+        let title = self.sections.borrow().get(index).map_or("", |s| s.title);
+        let text = wide(title);
+        // SAFETY: our own label.
+        let _ = unsafe { SetWindowTextW(self.title.get(), pcwstr(&text)) };
+        self.build_rows();
+    }
+
+    /// Recreate the page's controls for the current section.
+    fn build_rows(&self) {
+        let page = self.page.get();
+        for row in self.rows.borrow_mut().drain(..) {
+            // SAFETY: destroying controls this page created.
+            unsafe {
+                for h in [Some(row.title), Some(row.help), Some(row.control), row.extra].into_iter().flatten() {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        self.scroll.set(0);
+        let options: Vec<ConfigOption> =
+            self.sections.borrow().get(self.current.get()).map(|s| s.options.clone()).unwrap_or_default();
+        let hinstance = self.app.upgrade().map(|a| a.hinstance()).unwrap_or_default();
+        let (body, small) = {
+            let gdi = self.gdi.borrow();
+            (gdi.body, gdi.small)
+        };
+        let dark = self.dark.get();
+        let mut rows = Vec::new();
+        for (i, option) in options.into_iter().enumerate() {
+            let id = ID_ROW + (i as u16) * 4;
+            match make_row(page, hinstance, id, option, body, small, dark) {
+                Ok(row) => rows.push(row),
+                Err(err) => log!("settings row failed: {err}"),
+            }
+        }
+        *self.rows.borrow_mut() = rows;
+        self.refresh_values();
+        self.layout_rows();
+    }
+
+    fn layout_rows(&self) {
+        let page = self.page.get();
+        let mut rect = RECT::default();
+        // SAFETY: geometry of our own page.
+        unsafe {
+            let _ = GetClientRect(page, &mut rect);
+        }
+        let (pad, card_h, gap) = (self.px(PAD), self.px(CARD_H), self.px(CARD_GAP));
+        let card_w = rect.right - 2 * pad;
+        let scroll = self.scroll.get();
+        let rows = self.rows.borrow();
+        for (i, row) in rows.iter().enumerate() {
+            let y = i as i32 * (card_h + gap) - scroll;
+            let (x, inner) = (pad + self.px(16.0), self.px(16.0));
+            let control_w = match row.option.kind {
+                OptionKind::Bool => self.px(28.0),
+                _ => self.px(CONTROL_W),
+            };
+            let control_x = pad + card_w - inner - control_w;
+            let text_w = control_x - x - self.px(12.0);
+            let ch = self.px(CONTROL_H);
+            let cy = y + (card_h - ch) / 2;
+            // SAFETY: positioning our own controls.
+            unsafe {
+                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(row.title, None, x, y + self.px(12.0), text_w, self.px(20.0), flags);
+                let _ = SetWindowPos(row.help, None, x, y + self.px(34.0), text_w, self.px(18.0), flags);
+                let (w, extra_w) = match (&row.option.kind, row.extra) {
+                    (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
+                    _ => (control_w, 0),
+                };
+                // Combo boxes take their drop-down height as the window height.
+                let height = if is_combo(row.control) { self.px(300.0) } else { ch };
+                let _ = SetWindowPos(row.control, None, control_x, cy, w, height, flags);
+                if let Some(extra) = row.extra {
+                    if extra_w > 0 {
+                        let _ = SetWindowPos(extra, None, control_x + w + self.px(6.0), cy, extra_w, ch, flags);
+                    } else {
+                        // Up-down: re-attach so it follows the edit's new position.
+                        SendMessageW(extra, UDM_SETBUDDY, Some(WPARAM(row.control.0 as usize)), None);
+                    }
+                }
+            }
+        }
+        let content = rows.len() as i32 * (card_h + gap) + pad;
+        let info = SCROLLINFO {
+            cbSize: size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: content,
+            nPage: rect.bottom.max(0) as u32,
+            nPos: scroll,
+            nTrackPos: 0,
+        };
+        // SAFETY: our own page's scroll bar.
+        unsafe {
+            windows::Win32::UI::Controls::SetScrollInfo(page, SB_VERT, &info, true);
+            let _ = InvalidateRect(Some(page), None, true);
+        }
+    }
+
+    fn scroll_to(&self, pos: i32) {
+        let page = self.page.get();
+        let mut rect = RECT::default();
+        // SAFETY: geometry of our own page.
+        unsafe {
+            let _ = GetClientRect(page, &mut rect);
+        }
+        let content = self.rows.borrow().len() as i32 * (self.px(CARD_H) + self.px(CARD_GAP)) + self.px(PAD);
+        let pos = pos.clamp(0, (content - rect.bottom).max(0));
+        if pos != self.scroll.get() {
+            self.scroll.set(pos);
+            self.layout_rows();
+        }
+    }
+
+    /// Show the config's current values (after any change, also from the file).
+    pub fn refresh_values(&self) {
+        let Some(app) = self.app.upgrade() else { return };
+        // SAFETY: plain query.
+        let focus = unsafe { GetFocus() };
+        let config = app.ws().config().clone();
+        let mut rows = self.rows.borrow_mut();
+        for row in rows.iter_mut() {
+            if let Some(fresh) = config.option(&row.option.key) {
+                row.option = fresh;
+            }
+            if row.control == focus {
+                continue;
+            }
+            set_control_value(row);
+        }
+    }
+
+    /// Re-read sections (profiles appear or disappear) after a reload, keeping the selection.
+    pub fn config_reloaded(&self) {
+        self.refresh_values();
+        self.set_status("", false);
+    }
+
+    pub fn config_failed(&self, message: &str) {
+        self.set_status(&format!("The config file has a problem: {message}"), true);
+    }
+
+    fn set_status(&self, text: &str, error: bool) {
+        self.status_is_error.set(error);
+        let text = wide(text);
+        // SAFETY: our own label.
+        let _ = unsafe { SetWindowTextW(self.status.get(), pcwstr(&text)) };
+    }
+
+    // ---- committing ------------------------------------------------------------------------
+
+    fn row_of(&self, control: HWND) -> Option<usize> {
+        self.rows.borrow().iter().position(|r| r.control == control || r.extra == Some(control))
+    }
+
+    fn commit(&self, index: usize, value: ConfigValue) {
+        let Some(app) = self.app.upgrade() else { return };
+        let key = match self.rows.borrow().get(index) {
+            Some(row) => row.option.key.clone(),
+            None => return,
+        };
+        let result = app.ws().set_config(&key, value);
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => {
+                self.set_status(&err.to_string(), true);
+                // Show what is really in effect again.
+                if let Some(row) = self.rows.borrow_mut().get_mut(index) {
+                    set_control_value(row);
+                }
+            }
+        }
+        app.pump();
+    }
+
+    /// An edit-like control lost focus (or Enter): commit its text if it changed.
+    fn commit_text(&self, index: usize) {
+        let (kind, text, changed) = {
+            let rows = self.rows.borrow();
+            let Some(row) = rows.get(index) else { return };
+            let text = window_text(row.control);
+            (row.option.kind, text.clone(), text != row.committed)
+        };
+        if !changed {
+            return;
+        }
+        if let Some(row) = self.rows.borrow_mut().get_mut(index) {
+            row.committed = text.clone();
+        }
+        match settings_model::parse_text(kind, &text) {
+            Ok(value) => self.commit(index, value),
+            Err(message) => self.set_status(&message, true),
+        }
+    }
+
+    fn on_command(&self, control: HWND, code: u32) {
+        let Some(index) = self.row_of(control) else { return };
+        let (kind, is_extra) = {
+            let rows = self.rows.borrow();
+            let row = &rows[index];
+            (row.option.kind, row.extra == Some(control))
+        };
+        match (kind, code) {
+            (OptionKind::Bool, BN_CLICKED) => {
+                // SAFETY: our own checkbox.
+                let on = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0 == BST_CHECKED.0 as isize;
+                self.commit(index, ConfigValue::Bool(on));
+            }
+            (OptionKind::Choice(choices), CBN_SELCHANGE) => {
+                if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
+                    self.commit(index, ConfigValue::Text(choice.value.to_owned()));
+                }
+            }
+            (OptionKind::ColorScheme, CBN_SELCHANGE) => {
+                let name = combo_selection(control).and_then(|i| self.rows.borrow()[index].schemes.get(i).cloned());
+                if let Some(name) = name {
+                    self.commit(index, ConfigValue::Text(name));
+                }
+            }
+            (OptionKind::FontFamily, CBN_SELCHANGE) => {
+                if let Some(text) = combo_selection(control).map(|i| combo_item_text(control, i)) {
+                    if let Some(row) = self.rows.borrow_mut().get_mut(index) {
+                        row.committed = text.clone();
+                    }
+                    self.commit(index, ConfigValue::Text(text));
+                }
+            }
+            (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
+            (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
+            (OptionKind::ColorList | OptionKind::Table, BN_CLICKED) => self.open_config_file(),
+            (_, EN_KILLFOCUS) => self.commit_text(index),
+            _ => {}
+        }
+    }
+
+    fn pick_color(&self, index: usize) {
+        static mut CUSTOM: [COLORREF; 16] = [COLORREF(0x00FF_FFFF); 16];
+        let (edit, current) = {
+            let rows = self.rows.borrow();
+            (rows[index].control, parse_hex(&window_text(rows[index].control)).unwrap_or_default())
+        };
+        let mut cc = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: self.hwnd(),
+            rgbResult: current,
+            // The dialog's custom-colour slots (only touched on the UI thread).
+            lpCustColors: (&raw mut CUSTOM).cast(),
+            Flags: CC_RGBINIT | CC_FULLOPEN,
+            ..Default::default()
+        };
+        // SAFETY: modal system dialog with a valid struct.
+        if unsafe { ChooseColorW(&mut cc) }.as_bool() {
+            let c = cc.rgbResult.0;
+            let hex = format!("#{:02x}{:02x}{:02x}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+            let text = wide(&hex);
+            // SAFETY: our own edit.
+            let _ = unsafe { SetWindowTextW(edit, pcwstr(&text)) };
+            self.commit_text(index);
+        }
+    }
+
+    fn open_config_file(&self) {
+        if let Some(app) = self.app.upgrade() {
+            app.open_config();
+        }
+    }
+
+    // ---- painting ----------------------------------------------------------------------------
+
+    fn paint_page(&self, hdc: HDC) {
+        let page = self.page.get();
+        let mut rect = RECT::default();
+        let gdi = self.gdi.borrow();
+        // SAFETY: painting our own page in its WM_PAINT.
+        unsafe {
+            let _ = GetClientRect(page, &mut rect);
+            FillRect(hdc, &rect, gdi.bg);
+            let (pad, card_h, gap, radius) = (self.px(PAD), self.px(CARD_H), self.px(CARD_GAP), self.px(8.0));
+            let old_brush = SelectObject(hdc, gdi.card.into());
+            let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+            for i in 0..self.rows.borrow().len() as i32 {
+                let y = i * (card_h + gap) - self.scroll.get();
+                let _ = RoundRect(hdc, pad, y, rect.right - pad + 1, y + card_h + 1, radius, radius);
+            }
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+        }
+    }
+
+    fn draw_nav_item(&self, item: &DRAWITEMSTRUCT) {
+        let p = palette(self.dark.get());
+        let gdi = self.gdi.borrow();
+        let r = item.rcItem;
+        let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+        let text = self.sections.borrow().get(item.itemID as usize).map(|s| s.title).unwrap_or("");
+        // SAFETY: drawing into the DC the list box handed us for this item.
+        unsafe {
+            FillRect(item.hDC, &r, gdi.bg);
+            if selected {
+                let old_brush = SelectObject(item.hDC, gdi.selected.into());
+                let old_pen = SelectObject(item.hDC, GetStockObject(NULL_PEN));
+                let radius = self.px(8.0);
+                let _ = RoundRect(item.hDC, r.left + self.px(4.0), r.top + self.px(2.0), r.right - self.px(4.0), r.bottom - self.px(2.0), radius, radius);
+                // The accent pill of Windows 11 navigation views.
+                SelectObject(item.hDC, gdi.accent.into());
+                let pill_h = self.px(16.0);
+                let top = r.top + (r.bottom - r.top - pill_h) / 2;
+                let _ = RoundRect(item.hDC, r.left + self.px(4.0), top, r.left + self.px(7.0), top + pill_h, self.px(3.0), self.px(3.0));
+                SelectObject(item.hDC, old_pen);
+                SelectObject(item.hDC, old_brush);
+            }
+            SetBkMode(item.hDC, TRANSPARENT);
+            SetTextColor(item.hDC, p.text);
+            let old_font = SelectObject(item.hDC, gdi.body.into());
+            let mut text_rect = RECT { left: r.left + self.px(16.0), ..r };
+            let mut buf: Vec<u16> = text.encode_utf16().collect();
+            DrawTextW(item.hDC, &mut buf, &mut text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            SelectObject(item.hDC, old_font);
+        }
+    }
+
+    /// `WM_CTLCOLOR*` for labels and edits: text colour and background brush.
+    fn color_control(&self, msg: u32, hdc: HDC, control: HWND) -> LRESULT {
+        let p = palette(self.dark.get());
+        let gdi = self.gdi.borrow();
+        let on_card = self.rows.borrow().iter().any(|r| r.title == control || r.help == control);
+        let is_help = self.rows.borrow().iter().any(|r| r.help == control);
+        let color = if control == self.status.get() && self.status_is_error.get() {
+            p.error
+        } else if is_help {
+            p.dim
+        } else {
+            p.text
+        };
+        // SAFETY: colouring the control's DC as the message asks.
+        unsafe {
+            SetTextColor(hdc, color);
+            SetBkMode(hdc, TRANSPARENT);
+        }
+        let brush = if on_card || msg == WM_CTLCOLOREDIT { gdi.card } else { gdi.bg };
+        LRESULT(brush.0 as isize)
+    }
+
+    fn handle_main(self: &Rc<Self>, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_SIZE => {
+                self.layout();
+                Some(LRESULT(0))
+            }
+            WM_GETMINMAXINFO => {
+                // SAFETY: lParam is the system's MINMAXINFO.
+                let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = windows::Win32::Foundation::POINT { x: self.px(640.0), y: self.px(420.0) };
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                self.dpi.set(u32::from(hiword(wp.0)));
+                self.style();
+                // SAFETY: lParam is the suggested RECT supplied by the system.
+                unsafe {
+                    let r = &*(lp.0 as *const RECT);
+                    let _ = SetWindowPos(self.hwnd(), None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                self.build_rows();
+                Some(LRESULT(0))
+            }
+            WM_ERASEBKGND => {
+                let mut rect = RECT::default();
+                // SAFETY: painting our own background.
+                unsafe {
+                    let _ = GetClientRect(self.hwnd(), &mut rect);
+                    FillRect(HDC(wp.0 as _), &rect, self.gdi.borrow().bg);
+                }
+                Some(LRESULT(1))
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+                Some(self.color_control(msg, HDC(wp.0 as _), HWND(lp.0 as _)))
+            }
+            WM_MEASUREITEM => {
+                // SAFETY: lParam is the system's MEASUREITEMSTRUCT.
+                let m = unsafe { &mut *(lp.0 as *mut MEASUREITEMSTRUCT) };
+                m.itemHeight = self.px(NAV_ITEM) as u32;
+                Some(LRESULT(1))
+            }
+            WM_DRAWITEM => {
+                // SAFETY: lParam is the system's DRAWITEMSTRUCT.
+                let item = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
+                if item.CtlID == u32::from(ID_NAV) {
+                    self.draw_nav_item(item);
+                    return Some(LRESULT(1));
+                }
+                None
+            }
+            WM_COMMAND => {
+                let (id, code) = (loword(wp.0), u32::from(hiword(wp.0)));
+                if id == ID_NAV && code == LBN_SELCHANGE {
+                    // SAFETY: our own list box.
+                    let sel = unsafe { SendMessageW(self.nav.get(), LB_GETCURSEL, None, None) }.0;
+                    if sel >= 0 {
+                        self.select(sel as usize);
+                    }
+                    return Some(LRESULT(0));
+                }
+                if u32::from(id) == IDOK.0 as u32 {
+                    // Enter in an edit (IsDialogMessage turns it into IDOK): commit it.
+                    // SAFETY: plain query.
+                    let focus = unsafe { GetFocus() };
+                    if let Some(index) = self.row_of(focus).or_else(|| self.row_of(parent_of(focus))) {
+                        self.commit_text(index);
+                    }
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_NOTIFY => {
+                // SAFETY: lParam is the sender's NMHDR.
+                let header = unsafe { &*(lp.0 as *const NMHDR) };
+                if header.idFrom == usize::from(ID_LINK) && (header.code == NM_CLICK || header.code == NM_RETURN) {
+                    self.open_config_file();
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                if let Some(app) = self.app.upgrade() {
+                    self.set_dark(app.settings_dark());
+                }
+                None
+            }
+            WM_CLOSE => {
+                // SAFETY: destroying our own window.
+                let _ = unsafe { DestroyWindow(self.hwnd()) };
+                Some(LRESULT(0))
+            }
+            WM_DESTROY => {
+                if let Some(app) = self.app.upgrade() {
+                    app.settings_closed();
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Follow the appearance (config `theme.appearance`, or the OS).
+    pub fn set_dark(&self, dark: bool) {
+        if self.dark.replace(dark) != dark {
+            self.style();
+            self.build_rows();
+        }
+    }
+
+    fn handle_page(&self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: standard paint cycle on our own page.
+                unsafe {
+                    let hdc = BeginPaint(self.page.get(), &mut ps);
+                    self.paint_page(hdc);
+                    let _ = EndPaint(self.page.get(), &ps);
+                }
+                Some(LRESULT(0))
+            }
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_SIZE => {
+                self.layout_rows();
+                Some(LRESULT(0))
+            }
+            WM_VSCROLL => {
+                let from = HWND(lp.0 as _);
+                if !from.is_invalid() {
+                    // An up-down: commit its buddy once the user lets go.
+                    if u32::from(loword(wp.0)) == SB_ENDSCROLL.0 as u32
+                        && let Some(index) = self.row_of(from)
+                    {
+                        self.commit_text(index);
+                    }
+                    return Some(LRESULT(0));
+                }
+                let step = self.px(CARD_H);
+                let page_h = {
+                    let mut rect = RECT::default();
+                    // SAFETY: geometry of our own page.
+                    unsafe {
+                        let _ = GetClientRect(self.page.get(), &mut rect);
+                    }
+                    rect.bottom
+                };
+                let pos = self.scroll.get();
+                let new = match SCROLLBAR_COMMAND(i32::from(loword(wp.0))) {
+                    SB_LINEUP => pos - step,
+                    SB_LINEDOWN => pos + step,
+                    SB_PAGEUP => pos - page_h,
+                    SB_PAGEDOWN => pos + page_h,
+                    SB_THUMBTRACK | SB_THUMBPOSITION => i32::from(hiword(wp.0)),
+                    SB_TOP => 0,
+                    SB_BOTTOM => i32::MAX,
+                    _ => pos,
+                };
+                self.scroll_to(new);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let delta = i32::from(hiword(wp.0) as i16);
+                self.scroll_to(self.scroll.get() - delta * self.px(CARD_H) / 120);
+                Some(LRESULT(0))
+            }
+            WM_COMMAND => {
+                self.on_command(HWND(lp.0 as _), u32::from(hiword(wp.0)));
+                Some(LRESULT(0))
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                Some(self.color_control(msg, HDC(wp.0 as _), HWND(lp.0 as _)))
+            }
+            WM_DRAWITEM => {
+                // SAFETY: lParam is the system's DRAWITEMSTRUCT.
+                let item = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
+                self.draw_swatch(item);
+                Some(LRESULT(1))
+            }
+            _ => None,
+        }
+    }
+
+    /// Colour swatch buttons: the field's colour in a rounded square.
+    fn draw_swatch(&self, item: &DRAWITEMSTRUCT) {
+        let Some(index) = self.row_of(item.hwndItem) else { return };
+        let color = {
+            let rows = self.rows.borrow();
+            let row = &rows[index];
+            let text = window_text(row.control);
+            let text = if text.is_empty() { settings_model::value_text(&row.option.default) } else { text };
+            parse_hex(&text)
+        };
+        let gdi = self.gdi.borrow();
+        // SAFETY: drawing into the DC the button handed us.
+        unsafe {
+            FillRect(item.hDC, &item.rcItem, gdi.card);
+            let brush = CreateSolidBrush(color.unwrap_or(COLORREF(0x0080_8080)));
+            let old = SelectObject(item.hDC, brush.into());
+            let r = item.rcItem;
+            let _ = RoundRect(item.hDC, r.left, r.top, r.right, r.bottom, self.px(6.0), self.px(6.0));
+            SelectObject(item.hDC, old);
+            let _ = DeleteObject(brush.into());
+        }
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        self.gdi.get_mut().delete();
+    }
+}
+
+fn make_row(
+    page: HWND,
+    hinstance: HINSTANCE,
+    id: u16,
+    option: ConfigOption,
+    body: HFONT,
+    small: HFONT,
+    dark: bool,
+) -> windows::core::Result<Row> {
+    // SAFETY: creating child controls of our own page.
+    unsafe {
+        let create = |class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_STYLE, id: u16| {
+            let text = wide(text);
+            CreateWindowExW(
+                ex,
+                class,
+                pcwstr(&text),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                0,
+                0,
+                0,
+                0,
+                Some(page),
+                Some(HMENU(usize::from(id) as _)),
+                Some(hinstance),
+                None,
+            )
+        };
+        let label_style = SS_LEFT.0 | SS_NOPREFIX.0 | SS_ENDELLIPSIS.0;
+        let title = create(w!("STATIC"), option.title, label_style, WINDOW_EX_STYLE(0), id)?;
+        let help = create(w!("STATIC"), &option.help, label_style, WINDOW_EX_STYLE(0), id + 1)?;
+        let tab = WS_TABSTOP.0;
+        let edit_style = tab | ES_AUTOHSCROLL as u32;
+        let (control, extra, schemes) = match option.kind {
+            OptionKind::Bool => (create(w!("BUTTON"), "", tab | BS_AUTOCHECKBOX as u32, WINDOW_EX_STYLE(0), id + 2)?, None, Vec::new()),
+            OptionKind::Choice(choices) => {
+                let combo = create(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), id + 2)?;
+                for c in choices {
+                    add_combo_item(combo, c.label);
+                }
+                (combo, None, Vec::new())
+            }
+            OptionKind::ColorScheme => {
+                let combo = create(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), id + 2)?;
+                let schemes = kukka_core::config::color_schemes(themes_dir().as_deref());
+                for s in &schemes {
+                    add_combo_item(combo, &s.title);
+                }
+                (combo, None, schemes.into_iter().map(|s| s.name).collect())
+            }
+            OptionKind::FontFamily => {
+                let combo = create(w!("COMBOBOX"), "", tab | CBS_DROPDOWN as u32 | CBS_SORT as u32 | WS_VSCROLL.0, WINDOW_EX_STYLE(0), id + 2)?;
+                for family in super::fonts::monospace_families() {
+                    add_combo_item(combo, &family);
+                }
+                (combo, None, Vec::new())
+            }
+            OptionKind::Integer { min, max } => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let updown = create(
+                    UPDOWN_CLASS,
+                    "",
+                    UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS | UDS_HOTTRACK,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(edit.0 as usize)), None);
+                let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as isize;
+                SendMessageW(updown, UDM_SETRANGE32, Some(WPARAM(clamp(min) as usize)), Some(LPARAM(clamp(max))));
+                (edit, Some(updown), Vec::new())
+            }
+            OptionKind::Color => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let swatch = create(w!("BUTTON"), "", tab | BS_OWNERDRAW as u32, WINDOW_EX_STYLE(0), id + 3)?;
+                (edit, Some(swatch), Vec::new())
+            }
+            OptionKind::ColorList | OptionKind::Table => {
+                (create(w!("BUTTON"), "Edit in config file", tab | BS_PUSHBUTTON as u32, WINDOW_EX_STYLE(0), id + 2)?, None, Vec::new())
+            }
+            _ => (create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?, None, Vec::new()),
+        };
+        SendMessageW(title, WM_SETFONT, Some(WPARAM(body.0 as usize)), Some(LPARAM(0)));
+        SendMessageW(help, WM_SETFONT, Some(WPARAM(small.0 as usize)), Some(LPARAM(0)));
+        SendMessageW(control, WM_SETFONT, Some(WPARAM(body.0 as usize)), Some(LPARAM(0)));
+        let theme = if dark {
+            if is_combo(control) || is_edit(control) { w!("DarkMode_CFD") } else { w!("DarkMode_Explorer") }
+        } else {
+            w!("Explorer")
+        };
+        let _ = SetWindowTheme(control, theme, PCWSTR::null());
+        if let Some(extra) = extra {
+            let _ = SetWindowTheme(extra, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
+        }
+        if is_edit(control) {
+            let cue = wide(&settings_model::default_hint(&option));
+            SendMessageW(control, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        }
+        Ok(Row { option, title, help, control, extra, schemes, committed: String::new() })
+    }
+}
+
+/// Put an option's current value into its control.
+fn set_control_value(row: &mut Row) {
+    let control = row.control;
+    // SAFETY: setting state of our own controls (none of these send change notifications).
+    unsafe {
+        match row.option.kind {
+            OptionKind::Bool => {
+                let state = if settings_model::bool_value(&row.option) { 1 } else { 0 };
+                SendMessageW(control, BM_SETCHECK, Some(WPARAM(state)), None);
+            }
+            OptionKind::Choice(_) => {
+                let index = settings_model::choice_index(&row.option).unwrap_or(usize::MAX);
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
+            }
+            OptionKind::ColorScheme => {
+                let name = match &row.option.value {
+                    ConfigValue::Unset => row.option.default.as_str().map(str::to_owned),
+                    value => value.as_str().map(str::to_owned),
+                };
+                let index = name.and_then(|n| row.schemes.iter().position(|s| *s == n)).unwrap_or(usize::MAX);
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
+            }
+            OptionKind::ColorList | OptionKind::Table => {}
+            _ => {
+                let text = settings_model::value_text(&row.option.value);
+                row.committed = text.clone();
+                let w = wide(&text);
+                let _ = SetWindowTextW(control, pcwstr(&w));
+                if let Some(extra) = row.extra {
+                    if let (OptionKind::Integer { .. }, ConfigValue::Integer(v)) = (row.option.kind, &row.option.value) {
+                        SendMessageW(extra, UDM_SETPOS32, None, Some(LPARAM(*v as isize)));
+                    }
+                    let _ = InvalidateRect(Some(extra), None, true);
+                }
+            }
+        }
+    }
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    // SAFETY: bounded buffer.
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn is_combo(hwnd: HWND) -> bool {
+    class_name(hwnd).eq_ignore_ascii_case("ComboBox")
+}
+
+fn is_edit(hwnd: HWND) -> bool {
+    class_name(hwnd).eq_ignore_ascii_case("Edit")
+}
+
+fn parent_of(hwnd: HWND) -> HWND {
+    // SAFETY: plain query.
+    unsafe { GetParent(hwnd) }.unwrap_or_default()
+}
+
+fn window_text(hwnd: HWND) -> String {
+    // SAFETY: reading our own control's text into a sized buffer.
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+}
+
+fn add_combo_item(combo: HWND, text: &str) {
+    let w = wide(text);
+    // SAFETY: our own combo box; the string is copied.
+    unsafe { SendMessageW(combo, CB_ADDSTRING, None, Some(LPARAM(w.as_ptr() as isize))) };
+}
+
+fn combo_selection(combo: HWND) -> Option<usize> {
+    // SAFETY: our own combo box.
+    let sel = unsafe { SendMessageW(combo, CB_GETCURSEL, None, None) }.0;
+    (sel >= 0).then_some(sel as usize)
+}
+
+fn combo_item_text(combo: HWND, index: usize) -> String {
+    // SAFETY: our own combo box, buffer sized from CB_GETLBTEXTLEN.
+    unsafe {
+        let len = SendMessageW(combo, CB_GETLBTEXTLEN, Some(WPARAM(index)), None).0.max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        SendMessageW(combo, CB_GETLBTEXT, Some(WPARAM(index)), Some(LPARAM(buf.as_mut_ptr() as isize)));
+        String::from_utf16_lossy(&buf[..len])
+    }
+}
+
+/// `#rrggbb` or `#rgb` to a GDI colour.
+fn parse_hex(text: &str) -> Option<COLORREF> {
+    let hex = text.trim().strip_prefix('#')?;
+    let (r, g, b) = match hex.len() {
+        6 => (
+            u8::from_str_radix(&hex[0..2], 16).ok()?,
+            u8::from_str_radix(&hex[2..4], 16).ok()?,
+            u8::from_str_radix(&hex[4..6], 16).ok()?,
+        ),
+        3 => {
+            let d = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|v| v * 17);
+            (d(0)?, d(1)?, d(2)?)
+        }
+        _ => return None,
+    };
+    Some(rgb(r, g, b))
+}
+
+fn themes_dir() -> Option<std::path::PathBuf> {
+    kukka_core::Config::default_path().map(|p| kukka_core::Config::themes_dir(&p))
+}
+
+unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: GWLP_USERDATA holds the Rc<Settings> handed to CreateWindowExW, installed in
+    // WM_NCCREATE and released once in WM_NCDESTROY.
+    unsafe {
+        if msg == WM_NCCREATE {
+            let cs = &*(lp.0 as *const CREATESTRUCTW);
+            let ptr = cs.lpCreateParams as *const Settings;
+            (*ptr).hwnd.set(hwnd);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Settings;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        if msg == WM_NCDESTROY {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Rc::from_raw(ptr));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        Rc::increment_strong_count(ptr);
+        let settings = Rc::from_raw(ptr);
+        settings.handle_main(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}
+
+unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the page's GWLP_USERDATA is a borrowed pointer to its Settings (which owns the
+    // page window and outlives it); set in WM_NCCREATE.
+    unsafe {
+        if msg == WM_NCCREATE {
+            let cs = &*(lp.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Settings;
+        if ptr.is_null() || msg == WM_NCDESTROY {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        (*ptr).handle_page(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}

@@ -70,6 +70,21 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
     Some(out)
 }
 
+/// A core shortcut (`ctrl+grave`) in the XDG shortcuts format the GlobalShortcuts portal
+/// takes as a preferred trigger (`CTRL+grave`).
+pub fn xdg_trigger(shortcut: &str) -> Option<String> {
+    let chord: KeyChord = shortcut.parse().ok()?;
+    let mut out = String::new();
+    for (m, name) in [(Mods::CTRL, "CTRL+"), (Mods::ALT, "ALT+"), (Mods::SHIFT, "SHIFT+"), (Mods::SUPER, "LOGO+")] {
+        if chord.mods.contains(m) {
+            out.push_str(name);
+        }
+    }
+    let plain = KeyChord { mods: Mods::empty(), key: chord.key };
+    out.push_str(&accel(&plain)?);
+    Some(out)
+}
+
 /// GDK keyval name for a W3C `KeyboardEvent.code` of a named (non-character) key.
 fn keyval_name(w3c: &str) -> Option<&str> {
     Some(match w3c {

@@ -9,24 +9,28 @@
 //! on the UI thread (then call [`Workspace::poll_events`] and redraw), never call back into
 //! the workspace directly.
 
+mod restore;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kukka_vt::{
-    ClipboardTarget, GridSize, KeyAction, KeyCode, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    Scroll, SearchQuery, SearchStatus,
+    CellPoint, ClipboardTarget, GridSize, KeyAction, KeyCode, KeyEvent, MatchPreview, Mods,
+    MouseAction, MouseButton, MouseEvent, Scroll, SearchQuery, SearchStatus,
 };
 use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
-    Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue, ConfigWatcher,
+    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
+    ConfigWatcher, PaneContext,
 };
 use crate::layout::{
     LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
 };
+use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
 
 /// What a notification is about.
@@ -65,14 +69,25 @@ pub enum WorkspaceEvent {
         pane: PaneId,
         target: ClipboardTarget,
     },
-    /// Show the find bar for a pane; it calls [`Workspace::search`].
+    /// Show the find bar for a pane; it calls [`Workspace::search_query`].
     ShowFind {
         pane: PaneId,
     },
-    /// The selected search match moved (find next/previous).
+    /// A pane's search changed: match count (new output, the history searched in the
+    /// background), selection (find next/previous) or completeness. Refresh a find bar, or
+    /// [`Workspace::search_results`] for Find Globally.
     SearchUpdated {
         pane: PaneId,
         status: SearchStatus,
+    },
+    /// Bring this window to the front and give it keyboard focus (jumping to a search
+    /// match in it).
+    ActivateWindow(WindowId),
+    /// An action asks for platform UI: show it for `window` (the hotkey window: show or
+    /// hide it).
+    Ui {
+        window: WindowId,
+        ui: AppUi,
     },
     /// A window's font size changed (points); relayout its panes.
     FontSizeChanged {
@@ -92,6 +107,63 @@ pub enum WorkspaceEvent {
     ConfigFailed(ConfigDiagnostic),
     /// The user asked to quit.
     Quit,
+    /// A pane's profile (automatic switching) or badge changed: re-read
+    /// [`Workspace::pane_font_config`] and [`Workspace::pane_badge`]. Colours update by
+    /// themselves.
+    PaneAppearanceChanged {
+        pane: PaneId,
+    },
+}
+
+/// How to start a new pane's program (scripting, IPC). Unset fields use the config.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpawnOptions {
+    /// Starting directory; wins over the source pane's directory.
+    pub cwd: Option<PathBuf>,
+    /// Program and arguments instead of the profile's command or login shell.
+    pub command: Option<Vec<String>>,
+    /// Profile for the session instead of `default_profile`.
+    pub profile: Option<String>,
+}
+
+pub use restore::{SavedNode, SavedSession, SavedTab, SavedWindow, default_state_dir};
+
+/// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AppUi {
+    /// The settings window (`preferences`).
+    Preferences,
+    /// The keyboard shortcuts, as [`Workspace::actions`] lists them (`show_shortcuts`).
+    Shortcuts,
+    /// Search and run actions by name (`command_palette`).
+    CommandPalette,
+    /// A find field over every pane, driving [`Workspace::search_all`] (`find_globally`).
+    FindGlobally,
+    /// Show or hide the hotkey window (`toggle_hotkey_window`).
+    ToggleHotkeyWindow,
+}
+
+/// Which panes [`Workspace::busy_panes`] looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PaneScope {
+    All,
+    Window(WindowId),
+    Tab(TabId),
+}
+
+/// One pane's matches in a search of all panes (Find Globally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaneMatches {
+    pub pane: PaneId,
+    pub tab: TabId,
+    pub window: WindowId,
+    /// Matches found so far.
+    pub match_count: usize,
+    /// The pane's whole history has been searched.
+    pub complete: bool,
+    /// The newest match in its line.
+    pub first_match_preview: Option<MatchPreview>,
 }
 
 /// A window as plain data.
@@ -120,6 +192,10 @@ pub struct ActionInfo {
 struct Pane {
     session: Arc<Session>,
     window: WindowId,
+    /// The profile it was started with (`None`: the default profile).
+    profile: Option<String>,
+    /// Set by scripting; wins over the profile's badge.
+    badge: Option<String>,
 }
 
 struct Window {
@@ -127,6 +203,17 @@ struct Window {
     layout: WindowLayout,
     font_size: f32,
     focused: bool,
+    /// Where the frontend last put it, for restoring.
+    frame: Option<WindowFrame>,
+}
+
+/// A window's position and size in the frontend's units (points), saved with the session.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowFrame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// How far one `resize_pane` step moves a divider, as a share of the split.
@@ -144,12 +231,18 @@ pub struct Workspace {
     panes: HashMap<PaneId, Pane>,
     /// Keys whose press ran a shortcut; their releases are swallowed too.
     consumed_keys: HashSet<KeyCode>,
+    /// The pane with an underlined link.
+    hovered: Option<PaneId>,
     events: Vec<WorkspaceEvent>,
     notifier: Notifier,
     notify_pending: Arc<AtomicBool>,
     /// A config the watcher loaded, applied on the UI thread in `poll_events`.
     reloaded: Arc<Mutex<Option<std::result::Result<Config, ConfigError>>>>,
     _watcher: Option<ConfigWatcher>,
+    /// Profiles applied by `[[profiles.<name>.when]]` rules.
+    auto_profiles: AutoProfiles,
+    /// Extra environment for new sessions (e.g. `KUKKA_SOCKET`).
+    session_env: Vec<(String, String)>,
 }
 
 impl Workspace {
@@ -167,11 +260,14 @@ impl Workspace {
             windows: Vec::new(),
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
+            hovered: None,
             events: Vec::new(),
             notifier,
             notify_pending: Arc::new(AtomicBool::new(false)),
             reloaded: Arc::new(Mutex::new(None)),
             _watcher: None,
+            auto_profiles: AutoProfiles::default(),
+            session_env: Vec::new(),
         };
         (workspace, warnings)
     }
@@ -246,6 +342,71 @@ impl Workspace {
         self.config.font_config(points)
     }
 
+    /// The renderer font for a pane: its window's size with the pane's profile's
+    /// `font_family` / `font_size` (automatic profile switching).
+    pub fn pane_font_config(&self, pane: PaneId) -> kukka_text::FontConfig {
+        let points = self
+            .window_of(pane)
+            .and_then(|w| self.window(w))
+            .map_or(self.config.font.size, |w| w.font_size);
+        self.config
+            .profile_font_config(self.pane_profile(pane), points)
+    }
+
+    /// The profile in effect for a pane: one applied by a `when` rule, else the one it was
+    /// started with (`None`: the default profile).
+    pub fn pane_profile(&self, pane: PaneId) -> Option<&str> {
+        self.auto_profiles
+            .profile(pane)
+            .or_else(|| self.panes.get(&pane)?.profile.as_deref())
+    }
+
+    /// The badge to draw over a pane: set by scripting, else its profile's.
+    pub fn pane_badge(&self, pane: PaneId) -> Option<&str> {
+        let state = self.panes.get(&pane)?;
+        state.badge.as_deref().or_else(|| {
+            let profile = self.pane_profile(pane);
+            self.config.profile(profile)?.badge.as_deref()
+        })
+    }
+
+    /// Set (or with `None` clear) a pane's badge; emits `PaneAppearanceChanged`.
+    pub fn set_pane_badge(&mut self, pane: PaneId, badge: Option<String>) {
+        if let Some(state) = self.panes.get_mut(&pane)
+            && state.badge != badge
+        {
+            state.badge = badge;
+            self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
+        }
+    }
+
+    /// Focus a pane (selecting its tab) and bring its window to the front
+    /// ([`WorkspaceEvent::ActivateWindow`]).
+    pub fn activate_pane(&mut self, pane: PaneId) -> bool {
+        let Some(window) = self.window_of(pane) else {
+            return false;
+        };
+        self.focus_pane(pane);
+        self.push(WorkspaceEvent::ActivateWindow(window));
+        true
+    }
+
+    /// The window with keyboard focus, if any.
+    pub fn focused_window(&self) -> Option<WindowId> {
+        self.windows.iter().find(|w| w.focused).map(|w| w.id)
+    }
+
+    /// The notifier, for services that wake the UI thread the same way (IPC).
+    pub fn notifier(&self) -> Notifier {
+        self.notifier.clone()
+    }
+
+    /// Add an environment variable for sessions started from now on.
+    pub fn set_session_env(&mut self, key: &str, value: &str) {
+        self.session_env.retain(|(k, _)| k != key);
+        self.session_env.push((key.to_owned(), value.to_owned()));
+    }
+
     pub fn keybindings(&self) -> &KeyBindings {
         &self.bindings
     }
@@ -267,19 +428,41 @@ impl Workspace {
     /// Open a window with one tab. `size` is its initial grid (with cell metrics when
     /// known); `None` uses the configured columns and rows.
     pub fn open_window(&mut self, size: Option<GridSize>) -> Result<WindowId> {
+        self.open_window_with(size, &SpawnOptions::default())
+    }
+
+    /// [`Workspace::open_window`] with a directory, command or profile for its session.
+    pub fn open_window_with(
+        &mut self,
+        size: Option<GridSize>,
+        spawn: &SpawnOptions,
+    ) -> Result<WindowId> {
         let size = size
             .unwrap_or_else(|| GridSize::new(self.config.window.columns, self.config.window.rows));
         let window = WindowId::new();
-        let pane = self.spawn_pane(window, size, None)?;
+        let pane = self.spawn_pane(window, size, None, spawn)?;
         self.windows.push(Window {
             id: window,
             layout: WindowLayout::new(pane),
             font_size: self.config.font.size,
             focused: true,
+            frame: None,
         });
         self.push(WorkspaceEvent::WindowOpened(window));
         self.push(WorkspaceEvent::LayoutChanged(window));
         Ok(window)
+    }
+
+    /// Remember where a window is (call when it moves or resizes); saved with the session.
+    pub fn set_window_frame(&mut self, window: WindowId, frame: WindowFrame) {
+        if let Some(w) = self.window_mut(window) {
+            w.frame = Some(frame);
+        }
+    }
+
+    /// Where a window was: after [`Workspace::restore_session`], where to put it.
+    pub fn window_frame(&self, window: WindowId) -> Option<WindowFrame> {
+        self.window(window)?.frame
     }
 
     pub fn windows(&self) -> Vec<WindowId> {
@@ -437,6 +620,7 @@ impl Workspace {
                     layout: WindowLayout::from_tab(moved),
                     font_size,
                     focused: true,
+                    frame: None,
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
                 id
@@ -593,12 +777,124 @@ impl Workspace {
     }
 
     /// Search with a full query (regex, case mode). All matches are highlighted in the
-    /// pane's frames; an invalid regex is an error for the find bar to show.
+    /// pane's frames; an invalid regex is an error for the find bar to show. The history is
+    /// searched in the background: [`WorkspaceEvent::SearchUpdated`] follows.
     pub fn search_query(&mut self, pane: PaneId, query: &SearchQuery) -> Result<SearchStatus> {
         match self.session(pane) {
             Some(session) => session.search_query(query),
             None => Ok(SearchStatus::default()),
         }
+    }
+
+    /// Find Globally: search every pane of every window. Each pane searches its history in
+    /// the background, so this returns at once with what the screens show; refresh with
+    /// [`Workspace::search_results`] on [`WorkspaceEvent::SearchUpdated`]. An empty pattern
+    /// ends the search everywhere. An invalid regex is an error and changes nothing.
+    pub fn search_all(&mut self, query: &SearchQuery) -> Result<Vec<PaneMatches>> {
+        query.validate()?;
+        for pane in self.panes_in_order() {
+            if let Some(session) = self.session(pane) {
+                session.search_query(query)?;
+            }
+        }
+        Ok(self.search_results())
+    }
+
+    /// Every pane with a search, in window, tab and split order, with its matches so far.
+    pub fn search_results(&self) -> Vec<PaneMatches> {
+        let mut results = Vec::new();
+        for window in &self.windows {
+            for tab in window.layout.tabs() {
+                for pane in tab.panes() {
+                    let Some(session) = self.session(pane).filter(|s| s.search_active()) else {
+                        continue;
+                    };
+                    let status = session.search_status().unwrap_or_default();
+                    results.push(PaneMatches {
+                        pane,
+                        tab: tab.id(),
+                        window: window.id,
+                        match_count: status.total_matches,
+                        complete: status.complete,
+                        first_match_preview: session.search_preview(0),
+                    });
+                }
+            }
+        }
+        results
+    }
+
+    /// Jump to a match: select its pane's tab, focus the pane, activate the window
+    /// ([`WorkspaceEvent::ActivateWindow`]) and select match `index` (0 is the newest),
+    /// scrolled into view.
+    pub fn reveal_match(&mut self, pane: PaneId, index: usize) -> Result<SearchStatus> {
+        let (Some(session), Some(window)) = (self.session_handle(pane), self.window_of(pane))
+        else {
+            return Ok(SearchStatus::default());
+        };
+        self.focus_pane(pane);
+        self.push(WorkspaceEvent::ActivateWindow(window));
+        session.search_select(index)
+    }
+
+    // ---- links ---------------------------------------------------------------------
+
+    /// What is at a viewport cell of a pane: an OSC 8 hyperlink or a smart selection match
+    /// (URL, email, existing file with `:line:column`, git hash, IP...).
+    pub fn hit_test(&self, pane: PaneId, at: CellPoint) -> Option<Hit> {
+        self.session(pane)?.hit_test(at)
+    }
+
+    /// Underline the link under the pointer: call on pointer motion while
+    /// [`Workspace::link_modifier`] is held, with `None` otherwise or when the pointer leaves.
+    /// Returns the link (show a pointing hand, a tooltip with its target).
+    pub fn set_hover(&mut self, pane: PaneId, at: Option<CellPoint>) -> Option<Hit> {
+        if let Some(previous) = self.hovered.filter(|&p| p != pane || at.is_none())
+            && let Some(session) = self.session(previous)
+        {
+            session.set_hover(None);
+        }
+        let hit = self.session(pane)?.set_hover(at);
+        self.hovered = hit.is_some().then_some(pane);
+        hit
+    }
+
+    /// Open the link at a cell (a click with [`Workspace::link_modifier`] held), or with
+    /// `None` the underlined link or the selection. The pane's
+    /// [`Event::OpenUrl`] or [`Event::OpenFile`] follows; returns whether there was one.
+    pub fn open_link(&mut self, pane: PaneId, at: Option<CellPoint>) -> bool {
+        self.session(pane).is_some_and(|s| s.open_link(at))
+    }
+
+    /// The modifier for hovering and clicking links: Cmd on macOS, Ctrl elsewhere.
+    pub fn link_modifier(&self) -> Mods {
+        links::link_modifier(self.platform)
+    }
+
+    // ---- processes -----------------------------------------------------------------
+
+    /// Panes where a program other than the shell runs, in window, tab and split order:
+    /// "N programs are still running" before closing a window, a tab or quitting.
+    pub fn busy_panes(&self, scope: PaneScope) -> Vec<PaneId> {
+        let in_scope = |window: &Window, tab: &Tab| match scope {
+            PaneScope::All => true,
+            PaneScope::Window(id) => window.id == id,
+            PaneScope::Tab(id) => tab.id() == id,
+        };
+        self.windows
+            .iter()
+            .flat_map(|w| w.layout.tabs().iter().map(move |t| (w, t)))
+            .filter(|&(w, t)| in_scope(w, t))
+            .flat_map(|(_, t)| t.panes())
+            .filter(|&pane| self.session(pane).is_some_and(Session::is_busy))
+            .collect()
+    }
+
+    fn panes_in_order(&self) -> Vec<PaneId> {
+        self.windows
+            .iter()
+            .flat_map(|w| w.layout.tabs().iter().flat_map(Tab::panes))
+            .collect()
     }
 
     // ---- actions ------------------------------------------------------------------
@@ -634,6 +930,10 @@ impl Workspace {
             Action::FindNext | Action::FindPrevious => {
                 (session.is_some_and(Session::search_active), false)
             }
+            Action::OpenLink => (
+                session.is_some_and(|s| s.link_target(None).is_some()),
+                false,
+            ),
             Action::ToggleZoom => (split, tab.is_some_and(Tab::is_zoomed)),
             Action::FocusPane(dir) => (tab.is_some_and(|t| t.neighbor(dir).is_some()), false),
             Action::FocusNextPane
@@ -670,6 +970,17 @@ impl Workspace {
     /// Perform an action with `target` as the current pane. Returns whether it did
     /// anything; results the frontend must carry out arrive as events.
     pub fn perform(&mut self, action: Action, target: PaneId) -> Result<bool> {
+        self.perform_with(action, target, &SpawnOptions::default())
+    }
+
+    /// [`Workspace::perform`]; `new_window`, `new_tab` and `split:*` start their session
+    /// with `spawn`.
+    pub fn perform_with(
+        &mut self,
+        action: Action,
+        target: PaneId,
+        spawn: &SpawnOptions,
+    ) -> Result<bool> {
         let Some(window) = self.window_of(target) else {
             return Ok(false);
         };
@@ -679,17 +990,17 @@ impl Workspace {
         let size = session.size();
         match action {
             Action::NewWindow => {
-                self.open_window(Some(size))?;
+                self.open_window_with(Some(size), spawn)?;
             }
             Action::NewTab => {
-                let pane = self.spawn_pane(window, size, Some(target))?;
+                let pane = self.spawn_pane(window, size, Some(target), spawn)?;
                 self.change_layout(window, |layout| {
                     layout.add_tab(pane);
                     true
                 });
             }
             Action::Split(dir) => {
-                let pane = self.spawn_pane(window, half(size, dir), Some(target))?;
+                let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
                 self.change_layout(window, |layout| {
                     let index = layout.tab_of(target);
                     index
@@ -770,18 +1081,24 @@ impl Workspace {
                 });
             }
             Action::SelectAll => session.select_all()?,
+            Action::OpenLink => {
+                if !session.open_link(None) {
+                    return Ok(false);
+                }
+            }
+            Action::SelectLastOutput => {
+                if !session.select_command_output(None)? {
+                    return Ok(false);
+                }
+            }
             Action::Find => self.push(WorkspaceEvent::ShowFind { pane: target }),
             Action::FindNext | Action::FindPrevious => {
                 if !session.search_active() {
                     return Ok(false);
                 }
                 // "Next" walks from the newest output into history, like a find bar that
-                // starts at the prompt.
-                let status = session.search_next(action == Action::FindNext)?;
-                self.push(WorkspaceEvent::SearchUpdated {
-                    pane: target,
-                    status,
-                });
+                // starts at the prompt. The session reports the new selection.
+                session.search_next(action == Action::FindNext)?;
             }
             Action::ScrollLineUp => session.scroll(Scroll::Lines(-1)),
             Action::ScrollLineDown => session.scroll(Scroll::Lines(1)),
@@ -828,6 +1145,26 @@ impl Workspace {
                 self.apply_config(result);
             }
             Action::Quit => self.push(WorkspaceEvent::Quit),
+            Action::Preferences => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::Preferences,
+            }),
+            Action::ShowShortcuts => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::Shortcuts,
+            }),
+            Action::CommandPalette => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::CommandPalette,
+            }),
+            Action::FindGlobally => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::FindGlobally,
+            }),
+            Action::ToggleHotkeyWindow => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::ToggleHotkeyWindow,
+            }),
             Action::Unbind => return Ok(false),
         }
         Ok(true)
@@ -845,13 +1182,37 @@ impl Workspace {
             self.apply_config(result);
         }
         let mut exited = Vec::new();
+        let mut moved = Vec::new();
+        let mut badges = Vec::new();
         for (&pane, state) in &self.panes {
             for event in state.session.poll_events() {
-                if matches!(event, Event::ChildExited(_)) {
-                    exited.push(pane);
+                if let Event::SearchUpdated(status) = event {
+                    self.events
+                        .push(WorkspaceEvent::SearchUpdated { pane, status });
+                    continue;
+                }
+                match &event {
+                    Event::ChildExited(_) => exited.push(pane),
+                    // Where the pane is or what runs in it may have changed.
+                    Event::CwdChanged(_)
+                    | Event::RemoteHostChanged(_)
+                    | Event::TitleChanged(_)
+                    | Event::Semantic(_)
+                    | Event::ITerm2 { .. } => moved.push(pane),
+                    Event::BadgeFormat(format) => {
+                        badges.push((pane, (!format.is_empty()).then(|| format.clone())));
+                    }
+                    _ => {}
                 }
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
+        }
+        moved.dedup();
+        for pane in moved {
+            self.update_auto_profile(pane);
+        }
+        for (pane, badge) in badges {
+            self.set_pane_badge(pane, badge);
         }
         if self.config.terminal.close_on_exit {
             for pane in exited {
@@ -959,38 +1320,113 @@ impl Workspace {
         window: WindowId,
         size: GridSize,
         cwd_from: Option<PaneId>,
+        spawn: &SpawnOptions,
+    ) -> Result<PaneId> {
+        self.spawn_pane_with_contents(window, size, cwd_from, spawn, None)
+    }
+
+    /// [`Workspace::spawn_pane`] with terminal contents from a snapshot (restoring).
+    fn spawn_pane_with_contents(
+        &mut self,
+        window: WindowId,
+        size: GridSize,
+        cwd_from: Option<PaneId>,
+        spawn: &SpawnOptions,
+        contents: Option<&[u8]>,
     ) -> Result<PaneId> {
         let pane = PaneId::new();
-        let mut config = self.config.session_config(None, self.appearance, size);
-        // New tabs and splits start where the current pane's shell is.
-        if let Some(cwd) = cwd_from
-            .and_then(|p| self.session(p))
-            .and_then(Session::cwd)
-            .map(|cwd| cwd.path)
-            .filter(|path| path.is_dir())
-        {
+        let profile = spawn.profile.as_deref();
+        let mut config = self.config.session_config(profile, self.appearance, size);
+        // New tabs and splits start where the current pane is.
+        if let Some(cwd) = spawn.cwd.clone().or_else(|| {
+            cwd_from
+                .and_then(|p| self.session(p))
+                .and_then(Session::working_directory)
+        }) {
             config.cwd = Some(cwd);
         }
+        if let Some(command) = &spawn.command {
+            config.command.clone_from(command);
+        }
+        // Lets `kukka` (the CLI) run in a pane act on that pane.
+        config
+            .env
+            .push(("KUKKA_PANE".to_owned(), pane.get().to_string()));
+        config.env.extend(self.session_env.iter().cloned());
         let notifier = self.notifier.clone();
-        let session = Session::spawn(config, Arc::new(move || notifier(Notify::Pane(pane))))?;
+        let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
+        let session = match contents {
+            Some(contents) => Session::spawn_restored(config, wakeup, contents)?,
+            None => Session::spawn(config, wakeup)?,
+        };
         let session = Arc::new(session);
-        self.panes.insert(pane, Pane { session, window });
+        self.panes.insert(
+            pane,
+            Pane {
+                session,
+                window,
+                profile: spawn.profile.clone(),
+                badge: None,
+            },
+        );
         Ok(pane)
     }
 
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
     fn drop_pane(&mut self, pane: PaneId) {
+        self.auto_profiles.forget(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
         }
     }
 
     fn apply_theme(&mut self) {
-        let theme = self.config.theme(self.appearance, None).0;
-        for pane in self.panes.values() {
+        for (&pane, state) in &self.panes {
+            let theme = self
+                .config
+                .theme(self.appearance, self.pane_profile(pane))
+                .0;
             // Only fails on engine allocation errors; the old colours stay then.
-            let _ = pane.session.set_theme(theme.clone());
+            let _ = state.session.set_theme(theme);
         }
+    }
+
+    /// What a pane reports about where it is, for profile rules.
+    fn pane_context(&self, pane: PaneId) -> Option<PaneContext> {
+        let session = self.session(pane)?;
+        let cwd = session.cwd();
+        // OSC 1337 RemoteHost names the user too; an OSC 7 host is the fallback.
+        let remote = session.remote_host();
+        Some(
+            PaneContext {
+                host: remote
+                    .as_ref()
+                    .map(|r| r.host.clone())
+                    .or_else(|| cwd.as_ref().and_then(|c| c.host.clone())),
+                user: remote.and_then(|r| r.user),
+                cwd: cwd.map(|c| c.path),
+                command: session.foreground_process().map(|p| p.name),
+            }
+            .with_local_defaults(),
+        )
+    }
+
+    /// Re-evaluate the profile rules for a pane and apply a change.
+    fn update_auto_profile(&mut self, pane: PaneId) {
+        let Some(ctx) = self.pane_context(pane) else {
+            return;
+        };
+        if !self.auto_profiles.update(&self.config, pane, &ctx) {
+            return;
+        }
+        let theme = self
+            .config
+            .theme(self.appearance, self.pane_profile(pane))
+            .0;
+        self.with_session(pane, |s| {
+            let _ = s.set_theme(theme);
+        });
+        self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
     }
 
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
@@ -1000,7 +1436,25 @@ impl Workspace {
                 self.config = config;
                 self.bindings = self.config.keybindings(self.platform).0;
                 let warnings = self.config.diagnostics(self.platform);
+                self.auto_profiles.retain_existing(&self.config);
+                let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+                for pane in panes {
+                    self.update_auto_profile(pane);
+                }
                 self.apply_theme();
+                let link_rules = self.config.link_rules();
+                let long_command = self.config.long_command_threshold();
+                let only_unfocused = self.config.notifications.only_when_unfocused;
+                let clipboard_read = self.config.clipboard.osc52_read;
+                let clipboard_write = self.config.clipboard.osc52_write;
+                for state in self.panes.values() {
+                    state.session.set_clipboard_read(clipboard_read);
+                    state.session.set_clipboard_write(clipboard_write);
+                    state.session.set_link_rules(link_rules.clone());
+                    state
+                        .session
+                        .set_command_notifications(long_command, only_unfocused);
+                }
                 let new_size = self.config.font.size;
                 if new_size != old_size {
                     let ids = self.windows();
@@ -1049,6 +1503,7 @@ fn half(size: GridSize, dir: Direction) -> GridSize {
 mod tests {
     use super::*;
     use crate::layout::LayoutNodeKind;
+    use crate::links::LinkTarget;
     use kukka_frame::Frame;
     use kukka_vt::Mods;
     use parking_lot::Condvar;
@@ -1224,6 +1679,29 @@ mod tests {
             "no selection to copy"
         );
         assert!(ws.perform_id("explode", pane).is_err());
+
+        // App-level actions ask the frontend for platform UI.
+        for (id, ui) in [
+            ("preferences", AppUi::Preferences),
+            ("show_shortcuts", AppUi::Shortcuts),
+            ("command_palette", AppUi::CommandPalette),
+            ("find_globally", AppUi::FindGlobally),
+            ("toggle_hotkey_window", AppUi::ToggleHotkeyWindow),
+        ] {
+            assert!(ws.perform_id(id, pane).unwrap());
+            assert_eq!(
+                ws.poll_events(),
+                [WorkspaceEvent::Ui { window, ui }],
+                "{id}"
+            );
+        }
+        let settings = ws
+            .actions(pane)
+            .into_iter()
+            .find(|a| a.id == "preferences")
+            .unwrap();
+        let label = settings.shortcuts[0].label(ws.platform());
+        assert!(label == "\u{2318}," || label == "Ctrl+,", "{label}");
     }
 
     #[test]
@@ -1262,6 +1740,213 @@ mod tests {
         );
         let snapshot = ws.snapshot(window).unwrap();
         assert_eq!(panes(&snapshot.tabs[0]), vec![first]);
+    }
+
+    #[test]
+    fn finds_globally_and_reveals_matches() {
+        let (mut ws, signal) = workspace_running("echo needle here; echo other; read x");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        let query = SearchQuery::literal("needle");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let results = loop {
+            let seen = signal.count();
+            ws.poll_events();
+            let results = ws.search_all(&query).unwrap();
+            if results.iter().filter(|r| r.match_count == 1).count() == 3 {
+                break results;
+            }
+            signal.wait_past(seen, deadline);
+        };
+        // Window, tab and split order.
+        let found: Vec<_> = results.iter().map(|r| r.pane).collect();
+        assert_eq!(found, [first, second, third]);
+        assert_eq!(results[0].tab, results[1].tab);
+        assert_ne!(results[1].tab, results[2].tab);
+        assert!(results.iter().all(|r| r.window == window && r.complete));
+        let preview = results[0].first_match_preview.clone().unwrap();
+        assert_eq!(
+            (preview.text.as_str(), preview.range),
+            ("needle here", 0..6)
+        );
+        // Status changes arrive as events, one per pane.
+        assert!(ws.search_all(&SearchQuery::default()).unwrap().is_empty());
+        ws.poll_events();
+        ws.search_all(&query).unwrap();
+        let updated: Vec<_> = ws
+            .poll_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                WorkspaceEvent::SearchUpdated { pane, status } => {
+                    Some((pane, status.total_matches))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updated.len(), 3, "{updated:?}");
+        assert!(updated.iter().all(|&(_, count)| count == 1));
+
+        // Jumping to a match in the first tab selects it and focuses its pane.
+        let status = ws.reveal_match(first, 0).unwrap();
+        assert_eq!(status.selected, Some(0));
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert_eq!(ws.snapshot(window).unwrap().active_tab, 0);
+        let events = ws.poll_events();
+        assert!(events.contains(&WorkspaceEvent::ActivateWindow(window)));
+        assert!(events.contains(&WorkspaceEvent::LayoutChanged(window)));
+
+        // A bad pattern changes nothing; an empty one ends the search everywhere.
+        assert!(ws.search_all(&SearchQuery::regex("(")).is_err());
+        assert_eq!(ws.search_results().len(), 3);
+        assert!(ws.search_all(&SearchQuery::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn opens_links_from_hover_and_selection() {
+        let (mut ws, signal) = workspace_running("echo see www.example.org here; read x");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let url = CellPoint { col: 6, row: 0 };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.hit_test(first, url).is_none() || ws.hit_test(second, url).is_none() {
+            let seen = signal.count();
+            ws.poll_events();
+            signal.wait_past(seen, deadline);
+        }
+        let hit = ws.set_hover(first, Some(url)).unwrap();
+        let target = LinkTarget::Url("https://www.example.org".into());
+        assert_eq!(hit.target, Some(target.clone()));
+        assert!(ws.action_info(Action::OpenLink, first).enabled);
+        // Hovering another pane takes the underline off the first.
+        assert_eq!(
+            ws.set_hover(second, Some(CellPoint { col: 0, row: 0 })),
+            None
+        );
+        assert!(!ws.action_info(Action::OpenLink, first).enabled);
+        // A selection that is a link opens too.
+        let session = ws.session(second).unwrap();
+        session
+            .select(
+                CellPoint { col: 4, row: 0 },
+                CellPoint { col: 18, row: 0 },
+                false,
+            )
+            .unwrap();
+        assert_eq!(session.selected_text().as_deref(), Some("www.example.org"));
+        ws.poll_events();
+        assert!(ws.perform(Action::OpenLink, second).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let seen = signal.count();
+            let opened = ws.poll_events().contains(&WorkspaceEvent::Pane {
+                pane: second,
+                event: Event::OpenUrl("https://www.example.org".into()),
+            });
+            if opened {
+                break;
+            }
+            signal.wait_past(seen, deadline);
+        }
+    }
+
+    #[test]
+    fn counts_busy_panes() {
+        // The shell says a command runs (OSC 133 C) and never that it finished.
+        let (mut ws, signal) = workspace_running("printf '\\033]133;C\\007'; read x");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.busy_panes(PaneScope::All) != [first, second] {
+            let seen = signal.count();
+            ws.poll_events();
+            signal.wait_past(seen, deadline);
+        }
+        let tabs = ws.snapshot(window).unwrap().tabs;
+        assert_eq!(ws.busy_panes(PaneScope::Tab(tabs[1].id)), [second]);
+        assert_eq!(ws.busy_panes(PaneScope::Window(window)).len(), 2);
+        assert!(ws.busy_panes(PaneScope::Window(WindowId::new())).is_empty());
+    }
+
+    #[test]
+    fn saves_and_restores_the_session() {
+        let dir = std::env::temp_dir().join(format!("kukka-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut ws, signal) = workspace_running("echo restored-content; read x");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        let tabs = ws.snapshot(window).unwrap().tabs;
+        assert!(ws.set_tab_title(tabs[1].id, Some("named".into())));
+        let shows = |ws: &Workspace, pane: PaneId| {
+            ws.session(pane)
+                .is_some_and(|s| s.accessibility_text().text.contains("restored-content"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ![first, second, third].iter().all(|&p| shows(&ws, p)) {
+            let seen = signal.count();
+            ws.poll_events();
+            signal.wait_past(seen, deadline);
+        }
+        let cwd = ws.session(first).unwrap().working_directory();
+        let frame = WindowFrame {
+            x: 40.0,
+            y: 60.0,
+            width: 900.0,
+            height: 700.0,
+        };
+        ws.set_window_frame(window, frame);
+        ws.save_session(&dir, true).unwrap();
+
+        // The next launch runs another program; the contents come from the snapshots.
+        let (mut next, _) = workspace_running("read x");
+        let windows = next.restore_session(&dir).unwrap();
+        assert_eq!(windows.len(), 1);
+        let restored = next.snapshot(windows[0]).unwrap();
+        assert_eq!(restored.active_tab, 1);
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(restored.tabs[1].title, "named");
+        let split = panes(&restored.tabs[0]);
+        assert_eq!(split.len(), 2);
+        assert_eq!(restored.tabs[0].focused, split[1], "focus came back");
+        let all: Vec<PaneId> = restored.tabs.iter().flat_map(panes).collect();
+        assert!(all.iter().all(|&p| shows(&next, p)));
+        assert_eq!(next.session(split[0]).unwrap().working_directory(), cwd);
+        assert_eq!(next.window_frame(windows[0]), Some(frame));
+        let events = next.poll_events();
+        assert!(events.contains(&WorkspaceEvent::WindowOpened(windows[0])));
+
+        // Without contents the snapshots go; nothing saved restores nothing.
+        ws.save_session(&dir, false).unwrap();
+        let snapshots = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".snapshot")
+            })
+            .count();
+        assert_eq!(snapshots, 0);
+        let (mut empty, _) = workspace_running("read x");
+        assert!(
+            empty
+                .restore_session(&dir.join("nothing"))
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

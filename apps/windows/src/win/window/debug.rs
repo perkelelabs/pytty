@@ -10,6 +10,7 @@
 //! | `preedit <text>` / `commit <text>` | Simulate an input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
+//! | `settings` / `shotsettings <png>` | Open the Settings window / capture it |
 //! | `settle` | Wait until no visible pane has anything left to draw |
 //! | `shot <png>` | Capture the window (`PrintWindow`, includes DirectComposition content) |
 //! | `quit` | Exit with status 0 (1 if a step failed) |
@@ -152,6 +153,18 @@ impl Window {
                     bar.set_text(arg);
                 }
             }
+            "settings" => self.app.open_settings(),
+            "shotsettings" => match self.app.settings_window().map(|h| capture::window_png(h, &[], arg.as_ref())) {
+                Some(Ok((w, h))) => log!("debug script: saved {arg} ({w}x{h})"),
+                Some(Err(err)) => {
+                    log!("debug script: settings screenshot failed: {err}");
+                    script.failed = true;
+                }
+                None => {
+                    log!("debug script: no settings window");
+                    script.failed = true;
+                }
+            },
             "findnext" => self.find_step(true),
             "findprev" => self.find_step(false),
             "findclose" => self.close_find(),

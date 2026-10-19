@@ -14,8 +14,15 @@ final class TerminalWindows: CoreDelegate {
     private var paneViews: [PaneID: TerminalView] = [:]
     /// The next window the core opens is shown in this panel (the hotkey window).
     var pendingPanel: NSWindow?
-    /// Called when the menu shortcuts may have changed (config reload).
-    var onConfigReloaded: (() -> Void)?
+    /// `kukka toggle-hotkey-window`.
+    var onToggleHotkeyWindow: (() -> Void)?
+    /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
+    var onConfigChanged: (() -> Void)?
+    /// What the config banner shows: the file failed to load, or entries were skipped. Nil
+    /// after a clean reload.
+    private(set) var configProblem: String?
+    /// Warnings of a reload arrive as several events in one batch.
+    private var reloadWarnings: [String]?
 
     private(set) lazy var attention = Attention(windows: self)
     /// OSC 9;4 progress per pane.
@@ -36,6 +43,9 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func view(for pane: PaneID) -> TerminalView? { paneViews[pane] }
+
+    /// Some pane, for actions that need a target but no particular one (open_config).
+    var anyPane: PaneID? { groups.values.lazy.compactMap(\.focusedPane).first }
 
     /// The layout of the tab holding `pane`.
     func tab(of pane: PaneID) -> TabLayout? {
@@ -64,7 +74,11 @@ final class TerminalWindows: CoreDelegate {
     func views(for layout: WindowLayout) -> [PaneID: TerminalView] {
         var result: [PaneID: TerminalView] = [:]
         for pane in layout.panes {
-            let view = paneViews[pane] ?? TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
+            let view = paneViews[pane] ?? {
+                let view = TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
+                view.showBadge(core.badge(pane))
+                return view
+            }()
             view.fontSize = layout.fontSize
             paneViews[pane] = view
             result[pane] = view
@@ -86,6 +100,9 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func core(_ core: Core, handle event: CoreEvent) {
+        if ProcessInfo.processInfo.environment["KUKKA_TRACE_EVENTS"] != nil {
+            NSLog("kukka event \(event.kind.rawValue) window \(event.window) pane \(event.pane) \(event.text ?? "")")
+        }
         switch event.kind {
         case KUKKA_EVENT_KIND_WINDOW_OPENED:
             let presentation: WindowGroup.Presentation = pendingPanel.map { .panel($0) } ?? .tabs
@@ -122,15 +139,30 @@ final class TerminalWindows: CoreDelegate {
             guard let path = event.text else { return }
             openInEditor(URL(filePath: path))
         case KUKKA_EVENT_KIND_CONFIG_RELOADED:
-            if let warning = event.text { NSLog("kukka config: \(warning)") }
-            paneViews.values.forEach { $0.reloadFont() }
-            tabs.values.forEach { $0.setTranslucent(core.windowOpacity < 1) }
-            onConfigReloaded?()
-        case KUKKA_EVENT_KIND_CONFIG_WARNING, KUKKA_EVENT_KIND_CONFIG_FAILED:
-            NSLog("kukka config: \(event.text ?? "")")
+            var warnings = reloadWarnings ?? []
+            if let warning = event.text { warnings.append(warning) }
+            reloadWarnings = warnings
+        case KUKKA_EVENT_KIND_CONFIG_WARNING:
+            // Startup problems.
+            setConfigProblem([configProblem, event.text].compactMap(\.self).joined(separator: "\n"))
+        case KUKKA_EVENT_KIND_CONFIG_FAILED:
+            // The previous config stays in effect.
+            setConfigProblem(event.text ?? "The config file could not be loaded.")
         case KUKKA_EVENT_KIND_SHOW_FIND:
-            // The find bar lands with search (M2).
-            NSSound.beep()
+            paneViews[event.pane]?.showFindBar()
+        case KUKKA_EVENT_KIND_SEARCH_UPDATED:
+            paneViews[event.pane]?.findStatusChanged(total: Int(event.count), selected: event.index < 0 ? nil : Int(event.index))
+        case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
+            paneViews[event.pane]?.reloadFont()
+            paneViews[event.pane]?.showBadge(core.badge(event.pane))
+        case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
+            onToggleHotkeyWindow?()
+        case KUKKA_EVENT_KIND_APP_NOTIFICATION:
+            attention.notifyFromScript(title: event.title, body: event.text ?? "")
+        case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
+            guard let window = groups[event.window]?.activeWindow else { return }
+            FocusPolicy.show(window)
+            FocusPolicy.activate()
         case KUKKA_EVENT_KIND_QUIT:
             NSApp.terminate(nil)
         default:
@@ -139,8 +171,29 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
+    /// Veils panes that are not their tab's focused pane (`window.dim_inactive_panes`); a tab
+    /// with one pane or a zoomed tab never dims. Independent of window focus.
+    func updateDimming() {
+        let amount = core.configNumber("window.dim_inactive_panes") ?? 0
+        for group in groups.values {
+            for tab in group.layout?.tabs ?? [] {
+                let panes = tab.root.panes
+                let dims = panes.count > 1 && !tab.zoomed
+                for pane in panes { paneViews[pane]?.setDimmed(dims && pane != tab.focused ? amount : 0) }
+            }
+        }
+    }
+
     func coreDidHandleEvents(_ core: Core) {
+        if let warnings = reloadWarnings {
+            reloadWarnings = nil
+            paneViews.values.forEach { $0.reloadFont() }
+            tabs.values.forEach { $0.applyWindowConfig(core) }
+            setConfigProblem(warnings.isEmpty ? nil : warnings.joined(separator: "\n"))
+            onConfigChanged?()
+        }
         collectGarbage()
+        updateDimming()
         observeTabGroups()
         showProgress()
     }
@@ -153,6 +206,12 @@ final class TerminalWindows: CoreDelegate {
             }
         }
         attention.showProgress(Array(progress.values))
+    }
+
+    private func setConfigProblem(_ problem: String?) {
+        configProblem = problem
+        tabs.values.forEach { $0.showConfigBanner(problem) }
+        onConfigChanged?()
     }
 
     /// Frees pane views and closes tab windows that no core window shows any more. Runs after

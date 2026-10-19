@@ -38,3 +38,10 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-to
     && rustc --version
 
 WORKDIR /src
+
+# Linux frontend checks, last so the toolchain layers above stay cached: layer-shell quick
+# terminal (gtk4-layer-shell; sway is a headless wlroots compositor that implements it) and
+# accessibility (AT-SPI bus + pyatspi to query the terminal widget).
+RUN dnf -y install --setopt=install_weak_deps=False \
+        gtk4-layer-shell-devel sway at-spi2-core python3-pyatspi dbus-tools \
+    && dnf clean all

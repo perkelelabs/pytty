@@ -1,5 +1,5 @@
-//! Where frames are rendered to: a presentable surface, an offscreen texture, or (Linux)
-//! exportable dmabufs.
+//! Where frames are rendered to: a `CAMetalLayer` (macOS), a wgpu window surface
+//! (Windows), an offscreen texture, or (Linux) exportable dmabufs.
 
 use super::gpu::Gpu;
 use crate::{RenderError, SurfaceTarget};
@@ -8,26 +8,25 @@ use crate::{RenderError, SurfaceTarget};
 pub(super) const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 pub(super) enum Output {
+    #[cfg(target_os = "macos")]
+    Metal(super::metal::MetalOutput),
     Surface(SurfaceOutput),
     Offscreen(wgpu::Texture),
     #[cfg(target_os = "linux")]
     Dmabuf(super::dmabuf::Exporter),
 }
 
-/// A view to draw one frame into, and the surface texture to present afterwards.
+/// A view to draw one frame into, and what to present afterwards.
 pub(super) struct FrameTarget {
     pub view: wgpu::TextureView,
-    pub present: Option<wgpu::SurfaceTexture>,
+    pub present: Option<Present>,
 }
 
-/// Wraps the raw layer pointer so the backend stays `Send`; it is only used to set the
-/// layer's colour space after configuring.
-#[cfg(target_os = "macos")]
-struct LayerPtr(std::ptr::NonNull<std::ffi::c_void>);
-
-#[cfg(target_os = "macos")]
-// SAFETY: CAMetalLayer properties may be set from any thread (wgpu does the same).
-unsafe impl Send for LayerPtr {}
+pub(super) enum Present {
+    Surface(wgpu::SurfaceTexture),
+    #[cfg(target_os = "macos")]
+    Drawable(super::metal::Drawable),
+}
 
 pub(super) struct SurfaceOutput {
     surface: wgpu::Surface<'static>,
@@ -36,24 +35,18 @@ pub(super) struct SurfaceOutput {
     translucent_mode: Option<wgpu::CompositeAlphaMode>,
     view_format: wgpu::TextureFormat,
     suboptimal: bool,
-    #[cfg(target_os = "macos")]
-    layer: LayerPtr,
 }
 
-/// Creates the platform surface for window targets.
-#[cfg(any(target_os = "macos", windows))]
+/// Creates the wgpu surface for window targets that use one (Windows).
+#[cfg(windows)]
 pub(super) fn create_surface(
     instance: &wgpu::Instance,
     target: &SurfaceTarget,
 ) -> Result<Option<wgpu::Surface<'static>>, RenderError> {
     let raw = match target {
-        #[cfg(target_os = "macos")]
-        SurfaceTarget::MetalLayer(layer) => wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer.0.as_ptr()),
-        #[cfg(windows)]
         SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::CompositionVisual(visual))) => {
             wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr())
         }
-        #[cfg(windows)]
         SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::Hwnd(hwnd))) => {
             let handle = wgpu::rwh::Win32WindowHandle::new(*hwnd);
             wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -68,8 +61,8 @@ pub(super) fn create_surface(
     Ok(Some(surface))
 }
 
-/// Linux renders into dmabufs or offscreen textures, never into a window surface.
-#[cfg(not(any(target_os = "macos", windows)))]
+/// macOS presents to its `CAMetalLayer` directly and Linux into dmabufs: no wgpu surfaces.
+#[cfg(not(windows))]
 pub(super) fn create_surface(
     _instance: &wgpu::Instance,
     _target: &SurfaceTarget,
@@ -86,8 +79,6 @@ impl Output {
         height: u32,
     ) -> Result<Self, RenderError> {
         if let Some(surface) = surface {
-            #[cfg(target_os = "macos")]
-            let SurfaceTarget::MetalLayer(layer) = target else { unreachable!("surfaces come from window targets") };
             // wgpu attaches a DirectComposition swap chain to the visual only when it creates
             // one, and the frontend has to commit that. Switching alpha modes would recreate
             // it, so composition visuals stay premultiplied (they host Mica anyway).
@@ -96,17 +87,12 @@ impl Output {
                 matches!(target, SurfaceTarget::Windows(crate::WindowsTarget(crate::WindowsHandle::CompositionVisual(_))));
             #[cfg(not(windows))]
             let fixed_alpha = false;
-            return Ok(Output::Surface(SurfaceOutput::new(
-                surface,
-                gpu,
-                width,
-                height,
-                fixed_alpha,
-                #[cfg(target_os = "macos")]
-                LayerPtr(layer.0),
-            )?));
+            return Ok(Output::Surface(SurfaceOutput::new(surface, gpu, width, height, fixed_alpha)?));
         }
         match target {
+            // SAFETY: `MetalLayer::new` made the caller guarantee a live CAMetalLayer.
+            #[cfg(target_os = "macos")]
+            SurfaceTarget::MetalLayer(layer) => Ok(Output::Metal(unsafe { super::metal::MetalOutput::new(layer.0, gpu, width, height)? })),
             #[cfg(target_os = "linux")]
             SurfaceTarget::Dmabuf => Ok(Output::Dmabuf(super::dmabuf::Exporter::new(&gpu.device, width, height)?)),
             _ => Ok(Output::Offscreen(offscreen_texture(&gpu.device, width, height))),
@@ -116,6 +102,8 @@ impl Output {
     /// The format pipelines render to.
     pub fn view_format(&self) -> wgpu::TextureFormat {
         match self {
+            #[cfg(target_os = "macos")]
+            Output::Metal(_) => super::metal::VIEW_FORMAT,
             Output::Surface(s) => s.view_format,
             Output::Offscreen(_) => OFFSCREEN_FORMAT,
             #[cfg(target_os = "linux")]
@@ -125,6 +113,8 @@ impl Output {
 
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
         match self {
+            #[cfg(target_os = "macos")]
+            Output::Metal(metal) => metal.resize(width, height),
             Output::Surface(s) => {
                 s.config.width = width;
                 s.config.height = height;
@@ -136,17 +126,36 @@ impl Output {
         }
     }
 
-    /// Acquires the texture for the next frame; `None` skips the frame (window occluded or
-    /// the compositor timed out).
-    pub fn acquire(&mut self, gpu: &Gpu, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
+    /// Acquires the texture for the next frame, whose background (sRGB colour and opacity) is
+    /// `background`; `None` skips the frame (window occluded, compositor timed out, or with
+    /// `wait` false, no drawable free right now).
+    pub fn acquire(
+        &mut self,
+        gpu: &Gpu,
+        background: [f32; 4],
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "only drawables are waited for"))] wait: bool,
+    ) -> Result<Option<FrameTarget>, RenderError> {
         match self {
-            Output::Surface(s) => s.acquire(gpu, translucent),
+            #[cfg(target_os = "macos")]
+            Output::Metal(metal) => metal.acquire(gpu, background, wait),
+            Output::Surface(s) => s.acquire(gpu, background[3] < 1.0),
             Output::Offscreen(texture) => Ok(Some(FrameTarget {
                 view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
                 present: None,
             })),
             #[cfg(target_os = "linux")]
             Output::Dmabuf(exporter) => exporter.acquire().map(Some),
+        }
+    }
+
+    /// Presents a frame acquired here, after the commands drawing it were submitted.
+    pub fn present(&self, queue: &wgpu::Queue, present: Present) {
+        match (self, present) {
+            #[cfg(target_os = "macos")]
+            (Output::Metal(metal), Present::Drawable(drawable)) => metal.present(drawable),
+            (_, Present::Surface(texture)) => queue.present(texture),
+            #[cfg(target_os = "macos")]
+            (_, Present::Drawable(_)) => unreachable!("drawables come from Metal outputs"),
         }
     }
 }
@@ -165,14 +174,7 @@ fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 }
 
 impl SurfaceOutput {
-    fn new(
-        surface: wgpu::Surface<'static>,
-        gpu: &Gpu,
-        width: u32,
-        height: u32,
-        fixed_alpha: bool,
-        #[cfg(target_os = "macos")] layer: LayerPtr,
-    ) -> Result<Self, RenderError> {
+    fn new(surface: wgpu::Surface<'static>, gpu: &Gpu, width: u32, height: u32, fixed_alpha: bool) -> Result<Self, RenderError> {
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
@@ -183,8 +185,7 @@ impl SurfaceOutput {
             .ok_or_else(|| RenderError::Surface("no supported surface format".into()))?;
         let view_format = format.add_srgb_suffix();
         // Mailbox shows the newest frame at the next vblank without tearing; we only render
-        // on vsync when dirty, so it never burns frames. Metal only offers Fifo, which with a
-        // frame latency of one is just as responsive.
+        // on vsync when dirty, so it never burns frames.
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
@@ -196,8 +197,7 @@ impl SurfaceOutput {
         } else {
             caps.alpha_modes[0]
         };
-        // We write premultiplied pixels. Metal only lists PostMultiplied, which just makes
-        // the layer non-opaque; Core Animation composites it as premultiplied.
+        // We write premultiplied pixels.
         let translucent_mode = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
             .into_iter()
             .find(|&m| has(m));
@@ -216,16 +216,7 @@ impl SurfaceOutput {
             alpha_mode: opaque_mode,
             view_formats: if view_format == format { vec![] } else { vec![view_format] },
         };
-        let output = Self {
-            surface,
-            config,
-            opaque_mode,
-            translucent_mode,
-            view_format,
-            suboptimal: false,
-            #[cfg(target_os = "macos")]
-            layer,
-        };
+        let output = Self { surface, config, opaque_mode, translucent_mode, view_format, suboptimal: false };
         output.configure(gpu);
         log::debug!("surface {format:?} {present_mode:?}, translucency via {translucent_mode:?}");
         Ok(output)
@@ -234,20 +225,6 @@ impl SurfaceOutput {
     fn configure(&self, gpu: &Gpu) {
         let _queue = gpu.lock_queue();
         self.surface.configure(&gpu.device, &self.config);
-        #[cfg(target_os = "macos")]
-        self.set_srgb_colorspace();
-    }
-
-    /// wgpu resets the layer's colour space to "unmanaged", which shows sRGB colours
-    /// oversaturated on wide-gamut displays. Terminal colours are sRGB: say so.
-    #[cfg(target_os = "macos")]
-    fn set_srgb_colorspace(&self) {
-        use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
-        use objc2_quartz_core::CAMetalLayer;
-        // SAFETY: `MetalLayer::new` guarantees a live CAMetalLayer.
-        let layer = unsafe { &*(self.layer.0.as_ptr() as *const CAMetalLayer) };
-        let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
-        layer.setColorspace(srgb.as_deref());
     }
 
     fn acquire(&mut self, gpu: &Gpu, translucent: bool) -> Result<Option<FrameTarget>, RenderError> {
@@ -281,7 +258,7 @@ impl SurfaceOutput {
                 format: Some(self.view_format),
                 ..Default::default()
             });
-            return Ok(Some(FrameTarget { view, present: Some(texture) }));
+            return Ok(Some(FrameTarget { view, present: Some(Present::Surface(texture)) }));
         }
         Ok(None)
     }

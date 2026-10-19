@@ -1,0 +1,403 @@
+//! Links and smart selection: what the text under the pointer means. An OSC 8 hyperlink
+//! first, then regex rules matched against the logical line through the cell: URLs, emails,
+//! file paths with `:line:column` (semantic history, only when the file exists), git hashes
+//! and IP addresses, after any configured rules.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use kukka_vt::{CellPoint, ScreenPoint, Vt};
+use regex::{Captures, Regex};
+
+use crate::action::Platform;
+use crate::session::Cwd;
+
+/// What opening a match does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Open it as a URL; `www.` gets `https://`.
+    Url,
+    /// An email address, opened as `mailto:`.
+    Email,
+    /// A file path, optionally followed by `:line` or `:line:column`, relative to the pane's
+    /// directory. Matches only when the file exists.
+    File,
+    /// Open this URL: `$0` is replaced by the whole match, `$1` to `$9` by its groups.
+    Template(String),
+    /// Nothing to open; the match is only selected (quadruple click).
+    Select,
+}
+
+/// A smart selection rule.
+#[derive(Clone, Debug)]
+pub struct LinkRule {
+    pub name: String,
+    pub regex: Regex,
+    pub action: LinkAction,
+}
+
+impl LinkRule {
+    /// `Err` with the regex error for an invalid pattern.
+    pub fn new(
+        name: impl Into<String>,
+        pattern: &str,
+        action: LinkAction,
+    ) -> Result<Self, regex::Error> {
+        Ok(Self {
+            name: name.into(),
+            regex: Regex::new(pattern)?,
+            action,
+        })
+    }
+}
+
+/// Rules in priority order: the first with a match covering the cell wins.
+#[derive(Clone, Debug)]
+pub struct LinkRules(Vec<LinkRule>);
+
+impl LinkRules {
+    /// `extra` (configured rules) first, then the built-in ones.
+    pub fn with_defaults(extra: Vec<LinkRule>) -> Self {
+        Self(extra.into_iter().chain(BUILT_IN.iter().cloned()).collect())
+    }
+
+    pub fn rules(&self) -> &[LinkRule] {
+        &self.0
+    }
+}
+
+impl Default for LinkRules {
+    fn default() -> Self {
+        Self::with_defaults(Vec::new())
+    }
+}
+
+static BUILT_IN: LazyLock<Vec<LinkRule>> = LazyLock::new(|| {
+    [
+        (
+            "url",
+            r#"(?i)(?:\b(?:https?|ftp|sftp|ssh|git|file)://|\bmailto:|\bwww\.)[^\s<>"'`\x00-\x1f]+"#,
+            LinkAction::Url,
+        ),
+        (
+            "email",
+            r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
+            LinkAction::Email,
+        ),
+        (
+            "file",
+            r"(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w.+@-]+[\\/])*[\w.+@-]+(?::\d+(?::\d+)?)?",
+            LinkAction::File,
+        ),
+        ("git_hash", r"\b[0-9a-f]{7,40}\b", LinkAction::Select),
+        (
+            "ipv4",
+            r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b",
+            LinkAction::Select,
+        ),
+        (
+            "ipv6",
+            r"(?i)\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?",
+            LinkAction::Select,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, pattern, action)| LinkRule::new(name, pattern, action).expect("built-in rule"))
+    .collect()
+});
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    Url(String),
+    File {
+        path: PathBuf,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+}
+
+/// Text under the pointer that means something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The matched text; the URI for a hyperlink.
+    pub text: String,
+    /// The first and last cell it covers. Screen coordinates, so they stay put when the
+    /// viewport scrolls; `Session::to_viewport` converts.
+    pub start: ScreenPoint,
+    pub end: ScreenPoint,
+    /// What opening it does; `None` for matches that are only selected.
+    pub target: Option<LinkTarget>,
+    /// The rule that matched; `osc8` for hyperlinks.
+    pub rule: String,
+}
+
+/// The modifier that makes the pointer show and open links: Cmd on macOS, Ctrl elsewhere.
+pub const fn link_modifier(platform: Platform) -> kukka_vt::Mods {
+    match platform {
+        Platform::MacOs => kukka_vt::Mods::SUPER,
+        Platform::Windows | Platform::Linux => kukka_vt::Mods::CTRL,
+    }
+}
+
+/// What is at viewport cell `at`: an OSC 8 hyperlink, else the first rule with a match
+/// covering it. `openable_only` skips matches without a target (for hovering and opening).
+pub(crate) fn hit_test(
+    vt: &Vt,
+    at: CellPoint,
+    rules: &LinkRules,
+    cwd: Option<&Cwd>,
+    openable_only: bool,
+) -> Option<Hit> {
+    if let Some((uri, start, end)) = vt.hyperlink_span(at) {
+        return Some(Hit {
+            text: uri.clone(),
+            start,
+            end,
+            target: Some(LinkTarget::Url(uri)),
+            rule: "osc8".to_owned(),
+        });
+    }
+    let (line, byte) = vt.line_at(at)?;
+    let text = line.text();
+    let base = cwd.map(|cwd| cwd.path.as_path());
+    for rule in rules.rules() {
+        if openable_only && rule.action == LinkAction::Select {
+            continue;
+        }
+        for caps in rule.regex.captures_iter(text) {
+            let whole = caps.get(0).expect("group 0");
+            if whole.start() > byte {
+                break;
+            }
+            if whole.end() <= byte {
+                continue;
+            }
+            let Some((range, target)) = resolve(&rule.action, &caps, base) else {
+                continue;
+            };
+            if !range.contains(&byte) {
+                continue;
+            }
+            let (start, end) = vt.line_cells(&line, range.clone())?;
+            return Some(Hit {
+                text: text[range].to_owned(),
+                start,
+                end,
+                target,
+                rule: rule.name.clone(),
+            });
+        }
+    }
+    None
+}
+
+/// Where `text` (a selection) leads when it is a link as a whole: the first rule that
+/// matches all of it and can be opened.
+pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<LinkTarget> {
+    let text = text.trim();
+    let base = cwd.map(|cwd| cwd.path.as_path());
+    rules
+        .rules()
+        .iter()
+        .filter(|rule| rule.action != LinkAction::Select)
+        .find_map(|rule| {
+            let caps = rule.regex.captures(text)?;
+            let whole = caps.get(0)?;
+            if whole.range() != (0..text.len()) {
+                return None;
+            }
+            resolve(&rule.action, &caps, base)?.1
+        })
+}
+
+/// The part of a match that counts and where opening it leads; `None` when it does not
+/// qualify (a path that does not exist).
+fn resolve(
+    action: &LinkAction,
+    caps: &Captures<'_>,
+    cwd: Option<&Path>,
+) -> Option<(Range<usize>, Option<LinkTarget>)> {
+    let whole = caps.get(0)?;
+    let text = whole.as_str();
+    let at = |len: usize| whole.start()..whole.start() + len;
+    Some(match action {
+        LinkAction::Url => {
+            let url = trim_url(text);
+            let full = if url.len() >= 4 && url[..4].eq_ignore_ascii_case("www.") {
+                format!("https://{url}")
+            } else {
+                url.to_owned()
+            };
+            (at(url.len()), Some(LinkTarget::Url(full)))
+        }
+        LinkAction::Email => {
+            let email = text.trim_end_matches('.');
+            (
+                at(email.len()),
+                Some(LinkTarget::Url(format!("mailto:{email}"))),
+            )
+        }
+        LinkAction::File => {
+            let (len, target) = file_target(text, cwd)?;
+            (at(len), Some(target))
+        }
+        LinkAction::Template(template) => {
+            let mut url = String::new();
+            caps.expand(template, &mut url);
+            (at(text.len()), Some(LinkTarget::Url(url)))
+        }
+        LinkAction::Select => (at(text.len()), None),
+    })
+}
+
+/// A URL without the punctuation that usually ends the sentence around it: trailing
+/// `.,;:!?'"` and closing brackets that have no opening one inside.
+fn trim_url(url: &str) -> &str {
+    let mut end = url.len();
+    while let Some(c) = url[..end].chars().next_back() {
+        let unbalanced = |open: char, close: char| {
+            let t = &url[..end];
+            t.matches(open).count() < t.matches(close).count()
+        };
+        let trim = match c {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => true,
+            ')' => unbalanced('(', ')'),
+            ']' => unbalanced('[', ']'),
+            '}' => unbalanced('{', '}'),
+            _ => false,
+        };
+        if !trim {
+            break;
+        }
+        end -= c.len_utf8();
+    }
+    &url[..end]
+}
+
+/// An existing file named by `text` (`path`, `path:line` or `path:line:column`, a trailing
+/// period allowed), resolved against `cwd` and the home directory. Returns the length of
+/// the text that names it.
+fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
+    // `:column` and `:line` from the end, so a drive letter (`C:\x`) stays in the path.
+    let mut path = text;
+    let mut numbers = Vec::new();
+    while numbers.len() < 2
+        && let Some((head, tail)) = path.rsplit_once(':')
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        numbers.insert(0, tail.parse().ok()?);
+        path = head;
+    }
+    let path = if numbers.is_empty() {
+        path.trim_end_matches('.')
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return None;
+    }
+    let resolved = resolve_path(path, cwd)?;
+    let len = if numbers.is_empty() {
+        path.len()
+    } else {
+        text.len()
+    };
+    Some((
+        len,
+        LinkTarget::File {
+            path: resolved,
+            line: numbers.first().copied(),
+            column: numbers.get(1).copied(),
+        },
+    ))
+}
+
+fn resolve_path(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    let candidate = if let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
+        etcetera::home_dir().ok()?.join(rest)
+    } else {
+        let path = Path::new(path);
+        if path.is_absolute() {
+            path.to_owned()
+        } else {
+            cwd?.join(path)
+        }
+    };
+    candidate.exists().then_some(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_sentence_punctuation_from_urls() {
+        assert_eq!(trim_url("https://a.b/c."), "https://a.b/c");
+        assert_eq!(trim_url("https://a.b/c),"), "https://a.b/c");
+        assert_eq!(
+            trim_url("https://en.wikipedia.org/wiki/Rust_(language)"),
+            "https://en.wikipedia.org/wiki/Rust_(language)"
+        );
+        assert_eq!(trim_url("https://a.b/x?y=1!"), "https://a.b/x?y=1");
+    }
+
+    #[test]
+    fn files_need_to_exist() {
+        let dir = std::env::temp_dir().join(format!("kukka-links-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "").unwrap();
+        let target = |text: &str| file_target(text, Some(&dir));
+        assert_eq!(
+            target("src/main.rs:12:5"),
+            Some((
+                16,
+                LinkTarget::File {
+                    path: dir.join("src/main.rs"),
+                    line: Some(12),
+                    column: Some(5)
+                }
+            ))
+        );
+        // End of a sentence.
+        assert_eq!(target("src/main.rs.").map(|t| t.0), Some(11));
+        assert_eq!(target("src/missing.rs:3"), None);
+        assert_eq!(
+            file_target("src/main.rs", None),
+            None,
+            "relative without a cwd"
+        );
+        let absolute = dir.join("src/main.rs");
+        assert!(file_target(absolute.to_str().unwrap(), None).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn templates_fill_in_groups() {
+        let rule = LinkRule::new(
+            "ticket",
+            r"\b([A-Z]+)-(\d+)\b",
+            LinkAction::Template("https://issues.example/$1/$2".into()),
+        )
+        .unwrap();
+        let caps = rule.regex.captures("see KUK-42 now").unwrap();
+        let (range, target) = resolve(&rule.action, &caps, None).unwrap();
+        assert_eq!(range, 4..10);
+        assert_eq!(
+            target,
+            Some(LinkTarget::Url("https://issues.example/KUK/42".into()))
+        );
+    }
+
+    #[test]
+    fn built_in_rules_compile() {
+        let names: Vec<_> = LinkRules::default()
+            .rules()
+            .iter()
+            .map(|r| r.name.clone())
+            .collect();
+        assert_eq!(names, ["url", "email", "file", "git_hash", "ipv4", "ipv6"]);
+    }
+}

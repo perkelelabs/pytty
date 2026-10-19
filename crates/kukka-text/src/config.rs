@@ -16,7 +16,9 @@ pub const DEFAULT_FAMILIES: &[&str] = if cfg!(target_os = "macos") {
 /// Font settings as written in the config file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontConfig {
-    /// Families in priority order. Empty means [`DEFAULT_FAMILIES`]; the platform's generic
+    /// Families in priority order. The first one available draws the text; the others supply
+    /// characters it lacks (such as Nerd Font icons from "Symbols Nerd Font Mono") before the
+    /// platform's own fallback. Empty means [`DEFAULT_FAMILIES`]; the platform's generic
     /// monospace family is always the last resort.
     pub families: Vec<String>,
     /// Size in points.

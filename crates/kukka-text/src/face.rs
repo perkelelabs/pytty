@@ -3,6 +3,7 @@ use std::sync::Arc;
 use fontique::Blob;
 use harfrust::font::Variation;
 use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::Error;
@@ -99,6 +100,16 @@ impl<F> Face<F> {
         font.color_glyphs().get(id).is_some() || font.bitmap_strikes().glyph_for_size(Size::new(size), id).is_some()
     }
 
+    /// Ink bounds of `glyph`'s outline at `size` px: left, bottom, right, top, y up from the
+    /// baseline. `None` for glyphs without an outline (bitmaps) or ink.
+    pub fn glyph_bounds(&self, glyph: u32, size: f32) -> Option<[f32; 4]> {
+        let font = self.font_ref();
+        let outline = font.outline_glyphs().get(GlyphId::new(glyph))?;
+        let mut pen = BoundsPen::default();
+        outline.draw(DrawSettings::unhinted(Size::new(size), self.location()), &mut pen).ok()?;
+        pen.bounds
+    }
+
     /// Line and decoration metrics at `size` px.
     pub fn metrics(&self, size: f32) -> FaceMetrics {
         let font = self.font_ref();
@@ -117,6 +128,74 @@ impl<F> Face<F> {
             underline: m.underline.map(|d| (d.offset, d.thickness)),
             strikeout: m.strikeout.map(|d| (d.offset, d.thickness)),
             x_height: m.x_height,
+            cap_height: m.cap_height,
         }
     }
+}
+
+/// Exact bounds of an outline: curve extremes count, control points outside the curve do not.
+#[derive(Default)]
+struct BoundsPen {
+    bounds: Option<[f32; 4]>,
+    last: [f32; 2],
+}
+
+impl BoundsPen {
+    fn add(&mut self, x: f32, y: f32) {
+        let b = self.bounds.get_or_insert([x, y, x, y]);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+
+    fn end_at(&mut self, x: f32, y: f32) {
+        self.add(x, y);
+        self.last = [x, y];
+    }
+}
+
+impl OutlinePen for BoundsPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.end_at(x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.end_at(x, y);
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let [x0, y0] = self.last;
+        let at = |t: f32, p0: f32, p1: f32, p2: f32| (1.0 - t) * (1.0 - t) * p0 + 2.0 * (1.0 - t) * t * p1 + t * t * p2;
+        // Where an axis's derivative is zero: t = (p0 - p1) / (p0 - 2 p1 + p2).
+        for (p0, p1, p2) in [(x0, cx, x), (y0, cy, y)] {
+            let d = p0 - 2.0 * p1 + p2;
+            let t = (p0 - p1) / d;
+            if d != 0.0 && t > 0.0 && t < 1.0 {
+                self.add(at(t, x0, cx, x), at(t, y0, cy, y));
+            }
+        }
+        self.end_at(x, y);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let [x0, y0] = self.last;
+        let at = |t: f32, p0: f32, p1: f32, p2: f32, p3: f32| {
+            let u = 1.0 - t;
+            u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+        };
+        // Roots of the derivative a t^2 + b t + c on each axis.
+        for (p0, p1, p2, p3) in [(x0, cx0, cx1, x), (y0, cy0, cy1, y)] {
+            let (a, b, c) = (p3 - 3.0 * p2 + 3.0 * p1 - p0, 2.0 * (p2 - 2.0 * p1 + p0), p1 - p0);
+            let roots = if a.abs() < 1e-6 {
+                [-c / b, f32::NAN]
+            } else {
+                let disc = (b * b - 4.0 * a * c).sqrt();
+                [(-b + disc) / (2.0 * a), (-b - disc) / (2.0 * a)]
+            };
+            for t in roots.into_iter().filter(|t| *t > 0.0 && *t < 1.0) {
+                self.add(at(t, x0, cx0, cx1, x), at(t, y0, cy0, cy1, y));
+            }
+        }
+        self.end_at(x, y);
+    }
+
+    fn close(&mut self) {}
 }

@@ -33,7 +33,7 @@ run() {
         -v kukka-target:/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e G_MESSAGES_DEBUG \
         -w /src "$IMAGE" "$@"
 }
 

@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 etcetera = "0.11.0"
+globset = "0.4.20"
 kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
 kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
 kukka-text = { version = "0.1.0", path = "../kukka-text" }
@@ -15,6 +16,8 @@ notify-debouncer-mini = "0.7.0"
 parking_lot = "0.12.5"
 percent-encoding = "2.3.2"
 plist = { version = "1.10.1", default-features = false }
+regex = "1.13.1"
+shlex = "2.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.1.8"

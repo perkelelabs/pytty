@@ -63,6 +63,8 @@ in about a second after the build.
 | Update macOS goldens after an intended visual change | `KUKKA_UPDATE_GOLDENS=1 CARGO_TARGET_DIR=target/render cargo test -p kukka-render --test golden` |
 | Render a sample frame to PNG | `CARGO_TARGET_DIR=target/render cargo run -p kukka-render --example frame_png -- out.png [--scene NAME] [--test-font] [--font FAMILY] [--scale 2]` |
 | Frame timings (200x60 cells) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example frame_png -- /tmp/busy.png --scene busy --bench 50` |
+| Regenerate the Nerd Font icon rules and test icon font after a Nerd Fonts release (bump `VERSION`; downloads to `target/nerd-fonts`) | `uv run crates/kukka-text/scripts/nerd_fonts.py` |
+| macOS window: render time, present latency, live-resize gaps (opens a window that never takes focus; about 15 s) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]` |
 | Windows type check + lint | `CARGO_TARGET_DIR=target/render-win cargo xwin clippy -p kukka-text -p kukka-render --all-targets --target x86_64-pc-windows-msvc` |
 | Linux test + lint (Docker, includes dmabuf export) | `scripts/linux.sh cargo test -p kukka-text -p kukka-render --target-dir /target/render` (and `cargo clippy ... --all-targets`) |
 | Update Linux goldens | the test command above with `--config 'env.KUKKA_UPDATE_GOLDENS="1"'` (changes cargo's environment, so it rebuilds once) |
@@ -70,7 +72,7 @@ in about a second after the build.
 Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
 `*.actual.png` and `*.diff.png` to the target dir and print the path. `frame_png` scenes:
 showcase (default), text, wide, presentation, preedit, box, decoration, cursor, overlay,
-transparent, image, busy.
+transparent, image, image_layers, icons, busy.
 
 ## Windows
 

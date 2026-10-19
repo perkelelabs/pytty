@@ -8,13 +8,16 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::Instant;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
+use kukka_core::config::{AppearanceMode, BellStyle};
 use kukka_core::session::Event;
 use kukka_core::{
-    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent,
+    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, SemanticMark, WindowId, Workspace,
+    WorkspaceEvent,
 };
 
 use super::terminal::TerminalWidget;
@@ -30,14 +33,21 @@ mod imp {
     #[derive(glib::Properties)]
     #[properties(wrapper_type = super::KukkaApplication)]
     pub struct KukkaApplication {
-        /// Listen for the global hotkey through the GlobalShortcuts portal.
-        #[property(get, set = Self::set_hotkey_enabled)]
-        pub hotkey_enabled: Cell<bool>,
         /// Human-readable hotkey state for the preferences page.
         #[property(get, set)]
         pub hotkey_status: RefCell<String>,
         pub hotkey_task: RefCell<Option<glib::JoinHandle<()>>>,
+        /// `hotkey.shortcut` the portal task was started with.
+        pub hotkey_shortcut: RefCell<String>,
+        /// Current config problems (`path:line:column: message`), shown as a banner.
+        pub diagnostics: RefCell<Vec<String>>,
+        /// When each pane's running command started (OSC 133 C), for long-command notices.
+        pub command_started: RefCell<HashMap<PaneId, Instant>>,
+        /// OSC 9;4 progress per pane, for tab indicators and the launcher entry.
+        pub progress: RefCell<HashMap<PaneId, Progress>>,
         pub workspace: OnceCell<RefCell<Workspace>>,
+        /// Scripting socket (`kukka` CLI, docs/scripting.md); `None` if another instance has it.
+        pub ipc: OnceCell<kukka_ipc::Server>,
         pub windows: RefCell<HashMap<WindowId, glib::WeakRef<KukkaWindow>>>,
         pub panes: RefCell<HashMap<PaneId, glib::WeakRef<TerminalWidget>>>,
         pub pump_scheduled: Cell<bool>,
@@ -51,10 +61,14 @@ mod imp {
     impl Default for KukkaApplication {
         fn default() -> Self {
             Self {
-                hotkey_enabled: Cell::default(),
                 hotkey_status: RefCell::new("Off".into()),
                 hotkey_task: RefCell::default(),
+                hotkey_shortcut: RefCell::default(),
+                diagnostics: RefCell::default(),
+                command_started: RefCell::default(),
+                progress: RefCell::default(),
                 workspace: OnceCell::new(),
+                ipc: OnceCell::new(),
                 windows: RefCell::default(),
                 panes: RefCell::default(),
                 pump_scheduled: Cell::default(),
@@ -96,6 +110,7 @@ mod imp {
                 let theme = gtk::IconTheme::for_display(&display);
                 theme.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
             }
+            obj.load_css();
             obj.start_workspace();
         }
 
@@ -136,29 +151,16 @@ mod imp {
 
     impl GtkApplicationImpl for KukkaApplication {}
     impl AdwApplicationImpl for KukkaApplication {}
-
-    impl KukkaApplication {
-        fn set_hotkey_enabled(&self, enabled: bool) {
-            if self.hotkey_enabled.replace(enabled) == enabled {
-                return;
-            }
-            if let Some(task) = self.hotkey_task.take() {
-                task.abort();
-            }
-            let obj = self.obj();
-            if enabled {
-                self.hotkey_task.replace(Some(hotkey::spawn(&obj)));
-            } else {
-                obj.set_hotkey_status("Off");
-            }
-        }
-    }
 }
 
 glib::wrapper! {
     pub struct KukkaApplication(ObjectSubclass<imp::KukkaApplication>)
         @extends adw::Application, gtk::Application, gio::Application,
         @implements gio::ActionGroup, gio::ActionMap;
+}
+
+fn system_appearance(style: &adw::StyleManager) -> Appearance {
+    if style.is_dark() { Appearance::Dark } else { Appearance::Light }
 }
 
 /// Runs `f` with the workspace of the running application.
@@ -190,17 +192,73 @@ impl KukkaApplication {
                 }
             });
         });
-        let (ws, diagnostics) = Workspace::load(None, notifier);
-        for message in diagnostics {
-            glib::g_warning!("kukka", "config: {message}");
+        let (mut ws, diagnostics) = Workspace::load(None, notifier);
+        match kukka_ipc::Server::start(&mut ws) {
+            Ok(server) => {
+                let _ = self.imp().ipc.set(server);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                glib::g_info!("kukka", "scripting socket in use by another instance");
+            }
+            Err(err) => glib::g_warning!("kukka", "scripting socket: {err}"),
         }
         self.imp().workspace.set(RefCell::new(ws)).ok().expect("startup runs once");
+        self.set_diagnostics(diagnostics.iter().map(ToString::to_string).collect());
         let style = adw::StyleManager::default();
-        let appearance = |dark| if dark { Appearance::Dark } else { Appearance::Light };
-        with_ws(|ws| ws.set_appearance(appearance(style.is_dark())));
-        style.connect_dark_notify(move |style| {
-            with_ws(|ws| ws.set_appearance(appearance(style.is_dark())));
+        with_ws(|ws| ws.set_appearance(system_appearance(&style)));
+        // The system appearance is only observable while `theme.appearance` follows it; when
+        // the config forces one, the core ignores the system value anyway.
+        style.connect_dark_notify(|style| {
+            if style.color_scheme() == adw::ColorScheme::Default {
+                with_ws(|ws| ws.set_appearance(system_appearance(style)));
+            }
         });
+        self.apply_config();
+    }
+
+    fn load_css(&self) {
+        let Some(display) = gdk::Display::default() else { return };
+        let provider = gtk::CssProvider::new();
+        // Translucent windows (`window.opacity`): the panes draw their own background.
+        provider.load_from_string("window.kukka-translucent { background: transparent; }");
+        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+
+    /// Applies the parts of the config the frontend owns: chrome colour scheme and hotkey.
+    fn apply_config(&self) {
+        let (mode, shortcut) = with_ws(|ws| (ws.config().theme.appearance, ws.config().hotkey.shortcut.clone()));
+        adw::StyleManager::default().set_color_scheme(match mode {
+            AppearanceMode::System => adw::ColorScheme::Default,
+            AppearanceMode::Dark => adw::ColorScheme::ForceDark,
+            AppearanceMode::Light => adw::ColorScheme::ForceLight,
+        });
+        let imp = self.imp();
+        if *imp.hotkey_shortcut.borrow() == shortcut && (imp.hotkey_task.borrow().is_some() || shortcut.is_empty()) {
+            return;
+        }
+        if let Some(task) = imp.hotkey_task.take() {
+            task.abort();
+        }
+        imp.hotkey_shortcut.replace(shortcut.clone());
+        if shortcut.trim().is_empty() {
+            self.set_hotkey_status("Off (hotkey.shortcut is empty)");
+        } else {
+            imp.hotkey_task.replace(Some(hotkey::spawn(self, &shortcut)));
+        }
+    }
+
+    pub fn diagnostics(&self) -> Vec<String> {
+        self.imp().diagnostics.borrow().clone()
+    }
+
+    fn set_diagnostics(&self, diagnostics: Vec<String>) {
+        for message in &diagnostics {
+            glib::g_warning!("kukka", "config: {message}");
+        }
+        self.imp().diagnostics.replace(diagnostics.clone());
+        for win in self.kukka_windows() {
+            win.show_diagnostics(&diagnostics);
+        }
     }
 
     fn notified(&self, what: Notify) {
@@ -222,6 +280,15 @@ impl KukkaApplication {
     /// Drains workspace events and applies them to the native UI.
     pub fn pump(&self) {
         self.imp().pump_scheduled.set(false);
+        // Scripting requests first: they run against the workspace and queue its events.
+        if let Some(ipc) = self.imp().ipc.get() {
+            for request in with_ws(|ws| ipc.process(ws)) {
+                match request {
+                    kukka_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
+                    kukka_ipc::AppRequest::Notify { title, body } => self.desktop_notification(&title, &body),
+                }
+            }
+        }
         loop {
             let events = with_ws(|ws| ws.poll_events());
             if events.is_empty() {
@@ -338,6 +405,11 @@ impl KukkaApplication {
                     win.terminals().iter().for_each(TerminalWidget::reload_font);
                 }
             }
+            WorkspaceEvent::ActivateWindow(id) => {
+                if let Some(win) = self.window(id) {
+                    win.present();
+                }
+            }
             WorkspaceEvent::ToggleFullscreen(id) => {
                 if let Some(win) = self.window(id) {
                     win.set_fullscreened(!win.is_fullscreen());
@@ -348,26 +420,27 @@ impl KukkaApplication {
                 launcher.launch(self.main_window().as_ref(), gio::Cancellable::NONE, |_| {});
             }
             WorkspaceEvent::ConfigReloaded { warnings } => {
+                self.apply_config();
                 for win in self.kukka_windows() {
                     win.config_changed();
                 }
-                if !warnings.is_empty() {
-                    self.toast(&format!("Configuration reloaded with problems: {}", warnings.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")));
+                self.set_diagnostics(warnings.iter().map(ToString::to_string).collect());
+            }
+            // The previous config stays in effect; say what is wrong with the file.
+            WorkspaceEvent::ConfigFailed(diagnostic) => self.set_diagnostics(vec![diagnostic.to_string()]),
+            WorkspaceEvent::Quit => self.quit(),
+            // TODO(linux): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
+            // Profile switch (font, badge) of one pane.
+            WorkspaceEvent::PaneAppearanceChanged { pane } => {
+                if let Some(term) = self.terminal(pane) {
+                    term.appearance_changed();
                 }
             }
-            WorkspaceEvent::ConfigFailed(message) => self.toast(&format!("Configuration not loaded: {message}")),
-            WorkspaceEvent::Quit => self.quit(),
         }
     }
 
-    fn kukka_windows(&self) -> Vec<KukkaWindow> {
+    pub fn kukka_windows(&self) -> Vec<KukkaWindow> {
         self.imp().windows.borrow().values().filter_map(glib::WeakRef::upgrade).collect()
-    }
-
-    fn toast(&self, message: &str) {
-        if let Some(win) = self.main_window() {
-            win.toast(message);
-        }
     }
 
     fn create_native_window(&self, id: WindowId) {
@@ -377,13 +450,67 @@ impl KukkaApplication {
         let win = KukkaWindow::new(self, id);
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
+        win.show_diagnostics(&self.diagnostics());
         if self.imp().quick_pending.take() {
-            win.add_css_class("quick-terminal");
-            win.set_hide_on_close(true);
             self.imp().quick.set(Some(id));
+            self.setup_quick_window(&win);
         }
         debug::install(self, &win);
         win.present();
+    }
+
+    /// `[hotkey]` for the quick terminal. Where the compositor has wlr-layer-shell (KDE,
+    /// wlroots compositors, Hyprland) it becomes a layer surface anchored to `position` on the
+    /// chosen screen; GNOME/Mutter has no layer-shell, so there it stays a normal window of
+    /// the configured size. Focus-loss hiding applies everywhere.
+    fn setup_quick_window(&self, win: &KukkaWindow) {
+        use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+        use kukka_core::config::{HotkeyPosition, HotkeyScreen};
+
+        win.add_css_class("quick-terminal");
+        win.set_hide_on_close(true);
+        let hotkey = with_ws(|ws| ws.config().hotkey.clone());
+        let monitors = gdk::Display::default().map(|d| d.monitors());
+        let primary = monitors.and_then(|m| m.item(0)).and_downcast::<gdk::Monitor>();
+        let (width, height) = primary.as_ref().map_or((1200, 800), |m| (m.geometry().width(), m.geometry().height()));
+        let percent = |total: i32| total * i32::from(hotkey.size) / 100;
+        let (w, h) = match hotkey.position {
+            HotkeyPosition::Top | HotkeyPosition::Bottom => (width, percent(height)),
+            HotkeyPosition::Left | HotkeyPosition::Right => (percent(width), height),
+            HotkeyPosition::Center => (percent(width), percent(height)),
+            HotkeyPosition::Fullscreen => (width, height),
+        };
+        win.set_default_size(w, h);
+        let layer_shell = gtk4_layer_shell::is_supported();
+        glib::g_info!("kukka", "quick terminal: {}", if layer_shell { "layer surface" } else { "plain window (no layer-shell)" });
+        if layer_shell {
+            win.init_layer_shell();
+            win.set_namespace(Some("kukka-quick-terminal"));
+            win.set_layer(Layer::Top);
+            win.set_keyboard_mode(KeyboardMode::OnDemand);
+            let anchors: &[Edge] = match hotkey.position {
+                HotkeyPosition::Top => &[Edge::Top, Edge::Left, Edge::Right],
+                HotkeyPosition::Bottom => &[Edge::Bottom, Edge::Left, Edge::Right],
+                HotkeyPosition::Left => &[Edge::Left, Edge::Top, Edge::Bottom],
+                HotkeyPosition::Right => &[Edge::Right, Edge::Top, Edge::Bottom],
+                HotkeyPosition::Center => &[],
+                HotkeyPosition::Fullscreen => &[Edge::Top, Edge::Bottom, Edge::Left, Edge::Right],
+            };
+            for edge in anchors {
+                win.set_anchor(*edge, true);
+            }
+            // `pointer` and `focused` leave the choice to the compositor (its focused output).
+            if hotkey.screen == HotkeyScreen::Primary {
+                win.set_monitor(primary.as_ref());
+            }
+        }
+        if hotkey.hide_on_focus_loss {
+            win.connect_is_active_notify(|win| {
+                if !win.is_active() && win.is_visible() {
+                    win.set_visible(false);
+                }
+            });
+        }
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {
@@ -394,13 +521,48 @@ impl KukkaApplication {
                 }
             }
             Event::Bell => {
+                let (style, attention) = with_ws(|ws| (ws.config().notifications.bell, ws.config().notifications.bell_attention));
                 if let Some(term) = self.terminal(pane) {
-                    term.error_bell();
+                    if matches!(style, BellStyle::Sound | BellStyle::Both) {
+                        term.error_bell();
+                    }
+                    if matches!(style, BellStyle::Visual | BellStyle::Both) {
+                        term.flash();
+                    }
+                }
+                // GTK 4 has no urgency hint; a notification is how a background window asks.
+                if attention && !self.pane_in_view(pane) {
+                    self.desktop_notification("Bell", &with_ws(|ws| ws.pane_title(pane)));
                 }
             }
-            Event::Notification { title, body } => self.notify(pane, &title, &body),
+            Event::Progress(progress) => self.set_progress(pane, progress),
+            Event::Notification { title, body } => {
+                if with_ws(|ws| ws.config().notifications.desktop) {
+                    self.notify(pane, &title, &body);
+                }
+            }
+            Event::Semantic(SemanticMark::CommandExecuted) => {
+                self.imp().command_started.borrow_mut().insert(pane, Instant::now());
+            }
+            Event::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
+                let started = self.imp().command_started.borrow_mut().remove(&pane);
+                let threshold = with_ws(|ws| ws.config().notifications.long_command_seconds);
+                if let Some(elapsed) = started.map(|t| t.elapsed())
+                    && threshold > 0
+                    && elapsed.as_secs() >= u64::from(threshold)
+                {
+                    let title = with_ws(|ws| ws.pane_title(pane));
+                    let status = match exit_code {
+                        Some(0) | None => "finished".to_owned(),
+                        Some(code) => format!("failed with exit status {code}"),
+                    };
+                    self.notify(pane, "Command finished", &format!("{title}: {status} after {} s", elapsed.as_secs()));
+                }
+            }
             Event::ClipboardWrite { target, text } => {
-                if let Some(clipboard) = Self::clipboard(target) {
+                if with_ws(|ws| ws.config().clipboard.osc52_write)
+                    && let Some(clipboard) = Self::clipboard(target)
+                {
                     clipboard.set_text(&text);
                 }
             }
@@ -408,16 +570,72 @@ impl KukkaApplication {
         }
     }
 
-    /// OSC 9/777: a toast when the window is in front, a desktop notification otherwise.
+    /// Whether the user is looking at `pane`: its window is active and it is the focused pane.
+    fn pane_in_view(&self, pane: PaneId) -> bool {
+        self.window_of(pane).is_some_and(|w| w.is_active() && w.focused_pane() == Some(pane))
+    }
+
+    /// A program or long command wants attention: a toast while its pane is in view, else a
+    /// desktop notification (or nothing in view with `only_when_unfocused`).
     fn notify(&self, pane: PaneId, title: &str, body: &str) {
-        let win = self.window_of(pane);
-        match win.filter(|w| w.is_active()) {
-            Some(win) => win.toast(&[title, body].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": ")),
-            None => {
-                let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
-                notification.set_body(Some(body));
-                self.send_notification(None, &notification);
+        let in_view = self.pane_in_view(pane);
+        if in_view {
+            if !with_ws(|ws| ws.config().notifications.only_when_unfocused)
+                && let Some(win) = self.window_of(pane)
+            {
+                win.toast(&[title, body].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": "));
             }
+            return;
+        }
+        self.desktop_notification(title, body);
+    }
+
+    fn desktop_notification(&self, title: &str, body: &str) {
+        let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
+        notification.set_body(Some(body));
+        self.send_notification(None, &notification);
+    }
+
+    /// OSC 9;4: the pane's tab shows a spinner (an error icon on failure), and the launcher
+    /// entry (Dash to Dock, KDE task manager) shows the average determinate progress.
+    fn set_progress(&self, pane: PaneId, progress: Progress) {
+        {
+            let mut map = self.imp().progress.borrow_mut();
+            match progress {
+                Progress::Remove => map.remove(&pane),
+                other => map.insert(pane, other),
+            };
+        }
+        if let Some(win) = self.window_of(pane) {
+            win.set_pane_progress(pane, (progress != Progress::Remove).then_some(progress));
+        }
+        let map = self.imp().progress.borrow();
+        let values: Vec<f64> = map
+            .values()
+            .filter_map(|p| match p {
+                Progress::Set(n) | Progress::Error(Some(n)) | Progress::Paused(Some(n)) => Some(f64::from(*n) / 100.0),
+                _ => None,
+            })
+            .collect();
+        let fraction = if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 };
+        self.update_launcher_entry(!map.is_empty(), fraction);
+    }
+
+    /// `com.canonical.Unity.LauncherEntry.Update`, the de-facto dock progress protocol.
+    fn update_launcher_entry(&self, visible: bool, fraction: f64) {
+        let Some(connection) = self.dbus_connection() else { return };
+        let properties = glib::VariantDict::new(None);
+        properties.insert("progress", fraction);
+        properties.insert("progress-visible", visible);
+        let params = glib::Variant::tuple_from_iter([format!("application://{APP_ID}.desktop").to_variant(), properties.end()]);
+        if let Err(err) = connection.emit_signal(
+            None,
+            "/dev/kukka/Kukka/LauncherEntry",
+            "com.canonical.Unity.LauncherEntry",
+            "Update",
+            Some(&params),
+        ) {
+            glib::g_debug!("kukka", "launcher entry: {err}");
         }
     }
 

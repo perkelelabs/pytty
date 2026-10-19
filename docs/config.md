@@ -52,6 +52,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
+| `dim_inactive_panes` | number, 0 to 1 | `0.3` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 
 ## `[terminal]` Terminal
@@ -156,6 +157,21 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
 
+## `[links]` Links
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `editor` | string | `""` | Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
+| `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
+| `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. |
+
+## `[restore]` Session Restore
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch. |
+| `contents` | bool | `true` | Also restore each terminal's screen and scrollback (stored in the state directory). |
+
 ## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
@@ -170,8 +186,15 @@ dark_theme = "nord"                # instead of theme.dark
 light_theme = "nord-light"         # instead of theme.light
 colors = { background = "#101820" } # over all other colours
 font_family = "Iosevka"
-font_size = 14.0
+font_size = 14.0                    # scaled by window zoom
+badge = "WORK"                      # large translucent label in the pane
+when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }]
 ```
+
+`when` switches panes to the profile automatically while a rule matches and back when none
+does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
+profile's colours, schemes, font and badge then apply to the pane. Details in
+[scripting.md](scripting.md#automatic-profile-switching).
 
 ## Keybindings
 

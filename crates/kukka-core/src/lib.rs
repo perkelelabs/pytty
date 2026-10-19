@@ -8,29 +8,38 @@ pub mod action;
 pub mod config;
 mod frame;
 pub mod layout;
+pub mod links;
 pub mod session;
+pub mod status;
 pub mod theme;
 pub mod workspace;
 
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
 pub use config::{
     Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
-    ConfigWatcher, OptionKind,
+    ConfigWatcher, OptionKind, PaneContext,
 };
 pub use kukka_frame as frame_types;
 pub use kukka_frame::Frame;
-pub use kukka_pty::ExitStatus;
+pub use kukka_pty::{ExitStatus, ProcessInfo};
 pub use kukka_vt::{
-    CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode, KeyEvent, Mods,
-    MouseAction, MouseButton, MouseEvent, MouseShape, OptionAsAlt, Progress, Scroll, Scrollbar,
-    SearchCase, SearchQuery, SearchStatus, SemanticMark,
+    AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction,
+    KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
+    OptionAsAlt, ProgramState, Progress, ScreenPoint, Scroll, Scrollbar, SearchCase, SearchQuery,
+    SearchStatus, SemanticMark, TermColors,
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
     Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
 };
+pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
 pub use session::{
-    Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session, SessionConfig, Wakeup,
+    Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result, SelectionRange, Session,
+    SessionConfig, Wakeup,
 };
+pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
-pub use workspace::{ActionInfo, Notifier, Notify, WindowSnapshot, Workspace, WorkspaceEvent};
+pub use workspace::{
+    ActionInfo, AppUi, Notifier, Notify, PaneMatches, PaneScope, SavedSession, SpawnOptions,
+    WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
+};

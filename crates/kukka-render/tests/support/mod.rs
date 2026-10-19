@@ -114,7 +114,8 @@ impl FrameBuilder {
 /// installed fonts (CJK and emoji still come from the system fallback).
 pub fn test_font() -> FontConfig {
     FontConfig {
-        families: vec!["JetBrains Mono".into()],
+        // A few Nerd Font icons come from the second family.
+        families: vec!["JetBrains Mono".into(), "Kukka Test Symbols".into()],
         font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
         // 13 px at scale 1 on every platform.
         size: 13.0 / kukka_text::PX_PER_PT,
@@ -273,19 +274,72 @@ pub fn transparent_scene() -> Frame {
     b.finish()
 }
 
+/// Straight-alpha RGBA8 image from a per-pixel function of (x, y).
+pub fn image(id: u64, width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> ImageData {
+    let pixel = &pixel;
+    let rgba: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| pixel(x, y))).collect();
+    ImageData { id, width, height, rgba: Arc::from(rgba) }
+}
+
+/// Red rising left to right, green top to bottom, opaque.
+pub fn gradient(id: u64, width: u32, height: u32) -> ImageData {
+    image(id, width, height, |x, y| [(x * 255 / (width - 1)) as u8, (y * 255 / (height - 1)) as u8, 160, 255])
+}
+
 /// A gradient image placed over 6x3 cells, half above text.
 pub fn image_scene() -> Frame {
     let mut b = FrameBuilder::new(16, 4);
     b.put_fg(1, 0, "text under image", theme::FG);
-    let (w, h) = (48u32, 24u32);
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            rgba.extend_from_slice(&[(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 160, 255]);
-        }
-    }
-    b.frame.new_images = vec![ImageData { id: 7, width: w, height: h, rgba: Arc::from(rgba) }];
+    b.frame.new_images = vec![gradient(7, 48, 24)];
     b.frame.images = vec![ImagePlacement { image_id: 7, col: 8, row: 0, cols: 6, rows: 3, below_text: false }];
+    b.finish()
+}
+
+/// Inline images as the core places them during scrolling: one below text and scrolled
+/// partly off the top (text, the block cursor and cell backgrounds beside it stay visible;
+/// cell backgrounds under it are covered, as with kitty's negative z), one above text running
+/// off the bottom and left edges, and a translucent one next to fully transparent pixels whose
+/// colour is pure red (which must not bleed into its edge).
+pub fn image_layers_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(20, 5);
+    b.put_fg(0, 0, "below: text on top", FG);
+    b.fill_bg(1, 6..10, SELECTION);
+    b.put_fg(1, 1, "cursor", YELLOW);
+    b.cursor(3, 1, CursorShape::Block);
+    b.put_fg(2, 11, "fading", GREEN);
+    b.put_fg(3, 0, "above hides this", FG);
+    let fade = image(3, 32, 8, |x, _| match x.checked_sub(16) {
+        None => [255, 0, 0, 0],
+        Some(x) => [40, 120, 220, (128 + x * 127 / 15) as u8],
+    });
+    b.frame.new_images = vec![gradient(1, 48, 36), gradient(2, 32, 24), fade];
+    b.frame.images = vec![
+        ImagePlacement { image_id: 1, col: 0, row: -1, cols: 8, rows: 3, below_text: true },
+        ImagePlacement { image_id: 2, col: -2, row: 3, cols: 8, rows: 3, below_text: false },
+        ImagePlacement { image_id: 3, col: 10, row: 1, cols: 9, rows: 3, below_text: false },
+    ];
+    b.finish()
+}
+
+/// Nerd Font icons: a rounded powerline segment with an icon, icons followed by a space
+/// (allowed a second cell) and by other icons (one cell each), a stretched flame, bold.
+pub fn icons_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(24, 4);
+    let seg = Style { fg: BLACK, bg: BLUE, ..Style::default() };
+    let cap = Style { fg: BLUE, bg: BG, ..Style::default() };
+    let mut col = b.put(0, 0, "\u{E0B6}", cap);
+    col = b.put(0, col, "\u{F418} main", seg);
+    col = b.put(0, col, "\u{E0B4}", cap);
+    b.put_fg(0, col + 1, "\u{E5FF} src", YELLOW);
+    let col = b.put_fg(1, 0, "\u{F413} wide", CYAN);
+    b.put_fg(1, col + 1, "\u{F418}\u{E712}\u{E5FF}|", GREEN);
+    let flame = Style { fg: ORANGE, bg: SELECTION, ..Style::default() };
+    let col = b.put(2, 0, " fire ", flame);
+    let col = b.put(2, col, "\u{E0C0}", Style { fg: SELECTION, bg: BG, ..Style::default() });
+    b.put_fg(2, col + 1, "\u{2630} menu", FG);
+    b.put(3, 0, "\u{F418} bold \u{E712}", Style { attrs: Attrs::BOLD, ..style(PURPLE) });
     b.finish()
 }
 

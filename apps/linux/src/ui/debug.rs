@@ -8,10 +8,13 @@
 //! | `gaction <app.x / win.x>` | Activate a GTK action (`app.preferences`, `win.tab-overview`) |
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
+//! | `windows` | Print every window's id, visibility, mapping and size |
+//! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
+//! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
@@ -20,7 +23,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use kukka_core::{MouseAction, MouseButton};
 
 use super::app::{KukkaApplication, with_ws};
@@ -95,12 +98,42 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
             }
+            "expect-windows" => {
+                let want: usize = arg.trim().parse().unwrap_or(1);
+                let start = Instant::now();
+                loop {
+                    let windows = app.kukka_windows();
+                    let drawn = windows.iter().flat_map(KukkaWindow::terminals).all(|t| t.has_texture());
+                    if windows.len() >= want && drawn {
+                        break;
+                    }
+                    if start.elapsed() > EXPECT_TIMEOUT {
+                        eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {want} drawn windows");
+                        break;
+                    }
+                    glib::timeout_future(POLL).await;
+                }
+            }
+            "windows" => {
+                for w in app.kukka_windows() {
+                    eprintln!(
+                        "window {:?}: visible={} mapped={} size={}x{} classes={:?}",
+                        w.id(),
+                        w.is_visible(),
+                        w.is_mapped(),
+                        w.width(),
+                        w.height(),
+                        w.css_classes()
+                    );
+                }
+            }
             "select" => select(win, arg),
             "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg))),
             "commit" => win.focused_terminal().iter().for_each(|t| {
                 t.set_preedit(None);
                 t.commit_text(arg);
             }),
+            "exec" => exec(arg).await,
             "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
             "resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
@@ -116,6 +149,17 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
         }
+    }
+}
+
+async fn exec(command: &str) {
+    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE;
+    match gio::Subprocess::newv(&["sh".as_ref(), "-c".as_ref(), command.as_ref()], flags) {
+        Ok(process) => match process.communicate_utf8_future(None).await {
+            Ok((output, _)) => eprint!("{}", output.as_deref().unwrap_or_default()),
+            Err(err) => eprintln!("KUKKA_DEBUG_SCRIPT: exec {command:?}: {err}"),
+        },
+        Err(err) => eprintln!("KUKKA_DEBUG_SCRIPT: exec {command:?}: {err}"),
     }
 }
 
@@ -158,12 +202,13 @@ fn select(win: &KukkaWindow, arg: &str) {
     term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
 }
 
-/// Waits until no pane has a frame pending and events are drained for a few polls in a row.
-async fn settle(win: &KukkaWindow) {
+/// Waits until no pane (in any window) has a frame pending for a few polls in a row.
+async fn settle(_win: &KukkaWindow) {
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
         glib::timeout_future(POLL).await;
-        let busy = win.terminals().iter().any(|t| t.frame_pending());
+        let windows = KukkaApplication::get().map(|app| app.kukka_windows()).unwrap_or_default();
+        let busy = windows.iter().flat_map(KukkaWindow::terminals).any(|t| t.frame_pending());
         quiet = if busy { 0 } else { quiet + 1 };
     }
 }

@@ -17,4 +17,4 @@ rename_variants = "ScreamingSnakeCase"
 [export]
 prefix = ""
 # Types only used as plain integers in event fields.
-include = ["KukkaProgressState"]
+include = ["KukkaProgressState", "KukkaUi"]

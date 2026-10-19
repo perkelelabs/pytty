@@ -17,9 +17,11 @@ enum MainMenu {
         main.addItem(submenu(appName, [
             item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            action("open_config", title: "Settings\u{2026}"),
+            item("Settings\u{2026}", #selector(AppDelegate.showSettings(_:)), ","),
+            action("open_config", title: "Open Config File"),
             action("reload_config"),
             item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:))),
+            item("Install Command Line Tool\u{2026}", #selector(AppDelegate.installCommandLineTool(_:))),
             .separator(),
             submenuItem("Services", services),
             .separator(),
@@ -55,7 +57,10 @@ enum MainMenu {
             action("paste"),
             action("select_all"),
             .separator(),
-            submenuItem("Find", menu("Find", [action("find"), action("find_next"), action("find_previous")])),
+            submenuItem("Find", menu("Find", [
+                action("find"), action("find_next"), action("find_previous"),
+                item("Use Selection for Find", #selector(TerminalView.useSelectionForFind(_:)), "e"),
+            ])),
             .separator(),
             action("clear_scrollback"),
         ]))
@@ -120,20 +125,25 @@ enum MainMenu {
         return main
     }
 
-    /// Applies the core's titles and shortcuts to every action item.
+    /// Applies the core's titles and shortcuts to every action item. Native items keep
+    /// their shortcuts (Settings… is cmd+, on macOS); a core action bound to the same keys
+    /// shows none, so a shortcut always means one thing in the menu bar.
     static func refresh(_ menu: NSMenu, _ core: Core) {
         let actions = core.actions()
-        func walk(_ menu: NSMenu) {
-            for item in menu.items {
-                if let sub = item.submenu { walk(sub) }
-                guard let id = item.representedObject as? String, let info = actions[id] else { continue }
-                if !(item.keepsTitle) { item.title = info.title }
-                let (key, mods) = keyEquivalent(info)
-                item.keyEquivalent = key
-                item.keyEquivalentModifierMask = mods
-            }
+        func allItems(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
         }
-        walk(menu)
+        let items = allItems(menu)
+        let native = Set(items.filter { $0.representedObject == nil && !$0.keyEquivalent.isEmpty }
+            .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" })
+        for item in items {
+            guard let id = item.representedObject as? String, let info = actions[id] else { continue }
+            if !(item.keepsTitle) { item.title = info.title }
+            let (key, mods) = keyEquivalent(info)
+            let taken = native.contains("\(mods.rawValue):\(key)")
+            item.keyEquivalent = taken ? "" : key
+            item.keyEquivalentModifierMask = taken ? [] : mods
+        }
     }
 
     /// A core shortcut as an NSMenuItem key equivalent.

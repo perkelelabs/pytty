@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 2
+#define KUKKA_ABI_VERSION 3
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -56,6 +56,36 @@ typedef enum {
    */
   KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION,
 } KukkaPasteOutcome;
+
+typedef enum {
+  KUKKA_OPTION_KIND_BOOL,
+  /**
+   * Whole number in `min..=max`.
+   */
+  KUKKA_OPTION_KIND_INTEGER,
+  /**
+   * Number in `min..=max`.
+   */
+  KUKKA_OPTION_KIND_FLOAT,
+  KUKKA_OPTION_KIND_TEXT,
+  /**
+   * One of `choices`.
+   */
+  KUKKA_OPTION_KIND_CHOICE,
+  KUKKA_OPTION_KIND_COLOR,
+  KUKKA_OPTION_KIND_FONT_FAMILY,
+  KUKKA_OPTION_KIND_SHORTCUT,
+  /**
+   * A colour scheme name; offer `kukka_app_color_schemes`.
+   */
+  KUKKA_OPTION_KIND_COLOR_SCHEME,
+  KUKKA_OPTION_KIND_TEXT_LIST,
+  KUKKA_OPTION_KIND_COLOR_LIST,
+  /**
+   * Edited in the file only.
+   */
+  KUKKA_OPTION_KIND_TABLE,
+} KukkaOptionKind;
 
 typedef enum {
   /**
@@ -132,6 +162,23 @@ typedef enum {
    */
   KUKKA_EVENT_KIND_CONFIG_FAILED,
   KUKKA_EVENT_KIND_QUIT,
+  /**
+   * `pane`'s profile (automatic switching) or badge changed: reload its font
+   * (`kukka_surface_reload_font`) and badge (`kukka_app_pane_badge`).
+   */
+  KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED,
+  /**
+   * Bring `window` to the front and give it keyboard focus (a search match there).
+   */
+  KUKKA_EVENT_KIND_ACTIVATE_WINDOW,
+  /**
+   * `kukka toggle-hotkey-window` from the CLI.
+   */
+  KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW,
+  /**
+   * `kukka notify`: show a desktop notification (`title`, `text` = body).
+   */
+  KUKKA_EVENT_KIND_APP_NOTIFICATION,
 } KukkaEventKind;
 
 typedef enum {
@@ -177,6 +224,15 @@ typedef enum {
   KUKKA_MOUSE_BUTTON_BACK,
   KUKKA_MOUSE_BUTTON_FORWARD,
 } KukkaMouseButton;
+
+typedef enum {
+  /**
+   * Ignore case unless the pattern has an uppercase letter.
+   */
+  KUKKA_SEARCH_CASE_SMART,
+  KUKKA_SEARCH_CASE_SENSITIVE,
+  KUKKA_SEARCH_CASE_INSENSITIVE,
+} KukkaSearchCase;
 
 typedef enum {
   /**
@@ -254,6 +310,74 @@ typedef struct {
 } KukkaActionState;
 
 /**
+ * One allowed value of a `CHOICE` option. Valid during the callback.
+ */
+typedef struct {
+  /**
+   * As written in the file.
+   */
+  const char *value;
+  /**
+   * As shown in the UI.
+   */
+  const char *label;
+} KukkaChoice;
+
+/**
+ * One option as a settings UI shows it. Strings valid during the callback; values are
+ * TOML literals (`14`, `true`, `"text"`, `["a"]`), empty when unset.
+ */
+typedef struct {
+  /**
+   * Dotted key, e.g. "font.size".
+   */
+  const char *key;
+  /**
+   * "font"; "" for top-level options.
+   */
+  const char *section;
+  const char *section_title;
+  const char *title;
+  const char *help;
+  KukkaOptionKind kind;
+  double min;
+  double max;
+  const KukkaChoice *choices;
+  size_t choice_count;
+  const char *default_value;
+  const char *value;
+} KukkaConfigOption;
+
+typedef void (*KukkaConfigOptionCallback)(void *userdata, const KukkaConfigOption *option);
+
+/**
+ * A colour scheme a picker lists. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * What `theme.dark` / `theme.light` name it by.
+   */
+  const char *name;
+  const char *title;
+  bool dark;
+  bool builtin;
+} KukkaColorScheme;
+
+typedef void (*KukkaColorSchemeCallback)(void *userdata, const KukkaColorScheme *scheme);
+
+/**
+ * A shortcut as a macOS virtual key code plus `KUKKA_MODS_*` bits, for global hotkeys.
+ */
+typedef struct {
+  /**
+   * False when the text is empty or not a valid shortcut.
+   */
+  bool valid;
+  uint16_t keycode;
+  uint16_t mods;
+} KukkaShortcut;
+
+/**
  * One event. Strings are valid only during the callback.
  */
 typedef struct {
@@ -310,6 +434,18 @@ typedef struct {
   float x;
   float y;
 } KukkaMouseEvent;
+
+typedef struct {
+  uint64_t total_matches;
+  /**
+   * Selected match counted from the newest (0 is the newest); -1 for none.
+   */
+  int64_t selected;
+  /**
+   * More than 100 000 matches; only the newest are kept.
+   */
+  bool truncated;
+} KukkaSearchStatus;
 
 /**
  * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
@@ -419,6 +555,17 @@ void kukka_string_free(char *s);
 KukkaApp *kukka_app_new(const char *config_path, KukkaNotifyCallback notify, void *userdata);
 
 /**
+ * Starts the scripting server for the `kukka` CLI (docs/scripting.md) at `socket_path`,
+ * or the default location (`~/.local/state/kukka/ipc.sock`, `KUKKA_SOCKET`) when NULL.
+ * Sessions started afterwards get `KUKKA_SOCKET`. Requests run in `kukka_app_poll_events`.
+ * Returns false (logged) when the socket cannot be bound, e.g. another instance owns it.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `socket_path` is NULL or a valid string.
+ */
+bool kukka_app_start_ipc(KukkaApp *app, const char *socket_path);
+
+/**
  * Closes every window and hangs up every session. No notify calls after it returns.
  *
  * # Safety
@@ -525,6 +672,14 @@ void kukka_app_set_appearance(KukkaApp *app, bool dark);
 float kukka_app_window_padding(KukkaApp *app);
 
 /**
+ * The pane's badge text (owned, `kukka_string_free`), or NULL without one.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_pane_badge(KukkaApp *app, uint64_t pane);
+
+/**
  * Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes
  * its windows translucent with a blur behind the terminal.
  *
@@ -532,6 +687,14 @@ float kukka_app_window_padding(KukkaApp *app);
  * `app` is a live `KukkaApp` (main thread).
  */
 float kukka_app_window_opacity(KukkaApp *app);
+
+/**
+ * `[window] blur`: blur what is behind translucent windows.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_window_blur(KukkaApp *app);
 
 /**
  * Whether closing windows with running programs should be confirmed (`[window] confirm_close`).
@@ -614,6 +777,68 @@ bool kukka_app_cursor_blinking(KukkaApp *app, uint64_t pane);
 void kukka_app_set_cursor_blink_on(KukkaApp *app, uint64_t pane, bool on);
 
 /**
+ * Calls `callback` for every config option in schema order, with its current value.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_config_options(KukkaApp *app, KukkaConfigOptionCallback callback, void *userdata);
+
+/**
+ * The current value of `key` as a TOML literal (owned, `kukka_string_free`); the default
+ * when unset; NULL for an unknown key.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `key` is a valid string.
+ */
+char *kukka_app_config_get(KukkaApp *app, const char *key);
+
+/**
+ * Sets one option in the config file (comments kept) and applies it; `value` is a TOML
+ * literal, empty to reset to the default. On failure returns false and, if `error` is not
+ * NULL, stores an owned message there (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `key` and `value` are valid strings; `error`
+ * is NULL or writable.
+ */
+bool kukka_app_set_config(KukkaApp *app, const char *key, const char *value, char **error);
+
+/**
+ * The config file path (owned), or NULL without one.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_config_path(KukkaApp *app);
+
+/**
+ * Built-in schemes and the files in the themes directory next to the config.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_color_schemes(KukkaApp *app, KukkaColorSchemeCallback callback, void *userdata);
+
+/**
+ * Whether window chrome should be dark: `theme.appearance` (system, dark, light) applied
+ * to the system appearance the frontend reports.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_chrome_is_dark(KukkaApp *app, bool system_dark);
+
+/**
+ * Parses a shortcut (`ctrl+grave`, `cmd+shift+t`, `f12`) into the key's position on a US
+ * layout, which is what system-wide hotkey APIs register.
+ *
+ * # Safety
+ * `text` is NULL or a valid string.
+ */
+KukkaShortcut kukka_parse_shortcut(const char *text);
+
+/**
  * Drains everything that happened (layout, session events, clipboard, config reloads) and
  * calls `callback` for each. Call it on every notify with `pane` == 0 and after redrawing
  * a pane (session events ride on pane notifications).
@@ -660,6 +885,33 @@ KukkaMouseOutcome kukka_app_mouse(KukkaApp *app, uint64_t pane, const KukkaMouse
 KukkaMouseOutcome kukka_app_scroll(KukkaApp *app, uint64_t pane, double delta_lines);
 
 /**
+ * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
+ * empty pattern closes the search. Call it on every edit of the find field. An invalid
+ * regex returns false and, when `error` is not NULL, an owned message there
+ * (`kukka_string_free`); the previous search stays.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `pattern` is a valid string; `status` and
+ * `error` are NULL or writable.
+ */
+bool kukka_app_search(KukkaApp *app,
+                      uint64_t pane,
+                      const char *pattern,
+                      bool regex,
+                      KukkaSearchCase case_,
+                      KukkaSearchStatus *status,
+                      char **error);
+
+/**
+ * The match count and selection now, including matches in output that arrived since the
+ * search started. Cheap when nothing new arrived; call it after frames while the bar is open.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaSearchStatus kukka_app_search_status(KukkaApp *app, uint64_t pane);
+
+/**
  * The window's tabs and split trees, or NULL for an unknown window. Free with
  * `kukka_snapshot_free`.
  *
@@ -687,7 +939,8 @@ KukkaGrid kukka_app_initial_grid(KukkaApp *app, uint64_t pane, float font_points
 
 /**
  * Creates the surface for `pane`, drawing into `layer` (the view's `CAMetalLayer`) at
- * `width` x `height` device pixels and `scale`, with the window's font size in points.
+ * `width` x `height` device pixels and `scale`, with the pane's font (its profile's font at
+ * the window's size).
  * The renderer itself is created by the first `kukka_surface_draw`. NULL for an unknown
  * pane.
  *
@@ -700,8 +953,7 @@ KukkaSurface *kukka_surface_new(KukkaApp *app,
                                 void *layer,
                                 uint32_t width,
                                 uint32_t height,
-                                float scale,
-                                float font_points);
+                                float scale);
 
 /**
  * Frees the surface and its renderer. The frontend's render thread must no longer use it.
@@ -721,13 +973,13 @@ void kukka_surface_free(KukkaSurface *surface);
 void kukka_surface_resize(KukkaSurface *surface, uint32_t width, uint32_t height, float scale);
 
 /**
- * The window's font size changed (or the config was reloaded: re-reads `[font]` and the
- * padding). Takes effect on the next draw.
+ * The pane's font may have changed (window font size, config reload, profile switch):
+ * re-reads it and the padding. Takes effect on the next draw.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `surface` is live.
  */
-void kukka_surface_set_font_size(KukkaSurface *surface, KukkaApp *app, float points);
+void kukka_surface_reload_font(KukkaSurface *surface, KukkaApp *app, uint64_t pane);
 
 /**
  * Applies pending size and font changes, brings the frame up to date and renders it if

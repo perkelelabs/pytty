@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVirtualSurface,
+    DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVirtualSurface,
     IDCompositionVisual2,
 };
 use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory};
@@ -119,6 +119,13 @@ impl Layer {
     /// either; it lives as long as this layer.
     pub fn visual_ptr(&self) -> std::ptr::NonNull<std::ffi::c_void> {
         std::ptr::NonNull::new(self.visual.as_raw()).expect("live COM pointer")
+    }
+
+    /// Put `child` above this layer's content (a visual's children draw over its content,
+    /// so an overlay on a pane covers the renderer's swap chain).
+    pub fn add_child(&self, child: &Layer) -> Result<()> {
+        // SAFETY: both visuals are live and belong to the same device.
+        unsafe { self.visual.AddVisual(&child.visual, true, None) }
     }
 
     pub fn set_bounds(&self, rect: Rect) -> Result<()> {
@@ -219,32 +226,40 @@ impl WindowTree {
         }
     }
 
-    /// Slide the whole window content vertically on the compositor: in from `-height` to 0
-    /// (ease-out) or out from 0 to `-height` (ease-in), over `seconds`. Commits.
-    pub fn slide(&self, gpu: &Gpu, height: f32, slide_in: bool, seconds: f64) -> Result<()> {
-        let (h, d) = (height, seconds as f32);
+    /// Slide the whole window content on the compositor between `away` (the offset where it
+    /// is fully outside the window, e.g. `(0, -height)` for a top dropdown) and `(0, 0)`:
+    /// in with ease-out or out with ease-in, over `seconds`. Commits.
+    pub fn slide(&self, gpu: &Gpu, away: (f32, f32), slide_in: bool, seconds: f64) -> Result<()> {
+        let d = seconds as f32;
         // SAFETY: animation objects on the window's own device, committed on the UI thread.
         unsafe {
-            let animation = gpu.dcomp.CreateAnimation()?;
-            if slide_in {
-                // y(t) = -h (1 - t/d)^3, expanded into DComp's cubic coefficients.
-                animation.AddCubic(0.0, -h, 3.0 * h / d, -3.0 * h / (d * d), h / (d * d * d))?;
-                animation.End(seconds, 0.0)?;
-            } else {
-                // y(t) = -h (t/d)^3
-                animation.AddCubic(0.0, 0.0, 0.0, 0.0, -h / (d * d * d))?;
-                animation.End(seconds, -h)?;
-            }
-            self.root.SetOffsetY(&animation)?;
+            let axis = |far: f32| -> Result<IDCompositionAnimation> {
+                let animation = gpu.dcomp.CreateAnimation()?;
+                if slide_in {
+                    // v(t) = far (1 - t/d)^3, expanded into DComp's cubic coefficients.
+                    animation.AddCubic(0.0, far, -3.0 * far / d, 3.0 * far / (d * d), -far / (d * d * d))?;
+                    animation.End(seconds, 0.0)?;
+                } else {
+                    // v(t) = far (t/d)^3
+                    animation.AddCubic(0.0, 0.0, 0.0, 0.0, far / (d * d * d))?;
+                    animation.End(seconds, far)?;
+                }
+                Ok(animation)
+            };
+            self.root.SetOffsetX(&axis(away.0)?)?;
+            self.root.SetOffsetY(&axis(away.1)?)?;
         }
         gpu.commit();
         Ok(())
     }
 
-    /// Put the content at a fixed vertical offset (cancels a slide). Does not commit.
-    pub fn set_offset_y(&self, y: f32) -> Result<()> {
-        // SAFETY: property change on a live visual.
-        unsafe { self.root.SetOffsetY2(y) }
+    /// Put the content at a fixed offset (cancels a slide). Does not commit.
+    pub fn set_offset(&self, x: f32, y: f32) -> Result<()> {
+        // SAFETY: property changes on a live visual.
+        unsafe {
+            self.root.SetOffsetX2(x)?;
+            self.root.SetOffsetY2(y)
+        }
     }
 
     pub fn add_pane(&self, pane: &Layer) -> Result<()> {

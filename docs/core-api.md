@@ -67,8 +67,12 @@ Rules:
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). |
+| `busy_panes(PaneScope::All / Window(id) / Tab(id)) -> Vec<PaneId>` | Panes where a program other than the shell runs ("2 programs are still running" before closing a window, a tab or quitting). |
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
+| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
+| `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
+| `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
 | `session_handle(pane) -> Arc<Session>` | The same session as a shared handle for a render thread (below). |
 
@@ -170,15 +174,22 @@ tab for `select_tab:N`).
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
 | `select_all` | Select All | in the core |
-| `find` | Find | `ShowFind`; the find bar calls `search` |
+| `find` | Find | `ShowFind`; the find bar calls `search_query` |
 | `find_next` `find_previous` | Find Next... | `SearchUpdated` (next walks into older output) |
+| `open_link` | Open Link | `Pane { event: OpenUrl / OpenFile }` for the underlined link or a selection that is one (disabled otherwise) |
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
+| `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Bigger... | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
-| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)` |
+| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |
+| `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
+| `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)`; `cmd+/` / `ctrl+shift+/` |
+| `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: search `actions(pane)` by title, run with `perform_id`; `cmd+shift+p` / `ctrl+shift+p` |
+| `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
+| `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
 | `quit` | Quit | `Quit` (the frontend confirms and exits) |
 
@@ -197,16 +208,24 @@ the config overrides them.
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52, write only), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
-| `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`). |
+| `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
+| `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. |
+| `PaneAppearanceChanged { pane }` | A profile rule switched the pane's profile, or its badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
 `ChildExited` event.
+
+Inactive-pane dimming is drawn by the frontend, not baked into frames: over every pane that
+is not its tab's focused pane, a veil of the pane's background colour at opacity
+`config.window.dim_inactive_panes` (0 is off). Re-check it on `LayoutChanged` and
+`ConfigReloaded`.
 
 ## Search
 
@@ -222,7 +241,7 @@ let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): liter
 - `regex: false` matches the text literally; `true` takes a Rust `regex` pattern (linear
   time, so no backreferences or lookaround). An invalid pattern returns
   `Error::Vt(kukka_vt::Error::InvalidPattern(message))` for the bar to show; the previous
-  search stays.
+  search stays. `query.validate()` checks a pattern without searching.
 - `SearchCase::Smart` (default) ignores case unless the pattern has an uppercase letter;
   `Sensitive` and `Insensitive` force it. Case folding is Unicode-aware.
 - Matches continue across soft wraps (a long line the terminal wrapped), not across line
@@ -233,19 +252,164 @@ let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): liter
   `search_match_active` for the selected one.
 - `find_next` (`cmd+g`, `f3`) selects the next match towards older output, starting at
   the bottom of the viewport; `find_previous` (`cmd+shift+g`, `shift+f3`) goes towards
-  newer output. Both wrap around, scroll the match into view and emit `SearchUpdated`.
-  `Session::search_next(older)` moves the selection the same way and returns the status.
+  newer output. Both wrap around and scroll the match into view. Past the matches found so
+  far they search on first, so they never wrap early. `Session::search_next(older)` does
+  the same; `Session::search_select(index)` selects a match by index.
 - `SearchStatus { total_matches, selected, complete, truncated }`: `selected` counts from
   the newest match (0 is the newest), so the bar can show "selected + 1 of total".
-  `complete` is always true for now (a search finishes before returning). `truncated`
-  means there were more than 100 000 matches and only the newest 100 000 are kept.
-- Output that arrives while the bar is open is searched as it comes: new rows and the
-  active screen (programs redraw it in place), so the cost follows the output, not the
-  scrollback. Matches follow old scrollback being dropped, and the selected match stays
-  selected. Refresh the bar's count with `session.search_status()` after frames; it only
-  does work when there was output.
-- Starting a search reads the whole scrollback once, under the session lock: about 25 ms
-  per 100 000 rows of typical output (Apple M5 Pro, release build).
+  `complete` is false while older history is still being searched (the count grows).
+  `truncated` means there were more than 100 000 matches and only the newest 100 000 are
+  kept.
+- Every change of a pane's status (new output, background progress, find next/previous)
+  arrives as `WorkspaceEvent::SearchUpdated { pane, status }` (session level:
+  `Event::SearchUpdated`, only the latest is queued). `session.search_status()` reads it
+  on demand.
+
+How it stays off the hot path: starting a search covers the screen and the newest 2 000
+rows of history at once (about a millisecond, so a short scrollback is complete
+immediately). The rest of the history is searched on a worker thread per session, newest
+first, in steps of 2 000 rows that each hold the terminal lock about a millisecond and then
+hand it to the reader and renderer. After that, frames only search what can have changed:
+new output and the active screen, which programs redraw in place; the history never
+changes. Matches follow old scrollback being dropped, and the selected match stays
+selected. After a flood of output with nothing rendered (more than 10 000 rows), the search
+starts over in the background instead of catching up in one go. A full search of 100 000
+rows takes 25 to 50 ms of worker time (Apple M5 Pro, release build, idle to heavily
+loaded). The engine's own
+search (libghostty) is not used: it is literal only and cannot match across soft wraps.
+
+### Find Globally
+
+```rust
+let results: Vec<PaneMatches> = ws.search_all(&query)?;   // every pane of every window
+ws.reveal_match(results[0].pane, 0)?;                     // jump to its newest match
+```
+
+- `search_all` starts the query in every pane, in window, tab and split order, and returns
+  at once: `PaneMatches { pane, tab, window, match_count, complete, first_match_preview }`.
+  An invalid regex is an error and changes nothing; an empty pattern ends every search.
+- The panes search their history in the background; on `SearchUpdated` re-read
+  `ws.search_results()` (every pane with an active search, same shape).
+- `first_match_preview: Option<MatchPreview { text, range }>` is the newest match's
+  logical line, cut to 40 characters of context on each side and trimmed; `range` is the
+  match in `text`, in bytes. `session.search_preview(index)` gives any other match.
+- `reveal_match(pane, index)` selects the pane's tab, focuses the pane, emits
+  `ActivateWindow(window)` and selects match `index` (0 is the newest), scrolled into view.
+
+## Links and smart selection
+
+What the text under the pointer means: an OSC 8 hyperlink, else the first smart selection
+rule with a match covering the cell, tried in order: configured rules, then the built-in
+`url` (`http(s)`, `ftp`, `sftp`, `ssh`, `git`, `file`, `mailto:`, `www.`; trailing
+sentence punctuation and unbalanced closing brackets dropped), `email`, `file` (a path with
+optional `:line` or `:line:column`, absolute, `~/`, or relative to the directory the shell
+reported with OSC 7; only when the file exists), `git_hash`, `ipv4`, `ipv6`. Rules match
+the logical line, so a link wrapped over several rows is one link.
+
+```rust
+let modifier = ws.link_modifier();                  // Cmd on macOS, Ctrl elsewhere
+// pointer motion: underline links only while the modifier is held
+let hit: Option<Hit> = ws.set_hover(pane, held.then_some(cell));
+// a click with the modifier held opens instead of selecting
+if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse */ }
+```
+
+- `Hit { text, start, end, target: Option<LinkTarget>, rule }`: `start`/`end` are the
+  first and last cell in screen coordinates (`ScreenPoint { col, row }`, rows from the top
+  of the scrollback, so they stay valid while scrolling; `session.to_viewport(p)`
+  converts). `target` is `LinkTarget::Url(String)` or `LinkTarget::File { path, line,
+  column }`; `None` for select-only matches. `rule` is the rule name, `osc8` for
+  hyperlinks.
+- `ws.hit_test(pane, cell)` answers without side effects (context menus, tooltips).
+- `ws.set_hover(pane, Some(cell))` underlines the openable link there: its cells carry
+  `Attrs::HOVERED_LINK` in the next frames; `None` (or hovering another pane) removes it.
+  `session.mouse_shape()` is then `MouseShape::Pointer`; otherwise it is what the program
+  asked for with OSC 22, else the text cursor.
+- `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
+  a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
+  or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
+  with the system handler and files in the configured editor.
+- Clicks: double selects a word, triple a line, quadruple the smart selection match under
+  the pointer (any rule, also git hashes and addresses).
+- `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`
+  converts surface pixels to a cell.
+- `SessionConfig::link_rules: Arc<LinkRules>`: `LinkRules::with_defaults(extra)` puts
+  configured `LinkRule { name, regex, action }` rules first; `LinkAction` is `Url`,
+  `Email`, `File`, `Template(url)` (`$0` the match, `$1`... its groups, e.g. issue
+  numbers to a tracker URL) or `Select`. `session.set_link_rules` swaps them on reload.
+
+## Shell integration and program status
+
+With shell integration (OSC 133 `A`/`B`/`C`/`D`, as iTerm2, kitty, Ghostty and WezTerm
+scripts send) the core knows where prompts, commands and their output are:
+
+- Prompt rows carry an `OverlayKind::PromptMark { success }` overlay (`None` while the
+  command runs, then whether it exited 0). `scroll_to_prompt:-1/1` jump between prompts.
+- `Event::Semantic(mark)` passes every mark on.
+- `Event::CommandFinished { exit_code, duration, command_line }` follows `D`: `duration`
+  runs from `C`, `command_line` is the text between the end of the prompt (`B`) and the
+  output (soft wraps joined; `None` without `B`).
+- Long commands are announced: a command that ran at least
+  `SessionConfig::notify_long_commands` (config `notifications.long_command_seconds`, 0
+  turns it off) also posts an `Event::Notification { title: command line, body: "Failed
+  with exit status 2 after 2 min 13 s" }`, with `notify_only_unfocused` (config
+  `notifications.only_when_unfocused`) only while the pane has no keyboard focus
+  (`Session::focus`). Frontends show `Notification` events and need no timing of their
+  own. `Session::set_command_notifications` changes it on reload.
+- `session.select_command_output(Some(cell))` selects the output of the command at a cell,
+  `None` (and the `select_last_output` action) the last command's.
+
+Programs report their own state, the "which pane waits for me" of agent workflows:
+
+- OSC 7501, the Program Status Protocol (revision 0.4): records with `state` (`idle`,
+  `working`, `done`, `blocked` with a `kind`: `permission`, `question`, `auth`, `error`),
+  `progress`, `app`, `title`, `msg`, and `id` paths for several records. Reports are
+  validated as the specification says (limits, base64, no control characters) and feature
+  detection (`OSC 7501 ; ?`) is answered. `working` and `blocked` end at the next prompt or
+  when the program exits; `done` and `error` stay until the user types in the pane.
+- OSC 21337, iTerm2's session status: `status` (a label), `indicator` (dot colour),
+  `status-color`, `detail`.
+- OSC 9;4 progress, also as `Event::Progress`.
+
+`Event::StatusChanged(PaneStatus)` carries the whole state after every change (only the
+latest is queued); `session.status()` reads it. `PaneStatus { records: Vec<ProgramRecord {
+id, state, kind, progress, app, title, msg }>, label, label_color, indicator, detail,
+progress }`, root record first; a record without `app` takes its nearest ancestor's.
+`status.attention()` is the record that needs the user most (blocked, then error, done,
+working, idle): what a tab indicator or an inbox of panes shows. OSC 9 and OSC 777
+notifications stay `Event::Notification`.
+
+## Session restore
+
+The workspace can be saved on quit and opened again at the next launch, kept apart from the
+config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, by default
+`~/.local/state/kukka`, on macOS and Linux; `%LOCALAPPDATA%\kukka` on Windows):
+
+```rust
+// launch
+let dir = kukka_core::default_state_dir();
+let restored = dir.as_deref().map(|d| ws.restore_session(d)).transpose()?.unwrap_or_default();
+if restored.is_empty() { ws.open_window(None)?; }
+for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
+// whenever a window moves or resizes
+ws.set_window_frame(window, WindowFrame { x, y, width, height });
+// quit
+ws.save_session(&dir, true)?;   // true: with each terminal's screen and scrollback
+```
+
+- `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
+  and each tab's split tree in pre-order with every pane's directory
+  (`working_directory()`), profile and focus. Restored panes start their profile's shell
+  in that directory.
+- With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
+  and restored above the new shell: screen and scrollback as they were, the modes the old
+  program set back to defaults (alternate screen left, no mouse reporting or bracketed
+  paste, plain keys). The snapshot format carries no compatibility guarantee across engine
+  versions; one that does not decode is left out. Saving without contents removes old
+  snapshots.
+- A missing, unreadable or incompatible (other `version`) file restores nothing.
+- `Session::snapshot()` and `Session::spawn_restored(config, wakeup, snapshot)` do the same
+  for a single session.
 
 ## Rendering on another thread
 
@@ -280,21 +444,47 @@ A `Session` is one terminal: child process on a PTY, terminal state, and three t
 waiter). It is `Send + Sync`; every method takes `&self`. The workspace creates them; use
 `Session::spawn(SessionConfig, wakeup)` directly only for embedding a single terminal.
 
+Scrollback memory is bounded by `SessionConfig::scrollback_bytes` (config
+`terminal.scrollback_mb`, 64 MiB per session by default): beyond it the oldest history is
+dropped. On top of that, one thread for the whole process compresses the scrollback of
+sessions that have had no output for 10 seconds, a bounded step at a time with the
+terminal handed to the reader and renderer in between; compressed history reads back
+transparently (scrolling, search, selection), so it costs less memory for the same
+history. Nothing is spilled to disk.
+
+Sessions start with grapheme clustering (mode 2027) on (`SessionConfig::grapheme_clustering`):
+an emoji ZWJ sequence, a flag or an emoji with VS16 takes one cell of its cluster width, as in
+Ghostty, iTerm2 and ConPTY's grapheme mode. It stays on after resets; a program can turn it
+off until the next one.
+
 | Call | Does |
 |---|---|
 | `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`/`new_images`/`dropped_images` stay empty until inline images (M3). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus and clipboard handling). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
+| `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
+| `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |
+| `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the text cursor. |
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
 | `close()` | Hang up and stop notifying while other handles live on (dropping the last handle does the same). |
 | `select_all`, `clear_selection`, `has_selection`, `selected_text` | Selection; text is copied with soft wraps joined and trailing spaces trimmed. |
+| `answer_clipboard_read(target, Some(text) / None)` | Answer an OSC 52 clipboard read (`Event::ClipboardReadRequest { target, confirm }`): read that clipboard (with `confirm`, after asking the user) and send its text, or refuse with `None` (nothing is sent). Only requests the program made are answered, each once. The policy is `SessionConfig::clipboard_read` (config `clipboard.osc52_read`: `ask` by default, `allow`, `deny`: no request events); `set_clipboard_read` changes it on reload. |
+| `set_clipboard_write(bool)` | Whether OSC 52 writes become `ClipboardWrite` events (`SessionConfig::clipboard_write`, config `clipboard.osc52_write`); refused writes are dropped in the core. |
+| `remote_host() -> Option<RemoteHost { user, host }>` | The machine (and user) the shell reports it runs on: OSC 1337 RemoteHost (`user@host`), or the host of an OSC 7 directory on another machine; `RemoteHost::is_local()`. Changes arrive as `Event::RemoteHostChanged`. |
+| `select(start, end, block)`, `selection() -> Option<SelectionRange { start, end, block }>` | Set and read the selection in viewport cells (`selection` is cut to the viewport, `None` when out of view): accessibility selection APIs (ITextRangeProvider::Select, setSelectedTextRange, AT-SPI). |
+| `accessibility_text() -> AccessibilityText` | The viewport for screen readers: `text` (one line per row, trailing blanks left out except up to the cursor), `line_starts`, `cursor` and `selection` as offsets in Unicode scalar values (AT-SPI) and the same in UTF-16 units (`line_starts_utf16`, `cursor_utf16`, `selection_utf16`: NSAccessibility, UI Automation). Computed on demand. |
+| `content_generation() -> u64` | Changes whenever the visible text may have changed (output, resize, reset, scrolling): compare after frames to post UIA TextChanged or NSAccessibility value-changed notifications. |
 | `search_query`, `search`, `search_next(older)`, `search_status`, `search_active` | [Search](#search). |
 | `hyperlink_at(x, y)` | OSC 8 link under a surface position (cells carry `Attrs::HYPERLINK`). |
 | `title`, `cwd`, `child_pid`, `exit_status`, `hangup` | Session facts; dropping the session hangs up the child. |
+| `foreground_process() -> Option<ProcessInfo { pid, name }>` | The program in front: on Unix the leader of the terminal's foreground process group, on Windows the newest process at the end of the chain started under the shell; the shell itself when nothing else runs. |
+| `is_busy()` | A program other than the shell runs (in front, or a command the shell reported started with OSC 133 `C` and not finished): confirm before closing. |
+| `working_directory()` | Where the pane is: the OSC 7 directory when its host is this machine (empty, `localhost` or this host's name), else the foreground process's or the shell's working directory (macOS, Linux; Windows has only OSC 7 and OSC 9;9). New tabs and splits start here. |
 | `set_theme(Theme)`, `clear_scrollback`, `reset` | Used by the workspace for config reloads and actions. |
+| `compress_scrollback()` | Compress the scrollback now (on a low-memory warning); idle sessions are compressed in the background anyway, see below. |
 | `poll_events` | The session's own events (the workspace drains these for you). |
 
 ## Config
@@ -395,6 +585,18 @@ with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
 returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the
 resolved `Theme` via `config.theme(system_appearance, profile)`.
 
+### Links and semantic history
+
+`[[links.rules]]` add smart selection rules (`name`, `regex`, then `url` with `$0`/`$1`...
+for a URL template, or `action` = `select`/`url`/`email`/`file`), tried before the built-in
+ones; `config.link_rules()` compiles them once and new sessions get them through
+`session_config`, existing panes on reload. Invalid regexes are warnings. For
+`Event::OpenFile { path, line, column }`, `config.editor_command(path, line, column)` gives
+the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
+system's handler; with `links.editor_in_terminal` run it in a new tab
+(`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
+detached process.
+
 ### Sections
 
 `[font]`, `[window]` (incl. `opacity`, `blur`, `padding`), `[terminal]`, `[theme]`,
@@ -440,13 +642,17 @@ kitty keyboard protocol), mouse encoding (X10/UTF-8/SGR/SGR-pixels, all tracking
 focus reports, paste encoding and safety, OSC 8 hyperlinks, synchronized output, replies
 to DA1/2/3, DSR, XTVERSION, XTWINOPS size reports, colour-scheme reports, and events for
 title, working directory, bell, OSC 9/777 notifications, OSC 9;4 progress, OSC 52 and
-OSC 1337 Copy writes, OSC 133 marks and OSC 1337 pass-through. `default_palette()` and
+OSC 1337 Copy writes, OSC 133 marks with the command line read off the screen, OSC 7501
+and OSC 21337 status reports and OSC 1337 pass-through. `default_palette()` and
 `parse_color()` expose Ghostty's palette and colour syntax.
 
 ## PTY (`kukka-pty`)
 
 `spawn(&Command, PtySize) -> Pty { reader, writer, master, child }`; each part can live on
-its own thread. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
+its own thread. `master.foreground_process(&child)` names the program in front
+(`tcgetpgrp` on the master; on Windows a ToolHelp walk of the processes under the shell),
+`process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`) and
+`hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with
 `posix_spawn` (`POSIX_SPAWN_SETSID`, signal dispositions and mask reset, only the PTY
 inherited on macOS), opening the slave as its stdin so the PTY becomes its controlling
@@ -464,12 +670,8 @@ the process group) can never signal a recycled pid. Windows: ConPTY from a sidel
 
 ## Known gaps (M0)
 
-- Search covers one pane at a time; finding across all tabs (iTerm2's Find Globally) is
-  not there yet.
-- OSC 52 clipboard reads are ignored (writes are reported); the "read asks" flow is M2.
 - Inline images (OSC 1337 File, kitty graphics, sixel) are M3; OSC 1337 payloads over
   64 KiB are dropped by the event sniffer until then.
-- Idle scrollback compression is not scheduled yet (the byte budget bounds memory).
 - macOS starts the login shell directly, not through `login(1)` (no utmp entry or
   "Last login" line).
 - ConPTY is compile- and link-checked from macOS; runtime tests need real Windows (Wine

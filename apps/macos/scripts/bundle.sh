@@ -46,11 +46,22 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Kukka" "$app/Contents/MacOS/Kukka"
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+# The scripting CLI (docs/scripting.md), built by build-core.sh.
+cli=${CARGO_TARGET_DIR:-$repo/target/macos}/xcframework/$config/kukka
+if [[ -f $cli ]]; then
+  mkdir -p "$app/Contents/Resources/bin"
+  cp "$cli" "$app/Contents/Resources/bin/kukka"
+fi
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 runtime=(--options runtime)
 [[ $config == bench ]] && runtime=()
+# Nested code is signed first, then the app around it.
+if [[ -f $app/Contents/Resources/bin/kukka ]]; then
+  codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
+    --sign "${KUKKA_SIGN_IDENTITY:--}" "$app/Contents/Resources/bin/kukka"
+fi
 codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
   --entitlements "$pkg/Resources/Kukka.entitlements" \
   --sign "${KUKKA_SIGN_IDENTITY:--}" "$app"

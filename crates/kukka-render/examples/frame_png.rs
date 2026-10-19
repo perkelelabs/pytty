@@ -5,8 +5,8 @@
 //!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
 //! ```
 //! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
-//! overlay, transparent, image, busy (200x60 of code). `--bench N` then times N full redraws,
-//! N one-row updates and N cursor-only frames (use `--release`).
+//! overlay, transparent, image, image_layers, icons, busy (200x60 of code). `--bench N` then times N
+//! full redraws, N one-row updates and N cursor-only frames (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -30,6 +30,8 @@ fn scene(name: &str) -> Option<Frame> {
         "overlay" => support::overlay_scene(),
         "transparent" => support::transparent_scene(),
         "image" => support::image_scene(),
+        "image_layers" => support::image_layers_scene(),
+        "icons" => support::icons_scene(),
         "busy" => support::busy_scene(200, 60),
         _ => return None,
     })
@@ -84,13 +86,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Average `render` time (CPU side: building and submitting, not waiting for the GPU).
+/// Average CPU time of `render` (building and submitting; waits for a GPU that fell
+/// behind do not count).
 fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut time = |frame: &mut Frame, step: &dyn Fn(&mut Frame, u32)| -> Result<Duration, Box<dyn std::error::Error>> {
         let mut total = Duration::ZERO;
         for i in 0..n {
             step(frame, i);
-            let started = Instant::now();
+            let started = cpu_time::ThreadTime::now();
             renderer.render(frame)?;
             total += started.elapsed();
         }

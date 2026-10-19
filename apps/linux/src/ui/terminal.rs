@@ -19,11 +19,16 @@ use kukka_core::{
 };
 
 use super::app::{KukkaApplication, with_ws};
-use super::render::{self, PaneRenderer};
+use super::render::PaneRenderer;
 use super::{keys, menus};
+use crate::a11y_text::{self, Granularity};
 use crate::shell;
 
+/// Screen readers hear at most this often about new output (each update is a diff).
+const A11Y_THROTTLE_MS: u64 = 250;
+
 const BLINK_INTERVAL_MS: u64 = 600;
+const FLASH_MS: u64 = 120;
 
 mod imp {
     use super::*;
@@ -49,6 +54,12 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
+        /// Visual bell in progress.
+        pub flash: Cell<bool>,
+        /// Badge text (profile or OSC 1337 SetBadgeFormat), drawn large in the top-right.
+        pub badge: RefCell<Option<String>>,
+        /// `window.dim_inactive_panes`: veil opacity over inactive panes (0 is off).
+        pub dim: Cell<f32>,
         pub im: RefCell<Option<gtk::IMMulticontext>>,
         /// `Some` while the input method filters a key press: collects text it commits for it.
         pub key_commit: RefCell<Option<String>>,
@@ -60,6 +71,10 @@ mod imp {
         pub pointer: Cell<(f64, f64)>,
         pub context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub scale_handler: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
+        /// Screen text and caret as last reported to assistive technologies.
+        pub a11y_text: RefCell<String>,
+        pub a11y_caret: Cell<u32>,
+        pub a11y_scheduled: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -67,6 +82,7 @@ mod imp {
         const NAME: &'static str = "KukkaTerminalWidget";
         type Type = super::TerminalWidget;
         type ParentType = gtk::Widget;
+        type Interfaces = (gtk::AccessibleText,);
 
         fn class_init(klass: &mut Self::Class) {
             klass.set_css_name("terminal");
@@ -154,9 +170,50 @@ mod imp {
                 None => snapshot.append_color(&background, &bounds),
             }
             obj.snapshot_preedit(snapshot);
-            if !self.active.get() {
-                snapshot.append_color(&gdk::RGBA::new(background.red(), background.green(), background.blue(), 0.4), &bounds);
+            if self.flash.get() {
+                let cursor = self.frame.borrow().cursor.map_or(gdk::RGBA::WHITE, |c| rgba(c.color, 1.0));
+                snapshot.append_color(&gdk::RGBA::new(cursor.red(), cursor.green(), cursor.blue(), 0.25), &bounds);
             }
+            obj.snapshot_badge(snapshot);
+            if !self.active.get() && self.dim.get() > 0.0 {
+                snapshot.append_color(&gdk::RGBA::new(background.red(), background.green(), background.blue(), self.dim.get()), &bounds);
+            }
+        }
+    }
+
+    /// AT-SPI text of the visible screen (interim until the core exposes accessibility text
+    /// with scrollback and selection).
+    impl AccessibleTextImpl for TerminalWidget {
+        fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
+            let text = self.a11y_text.borrow();
+            Some(glib::Bytes::from(a11y_text::slice(&text, start, end).as_bytes()))
+        }
+
+        fn contents_at(&self, offset: u32, granularity: gtk::AccessibleTextGranularity) -> Option<(u32, u32, glib::Bytes)> {
+            let granularity = match granularity {
+                gtk::AccessibleTextGranularity::Character => Granularity::Character,
+                gtk::AccessibleTextGranularity::Word => Granularity::Word,
+                _ => Granularity::Line,
+            };
+            let text = self.a11y_text.borrow();
+            let (start, end) = a11y_text::boundaries(&text, offset, granularity);
+            Some((start, end, glib::Bytes::from(a11y_text::slice(&text, start, end).as_bytes())))
+        }
+
+        fn caret_position(&self) -> u32 {
+            self.a11y_caret.get()
+        }
+
+        fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
+            Vec::new()
+        }
+
+        fn attributes(&self, _offset: u32) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
+            Vec::new()
+        }
+
+        fn default_attributes(&self) -> Vec<(glib::GString, glib::GString)> {
+            Vec::new()
         }
     }
 
@@ -172,11 +229,30 @@ mod imp {
 glib::wrapper! {
     pub struct TerminalWidget(ObjectSubclass<imp::TerminalWidget>)
         @extends gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+        @implements gtk::Accessible, gtk::AccessibleText, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 fn rgba(c: kukka_core::frame_types::Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, alpha)
+}
+
+/// Each row's cells as text for accessibility: blank cells are spaces, the second half of a
+/// wide character is empty.
+fn screen_cells(frame: &Frame) -> Vec<Vec<&str>> {
+    frame
+        .rows
+        .iter()
+        .map(|row| {
+            row.cells
+                .iter()
+                .map(|cell| match (cell.width, cell.text.as_str()) {
+                    (kukka_core::frame_types::CellWidth::Spacer, _) => "",
+                    (_, "") => " ",
+                    (_, text) => text,
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn mouse_button(button: u32) -> Option<MouseButton> {
@@ -201,6 +277,7 @@ impl TerminalWidget {
             app.register_terminal(pane, &term);
         }
         term.create_renderer();
+        term.refresh_decorations();
         term
     }
 
@@ -226,15 +303,61 @@ impl TerminalWidget {
         imp.tick.replace(Some(id));
     }
 
+    /// The pane has drawn at least one frame.
+    pub fn has_texture(&self) -> bool {
+        self.imp().texture.borrow().is_some()
+    }
+
     /// A render is scheduled for the next frame.
     pub fn frame_pending(&self) -> bool {
         self.imp().tick.borrow().is_some()
     }
 
-    /// Text currently on screen, rows joined with newlines (tests and debugging).
+    /// Text currently on screen, rows joined with newlines (accessibility, tests).
     pub fn screen_text(&self) -> String {
-        let frame = self.imp().frame.borrow();
-        frame.rows.iter().map(|row| row.cells.iter().map(|c| c.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
+        a11y_text::screen_text(&screen_cells(&self.imp().frame.borrow()))
+    }
+
+    /// Tells assistive technologies what changed on screen, at most every
+    /// `A11Y_THROTTLE_MS`, as one replaced range (usually appended output) plus the caret.
+    fn schedule_a11y_update(&self) {
+        if self.imp().a11y_scheduled.replace(true) {
+            return;
+        }
+        glib::timeout_add_local_once(
+            std::time::Duration::from_millis(A11Y_THROTTLE_MS),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || term.update_a11y()
+            ),
+        );
+    }
+
+    fn update_a11y(&self) {
+        let imp = self.imp();
+        imp.a11y_scheduled.set(false);
+        let (text, caret) = {
+            let frame = imp.frame.borrow();
+            let cells = screen_cells(&frame);
+            let caret = frame.cursor.map(|c| a11y_text::caret_offset(&cells, usize::from(c.col), usize::from(c.row)));
+            (a11y_text::screen_text(&cells), caret)
+        };
+        let change = a11y_text::diff(&imp.a11y_text.borrow(), &text);
+        imp.a11y_text.replace(text);
+        if let Some((start, old_end, new_end)) = change {
+            if old_end > start {
+                self.update_contents(gtk::AccessibleTextContentChange::Remove, start, old_end);
+            }
+            if new_end > start {
+                self.update_contents(gtk::AccessibleTextContentChange::Insert, start, new_end);
+            }
+        }
+        if let Some(caret) = caret
+            && imp.a11y_caret.replace(caret) != caret
+        {
+            self.update_caret_position();
+        }
     }
 
     /// Font family/size or padding changed (config reload, zoom): re-rasterize and relayout.
@@ -250,10 +373,27 @@ impl TerminalWidget {
         self.queue_frame();
     }
 
-    /// Config reloaded: fonts, padding and the shortcuts shown in the context menu.
+    /// Config reloaded: fonts, padding, dimming, badge and the context menu's shortcuts.
     pub fn config_changed(&self) {
         self.rebuild_context_menu();
+        self.appearance_changed();
+    }
+
+    /// The pane's profile-dependent look changed (font, badge) or the config was reloaded.
+    pub fn appearance_changed(&self) {
+        self.refresh_decorations();
         self.reload_font();
+    }
+
+    /// Badge and dimming from the workspace (cheap; no font reload).
+    fn refresh_decorations(&self) {
+        let pane = self.pane();
+        let (dim, badge) = with_ws(|ws| {
+            (ws.config().window.dim_inactive_panes, pane.and_then(|p| ws.pane_badge(p)).map(str::to_owned))
+        });
+        self.imp().dim.set(dim);
+        self.imp().badge.replace(badge.filter(|b| !b.is_empty()));
+        self.queue_draw();
     }
 
     /// Simulates an input method commit (debug hooks) or forwards one from the IM.
@@ -292,15 +432,51 @@ impl TerminalWidget {
         }
     }
 
+    /// The pane's font (its profile's `[font]` at the window's size), mapped by the core.
     fn font_config(&self) -> kukka_render::FontConfig {
         let pane = self.pane();
-        with_ws(|ws| {
-            let points = pane
-                .and_then(|p| ws.window_of(p))
-                .and_then(|w| ws.snapshot(w))
-                .map_or(ws.config().font.size, |s| s.font_size);
-            render::font_config(&ws.config().font, points)
+        with_ws(|ws| match pane {
+            Some(pane) => ws.pane_font_config(pane),
+            None => ws.config().font_config(ws.config().font.size),
         })
+    }
+
+    /// The badge: large, translucent, top-right, like iTerm2's.
+    fn snapshot_badge(&self, snapshot: &gtk::Snapshot) {
+        let imp = self.imp();
+        let badge = imp.badge.borrow();
+        let Some(text) = badge.as_deref() else { return };
+        let layout = self.create_pango_layout(Some(text));
+        let mut font = pango::FontDescription::from_string("Sans Bold");
+        font.set_absolute_size(self.cell_size_logical().1 * 2.5 * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&font));
+        layout.set_alignment(pango::Alignment::Right);
+        let (width, _) = layout.pixel_size();
+        let margin = self.padding_logical() + self.cell_size_logical().0;
+        let x = (f64::from(self.width()) - f64::from(width) - margin).max(0.0);
+        let color = self.imp().frame.borrow().cursor.map_or(gdk::RGBA::WHITE, |c| rgba(c.color, 1.0));
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x as f32, margin as f32));
+        snapshot.append_layout(&layout, &gdk::RGBA::new(color.red(), color.green(), color.blue(), 0.2));
+        snapshot.restore();
+    }
+
+    /// Visual bell: a short flash over the pane.
+    pub fn flash(&self) {
+        let imp = self.imp();
+        imp.flash.set(true);
+        self.queue_draw();
+        glib::timeout_add_local_once(
+            std::time::Duration::from_millis(FLASH_MS),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || {
+                    term.imp().flash.set(false);
+                    term.queue_draw();
+                }
+            ),
+        );
     }
 
     fn padding_logical(&self) -> f64 {
@@ -379,6 +555,9 @@ impl TerminalWidget {
             }
         }
         drop(frame);
+        if changed {
+            self.schedule_a11y_update();
+        }
         if changed
             && let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>())
         {

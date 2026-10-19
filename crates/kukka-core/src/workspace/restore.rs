@@ -1,0 +1,345 @@
+//! The workspace between launches: windows, tabs, splits and each pane's directory and
+//! profile in `session.toml` in the state directory (apart from the config, so it is not
+//! versioned with it), and optionally each terminal's screen and scrollback as an engine
+//! snapshot next to it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
+use crate::layout::{Axis, Node, PaneId, SplitId, Tab, WindowId, WindowLayout};
+use crate::session::Result;
+use kukka_vt::GridSize;
+
+const STATE_FILE: &str = "session.toml";
+/// Bumped when the file changes incompatibly; other versions are not restored.
+const VERSION: u32 = 1;
+const SNAPSHOT_PREFIX: &str = "pane-";
+const SNAPSHOT_SUFFIX: &str = ".snapshot";
+
+/// The saved workspace, as `session.toml` holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSession {
+    pub version: u32,
+    #[serde(default)]
+    pub windows: Vec<SavedWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub active_tab: usize,
+    pub font_size: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<WindowFrame>,
+    pub tabs: Vec<SavedTab>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTab {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub zoomed: bool,
+    /// The split tree in pre-order: a split is followed by its first subtree, then its
+    /// second.
+    pub nodes: Vec<SavedNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedNode {
+    Pane {
+        #[serde(default)]
+        focused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        /// The snapshot file with the terminal's contents, next to `session.toml`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contents: Option<String>,
+    },
+    Split {
+        /// Side by side (`true`) or stacked.
+        horizontal: bool,
+        /// The first child's share.
+        ratio: f32,
+    },
+}
+
+/// Where the workspace is saved by default: `$XDG_STATE_HOME/kukka` (default
+/// `~/.local/state/kukka`) on macOS and Linux, `%LOCALAPPDATA%\kukka` on Windows.
+pub fn default_state_dir() -> Option<PathBuf> {
+    crate::Config::state_dir()
+}
+
+impl Workspace {
+    /// Save every window to `dir` for [`Workspace::restore_session`] at the next launch
+    /// (typically on quit): tabs, splits, each pane's directory and profile, and with
+    /// `contents` each terminal's screen and scrollback.
+    pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut snapshots = Vec::new();
+        let windows = self
+            .windows
+            .iter()
+            .map(|window| SavedWindow {
+                active_tab: window.layout.active_index(),
+                font_size: window.font_size,
+                frame: window.frame,
+                tabs: window
+                    .layout
+                    .tabs()
+                    .iter()
+                    .map(|tab| {
+                        let mut nodes = Vec::new();
+                        let mut save_pane = |pane: PaneId| {
+                            self.save_pane(pane, tab.focused() == pane, contents, &mut snapshots)
+                        };
+                        save_tree(tab.root(), &mut nodes, &mut save_pane);
+                        SavedTab {
+                            title: tab.title.clone(),
+                            zoomed: tab.is_zoomed(),
+                            nodes,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let saved = SavedSession {
+            version: VERSION,
+            windows,
+        };
+        for (name, bytes) in &snapshots {
+            std::fs::write(dir.join(name), bytes)?;
+        }
+        let text = toml::to_string(&saved).map_err(io::Error::other)?;
+        let temporary = dir.join(format!("{STATE_FILE}.tmp"));
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, dir.join(STATE_FILE))?;
+        // Snapshots of panes that are gone.
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let ours = name.starts_with(SNAPSHOT_PREFIX) && name.ends_with(SNAPSHOT_SUFFIX);
+            if ours && !snapshots.iter().any(|(saved, _)| *saved == name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+
+    fn save_pane(
+        &self,
+        pane: PaneId,
+        focused: bool,
+        contents: bool,
+        snapshots: &mut Vec<(String, Vec<u8>)>,
+    ) -> SavedNode {
+        let state = self.panes.get(&pane);
+        let session = state.map(|p| &p.session);
+        let contents = contents
+            .then(|| session?.snapshot())
+            .flatten()
+            .map(|bytes| {
+                let name = format!("{SNAPSHOT_PREFIX}{}{SNAPSHOT_SUFFIX}", snapshots.len());
+                snapshots.push((name.clone(), bytes));
+                name
+            });
+        SavedNode::Pane {
+            focused,
+            cwd: session.and_then(|s| s.working_directory()),
+            profile: state.and_then(|p| p.profile.clone()),
+            contents,
+        }
+    }
+
+    /// Open the windows saved in `dir` and return them; none when nothing was saved or the
+    /// file cannot be read or is from an incompatible version. Each pane starts its
+    /// profile's shell in its saved directory, below its saved contents. Emits
+    /// `WindowOpened` and `LayoutChanged` for each window.
+    pub fn restore_session(&mut self, dir: &Path) -> Result<Vec<WindowId>> {
+        let saved = std::fs::read_to_string(dir.join(STATE_FILE))
+            .ok()
+            .and_then(|text| toml::from_str::<SavedSession>(&text).ok());
+        let Some(saved) = saved else {
+            return Ok(Vec::new());
+        };
+        if saved.version != VERSION {
+            return Ok(Vec::new());
+        }
+        let size = GridSize::new(self.config.window.columns, self.config.window.rows);
+        let mut opened = Vec::new();
+        for window in saved.windows {
+            let id = WindowId::new();
+            let mut tabs = Vec::new();
+            for saved_tab in window.tabs {
+                let mut nodes = saved_tab.nodes.into_iter();
+                let mut focused = None;
+                let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused)? else {
+                    continue;
+                };
+                let mut tab = Tab::from_root(root, focused, saved_tab.zoomed);
+                tab.title = saved_tab.title;
+                tabs.push(tab);
+            }
+            let Some(layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
+                continue;
+            };
+            self.windows.push(Window {
+                id,
+                layout,
+                font_size: window.font_size,
+                focused: false,
+                frame: window.frame,
+            });
+            self.push(WorkspaceEvent::WindowOpened(id));
+            self.push(WorkspaceEvent::LayoutChanged(id));
+            opened.push(id);
+        }
+        Ok(opened)
+    }
+
+    /// The next subtree from `nodes`; `None` when the list ends early (a damaged file).
+    fn restore_tree(
+        &mut self,
+        nodes: &mut impl Iterator<Item = SavedNode>,
+        window: WindowId,
+        size: GridSize,
+        dir: &Path,
+        focused: &mut Option<PaneId>,
+    ) -> Result<Option<Node>> {
+        Ok(match nodes.next() {
+            None => None,
+            Some(SavedNode::Pane {
+                focused: is_focused,
+                cwd,
+                profile,
+                contents,
+            }) => {
+                let spawn = SpawnOptions {
+                    cwd: cwd.filter(|cwd| cwd.is_dir()),
+                    command: None,
+                    profile,
+                };
+                let snapshot = contents
+                    .filter(|name| is_snapshot_name(name))
+                    .and_then(|name| std::fs::read(dir.join(name)).ok());
+                let pane =
+                    self.spawn_pane_with_contents(window, size, None, &spawn, snapshot.as_deref())?;
+                if is_focused {
+                    *focused = Some(pane);
+                }
+                Some(Node::Pane(pane))
+            }
+            Some(SavedNode::Split { horizontal, ratio }) => {
+                let Some(first) = self.restore_tree(nodes, window, size, dir, focused)? else {
+                    return Ok(None);
+                };
+                let Some(second) = self.restore_tree(nodes, window, size, dir, focused)? else {
+                    return Ok(Some(first));
+                };
+                Some(Node::Split {
+                    id: SplitId::new(),
+                    axis: if horizontal {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    },
+                    ratio: ratio.clamp(0.05, 0.95),
+                    first: Box::new(first),
+                    second: Box::new(second),
+                })
+            }
+        })
+    }
+}
+
+/// `node` in pre-order into `out`, panes described by `save_pane`.
+fn save_tree(
+    node: &Node,
+    out: &mut Vec<SavedNode>,
+    save_pane: &mut impl FnMut(PaneId) -> SavedNode,
+) {
+    match node {
+        Node::Pane(pane) => out.push(save_pane(*pane)),
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+            ..
+        } => {
+            out.push(SavedNode::Split {
+                horizontal: *axis == Axis::Horizontal,
+                ratio: *ratio,
+            });
+            save_tree(first, out, save_pane);
+            save_tree(second, out, save_pane);
+        }
+    }
+}
+
+/// A file name this module wrote, not a path somewhere else.
+fn is_snapshot_name(name: &str) -> bool {
+    name.starts_with(SNAPSHOT_PREFIX)
+        && name.ends_with(SNAPSHOT_SUFFIX)
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_is_readable_toml() {
+        let saved = SavedSession {
+            version: VERSION,
+            windows: vec![SavedWindow {
+                active_tab: 0,
+                font_size: 13.0,
+                frame: Some(WindowFrame {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 800.0,
+                    height: 600.0,
+                }),
+                tabs: vec![SavedTab {
+                    title: None,
+                    zoomed: false,
+                    nodes: vec![
+                        SavedNode::Split {
+                            horizontal: true,
+                            ratio: 0.5,
+                        },
+                        SavedNode::Pane {
+                            focused: true,
+                            cwd: Some("/tmp".into()),
+                            profile: None,
+                            contents: Some("pane-0.snapshot".into()),
+                        },
+                        SavedNode::Pane {
+                            focused: false,
+                            cwd: None,
+                            profile: Some("work".into()),
+                            contents: None,
+                        },
+                    ],
+                }],
+            }],
+        };
+        let text = toml::to_string(&saved).unwrap();
+        assert!(text.contains("kind = \"split\""), "{text}");
+        assert_eq!(toml::from_str::<SavedSession>(&text).unwrap(), saved);
+    }
+
+    #[test]
+    fn only_its_own_snapshot_files_are_read() {
+        assert!(is_snapshot_name("pane-3.snapshot"));
+        assert!(!is_snapshot_name("pane-../../secret.snapshot"));
+        assert!(!is_snapshot_name("/etc/pane-1.snapshot"));
+        assert!(!is_snapshot_name("notes.txt"));
+    }
+}

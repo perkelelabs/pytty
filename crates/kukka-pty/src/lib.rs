@@ -219,6 +219,34 @@ impl PtyMaster {
     pub fn resize(&self, size: PtySize) -> io::Result<()> {
         self.0.resize(size)
     }
+
+    /// The process in the terminal's foreground, `shell` itself when nothing else runs:
+    /// the leader of the foreground process group on Unix, the newest process at the end
+    /// of the chain of processes started under `shell` on Windows. `None` when it cannot
+    /// be read.
+    pub fn foreground_process(&self, shell: &Child) -> Option<ProcessInfo> {
+        self.0.foreground_process(shell.pid())
+    }
+}
+
+/// A process running in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    /// The executable's name: `vim`, `cargo.exe`.
+    pub name: String,
+}
+
+/// The working directory of process `pid` (macOS, Linux); `None` on Windows and where it
+/// cannot be read (another user's process).
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    sys::process_cwd(pid)
+}
+
+/// This machine's name, to tell local working directories (OSC 7 `file://host/...`) from
+/// remote ones.
+pub fn hostname() -> Option<String> {
+    sys::hostname()
 }
 
 /// The child process. `Send + Sync`: one thread may block in [`Child::wait`] while another

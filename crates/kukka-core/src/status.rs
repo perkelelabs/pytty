@@ -1,0 +1,301 @@
+//! What the programs in a pane say about their state, for tab indicators and "which pane
+//! waits for me": OSC 7501 Program Status Protocol records, iTerm2's OSC 21337 status and
+//! OSC 9;4 progress. Records live as long as the protocol says: `working` and `blocked`
+//! until the next prompt or the program's exit, `done` and `error` until the user has
+//! seen them (typed in the pane).
+
+use kukka_frame::Rgb;
+use kukka_vt::{
+    BlockedKind, ProgramState, ProgramStatusReport, Progress, SemanticMark, SessionStatusReport,
+    VtEvent,
+};
+
+/// Records kept per pane; the least recently updated goes first.
+const MAX_RECORDS: usize = 256;
+
+/// A pane's status as plain data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneStatus {
+    /// OSC 7501 records: the root one (`id` `None`) first, then by id.
+    pub records: Vec<ProgramRecord>,
+    /// OSC 21337 subtitle (`Working`, `Waiting`...), its colour and the tab dot's colour.
+    pub label: Option<String>,
+    pub label_color: Option<Rgb>,
+    pub indicator: Option<Rgb>,
+    /// OSC 21337 extra text.
+    pub detail: Option<String>,
+    /// OSC 9;4 progress until it is removed.
+    pub progress: Option<Progress>,
+}
+
+impl PaneStatus {
+    /// The record that needs the user most: blocked, then error, done, working, idle.
+    pub fn attention(&self) -> Option<&ProgramRecord> {
+        let rank = |state: ProgramState| match state {
+            ProgramState::Blocked => 0,
+            ProgramState::Error => 1,
+            ProgramState::Done => 2,
+            ProgramState::Working => 3,
+            ProgramState::Idle | ProgramState::Clear => 4,
+        };
+        self.records.iter().min_by_key(|r| rank(r.state))
+    }
+}
+
+/// One OSC 7501 record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramRecord {
+    /// `deploy/eu-west`; `None` for the root record.
+    pub id: Option<String>,
+    pub state: ProgramState,
+    pub kind: Option<BlockedKind>,
+    /// 0 to 100; `None` while working or blocked means indeterminate.
+    pub progress: Option<u8>,
+    /// The program, from the nearest record up the id path that names one.
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct StatusTracker {
+    /// Records with the order they were last updated in.
+    records: Vec<(u64, ProgramStatusReport)>,
+    updates: u64,
+    iterm: SessionStatusReport,
+    progress: Option<Progress>,
+}
+
+impl StatusTracker {
+    /// Follow an engine event; returns whether the status changed.
+    pub(crate) fn apply(&mut self, event: &VtEvent) -> bool {
+        match event {
+            VtEvent::ProgramStatus(report) => self.report(report),
+            VtEvent::SessionStatus(report) => self.iterm_status(report),
+            VtEvent::Progress(progress) => {
+                let progress = (*progress != Progress::Remove).then_some(*progress);
+                std::mem::replace(&mut self.progress, progress) != progress
+            }
+            VtEvent::Semantic(SemanticMark::PromptStart { .. }) => self.program_ended(),
+            VtEvent::FullReset => self.reset(),
+            _ => false,
+        }
+    }
+
+    fn report(&mut self, report: &ProgramStatusReport) -> bool {
+        if report.state == ProgramState::Clear {
+            let before = self.records.len();
+            match &report.id {
+                None => self.records.clear(),
+                Some(id) => self
+                    .records
+                    .retain(|(_, r)| !r.id.as_deref().is_some_and(|r| within(r, id))),
+            }
+            return self.records.len() != before;
+        }
+        self.updates += 1;
+        let updated = (self.updates, report.clone());
+        match self.records.iter_mut().find(|(_, r)| r.id == report.id) {
+            Some(record) => *record = updated,
+            None => {
+                if self.records.len() >= MAX_RECORDS
+                    && let Some(oldest) = (0..self.records.len()).min_by_key(|&i| self.records[i].0)
+                {
+                    self.records.remove(oldest);
+                }
+                self.records.push(updated);
+            }
+        }
+        true
+    }
+
+    fn iterm_status(&mut self, report: &SessionStatusReport) -> bool {
+        let before = self.iterm.clone();
+        let merge = |field: &mut Option<String>, value: &Option<String>| {
+            if let Some(value) = value {
+                *field = Some(value.clone()).filter(|v| !v.is_empty());
+            }
+        };
+        merge(&mut self.iterm.status, &report.status);
+        merge(&mut self.iterm.indicator, &report.indicator);
+        merge(&mut self.iterm.status_color, &report.status_color);
+        merge(&mut self.iterm.detail, &report.detail);
+        self.iterm != before
+    }
+
+    /// A new prompt or the program's exit ends what was working or blocked.
+    pub(crate) fn program_ended(&mut self) -> bool {
+        let before = self.records.len();
+        self.records
+            .retain(|(_, r)| !matches!(r.state, ProgramState::Working | ProgramState::Blocked));
+        self.records.len() != before
+    }
+
+    /// The user is back in the pane: finished and failed work has been seen.
+    pub(crate) fn seen(&mut self) -> bool {
+        let before = self.records.len();
+        self.records
+            .retain(|(_, r)| !matches!(r.state, ProgramState::Done | ProgramState::Error));
+        self.records.len() != before
+    }
+
+    pub(crate) fn reset(&mut self) -> bool {
+        let changed = !self.records.is_empty()
+            || self.iterm != SessionStatusReport::default()
+            || self.progress.is_some();
+        *self = Self::default();
+        changed
+    }
+
+    pub(crate) fn snapshot(&self) -> PaneStatus {
+        let mut reports: Vec<&ProgramStatusReport> = self.records.iter().map(|(_, r)| r).collect();
+        reports.sort_by(|a, b| a.id.cmp(&b.id));
+        let app_of = |id: &Option<String>| -> Option<String> {
+            let mut path = id.clone();
+            loop {
+                let found = reports
+                    .iter()
+                    .find(|r| r.id == path)
+                    .and_then(|r| r.app.clone());
+                if found.is_some() {
+                    return found;
+                }
+                path = path?.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+            }
+        };
+        let color = |text: &Option<String>| text.as_deref().and_then(kukka_vt::parse_color);
+        PaneStatus {
+            records: reports
+                .iter()
+                .map(|r| ProgramRecord {
+                    id: r.id.clone(),
+                    state: r.state,
+                    kind: r.kind,
+                    progress: r.progress,
+                    app: app_of(&r.id),
+                    title: r.title.clone(),
+                    msg: r.msg.clone(),
+                })
+                .collect(),
+            label: self.iterm.status.clone(),
+            label_color: color(&self.iterm.status_color),
+            indicator: color(&self.iterm.indicator),
+            detail: self.iterm.detail.clone(),
+            progress: self.progress,
+        }
+    }
+}
+
+/// `id` is `ancestor` or beneath it.
+fn within(id: &str, ancestor: &str) -> bool {
+    id == ancestor
+        || id
+            .strip_prefix(ancestor)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(id: Option<&str>, state: ProgramState, app: Option<&str>) -> VtEvent {
+        VtEvent::ProgramStatus(ProgramStatusReport {
+            id: id.map(str::to_owned),
+            state,
+            kind: None,
+            progress: None,
+            app: app.map(str::to_owned),
+            title: None,
+            msg: None,
+        })
+    }
+
+    #[test]
+    fn keeps_records_for_as_long_as_the_protocol_says() {
+        let mut status = StatusTracker::default();
+        assert!(status.apply(&report(None, ProgramState::Working, Some("deploy"))));
+        assert!(status.apply(&report(Some("eu-west"), ProgramState::Blocked, None)));
+        assert!(status.apply(&report(Some("eu-west/db"), ProgramState::Done, None)));
+        let snapshot = status.snapshot();
+        assert_eq!(snapshot.records.len(), 3);
+        assert_eq!(snapshot.records[0].id, None, "root first");
+        // Children take `app` from their ancestors; blocked needs the user most.
+        assert!(
+            snapshot
+                .records
+                .iter()
+                .all(|r| r.app.as_deref() == Some("deploy"))
+        );
+        assert_eq!(snapshot.attention().unwrap().state, ProgramState::Blocked);
+        // A new prompt ends working and blocked work; done stays until seen.
+        let prompt = VtEvent::Semantic(SemanticMark::PromptStart { aid: None });
+        assert!(status.apply(&prompt));
+        let left: Vec<_> = status
+            .snapshot()
+            .records
+            .into_iter()
+            .map(|r| r.state)
+            .collect();
+        assert_eq!(left, [ProgramState::Done]);
+        assert!(status.seen());
+        assert!(status.snapshot().records.is_empty());
+    }
+
+    #[test]
+    fn clearing_removes_a_record_and_its_children() {
+        let mut status = StatusTracker::default();
+        for id in ["build", "build/test", "builder", "lint"] {
+            status.apply(&report(Some(id), ProgramState::Working, None));
+        }
+        assert!(status.apply(&report(Some("build"), ProgramState::Clear, None)));
+        let ids: Vec<_> = status
+            .snapshot()
+            .records
+            .into_iter()
+            .filter_map(|r| r.id)
+            .collect();
+        assert_eq!(ids, ["builder", "lint"]);
+        assert!(status.apply(&report(None, ProgramState::Clear, None)));
+        assert!(status.snapshot().records.is_empty());
+    }
+
+    #[test]
+    fn caps_the_number_of_records() {
+        let mut status = StatusTracker::default();
+        for i in 0..=MAX_RECORDS {
+            status.apply(&report(Some(&format!("r{i}")), ProgramState::Working, None));
+        }
+        let ids: Vec<_> = status
+            .snapshot()
+            .records
+            .into_iter()
+            .filter_map(|r| r.id)
+            .collect();
+        assert_eq!(ids.len(), MAX_RECORDS);
+        assert!(!ids.contains(&"r0".to_owned()), "the oldest went");
+    }
+
+    #[test]
+    fn merges_iterm2_status_and_progress() {
+        let mut status = StatusTracker::default();
+        let iterm = |status: Option<&str>, indicator: Option<&str>| {
+            VtEvent::SessionStatus(SessionStatusReport {
+                status: status.map(str::to_owned),
+                indicator: indicator.map(str::to_owned),
+                ..SessionStatusReport::default()
+            })
+        };
+        assert!(status.apply(&iterm(Some("Working"), Some("#ffa500"))));
+        assert!(
+            status.apply(&iterm(Some(""), None)),
+            "an empty value clears"
+        );
+        assert!(status.apply(&VtEvent::Progress(Progress::Set(40))));
+        let snapshot = status.snapshot();
+        assert_eq!(snapshot.label, None);
+        assert_eq!(snapshot.indicator, Some(Rgb::new(0xff, 0xa5, 0x00)));
+        assert_eq!(snapshot.progress, Some(Progress::Set(40)));
+        assert!(status.apply(&VtEvent::FullReset));
+        assert_eq!(status.snapshot(), PaneStatus::default());
+    }
+}
