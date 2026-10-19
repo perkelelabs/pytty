@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=kukka
+GenericName=Terminal
+Comment=Fast terminal with tabs, split panes and a quick terminal
+Exec=kukka
+Icon=dev.kukka.Kukka
+Terminal=false
+Categories=System;TerminalEmulator;GTK;
+Keywords=shell;prompt;command;commandline;cmd;terminal;console;
+StartupNotify=true
+StartupWMClass=dev.kukka.Kukka
+X-GNOME-UsesNotifications=true
+Actions=new-window;quick-terminal;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=kukka
+
+[Desktop Action quick-terminal]
+Name=Show or Hide Quick Terminal
+Exec=kukka --toggle-quick-terminal

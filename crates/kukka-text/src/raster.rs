@@ -1,0 +1,100 @@
+use std::path::Path;
+
+use fontique::Blob;
+use skrifa::Tag;
+
+use crate::Error;
+
+/// Pixel layout of a [`GlyphBitmap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitmapFormat {
+    /// One byte of linear coverage per pixel.
+    Alpha,
+    /// sRGB-encoded RGBA with straight (not premultiplied) alpha.
+    Rgba,
+}
+
+impl BitmapFormat {
+    pub fn bytes_per_pixel(self) -> usize {
+        match self {
+            BitmapFormat::Alpha => 1,
+            BitmapFormat::Rgba => 4,
+        }
+    }
+}
+
+/// A rasterized glyph or sprite. Its top-left pixel sits `left` px right of and `top` px
+/// above the pen origin on the baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlyphBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub left: i32,
+    pub top: i32,
+    pub format: BitmapFormat,
+    /// Tightly packed rows of `width * format.bytes_per_pixel()` bytes.
+    pub data: Vec<u8>,
+}
+
+/// A font instance as the rasterizers need it.
+#[derive(Clone, Copy)]
+pub(crate) struct FaceSource<'a> {
+    pub data: &'a Blob<u8>,
+    /// The file `data` was mapped from, for platform APIs that prefer to open fonts
+    /// themselves. `None` for fonts that only exist in memory.
+    pub path: Option<&'a Path>,
+    pub index: u32,
+    /// Size in px the face is mostly rasterized at.
+    pub size: f32,
+    /// User-space variation axis values.
+    pub variations: &'a [(Tag, f32)],
+    pub synthetic_bold: bool,
+    pub synthetic_italic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RasterOptions {
+    /// Use the colour path (COLR, sbix, CBDT); otherwise produce coverage.
+    pub color: bool,
+    /// Thicken strokes (macOS font smoothing, emboldening elsewhere).
+    pub thicken: bool,
+}
+
+/// Platform glyph rasterizer: CoreText on macOS, DirectWrite on Windows, swash elsewhere.
+pub(crate) trait Rasterizer: Sized {
+    /// Platform font object for one [`FaceSource`], independent of size.
+    type Face;
+
+    fn new() -> Result<Self, Error>;
+
+    fn load_face(&mut self, source: &FaceSource<'_>) -> Result<Self::Face, Error>;
+
+    /// Rasterizes `glyph` at `size` px. `None` for glyphs without visible pixels.
+    fn rasterize(
+        &mut self,
+        face: &Self::Face,
+        glyph: u32,
+        size: f32,
+        options: RasterOptions,
+    ) -> Option<GlyphBitmap>;
+}
+
+/// Synthetic italic shear (x offset per unit of height), about 12 degrees.
+pub(crate) const SYNTHETIC_ITALIC_SKEW: f32 = 0.21;
+
+/// Stroke width used for synthetic bold, in px for a font size in px.
+pub(crate) fn synthetic_bold_width(size: f32) -> f32 {
+    (size / 28.0).max(0.5)
+}
+
+/// Converts premultiplied RGBA to straight alpha in place.
+pub fn unpremultiply(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = px[3] as u32;
+        if a != 0 && a != 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}

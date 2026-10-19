@@ -1,0 +1,4 @@
+module KukkaCore {
+    header "kukka.h"
+    export *
+}

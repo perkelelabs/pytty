@@ -1,0 +1,30 @@
+[package]
+name = "kukka-render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+etagere = "0.3"
+kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
+kukka-text = { version = "0.1.0", path = "../kukka-text" }
+log = "0.4"
+pollster = "1"
+rustc-hash = "2"
+thiserror = "2"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12", "vulkan", "gles"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+png = "0.18"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-quartz-core = "0.3"

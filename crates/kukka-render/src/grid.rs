@@ -1,0 +1,446 @@
+//! Turns [`Frame`] rows into backgrounds and quads. Rows are cached: only rows that are
+//! dirty, gained or lost the cursor, or whose atlas positions went stale are rebuilt and
+//! re-uploaded.
+
+use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, OverlayKind, Rgb, Underline};
+use kukka_text::{CellMetrics, FaceId, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite};
+
+use crate::atlas::{AtlasFull, AtlasGlyph, GlyphAtlas, GlyphKey};
+use crate::backend::{AtlasKind, Backend, ImageDraw, Quad, quad_kind};
+
+/// Overlay opacities; the core picks the colours.
+const SEARCH_ALPHA: u8 = 0x60;
+const ACTIVE_SEARCH_ALPHA: u8 = 0xA0;
+const TRIGGER_ALPHA: u8 = 0x60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlockCursor {
+    col: u16,
+    cols: u16,
+    color: Rgb,
+    text: Rgb,
+}
+
+/// What a cached row was built against, besides its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowKey {
+    epoch: u64,
+    /// Column where runs split for the cursor, so ligatures break around it.
+    split: Option<u16>,
+    block: Option<BlockCursor>,
+}
+
+#[derive(Default)]
+struct RowCache {
+    cells: Vec<Cell>,
+    quads: Vec<Quad>,
+    backgrounds: Vec<[u8; 4]>,
+    /// `None` until built.
+    key: Option<RowKey>,
+    upload: bool,
+}
+
+pub(crate) struct Grid {
+    cols: u16,
+    rows: Vec<RowCache>,
+    row_capacity: u32,
+    /// Row slot capacity grew: the backend must reallocate before uploads.
+    resized: bool,
+    /// Last known cursor cell; runs keep splitting there while the cursor blinks off so
+    /// ligatures do not flicker.
+    split_at: Option<(u16, u16)>,
+    background: (Rgb, u8),
+    glyphs: Vec<ShapedGlyph>,
+    row_lengths: Vec<u32>,
+}
+
+impl Grid {
+    pub fn new() -> Self {
+        Self {
+            cols: 0,
+            rows: Vec::new(),
+            row_capacity: 0,
+            resized: true,
+            split_at: None,
+            background: (Rgb::default(), 0),
+            glyphs: Vec::new(),
+            row_lengths: Vec::new(),
+        }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.cols, self.rows.len() as u16)
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.cols = cols;
+        self.rows.clear();
+        self.rows.resize_with(rows as usize, RowCache::default);
+        self.row_capacity = self.row_capacity.max(u32::from(cols) * 2 + 8);
+        self.resized = true;
+    }
+
+    /// Forgets all rows, e.g. after a font change.
+    pub fn invalidate(&mut self) {
+        for row in &mut self.rows {
+            row.key = None;
+        }
+    }
+
+    /// Rebuilds the rows that need it. With `strict`, a full atlas aborts so the caller can
+    /// evict and retry; otherwise glyphs that do not fit are skipped.
+    pub fn update(
+        &mut self,
+        frame: &Frame,
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+        strict: bool,
+    ) -> Result<(), AtlasFull> {
+        let background = (frame.background, unit_to_u8(frame.background_opacity));
+        let full = frame.full_redraw || background != self.background;
+        self.background = background;
+        if let Some(cursor) = frame.cursor {
+            self.split_at = Some((cursor.col, cursor.row));
+        }
+        let metrics = *fonts.metrics();
+        for (r, (src, cache)) in frame.rows.iter().zip(&mut self.rows).enumerate() {
+            let r = r as u16;
+            let changed = full || src.dirty || cache.key.is_none();
+            if changed {
+                cache.cells.clone_from(&src.cells);
+            }
+            let key = RowKey {
+                epoch: atlas.epoch,
+                split: self.split_at.filter(|&(_, row)| row == r).map(|(col, _)| col),
+                block: frame.cursor.filter(|c| c.row == r && c.shape == CursorShape::Block).map(block_cursor),
+            };
+            if changed || cache.key != Some(key) {
+                let mut builder = RowBuilder {
+                    row: r,
+                    cols: self.cols,
+                    metrics,
+                    key,
+                    background,
+                    strict,
+                    glyphs: &mut self.glyphs,
+                };
+                builder.build(cache, fonts, atlas)?;
+                cache.key = Some(key);
+                cache.upload = true;
+                if cache.quads.len() as u32 > self.row_capacity {
+                    self.row_capacity = (cache.quads.len() as u32).next_power_of_two();
+                    self.resized = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends rebuilt rows to the GPU and returns the quad count of every row slot.
+    pub fn upload(&mut self, backend: &mut dyn Backend) -> &[u32] {
+        if self.resized {
+            backend.resize_grid(self.cols, self.rows.len() as u16, self.row_capacity);
+            for row in &mut self.rows {
+                row.upload = row.key.is_some();
+            }
+            self.resized = false;
+        }
+        self.row_lengths.clear();
+        for (r, row) in self.rows.iter_mut().enumerate() {
+            if row.upload {
+                backend.upload_backgrounds(r as u16, &row.backgrounds);
+                backend.upload_row(r as u16, &row.quads);
+                row.upload = false;
+            }
+            self.row_lengths.push(row.quads.len() as u32);
+        }
+        &self.row_lengths
+    }
+}
+
+fn block_cursor(cursor: Cursor) -> BlockCursor {
+    BlockCursor { col: cursor.col, cols: if cursor.wide { 2 } else { 1 }, color: cursor.color, text: cursor.text_color }
+}
+
+struct RowBuilder<'a> {
+    row: u16,
+    cols: u16,
+    metrics: CellMetrics,
+    key: RowKey,
+    background: (Rgb, u8),
+    strict: bool,
+    glyphs: &'a mut Vec<ShapedGlyph>,
+}
+
+impl RowBuilder<'_> {
+    fn build(&mut self, cache: &mut RowCache, fonts: &mut Fonts, atlas: &mut GlyphAtlas) -> Result<(), AtlasFull> {
+        let RowCache { cells, quads, backgrounds, .. } = cache;
+        let cells = &cells[..cells.len().min(self.cols as usize)];
+        let (frame_bg, opacity) = self.background;
+        backgrounds.clear();
+        backgrounds.extend((0..self.cols as usize).map(|col| {
+            let bg = cells.get(col).map_or(frame_bg, |cell| cell.style.bg);
+            rgba(bg, if bg == frame_bg { opacity } else { 255 })
+        }));
+        quads.clear();
+        self.text(cells, quads, fonts, atlas)?;
+        self.decorations(cells, quads, fonts, atlas)
+    }
+
+    fn text(
+        &mut self,
+        cells: &[Cell],
+        quads: &mut Vec<Quad>,
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+    ) -> Result<(), AtlasFull> {
+        let mut run: Vec<RunCell<'_>> = Vec::new();
+        let mut col = 0;
+        while col < cells.len() {
+            let cell = &cells[col];
+            if cell.width == CellWidth::Spacer || cell.text.is_empty() || cell.style.attrs.contains(Attrs::INVISIBLE) {
+                col += 1;
+                continue;
+            }
+            let style = font_style(cell.style.attrs);
+            if let Some(sprite) = sprite_of(cell, fonts) {
+                self.glyph(quads, cells, GlyphKey::Sprite(sprite), col, 0, 0, fonts, atlas)?;
+                col += span(cell);
+                continue;
+            }
+            let face = fonts.face_for(&cell.text, style);
+            let start = col;
+            run.clear();
+            run.push(RunCell { text: &cell.text, wide: cell.width == CellWidth::Wide });
+            col += span(cell);
+            if self.key.split != Some(start as u16) {
+                while let Some(next) = cells.get(col) {
+                    let joins = self.key.split != Some(col as u16)
+                        && next.width != CellWidth::Spacer
+                        && !next.text.is_empty()
+                        && next.style == cell.style
+                        && sprite_of(next, fonts).is_none()
+                        && fonts.face_for(&next.text, style) == face;
+                    if !joins {
+                        break;
+                    }
+                    run.push(RunCell { text: &next.text, wide: next.width == CellWidth::Wide });
+                    col += span(next);
+                }
+            }
+            self.shape_run(quads, cells, face, start, &run, fonts, atlas)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_run(
+        &mut self,
+        quads: &mut Vec<Quad>,
+        cells: &[Cell],
+        face: FaceId,
+        start: usize,
+        run: &[RunCell<'_>],
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+    ) -> Result<(), AtlasFull> {
+        let mut glyphs = std::mem::take(self.glyphs);
+        glyphs.clear();
+        glyphs.extend_from_slice(fonts.shape(face, run));
+        let result = glyphs.iter().try_for_each(|g| {
+            let key = GlyphKey::Glyph { face, glyph: g.glyph, cols: g.cols };
+            self.glyph(quads, cells, key, start + g.col as usize, g.x, g.y, fonts, atlas)
+        });
+        *self.glyphs = glyphs;
+        result
+    }
+
+    /// Adds the quad of one glyph whose pen sits `x` px right of the left edge of `col`
+    /// and `y` px above the baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph(
+        &self,
+        quads: &mut Vec<Quad>,
+        cells: &[Cell],
+        key: GlyphKey,
+        col: usize,
+        x: i32,
+        y: i32,
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+    ) -> Result<(), AtlasFull> {
+        let glyph = match atlas.get(key, fonts) {
+            Ok(Some(glyph)) => glyph,
+            Ok(None) => return Ok(()),
+            Err(full) if self.strict => return Err(full),
+            Err(_) => return Ok(()),
+        };
+        let cell = &cells[col.min(cells.len() - 1)];
+        let (fg, bg) = self.colors(col, cell);
+        quads.push(self.glyph_quad(glyph, col, x, y, fg, bg));
+        Ok(())
+    }
+
+    fn glyph_quad(&self, glyph: AtlasGlyph, col: usize, x: i32, y: i32, fg: Rgb, bg: Rgb) -> Quad {
+        let m = &self.metrics;
+        let pen_x = col as i32 * m.cell_width as i32 + x;
+        let baseline = self.row as i32 * m.cell_height as i32 + m.baseline as i32 - y;
+        Quad {
+            pos: [clamp_i16(pen_x + glyph.left), clamp_i16(baseline - glyph.top)],
+            size: glyph.size,
+            uv: glyph.uv,
+            color: rgba(fg, 255),
+            bg: rgba(bg, 255),
+            kind: match glyph.kind {
+                AtlasKind::Alpha => quad_kind::ALPHA,
+                AtlasKind::Color => quad_kind::COLOR,
+            },
+        }
+    }
+
+    /// Text and background colour of a column, with the block cursor applied.
+    fn colors(&self, col: usize, cell: &Cell) -> (Rgb, Rgb) {
+        match self.key.block {
+            Some(b) if (b.col as usize..(b.col + b.cols) as usize).contains(&col) => (b.text, b.color),
+            _ => (cell.style.fg, cell.style.bg),
+        }
+    }
+
+    fn decorations(
+        &mut self,
+        cells: &[Cell],
+        quads: &mut Vec<Quad>,
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+    ) -> Result<(), AtlasFull> {
+        for (col, cell) in cells.iter().enumerate() {
+            let attrs = cell.style.attrs;
+            if attrs.contains(Attrs::INVISIBLE) {
+                continue;
+            }
+            let (fg, bg) = self.colors(col, cell);
+            let underline = match cell.style.underline {
+                Underline::None if attrs.contains(Attrs::HOVERED_LINK) => Underline::Single,
+                underline => underline,
+            };
+            let mut sprites = [None; 3];
+            if underline != Underline::None {
+                sprites[0] = Some((Sprite::Underline(underline), cell.style.underline_color.unwrap_or(fg)));
+            }
+            if attrs.contains(Attrs::STRIKETHROUGH) {
+                sprites[1] = Some((Sprite::Strikethrough, fg));
+            }
+            if attrs.contains(Attrs::OVERLINE) {
+                sprites[2] = Some((Sprite::Overline, fg));
+            }
+            for (sprite, color) in sprites.into_iter().flatten() {
+                let glyph = match atlas.get(GlyphKey::Sprite(sprite), fonts) {
+                    Ok(Some(glyph)) => glyph,
+                    Ok(None) => continue,
+                    Err(full) if self.strict => return Err(full),
+                    Err(_) => continue,
+                };
+                quads.push(self.glyph_quad(glyph, col, 0, 0, color, bg));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Cursor, overlay and prompt-mark quads, drawn below (`under`) or above (`over`) text.
+pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, gutter: i32, under: &mut Vec<Quad>, over: &mut Vec<Quad>) {
+    under.clear();
+    over.clear();
+    let (cw, ch) = (m.cell_width as i32, m.cell_height as i32);
+    for overlay in &frame.overlays {
+        let r = overlay.rect;
+        let (x, y) = (r.col as i32 * cw, r.row as i32 * ch);
+        let (w, h) = (r.cols as i32 * cw, r.rows as i32 * ch);
+        match overlay.kind {
+            OverlayKind::SearchMatch => under.push(solid(x, y, w, h, overlay.color, SEARCH_ALPHA)),
+            OverlayKind::ActiveSearchMatch => under.push(solid(x, y, w, h, overlay.color, ACTIVE_SEARCH_ALPHA)),
+            OverlayKind::TriggerHighlight => under.push(solid(x, y, w, h, overlay.color, TRIGGER_ALPHA)),
+            OverlayKind::PromptMark { .. } => {
+                // A bar in the left padding, or along the first column without padding.
+                let width = (m.box_thickness as i32 * 2).min((gutter - 2).max(m.box_thickness as i32));
+                let x = if gutter >= width + 2 { -(width + (gutter - width) / 2) } else { 0 };
+                over.push(solid(x, y, width, h, overlay.color, 255));
+            }
+        }
+    }
+    let Some(cursor) = frame.cursor else { return };
+    let x = cursor.col as i32 * cw;
+    let y = cursor.row as i32 * ch;
+    let w = cw * if cursor.wide { 2 } else { 1 };
+    let t = m.box_thickness as i32;
+    let color = cursor.color;
+    match cursor.shape {
+        CursorShape::Block => under.push(solid(x, y, w, ch, color, 255)),
+        CursorShape::HollowBlock => over.extend([
+            solid(x, y, w, t, color, 255),
+            solid(x, y + ch - t, w, t, color, 255),
+            solid(x, y + t, t, ch - 2 * t, color, 255),
+            solid(x + w - t, y + t, t, ch - 2 * t, color, 255),
+        ]),
+        CursorShape::Bar => over.push(solid(x, y, (t * 2).min(cw), ch, color, 255)),
+        CursorShape::Underline => {
+            let h = (t * 2).min(ch);
+            let top = (m.underline_position as i32).min(ch - h);
+            over.push(solid(x, y + top, w, h, color, 255));
+        }
+    }
+}
+
+/// Inline image placements in px relative to the grid origin, split by layer.
+pub(crate) fn image_draws(frame: &Frame, m: &CellMetrics, below: &mut Vec<ImageDraw>, above: &mut Vec<ImageDraw>) {
+    below.clear();
+    above.clear();
+    let (cw, ch) = (m.cell_width as f32, m.cell_height as f32);
+    for p in &frame.images {
+        let draw = ImageDraw {
+            id: p.image_id,
+            pos: [p.col as f32 * cw, p.row as f32 * ch],
+            size: [p.cols as f32 * cw, p.rows as f32 * ch],
+        };
+        if p.below_text { below.push(draw) } else { above.push(draw) }
+    }
+}
+
+fn solid(x: i32, y: i32, w: i32, h: i32, color: Rgb, alpha: u8) -> Quad {
+    Quad {
+        pos: [clamp_i16(x), clamp_i16(y)],
+        size: [w.clamp(0, u16::MAX as i32) as u16, h.clamp(0, u16::MAX as i32) as u16],
+        uv: [0, 0],
+        color: rgba(color, alpha),
+        bg: rgba(color, 255),
+        kind: quad_kind::SOLID,
+    }
+}
+
+fn font_style(attrs: Attrs) -> FontStyle {
+    FontStyle::new(attrs.contains(Attrs::BOLD), attrs.contains(Attrs::ITALIC))
+}
+
+fn sprite_of(cell: &Cell, fonts: &Fonts) -> Option<Sprite> {
+    let mut chars = cell.text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => fonts.sprite_for_char(c),
+        _ => None,
+    }
+}
+
+fn span(cell: &Cell) -> usize {
+    if cell.width == CellWidth::Wide { 2 } else { 1 }
+}
+
+pub(crate) fn rgba(c: Rgb, a: u8) -> [u8; 4] {
+    [c.r, c.g, c.b, a]
+}
+
+pub(crate) fn unit_to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}

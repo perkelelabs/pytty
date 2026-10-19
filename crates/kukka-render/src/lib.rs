@@ -1,0 +1,285 @@
+//! GPU renderer for kukka terminal surfaces: consumes [`kukka_frame::Frame`] and draws it
+//! with wgpu (Metal, DirectX 12, Vulkan, GL) behind a narrow backend trait.
+//!
+//! Per frame: backgrounds come from a per-cell texture drawn by one full-screen triangle;
+//! glyphs, sprites, decorations, cursor and overlays are instanced quads sampling a coverage
+//! atlas and a colour atlas; inline images are textured quads. Rows are cached and only
+//! rebuilt and re-uploaded when dirty.
+
+mod atlas;
+mod backend;
+mod grid;
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use atlas::GlyphAtlas;
+use backend::{Backend, DrawList, ImageDraw, Quad, Uniforms};
+use grid::Grid;
+use kukka_frame::Frame;
+pub use kukka_text::{CellMetrics, FontConfig};
+use kukka_text::Fonts;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("font: {0}")]
+    Font(#[from] kukka_text::Error),
+    #[error("no compatible GPU adapter: {0}")]
+    Adapter(String),
+    #[error("GPU device: {0}")]
+    Device(String),
+    #[error("surface: {0}")]
+    Surface(String),
+    #[error("operation needs a {0} target")]
+    WrongTarget(&'static str),
+}
+
+/// A `CAMetalLayer` owned by the frontend's view.
+#[cfg(target_os = "macos")]
+pub struct MetalLayer(NonNull<c_void>);
+
+#[cfg(target_os = "macos")]
+impl MetalLayer {
+    /// # Safety
+    /// `layer` must point to a `CAMetalLayer` that outlives the [`Renderer`]. The frontend
+    /// keeps the layer's `contentsScale` and bounds in sync with the window.
+    pub unsafe fn new(layer: NonNull<c_void>) -> Self {
+        Self(layer)
+    }
+}
+
+/// A raw Win32 window or DirectComposition visual.
+#[cfg(windows)]
+pub enum WindowsTarget {
+    /// An `HWND`. Swapchains on a window cannot be transparent.
+    Hwnd(std::num::NonZeroIsize),
+    /// An `IDCompositionVisual*`; supports transparency (Mica, background opacity).
+    CompositionVisual(NonNull<c_void>),
+}
+
+/// Where frames go.
+pub enum SurfaceTarget {
+    #[cfg(target_os = "macos")]
+    MetalLayer(MetalLayer),
+    /// # Safety
+    /// Built with [`SurfaceTarget::windows`]; the window or visual must outlive the renderer.
+    #[cfg(windows)]
+    Windows(WindowsTarget),
+    /// An offscreen texture, read back with [`Renderer::read_pixels`] (tests, screenshots).
+    Offscreen,
+    /// Exportable dmabufs for GTK's `GdkDmabufTextureBuilder`, see [`Renderer::dmabuf`].
+    #[cfg(target_os = "linux")]
+    Dmabuf,
+}
+
+#[cfg(windows)]
+impl SurfaceTarget {
+    /// # Safety
+    /// The window or visual must stay valid for the lifetime of the [`Renderer`].
+    pub unsafe fn windows(target: WindowsTarget) -> Self {
+        SurfaceTarget::Windows(target)
+    }
+}
+
+/// A frame exported as a dmabuf. The fd stays owned by the renderer; hand it to
+/// `GdkDmabufTextureBuilder` (dup it if GTK should own a copy) and call
+/// [`Renderer::release_dmabuf`] with `id` once GTK releases the texture.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+pub struct DmabufFrame {
+    pub id: u64,
+    pub fd: std::os::fd::RawFd,
+    /// DRM fourcc (`DRM_FORMAT_ARGB8888`: premultiplied, sRGB-encoded B, G, R, A bytes).
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Space around the grid, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Padding {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Padding {
+    pub fn uniform(px: f32) -> Self {
+        Self { left: px, top: px, right: px, bottom: px }
+    }
+}
+
+/// Pixels read back from an offscreen target: sRGB RGBA8, straight alpha, rows top down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Moves to a render thread with the frame source.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<Renderer>();
+};
+
+pub struct Renderer {
+    backend: Box<dyn Backend>,
+    fonts: Fonts,
+    scale_factor: f32,
+    size: (u32, u32),
+    padding: Padding,
+    grid: Grid,
+    atlas: GlyphAtlas,
+    under: Vec<Quad>,
+    over: Vec<Quad>,
+    images_below: Vec<ImageDraw>,
+    images_above: Vec<ImageDraw>,
+}
+
+impl Renderer {
+    /// Creates a renderer drawing to `target`, which is `size_px` device pixels large.
+    pub fn new(target: SurfaceTarget, size_px: (u32, u32), scale_factor: f32, font: FontConfig) -> Result<Self, RenderError> {
+        let fonts = Fonts::new(&font, scale_factor)?;
+        let backend = backend::wgpu::WgpuBackend::new(target, size_px.0.max(1), size_px.1.max(1))?;
+        let atlas = GlyphAtlas::new(backend.max_texture_size());
+        Ok(Self {
+            backend: Box::new(backend),
+            fonts,
+            scale_factor,
+            size: (size_px.0.max(1), size_px.1.max(1)),
+            padding: Padding::default(),
+            grid: Grid::new(),
+            atlas,
+            under: Vec::new(),
+            over: Vec::new(),
+            images_below: Vec::new(),
+            images_above: Vec::new(),
+        })
+    }
+
+    /// The target changed size or moved to a display with another scale factor.
+    pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) -> Result<(), RenderError> {
+        if scale_factor != self.scale_factor {
+            self.scale_factor = scale_factor;
+            self.reload_fonts(self.fonts.config().clone())?;
+        }
+        self.size = (width.max(1), height.max(1));
+        self.backend.resize(self.size.0, self.size.1);
+        Ok(())
+    }
+
+    pub fn set_font(&mut self, font: FontConfig) -> Result<(), RenderError> {
+        self.reload_fonts(font)
+    }
+
+    fn reload_fonts(&mut self, font: FontConfig) -> Result<(), RenderError> {
+        self.fonts = Fonts::new(&font, self.scale_factor)?;
+        self.atlas.clear();
+        self.grid.invalidate();
+        Ok(())
+    }
+
+    pub fn set_padding(&mut self, padding: Padding) {
+        self.padding = padding;
+    }
+
+    /// Cell size in device pixels.
+    pub fn cell_size(&self) -> (u32, u32) {
+        let m = self.fonts.metrics();
+        (m.cell_width, m.cell_height)
+    }
+
+    pub fn metrics(&self) -> &CellMetrics {
+        self.fonts.metrics()
+    }
+
+    /// Columns and rows that fit a target of `width` x `height` device pixels.
+    pub fn grid_size_for(&self, width: u32, height: u32) -> (u16, u16) {
+        let [left, top, right, bottom] = self.padding_px();
+        let (cw, ch) = self.cell_size();
+        let cols = (width as i32 - left - right).max(0) as u32 / cw;
+        let rows = (height as i32 - top - bottom).max(0) as u32 / ch;
+        (cols.clamp(1, u16::MAX as u32) as u16, rows.clamp(1, u16::MAX as u32) as u16)
+    }
+
+    fn padding_px(&self) -> [i32; 4] {
+        let p = self.padding;
+        [p.left, p.top, p.right, p.bottom].map(|v| (v * self.scale_factor).round() as i32)
+    }
+
+    /// Draws `frame` and presents it.
+    pub fn render(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        for &id in &frame.dropped_images {
+            self.backend.remove_image(id);
+        }
+        for image in &frame.new_images {
+            self.backend.upload_image(image);
+        }
+        let (cols, rows) = (frame.cols, frame.row_count());
+        if self.grid.size() != (cols, rows) {
+            self.grid.resize(cols, rows);
+        }
+        self.atlas.begin_frame();
+        // A full atlas evicts its least recently used glyphs and rebuilds every row; if that
+        // is not enough it starts over, and as a last resort skips what does not fit.
+        for attempt in 0..3 {
+            let strict = attempt < 2;
+            match self.grid.update(frame, &mut self.fonts, &mut self.atlas, strict) {
+                Ok(()) => break,
+                Err(atlas::AtlasFull) if attempt == 0 => self.atlas.evict(),
+                Err(atlas::AtlasFull) => self.atlas.clear(),
+            }
+            log::debug!("glyph atlas full, rebuilding rows");
+        }
+        let metrics = *self.fonts.metrics();
+        let [left, top, ..] = self.padding_px();
+        grid::overlay_quads(frame, &metrics, left, &mut self.under, &mut self.over);
+        grid::image_draws(frame, &metrics, &mut self.images_below, &mut self.images_above);
+        let bg = frame.background;
+        let uniforms = Uniforms {
+            viewport: [self.size.0 as f32, self.size.1 as f32],
+            grid_origin: [left as f32, top as f32],
+            cell_size: [metrics.cell_width as f32, metrics.cell_height as f32],
+            grid_size: [cols as u32, rows as u32],
+            padding_color: [
+                bg.r as f32 / 255.0,
+                bg.g as f32 / 255.0,
+                bg.b as f32 / 255.0,
+                frame.background_opacity.clamp(0.0, 1.0),
+            ],
+        };
+        self.atlas.flush(self.backend.as_mut());
+        let row_lengths = self.grid.upload(self.backend.as_mut());
+        self.backend.draw(&DrawList {
+            uniforms,
+            row_lengths,
+            under: &self.under,
+            over: &self.over,
+            images_below: &self.images_below,
+            images_above: &self.images_above,
+            translucent: frame.background_opacity < 1.0,
+        })
+    }
+
+    /// Pixels of the last rendered frame. Offscreen targets only.
+    pub fn read_pixels(&mut self) -> Result<Image, RenderError> {
+        self.backend.read_pixels()
+    }
+
+    /// The dmabuf holding the last rendered frame. Dmabuf targets only.
+    #[cfg(target_os = "linux")]
+    pub fn dmabuf(&self) -> Option<DmabufFrame> {
+        self.backend.dmabuf()
+    }
+
+    /// GTK released the texture made from dmabuf `id`; the buffer can be reused.
+    #[cfg(target_os = "linux")]
+    pub fn release_dmabuf(&mut self, id: u64) {
+        self.backend.release_dmabuf(id);
+    }
+}

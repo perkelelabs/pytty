@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Builds Kukka.app.
+#   apps/macos/scripts/bundle.sh            debug, native arch (fast iteration)
+#   apps/macos/scripts/bundle.sh release    release, universal arm64 + x86_64
+# Output: target/macos/app/<config>/Kukka.app (override with KUKKA_APP_DIR).
+# Signing: ad-hoc unless KUKKA_SIGN_IDENTITY names a Developer ID identity.
+set -euo pipefail
+
+config=${1:-debug}
+pkg=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$pkg/../.." && pwd)
+out=${KUKKA_APP_DIR:-$repo/target/macos/app}/$config
+app=$out/Kukka.app
+
+# The Rust core first: Package.swift links Frameworks/KukkaCore.xcframework.
+"$pkg/scripts/build-core.sh" "$config"
+
+case $config in
+  debug) build=(swift build --package-path "$pkg") ;;
+  release) build=(swift build --package-path "$pkg" -c release --arch arm64 --arch x86_64) ;;
+  *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+esac
+"${build[@]}"
+bin=$("${build[@]}" --show-bin-path)
+
+icon=$pkg/Resources/AppIcon.icns
+if [[ ! -f $icon ]]; then
+  tmp=$(mktemp -d)
+  swift "$pkg/scripts/make-icon.swift" "$tmp/AppIcon.iconset"
+  iconutil -c icns -o "$icon" "$tmp/AppIcon.iconset"
+  rm -rf "$tmp"
+fi
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
+build_number=$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 0)
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/Kukka" "$app/Contents/MacOS/Kukka"
+cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+codesign --force --options runtime --timestamp=none \
+  --entitlements "$pkg/Resources/Kukka.entitlements" \
+  --sign "${KUKKA_SIGN_IDENTITY:--}" "$app"
+
+echo "$app"

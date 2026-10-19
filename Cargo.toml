@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/windows", "apps/linux"]
+exclude = ["third_party"]
 
 [workspace.package]
 edition = "2024"
@@ -23,3 +24,8 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Vendored libghostty-vt-sys: pinned Ghostty commit plus MSVC cross-build support.
+# See third_party/libghostty-vt-sys/README.md.
+[patch."https://github.com/uzaaft/libghostty-rs"]
+libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }

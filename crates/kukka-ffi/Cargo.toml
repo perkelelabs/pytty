@@ -1,0 +1,18 @@
+[package]
+name = "kukka-ffi"
+description = "C ABI over kukka-core and kukka-render for the Swift macOS frontend"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+# staticlib for the XCFramework, lib for cargo test.
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+# Linked now so the packaging pipeline proves libghostty-vt (Zig-built) ends up in both slices.
+kukka-vt = { path = "../kukka-vt" }
+
+[lints]
+workspace = true

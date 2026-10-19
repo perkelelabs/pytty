@@ -1,0 +1,21 @@
+[package]
+name = "kukka-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+etcetera = "0.11.0"
+kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
+kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
+kukka-vt = { version = "0.1.0", path = "../kukka-vt" }
+notify-debouncer-mini = "0.7.0"
+parking_lot = "0.12.5"
+percent-encoding = "2.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.1.8"
+
+[lints]
+workspace = true

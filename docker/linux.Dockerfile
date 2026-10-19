@@ -1,0 +1,40 @@
+# Linux build + headless test image for kukka (GTK 4.22, libadwaita 1.9).
+# Used through scripts/linux.sh; the repo is bind-mounted at /src, cargo registry and
+# target dir live in named volumes (never in the macOS bind mount).
+FROM fedora:44
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+        gcc gcc-c++ clang clang-devel llvm-devel make cmake pkgconf-pkg-config git curl xz tar \
+        gtk4-devel libadwaita-devel fontconfig-devel freetype-devel \
+        vulkan-loader-devel vulkan-tools mesa-vulkan-drivers mesa-libEGL mesa-libGL mesa-dri-drivers \
+        weston cage grim dbus-daemon xdg-desktop-portal \
+        adwaita-sans-fonts adwaita-mono-fonts google-noto-emoji-fonts adwaita-icon-theme \
+        desktop-file-utils appstream \
+    && dnf clean all
+
+# Fonts for renderer golden tests: CJK (sans + mono) and color emoji (COLRv1). Monospace stays
+# Adwaita Mono, the GNOME default (adding DejaVu would take over the `monospace` alias).
+# Separate layer keeps the toolchain layer cached.
+RUN dnf -y install --setopt=install_weak_deps=False \
+        google-noto-sans-cjk-vf-fonts google-noto-sans-mono-cjk-vf-fonts \
+        google-noto-color-emoji-fonts \
+    && dnf clean all \
+    && fc-cache -f
+
+# Zig 0.16.0 for libghostty-vt.
+ARG ZIG_VERSION=0.16.0
+RUN arch="$(uname -m)" \
+    && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
+       | tar -xJ -C /opt \
+    && ln -s "/opt/zig-${arch}-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig \
+    && zig version
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    CARGO_TARGET_DIR=/target \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+        --component clippy,rustfmt \
+    && rustc --version
+
+WORKDIR /src

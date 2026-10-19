@@ -1,0 +1,248 @@
+//! Pseudo-terminals: run a child process attached to a PTY (Unix) or a ConPTY (Windows).
+//!
+//! [`spawn`] returns a [`Pty`] split into independently owned parts so each can live on
+//! the thread that needs it: a blocking [`PtyReader`] for the reader thread, a
+//! [`PtyWriter`] for the writer thread, a [`PtyMaster`] for resizing, and a [`Child`]
+//! for exit detection and hang-up.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as sys;
+
+#[cfg(windows)]
+mod conpty;
+#[cfg(windows)]
+use conpty as sys;
+
+/// Terminal size in cells plus the cell size in pixels (for `TIOCSWINSZ` pixel fields and
+/// image protocols). Pixel sizes may be zero when unknown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PtySize {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+impl PtySize {
+    pub const fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        }
+    }
+}
+
+/// What to run inside the terminal.
+///
+/// The child always gets `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
+/// `TERM_PROGRAM_VERSION`, plus `TERM=xterm-256color` on Unix; [`Command::env`] can
+/// override any of them.
+#[derive(Clone, Debug, Default)]
+pub struct Command {
+    program: Option<OsString>,
+    args: Vec<OsString>,
+    cwd: Option<PathBuf>,
+    env: Vec<(OsString, Option<OsString>)>,
+}
+
+impl Command {
+    /// Run `program` with the given arguments (found through `PATH` if not absolute).
+    pub fn new(program: impl Into<OsString>) -> Self {
+        Self {
+            program: Some(program.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Run the user's default shell: their login shell on Unix (as a login shell), PowerShell
+    /// (pwsh, else Windows PowerShell, else `%COMSPEC%`) on Windows.
+    pub fn default_shell() -> Self {
+        Self::default()
+    }
+
+    pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    /// Working directory; defaults to the user's home directory. A directory that does not
+    /// exist falls back to the default.
+    pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), Some(value.into())));
+        self
+    }
+
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), None));
+        self
+    }
+
+    pub fn program(&self) -> Option<&OsStr> {
+        self.program.as_deref()
+    }
+
+    fn working_dir(&self) -> Option<PathBuf> {
+        self.cwd
+            .clone()
+            .filter(|dir| dir.is_dir())
+            .or_else(home_dir)
+    }
+
+    /// Environment changes applied on top of the inherited environment, in order.
+    fn env_changes(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        let defaults: &[(&str, &str)] = &[
+            #[cfg(unix)]
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("TERM_PROGRAM", "kukka"),
+            ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+        ];
+        // The parent's size variables would override the PTY size for some programs.
+        let removed = ["COLUMNS", "LINES"];
+        removed
+            .into_iter()
+            .map(|key| (OsStr::new(key), None))
+            .chain(
+                defaults
+                    .iter()
+                    .map(|(key, value)| (OsStr::new(*key), Some(OsStr::new(*value)))),
+            )
+            .chain(
+                self.env
+                    .iter()
+                    .map(|(key, value)| (key.as_os_str(), value.as_deref())),
+            )
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+}
+
+/// How the child process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExitStatus {
+    /// Exit code, `None` if the process was killed by a signal.
+    pub code: Option<i32>,
+    /// Terminating signal (Unix only).
+    pub signal: Option<i32>,
+}
+
+impl ExitStatus {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// A spawned child process and its terminal, split into parts that can move to different
+/// threads.
+pub struct Pty {
+    pub reader: PtyReader,
+    pub writer: PtyWriter,
+    pub master: PtyMaster,
+    pub child: Child,
+}
+
+/// Spawn `command` attached to a new pseudo-terminal of the given size.
+pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+    sys::spawn(command, size)
+}
+
+/// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.
+pub struct PtyReader(std::fs::File);
+
+impl Read for PtyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(buf) {
+            // Linux reports a closed PTY as EIO; normalize to end of file.
+            Err(err) if is_closed_error(&err) => Ok(0),
+            other => other,
+        }
+    }
+}
+
+fn is_closed_error(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::EIO)
+    }
+    #[cfg(windows)]
+    {
+        err.kind() == io::ErrorKind::BrokenPipe
+    }
+}
+
+/// Blocking writer for the child's input.
+pub struct PtyWriter(std::fs::File);
+
+impl Write for PtyWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Controls the terminal itself. `Send + Sync`, so it can be shared.
+pub struct PtyMaster(sys::Master);
+
+impl PtyMaster {
+    /// Resize the terminal; the foreground process gets `SIGWINCH` (or the ConPTY
+    /// equivalent).
+    pub fn resize(&self, size: PtySize) -> io::Result<()> {
+        self.0.resize(size)
+    }
+}
+
+/// The child process. `Send + Sync`: one thread may block in [`Child::wait`] while another
+/// calls [`Child::hangup`].
+pub struct Child(sys::Child);
+
+impl Child {
+    pub fn pid(&self) -> u32 {
+        self.0.pid()
+    }
+
+    /// Block until the child exits. Later calls return the same status.
+    pub fn wait(&self) -> io::Result<ExitStatus> {
+        self.0.wait()
+    }
+
+    /// The exit status if the child has already been waited for.
+    pub fn exit_status(&self) -> Option<ExitStatus> {
+        self.0.exit_status()
+    }
+
+    /// Hang up the terminal, as when its window is closed: `SIGHUP` to the child's process
+    /// group on Unix, closing the pseudo console on Windows. A no-op once the child exited.
+    pub fn hangup(&self) -> io::Result<()> {
+        self.0.hangup()
+    }
+}

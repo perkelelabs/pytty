@@ -1,0 +1,637 @@
+//! Actions the user can trigger, and the keyboard shortcuts bound to them. Frontends look up
+//! each key event with [`KeyBindings::lookup`] before sending it to the session, and use
+//! [`KeyBindings::chord_for`] to show shortcuts in menus.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+
+use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Direction {
+    const NAMES: [(&'static str, Direction); 4] = [
+        ("left", Direction::Left),
+        ("right", Direction::Right),
+        ("up", Direction::Up),
+        ("down", Direction::Down),
+    ];
+}
+
+/// Something a shortcut, menu item or command palette entry can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    NewWindow,
+    NewTab,
+    ClosePane,
+    CloseTab,
+    CloseWindow,
+    /// Split the focused pane; the new pane goes in this direction.
+    Split(Direction),
+    FocusPane(Direction),
+    FocusNextPane,
+    FocusPreviousPane,
+    /// Move the focused pane's edge in this direction by one step.
+    ResizePane(Direction),
+    EqualizePanes,
+    ToggleZoom,
+    NextTab,
+    PreviousTab,
+    /// 1-based; 0 selects the last tab.
+    SelectTab(u8),
+    /// Move the current tab left (negative) or right.
+    MoveTab(i8),
+    Copy,
+    Paste,
+    /// Paste the primary selection (X11/Wayland).
+    PasteSelection,
+    SelectAll,
+    Find,
+    FindNext,
+    FindPrevious,
+    ScrollLineUp,
+    ScrollLineDown,
+    ScrollPageUp,
+    ScrollPageDown,
+    ScrollToTop,
+    ScrollToBottom,
+    /// Jump to the shell prompt before (negative) or after the viewport.
+    ScrollToPrompt(i8),
+    ClearScrollback,
+    ResetTerminal,
+    IncreaseFontSize,
+    DecreaseFontSize,
+    ResetFontSize,
+    ToggleFullscreen,
+    OpenConfig,
+    ReloadConfig,
+    Quit,
+    /// Removes a default binding in the config file.
+    Unbind,
+}
+
+impl Action {
+    /// Actions without arguments, by config name.
+    const SIMPLE: &'static [(&'static str, Action)] = &[
+        ("new_window", Action::NewWindow),
+        ("new_tab", Action::NewTab),
+        ("close_pane", Action::ClosePane),
+        ("close_tab", Action::CloseTab),
+        ("close_window", Action::CloseWindow),
+        ("focus_next_pane", Action::FocusNextPane),
+        ("focus_previous_pane", Action::FocusPreviousPane),
+        ("equalize_panes", Action::EqualizePanes),
+        ("toggle_zoom", Action::ToggleZoom),
+        ("next_tab", Action::NextTab),
+        ("previous_tab", Action::PreviousTab),
+        ("copy", Action::Copy),
+        ("paste", Action::Paste),
+        ("paste_selection", Action::PasteSelection),
+        ("select_all", Action::SelectAll),
+        ("find", Action::Find),
+        ("find_next", Action::FindNext),
+        ("find_previous", Action::FindPrevious),
+        ("scroll_line_up", Action::ScrollLineUp),
+        ("scroll_line_down", Action::ScrollLineDown),
+        ("scroll_page_up", Action::ScrollPageUp),
+        ("scroll_page_down", Action::ScrollPageDown),
+        ("scroll_to_top", Action::ScrollToTop),
+        ("scroll_to_bottom", Action::ScrollToBottom),
+        ("clear_scrollback", Action::ClearScrollback),
+        ("reset_terminal", Action::ResetTerminal),
+        ("increase_font_size", Action::IncreaseFontSize),
+        ("decrease_font_size", Action::DecreaseFontSize),
+        ("reset_font_size", Action::ResetFontSize),
+        ("toggle_fullscreen", Action::ToggleFullscreen),
+        ("open_config", Action::OpenConfig),
+        ("reload_config", Action::ReloadConfig),
+        ("quit", Action::Quit),
+        ("unbind", Action::Unbind),
+    ];
+}
+
+fn direction_name(dir: Direction) -> &'static str {
+    Direction::NAMES
+        .iter()
+        .find(|(_, d)| *d == dir)
+        .map_or("left", |(name, _)| name)
+}
+
+impl fmt::Display for Action {
+    /// The config-file spelling, e.g. `split:right` or `select_tab:3`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some((name, _)) = Self::SIMPLE.iter().find(|(_, a)| a == self) {
+            return f.write_str(name);
+        }
+        match self {
+            Action::Split(dir) => write!(f, "split:{}", direction_name(*dir)),
+            Action::FocusPane(dir) => write!(f, "focus_pane:{}", direction_name(*dir)),
+            Action::ResizePane(dir) => write!(f, "resize_pane:{}", direction_name(*dir)),
+            Action::SelectTab(n) => write!(f, "select_tab:{n}"),
+            Action::MoveTab(n) => write!(f, "move_tab:{n}"),
+            Action::ScrollToPrompt(n) => write!(f, "scroll_to_prompt:{n}"),
+            _ => unreachable!("simple actions are listed in Action::SIMPLE"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown action `{0}`")]
+pub struct ParseActionError(String);
+
+impl FromStr for Action {
+    type Err = ParseActionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || ParseActionError(s.to_owned());
+        let (name, arg) = match s.split_once(':') {
+            Some((name, arg)) => (name.trim(), Some(arg.trim())),
+            None => (s.trim(), None),
+        };
+        let direction = || {
+            Direction::NAMES
+                .iter()
+                .find(|(n, _)| Some(*n) == arg)
+                .map(|(_, d)| *d)
+                .ok_or_else(err)
+        };
+        Ok(match (name, arg) {
+            ("split", _) => Action::Split(direction()?),
+            ("focus_pane", _) => Action::FocusPane(direction()?),
+            ("resize_pane", _) => Action::ResizePane(direction()?),
+            ("select_tab", Some(n)) => Action::SelectTab(n.parse().map_err(|_| err())?),
+            ("move_tab", Some(n)) => Action::MoveTab(n.parse().map_err(|_| err())?),
+            ("scroll_to_prompt", Some(n)) => Action::ScrollToPrompt(n.parse().map_err(|_| err())?),
+            (name, None) => Self::SIMPLE
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, a)| *a)
+                .ok_or_else(err)?,
+            _ => return Err(err()),
+        })
+    }
+}
+
+/// The key part of a shortcut: a character in the current layout, or a named key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// Lowercase character the key types without modifiers.
+    Char(char),
+    Code(KeyCode),
+}
+
+/// A shortcut: modifiers (Shift, Ctrl, Alt, Super only) plus a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    pub mods: Mods,
+    pub key: Key,
+}
+
+const NAMED_KEYS: &[(&str, Key)] = &[
+    ("enter", Key::Code(KeyCode::Enter)),
+    ("return", Key::Code(KeyCode::Enter)),
+    ("tab", Key::Code(KeyCode::Tab)),
+    ("escape", Key::Code(KeyCode::Escape)),
+    ("esc", Key::Code(KeyCode::Escape)),
+    ("backspace", Key::Code(KeyCode::Backspace)),
+    ("delete", Key::Code(KeyCode::Delete)),
+    ("insert", Key::Code(KeyCode::Insert)),
+    ("home", Key::Code(KeyCode::Home)),
+    ("end", Key::Code(KeyCode::End)),
+    ("page_up", Key::Code(KeyCode::PageUp)),
+    ("page_down", Key::Code(KeyCode::PageDown)),
+    ("up", Key::Code(KeyCode::ArrowUp)),
+    ("down", Key::Code(KeyCode::ArrowDown)),
+    ("left", Key::Code(KeyCode::ArrowLeft)),
+    ("right", Key::Code(KeyCode::ArrowRight)),
+    ("space", Key::Char(' ')),
+    ("plus", Key::Char('+')),
+    ("minus", Key::Char('-')),
+    ("equal", Key::Char('=')),
+    ("comma", Key::Char(',')),
+    ("period", Key::Char('.')),
+    ("slash", Key::Char('/')),
+    ("backslash", Key::Char('\\')),
+    ("bracket_left", Key::Char('[')),
+    ("bracket_right", Key::Char(']')),
+];
+
+const MOD_NAMES: &[(&str, Mods)] = &[
+    ("shift", Mods::SHIFT),
+    ("ctrl", Mods::CTRL),
+    ("control", Mods::CTRL),
+    ("alt", Mods::ALT),
+    ("opt", Mods::ALT),
+    ("option", Mods::ALT),
+    ("super", Mods::SUPER),
+    ("cmd", Mods::SUPER),
+    ("command", Mods::SUPER),
+    ("win", Mods::SUPER),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid shortcut `{0}`")]
+pub struct ParseChordError(String);
+
+impl FromStr for KeyChord {
+    type Err = ParseChordError;
+
+    /// `cmd+shift+t`, `ctrl+alt+left`, `f11`, `ctrl+plus`. Write the key as typed without
+    /// Shift (`cmd+shift+]`, not `cmd+}`).
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || ParseChordError(s.to_owned());
+        let lower = s.trim().to_lowercase();
+        // A trailing "+" is the plus key itself ("ctrl++").
+        let (mods_part, key_part) = match lower.strip_suffix("++") {
+            Some(rest) => (rest, "+"),
+            None => lower.rsplit_once('+').unwrap_or(("", lower.as_str())),
+        };
+        let mut mods = Mods::empty();
+        for name in mods_part.split('+').filter(|n| !n.is_empty()) {
+            let (_, m) = MOD_NAMES.iter().find(|(n, _)| *n == name).ok_or_else(err)?;
+            mods |= *m;
+        }
+        let key = parse_key(key_part).ok_or_else(err)?;
+        Ok(KeyChord { mods, key })
+    }
+}
+
+fn parse_key(name: &str) -> Option<Key> {
+    if let Some((_, key)) = NAMED_KEYS.iter().find(|(n, _)| *n == name) {
+        return Some(*key);
+    }
+    if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+        && (1..=24).contains(&n)
+    {
+        return KeyCode::from_w3c(&format!("F{n}")).map(Key::Code);
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(Key::Char(c)),
+        _ => None,
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, m) in [
+            ("ctrl", Mods::CTRL),
+            ("alt", Mods::ALT),
+            ("shift", Mods::SHIFT),
+            ("super", Mods::SUPER),
+        ] {
+            if self.mods.contains(m) {
+                write!(f, "{name}+")?;
+            }
+        }
+        match self.key {
+            Key::Char(c) => match NAMED_KEYS.iter().find(|(_, k)| *k == Key::Char(c)) {
+                Some((name, _)) => f.write_str(name),
+                None => write!(f, "{c}"),
+            },
+            Key::Code(code) => match NAMED_KEYS.iter().find(|(_, k)| *k == Key::Code(code)) {
+                Some((name, _)) => f.write_str(name),
+                None => f.write_str(&code.w3c().to_lowercase()),
+            },
+        }
+    }
+}
+
+/// The ASCII character a letter or digit key types on a US layout, so shortcuts keep
+/// working with non-Latin layouts.
+fn latin_fallback(code: KeyCode) -> Option<char> {
+    let name = code.w3c();
+    let c = name
+        .strip_prefix("Key")
+        .or_else(|| name.strip_prefix("Digit"))?;
+    let mut chars = c.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(c.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Platform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Linux
+        }
+    }
+}
+
+/// Shortcut table: platform defaults plus config overrides.
+#[derive(Clone, Debug, Default)]
+pub struct KeyBindings {
+    map: HashMap<KeyChord, Action>,
+    /// Bindings in definition order, for stable menu shortcuts.
+    order: Vec<KeyChord>,
+}
+
+impl KeyBindings {
+    /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere
+    /// so plain Ctrl combinations keep reaching the shell.
+    pub fn defaults(platform: Platform) -> Self {
+        let table: &[(&str, Action)] = match platform {
+            Platform::MacOs => MAC_DEFAULTS,
+            Platform::Windows | Platform::Linux => PC_DEFAULTS,
+        };
+        let mut bindings = Self::default();
+        for (chord, action) in table {
+            let chord = chord.parse().expect("default shortcuts parse");
+            bindings.bind(chord, *action);
+        }
+        bindings
+    }
+
+    /// Bind (or with [`Action::Unbind`], unbind) a chord.
+    pub fn bind(&mut self, chord: KeyChord, action: Action) {
+        if action == Action::Unbind {
+            self.map.remove(&chord);
+            self.order.retain(|c| *c != chord);
+        } else if self.map.insert(chord, action).is_none() {
+            self.order.push(chord);
+        }
+    }
+
+    /// Apply `chord = "action"` pairs from the config; returns the entries that did not
+    /// parse, as messages.
+    pub fn apply<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (chord, action) in entries {
+            match (chord.parse::<KeyChord>(), action.parse::<Action>()) {
+                (Ok(chord), Ok(action)) => self.bind(chord, action),
+                (Err(e), _) => errors.push(e.to_string()),
+                (_, Err(e)) => errors.push(e.to_string()),
+            }
+        }
+        errors
+    }
+
+    /// The action for a key press or repeat, if bound.
+    pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
+        if event.action == KeyAction::Release || event.composing {
+            return None;
+        }
+        let mods = event.mods.binding_mods();
+        let typed = event
+            .unshifted
+            .filter(|c| !c.is_control())
+            .map(|c| Key::Char(c.to_lowercase().next().unwrap_or(c)));
+        let named = Some(Key::Code(event.code));
+        let latin = latin_fallback(event.code).map(Key::Char);
+        [typed, named, latin]
+            .into_iter()
+            .flatten()
+            .find_map(|key| self.map.get(&KeyChord { mods, key }).copied())
+    }
+
+    /// The first chord bound to `action`, for showing in menus.
+    pub fn chord_for(&self, action: Action) -> Option<KeyChord> {
+        self.order
+            .iter()
+            .copied()
+            .find(|chord| self.map.get(chord) == Some(&action))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
+        self.order.iter().map(|chord| (*chord, self.map[chord]))
+    }
+}
+
+const MAC_DEFAULTS: &[(&str, Action)] = &[
+    ("cmd+n", Action::NewWindow),
+    ("cmd+t", Action::NewTab),
+    ("cmd+w", Action::ClosePane),
+    ("cmd+shift+w", Action::CloseTab),
+    ("cmd+alt+w", Action::CloseWindow),
+    ("cmd+d", Action::Split(Direction::Right)),
+    ("cmd+shift+d", Action::Split(Direction::Down)),
+    ("cmd+alt+left", Action::FocusPane(Direction::Left)),
+    ("cmd+alt+right", Action::FocusPane(Direction::Right)),
+    ("cmd+alt+up", Action::FocusPane(Direction::Up)),
+    ("cmd+alt+down", Action::FocusPane(Direction::Down)),
+    ("cmd+]", Action::FocusNextPane),
+    ("cmd+[", Action::FocusPreviousPane),
+    ("cmd+ctrl+left", Action::ResizePane(Direction::Left)),
+    ("cmd+ctrl+right", Action::ResizePane(Direction::Right)),
+    ("cmd+ctrl+up", Action::ResizePane(Direction::Up)),
+    ("cmd+ctrl+down", Action::ResizePane(Direction::Down)),
+    ("cmd+ctrl+=", Action::EqualizePanes),
+    ("cmd+shift+enter", Action::ToggleZoom),
+    ("cmd+shift+]", Action::NextTab),
+    ("cmd+shift+[", Action::PreviousTab),
+    ("cmd+1", Action::SelectTab(1)),
+    ("cmd+2", Action::SelectTab(2)),
+    ("cmd+3", Action::SelectTab(3)),
+    ("cmd+4", Action::SelectTab(4)),
+    ("cmd+5", Action::SelectTab(5)),
+    ("cmd+6", Action::SelectTab(6)),
+    ("cmd+7", Action::SelectTab(7)),
+    ("cmd+8", Action::SelectTab(8)),
+    ("cmd+9", Action::SelectTab(0)),
+    ("cmd+c", Action::Copy),
+    ("cmd+v", Action::Paste),
+    ("cmd+a", Action::SelectAll),
+    ("cmd+f", Action::Find),
+    ("cmd+g", Action::FindNext),
+    ("cmd+shift+g", Action::FindPrevious),
+    ("cmd+up", Action::ScrollLineUp),
+    ("cmd+down", Action::ScrollLineDown),
+    ("shift+page_up", Action::ScrollPageUp),
+    ("shift+page_down", Action::ScrollPageDown),
+    ("cmd+page_up", Action::ScrollPageUp),
+    ("cmd+page_down", Action::ScrollPageDown),
+    ("cmd+home", Action::ScrollToTop),
+    ("cmd+end", Action::ScrollToBottom),
+    ("cmd+shift+up", Action::ScrollToPrompt(-1)),
+    ("cmd+shift+down", Action::ScrollToPrompt(1)),
+    ("cmd+k", Action::ClearScrollback),
+    ("cmd+=", Action::IncreaseFontSize),
+    ("cmd+shift+=", Action::IncreaseFontSize),
+    ("cmd+-", Action::DecreaseFontSize),
+    ("cmd+0", Action::ResetFontSize),
+    ("cmd+ctrl+f", Action::ToggleFullscreen),
+    ("cmd+enter", Action::ToggleFullscreen),
+    ("cmd+,", Action::OpenConfig),
+    ("cmd+shift+,", Action::ReloadConfig),
+    ("cmd+q", Action::Quit),
+];
+
+const PC_DEFAULTS: &[(&str, Action)] = &[
+    ("ctrl+shift+n", Action::NewWindow),
+    ("ctrl+shift+t", Action::NewTab),
+    ("ctrl+shift+w", Action::ClosePane),
+    ("ctrl+shift+q", Action::CloseWindow),
+    ("ctrl+shift+o", Action::Split(Direction::Right)),
+    ("ctrl+shift+e", Action::Split(Direction::Down)),
+    ("ctrl+alt+left", Action::FocusPane(Direction::Left)),
+    ("ctrl+alt+right", Action::FocusPane(Direction::Right)),
+    ("ctrl+alt+up", Action::FocusPane(Direction::Up)),
+    ("ctrl+alt+down", Action::FocusPane(Direction::Down)),
+    ("ctrl+shift+]", Action::FocusNextPane),
+    ("ctrl+shift+[", Action::FocusPreviousPane),
+    ("ctrl+shift+alt+left", Action::ResizePane(Direction::Left)),
+    ("ctrl+shift+alt+right", Action::ResizePane(Direction::Right)),
+    ("ctrl+shift+alt+up", Action::ResizePane(Direction::Up)),
+    ("ctrl+shift+alt+down", Action::ResizePane(Direction::Down)),
+    ("ctrl+shift+alt+=", Action::EqualizePanes),
+    ("ctrl+shift+enter", Action::ToggleZoom),
+    ("ctrl+page_down", Action::NextTab),
+    ("ctrl+page_up", Action::PreviousTab),
+    ("ctrl+tab", Action::NextTab),
+    ("ctrl+shift+tab", Action::PreviousTab),
+    ("ctrl+shift+page_down", Action::MoveTab(1)),
+    ("ctrl+shift+page_up", Action::MoveTab(-1)),
+    ("alt+1", Action::SelectTab(1)),
+    ("alt+2", Action::SelectTab(2)),
+    ("alt+3", Action::SelectTab(3)),
+    ("alt+4", Action::SelectTab(4)),
+    ("alt+5", Action::SelectTab(5)),
+    ("alt+6", Action::SelectTab(6)),
+    ("alt+7", Action::SelectTab(7)),
+    ("alt+8", Action::SelectTab(8)),
+    ("alt+9", Action::SelectTab(0)),
+    ("ctrl+shift+c", Action::Copy),
+    ("ctrl+shift+v", Action::Paste),
+    ("shift+insert", Action::PasteSelection),
+    ("ctrl+shift+a", Action::SelectAll),
+    ("ctrl+shift+f", Action::Find),
+    ("f3", Action::FindNext),
+    ("shift+f3", Action::FindPrevious),
+    ("ctrl+shift+up", Action::ScrollLineUp),
+    ("ctrl+shift+down", Action::ScrollLineDown),
+    ("shift+page_up", Action::ScrollPageUp),
+    ("shift+page_down", Action::ScrollPageDown),
+    ("ctrl+shift+home", Action::ScrollToTop),
+    ("ctrl+shift+end", Action::ScrollToBottom),
+    ("ctrl+shift+z", Action::ScrollToPrompt(-1)),
+    ("ctrl+shift+x", Action::ScrollToPrompt(1)),
+    ("ctrl+shift+k", Action::ClearScrollback),
+    ("ctrl+=", Action::IncreaseFontSize),
+    ("ctrl+shift+=", Action::IncreaseFontSize),
+    ("ctrl+-", Action::DecreaseFontSize),
+    ("ctrl+0", Action::ResetFontSize),
+    ("f11", Action::ToggleFullscreen),
+    ("ctrl+,", Action::OpenConfig),
+    ("ctrl+shift+,", Action::ReloadConfig),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_round_trip_through_strings() {
+        let samples = [
+            Action::NewTab,
+            Action::Split(Direction::Down),
+            Action::FocusPane(Direction::Left),
+            Action::SelectTab(3),
+            Action::MoveTab(-1),
+            Action::ScrollToPrompt(-1),
+            Action::Unbind,
+        ];
+        for action in samples {
+            assert_eq!(action.to_string().parse::<Action>(), Ok(action));
+        }
+        assert!("split:sideways".parse::<Action>().is_err());
+        assert!("explode".parse::<Action>().is_err());
+    }
+
+    #[test]
+    fn parses_chords() {
+        let chord: KeyChord = "Cmd+Shift+T".parse().unwrap();
+        assert_eq!(chord.mods, Mods::SUPER | Mods::SHIFT);
+        assert_eq!(chord.key, Key::Char('t'));
+        assert_eq!("ctrl++".parse::<KeyChord>().unwrap().key, Key::Char('+'));
+        assert_eq!(
+            "shift+page_up".parse::<KeyChord>().unwrap().key,
+            Key::Code(KeyCode::PageUp)
+        );
+        assert_eq!(
+            "f11".parse::<KeyChord>().unwrap().key,
+            Key::Code(KeyCode::F11)
+        );
+        assert!("hyper+x".parse::<KeyChord>().is_err());
+        assert_eq!(chord.to_string(), "shift+super+t");
+    }
+
+    #[test]
+    fn every_default_parses_and_is_unique() {
+        for platform in [Platform::MacOs, Platform::Linux] {
+            let table = if platform == Platform::MacOs {
+                MAC_DEFAULTS
+            } else {
+                PC_DEFAULTS
+            };
+            let bindings = KeyBindings::defaults(platform);
+            assert_eq!(
+                bindings.iter().count(),
+                table.len(),
+                "{platform:?} has duplicate chords"
+            );
+        }
+    }
+
+    #[test]
+    fn looks_up_events() {
+        let bindings = KeyBindings::defaults(Platform::MacOs);
+        let cmd_t = KeyEvent::text(KeyCode::KeyT, Mods::SUPER, "t");
+        assert_eq!(bindings.lookup(&cmd_t), Some(Action::NewTab));
+        // A Cyrillic layout types "е" on the T key; the shortcut still works.
+        let cyrillic = KeyEvent::text(KeyCode::KeyT, Mods::SUPER, "е");
+        assert_eq!(bindings.lookup(&cyrillic), Some(Action::NewTab));
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..cmd_t.clone()
+        };
+        assert_eq!(bindings.lookup(&release), None);
+        let up = KeyEvent::press(KeyCode::ArrowUp, Mods::SUPER | Mods::SHIFT);
+        assert_eq!(bindings.lookup(&up), Some(Action::ScrollToPrompt(-1)));
+        // Caps Lock does not change which shortcut matches.
+        let caps = KeyEvent::text(KeyCode::KeyT, Mods::SUPER | Mods::CAPS_LOCK, "T");
+        assert_eq!(bindings.lookup(&caps), Some(Action::NewTab));
+        let plain = KeyEvent::text(KeyCode::KeyT, Mods::empty(), "t");
+        assert_eq!(bindings.lookup(&plain), None);
+    }
+
+    #[test]
+    fn config_overrides_and_unbinds() {
+        let mut bindings = KeyBindings::defaults(Platform::Linux);
+        let errors = bindings.apply([
+            ("ctrl+shift+t", "unbind"),
+            ("alt+t", "new_tab"),
+            ("ctrl+shift+d", "split:right"),
+            ("bogus+x", "new_tab"),
+            ("ctrl+y", "nope"),
+        ]);
+        assert_eq!(errors.len(), 2);
+        assert_eq!(
+            bindings.chord_for(Action::NewTab).unwrap().to_string(),
+            "alt+t"
+        );
+        let ctrl_shift_t = KeyEvent::text(KeyCode::KeyT, Mods::CTRL | Mods::SHIFT, "t");
+        assert_eq!(bindings.lookup(&ctrl_shift_t), None);
+    }
+}

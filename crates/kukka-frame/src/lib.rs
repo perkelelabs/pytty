@@ -167,6 +167,9 @@ pub struct Frame {
     pub images: Vec<ImagePlacement>,
     /// Images referenced by `images` that the renderer has not been given yet.
     pub new_images: Vec<ImageData>,
+    /// Ids of images the core deleted; the renderer frees their textures. An id given
+    /// in `new_images` again later is uploaded afresh.
+    pub dropped_images: Vec<u64>,
     /// Every row is dirty (resize, palette change, scroll); renderer must redraw all.
     pub full_redraw: bool,
 }

@@ -1,0 +1,70 @@
+# kukka configuration. Every setting is optional; the values shown are the defaults.
+# The file is reloaded automatically when saved.
+
+# default_profile = "work"
+
+[font]
+# family = "JetBrains Mono"   # default: the platform's monospace font
+# size = 13.0                 # points
+# ligatures = true
+# line_height = 1.0
+
+[window]
+# columns = 100
+# rows = 30
+# padding = 6                 # points around the grid
+# opacity = 1.0
+# confirm_close = true
+
+[terminal]
+# command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"]
+# cwd = "~"
+# env = { EDITOR = "nvim" }
+# scrollback_mb = 64          # memory budget per session
+# cursor_style = "block"      # block, bar, underline
+# cursor_blink = false
+# option_as_alt = "none"      # macOS: none, left, right, both
+# copy_on_select = false      # true by default on Linux
+# confirm_paste = true        # ask before pasting text that could run commands
+# bold_is_bright = false
+# minimum_contrast = 1.0      # WCAG ratio, e.g. 4.5; 1.0 is off
+# double_click_ms = 500
+
+[theme]
+# foreground = "#d8dbe2"
+# background = "#1c1e24"
+# cursor = "#d8dbe2"          # default: the colour of the text under the cursor
+# cursor_text = "#1c1e24"
+# selection_background = "#3e475c"
+# selection_foreground = "#ffffff"
+# search_match = "#8a6d1f"
+# search_match_active = "#d08a18"
+# palette = ["#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
+#            "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea"]
+# palette_overrides = { 208 = "#ff8700" }
+
+# Colours while the system appearance is light, layered over [theme].
+# [light_theme]
+# foreground = "#2e3440"
+# background = "#fafafa"
+
+# [profiles.work]
+# command = ["/bin/bash", "-l"]
+# cwd = "~/work"
+# env = { AWS_PROFILE = "work" }
+# theme = { background = "#101820" }
+# font_family = "Iosevka"
+# font_size = 14.0
+
+[keybindings]
+# Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).
+# "cmd+shift+t" = "new_tab"
+# "cmd+k" = "unbind"
+# Actions: new_window new_tab close_pane close_tab close_window split:right split:down
+#   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
+#   resize_pane:left|right|up|down equalize_panes toggle_zoom next_tab previous_tab
+#   select_tab:N (0 = last) move_tab:N copy paste paste_selection select_all find find_next
+#   find_previous scroll_line_up scroll_line_down scroll_page_up scroll_page_down
+#   scroll_to_top scroll_to_bottom scroll_to_prompt:-1|1 clear_scrollback reset_terminal
+#   increase_font_size decrease_font_size reset_font_size toggle_fullscreen open_config
+#   reload_config quit unbind

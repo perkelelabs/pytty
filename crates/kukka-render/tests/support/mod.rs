@@ -1,0 +1,372 @@
+//! Frame building, sample scenes and PNG helpers shared by the golden tests and the
+//! `frame_png` example (which includes this file with `#[path]`).
+
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kukka_frame::{
+    Attrs, Cell, CellRect, CellWidth, CompactString, Cursor, CursorShape, Frame, ImageData, ImagePlacement, Overlay,
+    OverlayKind, Rgb, Row, Style, Underline,
+};
+use kukka_render::{FontConfig, Image};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// Tomorrow Night.
+pub mod theme {
+    use kukka_frame::Rgb;
+    pub const BG: Rgb = Rgb::new(0x1d, 0x1f, 0x21);
+    pub const FG: Rgb = Rgb::new(0xc5, 0xc8, 0xc6);
+    pub const SELECTION: Rgb = Rgb::new(0x37, 0x3b, 0x41);
+    pub const COMMENT: Rgb = Rgb::new(0x96, 0x98, 0x96);
+    pub const RED: Rgb = Rgb::new(0xcc, 0x66, 0x66);
+    pub const ORANGE: Rgb = Rgb::new(0xde, 0x93, 0x5f);
+    pub const YELLOW: Rgb = Rgb::new(0xf0, 0xc6, 0x74);
+    pub const GREEN: Rgb = Rgb::new(0xb5, 0xbd, 0x68);
+    pub const CYAN: Rgb = Rgb::new(0x8a, 0xbe, 0xb7);
+    pub const BLUE: Rgb = Rgb::new(0x81, 0xa2, 0xbe);
+    pub const PURPLE: Rgb = Rgb::new(0xb2, 0x94, 0xbb);
+    pub const WHITE: Rgb = Rgb::new(0xff, 0xff, 0xff);
+    pub const BLACK: Rgb = Rgb::new(0x10, 0x10, 0x10);
+    pub const PAPER: Rgb = Rgb::new(0xfa, 0xfa, 0xf8);
+    pub const INK: Rgb = Rgb::new(0x30, 0x30, 0x38);
+}
+
+pub fn style(fg: Rgb) -> Style {
+    Style { fg, bg: theme::BG, ..Style::default() }
+}
+
+pub struct FrameBuilder {
+    pub frame: Frame,
+    pub default: Style,
+}
+
+impl FrameBuilder {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_colors(cols, rows, theme::FG, theme::BG)
+    }
+
+    pub fn with_colors(cols: u16, rows: u16, fg: Rgb, bg: Rgb) -> Self {
+        let default = Style { fg, bg, ..Style::default() };
+        let blank = Cell { text: CompactString::default(), width: CellWidth::Narrow, style: default };
+        let frame = Frame {
+            cols,
+            rows: (0..rows).map(|_| Row { cells: vec![blank.clone(); cols as usize], dirty: true, wrapped: false }).collect(),
+            cursor: None,
+            background: bg,
+            background_opacity: 1.0,
+            overlays: Vec::new(),
+            images: Vec::new(),
+            new_images: Vec::new(),
+            dropped_images: Vec::new(),
+            full_redraw: true,
+        };
+        Self { frame, default }
+    }
+
+    /// Writes `text` from (`row`, `col`), one grapheme per cell (two for wide ones).
+    /// Returns the column after the text.
+    pub fn put(&mut self, row: u16, col: u16, text: &str, style: Style) -> u16 {
+        let cells = &mut self.frame.rows[row as usize].cells;
+        let mut col = col as usize;
+        for grapheme in text.graphemes(true) {
+            let wide = grapheme.width() >= 2;
+            if col + wide as usize >= cells.len() {
+                break;
+            }
+            let width = if wide { CellWidth::Wide } else { CellWidth::Narrow };
+            let text = if grapheme == " " { CompactString::default() } else { grapheme.into() };
+            cells[col] = Cell { text, width, style };
+            if wide {
+                cells[col + 1] = Cell { text: CompactString::default(), width: CellWidth::Spacer, style };
+            }
+            col += 1 + wide as usize;
+        }
+        col as u16
+    }
+
+    /// Like [`put`](Self::put) with the default colours plus `attrs`.
+    pub fn put_fg(&mut self, row: u16, col: u16, text: &str, fg: Rgb) -> u16 {
+        let style = Style { fg, ..self.default };
+        self.put(row, col, text, style)
+    }
+
+    pub fn fill_bg(&mut self, row: u16, cols: std::ops::Range<u16>, bg: Rgb) {
+        for cell in &mut self.frame.rows[row as usize].cells[cols.start as usize..cols.end as usize] {
+            cell.style.bg = bg;
+        }
+    }
+
+    pub fn cursor(&mut self, col: u16, row: u16, shape: CursorShape) {
+        let wide = self.frame.rows[row as usize].cells[col as usize].width == CellWidth::Wide;
+        self.frame.cursor = Some(Cursor { col, row, shape, color: theme::FG, text_color: theme::BG, wide });
+    }
+
+    pub fn finish(self) -> Frame {
+        self.frame
+    }
+}
+
+/// Fonts for golden tests: the bundled JetBrains Mono, so results do not depend on the
+/// installed fonts (CJK and emoji still come from the system fallback).
+pub fn test_font() -> FontConfig {
+    FontConfig {
+        families: vec!["JetBrains Mono".into()],
+        font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
+        // 13 px at scale 1 on every platform.
+        size: 13.0 / kukka_text::PX_PER_PT,
+        ..FontConfig::default()
+    }
+}
+
+pub fn text_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(40, 7);
+    b.put_fg(0, 0, "Hello, kukka! fn main() { 0O1lI| }", FG);
+    let bold = Style { attrs: Attrs::BOLD, ..style(FG) };
+    let italic = Style { attrs: Attrs::ITALIC, ..style(FG) };
+    let both = Style { attrs: Attrs::BOLD | Attrs::ITALIC, ..style(FG) };
+    let mut col = b.put(1, 0, "Regular ", style(FG));
+    col = b.put(1, col, "Bold ", bold);
+    col = b.put(1, col, "Italic ", italic);
+    b.put(1, col, "BoldItalic", both);
+    let mut col = 0;
+    for (name, color) in [("red", RED), ("orange", ORANGE), ("yellow", YELLOW), ("green", GREEN), ("cyan", CYAN), ("blue", BLUE)] {
+        col = b.put_fg(2, col, name, color) + 1;
+    }
+    b.put_fg(3, 0, "-> => != === <= >= |> <!-- :: www", PURPLE);
+    // Selection-like background run over part of a ligature.
+    let sel = Style { bg: SELECTION, ..style(FG) };
+    let col = b.put(4, 0, "selected", sel);
+    b.put_fg(4, col, " normal", FG);
+    let inverse = Style { fg: BG, bg: FG, ..Style::default() };
+    b.put(5, 0, " inverse ", inverse);
+    b.put(6, 0, "paper", Style { fg: INK, bg: PAPER, ..Style::default() });
+    b.finish()
+}
+
+pub fn wide_scene() -> Frame {
+    let mut b = FrameBuilder::new(24, 3);
+    b.put_fg(0, 0, "日本語 中文 한국어", theme::FG);
+    b.put_fg(1, 0, "😀 👍🏽 🇫🇮 ❤️ 🦀 ✨", theme::FG);
+    b.put_fg(2, 0, "a😀b中c", theme::FG);
+    b.finish()
+}
+
+pub fn box_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(32, 8);
+    let lines = [
+        "┌──┬──┐ ╔══╦══╗ ┏━━┳━━┓ ╭──╮ ",
+        "│  │  │ ║  ║  ║ ┃  ┃  ┃ │╱╲│ ",
+        "├──┼──┤ ╠══╬══╣ ┣━━╋━━┫ │╲╱│ ",
+        "└──┴──┘ ╚══╩══╝ ┗━━┻━━┛ ╰──╯ ",
+        "┄┄┄┈┈┈ ┆┊ ╌╌ ▁▂▃▄▅▆▇█ ░▒▓█",
+        "▖▗▘▙▚▛▜▝▞▟ ▀▄▌▐ ⣿⡇⠿⢸ 🬀🬁🬂🬃🬞🬭",
+        "🭨🭩🭪🭫 🭬🭭🭮🭯 🬼🬽🬾🬿 𜴀𜴁𜴂",
+    ];
+    for (row, line) in lines.iter().enumerate() {
+        b.put_fg(row as u16, 0, line, FG);
+    }
+    // Powerline segments with matching backgrounds.
+    let seg = |fg, bg| Style { fg, bg, ..Style::default() };
+    let mut col = b.put(7, 0, " main ", seg(BLACK, GREEN));
+    col = b.put(7, col, "\u{E0B0}", seg(GREEN, BLUE));
+    col = b.put(7, col, " src ", seg(BLACK, BLUE));
+    col = b.put(7, col, "\u{E0B0}", seg(BLUE, BG));
+    col = b.put(7, col + 1, "\u{E0B6}", seg(PURPLE, BG));
+    col = b.put(7, col, " ok ", seg(BLACK, PURPLE));
+    col = b.put(7, col, "\u{E0B4}", seg(PURPLE, BG));
+    b.put(7, col + 1, "\u{E0B1}\u{E0B3}\u{E0BC}\u{E0BA}", seg(FG, BG));
+    b.finish()
+}
+
+pub fn decoration_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(36, 4);
+    let mut col = 0;
+    for (name, underline) in [
+        ("single", Underline::Single),
+        ("double", Underline::Double),
+        ("curly", Underline::Curly),
+        ("dotted", Underline::Dotted),
+        ("dashed", Underline::Dashed),
+    ] {
+        let s = Style { underline, ..style(FG) };
+        col = b.put(0, col, name, s) + 1;
+    }
+    let colored = Style { underline: Underline::Curly, underline_color: Some(RED), ..style(FG) };
+    let col = b.put(1, 0, "misspeled", colored);
+    let strike = Style { attrs: Attrs::STRIKETHROUGH, ..style(FG) };
+    let col = b.put(1, col + 1, "struck", strike);
+    let over = Style { attrs: Attrs::OVERLINE, ..style(FG) };
+    b.put(1, col + 1, "overlined", over);
+    let link = Style { attrs: Attrs::HYPERLINK | Attrs::HOVERED_LINK, ..style(BLUE) };
+    b.put(2, 0, "https://example.com", link);
+    // Underlined spaces continue the line.
+    b.put(3, 0, "a   b", Style { underline: Underline::Single, ..style(YELLOW) });
+    b.finish()
+}
+
+pub fn cursor_scene(shape: CursorShape) -> Frame {
+    let mut b = FrameBuilder::new(12, 2);
+    b.put_fg(0, 0, "$ ls ->", theme::FG);
+    b.put_fg(1, 0, "wide 中", theme::FG);
+    // On the ligature: it must split around the cursor.
+    b.cursor(5, 0, shape);
+    b.finish()
+}
+
+pub fn overlay_scene() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(30, 3);
+    b.put_fg(0, 0, "  match one, match two", FG);
+    b.put_fg(1, 0, "  $ echo transparent", FG);
+    b.frame.overlays = vec![
+        Overlay { kind: OverlayKind::SearchMatch, rect: CellRect { col: 2, row: 0, cols: 5, rows: 1 }, color: YELLOW },
+        Overlay {
+            kind: OverlayKind::ActiveSearchMatch,
+            rect: CellRect { col: 13, row: 0, cols: 5, rows: 1 },
+            color: ORANGE,
+        },
+        Overlay {
+            kind: OverlayKind::PromptMark { success: Some(true) },
+            rect: CellRect { col: 0, row: 1, cols: 1, rows: 1 },
+            color: GREEN,
+        },
+    ];
+    b.finish()
+}
+
+pub fn transparent_scene() -> Frame {
+    let mut b = FrameBuilder::new(16, 2);
+    b.put_fg(0, 0, "see-through", theme::FG);
+    b.fill_bg(1, 0..8, theme::BLUE);
+    b.put(1, 0, "opaque", Style { fg: theme::BLACK, bg: theme::BLUE, ..Style::default() });
+    b.frame.background_opacity = 0.5;
+    b.finish()
+}
+
+/// A gradient image placed over 6x3 cells, half above text.
+pub fn image_scene() -> Frame {
+    let mut b = FrameBuilder::new(16, 4);
+    b.put_fg(1, 0, "text under image", theme::FG);
+    let (w, h) = (48u32, 24u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend_from_slice(&[(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 160, 255]);
+        }
+    }
+    b.frame.new_images = vec![ImageData { id: 7, width: w, height: h, rgba: Arc::from(rgba) }];
+    b.frame.images = vec![ImagePlacement { image_id: 7, col: 8, row: 0, cols: 6, rows: 3, below_text: false }];
+    b.finish()
+}
+
+/// Everything at once, for eyeballing with the `frame_png` example.
+pub fn showcase() -> Frame {
+    use theme::*;
+    let mut b = FrameBuilder::new(64, 22);
+    let seg = |fg, bg| Style { fg, bg, ..Style::default() };
+    let mut col = b.put(0, 0, " kukka ", seg(BLACK, GREEN));
+    col = b.put(0, col, "\u{E0B0}", seg(GREEN, BLUE));
+    col = b.put(0, col, " ~/dev/kukka ", seg(BLACK, BLUE));
+    col = b.put(0, col, "\u{E0B0}", seg(BLUE, SELECTION));
+    col = b.put(0, col, "  main ", seg(FG, SELECTION));
+    b.put(0, col, "\u{E0B0}", seg(SELECTION, BG));
+
+    let kw = Style { attrs: Attrs::BOLD, ..style(PURPLE) };
+    let mut col = b.put(2, 0, "fn ", kw);
+    col = b.put_fg(2, col, "render", BLUE);
+    col = b.put_fg(2, col, "(&mut self, frame: &", FG);
+    col = b.put_fg(2, col, "Frame", YELLOW);
+    col = b.put_fg(2, col, ") -> ", FG);
+    col = b.put_fg(2, col, "Result", YELLOW);
+    b.put_fg(2, col, "<()> {", FG);
+    let mut col = b.put_fg(3, 4, "if ", PURPLE);
+    col = b.put_fg(3, col, "a != b && c >= d || e == f ", FG);
+    b.put(3, col, "// ligatures ->", Style { attrs: Attrs::ITALIC, ..style(COMMENT) });
+    b.put_fg(4, 0, "}", FG);
+
+    let mut col = 0;
+    for (name, color) in [("red", RED), ("orange", ORANGE), ("yellow", YELLOW), ("green", GREEN), ("cyan", CYAN), ("blue", BLUE), ("purple", PURPLE)] {
+        col = b.put_fg(6, col, name, color) + 1;
+    }
+    let bold = Style { attrs: Attrs::BOLD, ..style(FG) };
+    let col = b.put(6, col, "bold", bold);
+    b.put(6, col + 1, "italic", Style { attrs: Attrs::ITALIC, ..style(FG) });
+
+    let mut col = 0;
+    for (name, underline) in [
+        ("single", Underline::Single),
+        ("double", Underline::Double),
+        ("curly", Underline::Curly),
+        ("dotted", Underline::Dotted),
+        ("dashed", Underline::Dashed),
+    ] {
+        col = b.put(7, col, name, Style { underline, underline_color: Some(RED), ..style(FG) }) + 1;
+    }
+    let col = b.put(7, col, "struck", Style { attrs: Attrs::STRIKETHROUGH, ..style(FG) });
+    b.put(7, col + 1, "link", Style { attrs: Attrs::HYPERLINK | Attrs::HOVERED_LINK, ..style(BLUE) });
+
+    b.put_fg(9, 0, "日本語 中文 한국어 Ελληνικά Кириллица", FG);
+    b.put_fg(10, 0, "😀 👍🏽 🇫🇮 ❤️ 🦀 ✨ 👨‍👩‍👧", FG);
+
+    let boxes = [
+        "╭──────────╮ ┌──┬──┐ ╔══╦══╗ ┏━━┳━━┓  ▁▂▃▄▅▆▇█ ░▒▓█",
+        "│ rounded  │ ├──┼──┤ ╠══╬══╣ ┣━━╋━━┫  ▖▗▘▙▚▛▜▝▞▟",
+        "╰──────────╯ └──┴──┘ ╚══╩══╝ ┗━━┻━━┛  ⣿⡇⠿⢸ 🬀🬁🬂🬃🬞🬭",
+    ];
+    for (i, line) in boxes.iter().enumerate() {
+        b.put_fg(12 + i as u16, 0, line, CYAN);
+    }
+
+    b.put_fg(16, 0, "  match the search, match again", FG);
+    b.frame.overlays = vec![
+        Overlay { kind: OverlayKind::SearchMatch, rect: CellRect { col: 2, row: 16, cols: 5, rows: 1 }, color: YELLOW },
+        Overlay {
+            kind: OverlayKind::ActiveSearchMatch,
+            rect: CellRect { col: 20, row: 16, cols: 5, rows: 1 },
+            color: ORANGE,
+        },
+        Overlay {
+            kind: OverlayKind::PromptMark { success: Some(true) },
+            rect: CellRect { col: 0, row: 18, cols: 1, rows: 1 },
+            color: GREEN,
+        },
+    ];
+    let sel = Style { bg: SELECTION, ..style(FG) };
+    let col = b.put_fg(17, 0, "some ", FG);
+    b.put(17, col, "selected text", sel);
+    let col = b.put_fg(18, 0, "$ ", GREEN);
+    let col = b.put_fg(18, col, "cargo run --example frame_png", FG);
+    b.cursor(col, 18, CursorShape::Block);
+    b.finish()
+}
+
+pub fn write_png(path: &Path, image: &Image) {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&image.rgba).unwrap();
+}
+
+pub fn read_png(path: &Path) -> Option<Image> {
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    rgba.truncate(info.buffer_size());
+    Some(Image { width: info.width, height: info.height, rgba })
+}
