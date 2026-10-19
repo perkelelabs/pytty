@@ -11,35 +11,38 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kukka_core::{ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent};
+use kukka_core::{
+    ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent,
+};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, IsDialogMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, LoadCursorW, LoadIconW,
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, IDYES,
+    IsDialogMessageW, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONQUESTION,
+    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, Result, w};
 
+use super::clipboard;
 use super::compositor::Gpu;
-use super::theme;
-use super::util::{log, pcwstr, wide};
 use super::hotkey;
 use super::notify::{self, Toaster};
 use super::render::RenderThread;
 use super::settings::Settings;
+use super::theme;
+use super::util::{log, pcwstr, wide};
 use super::window::{self, Window, WindowKind};
-use super::clipboard;
 
 const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
 /// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
@@ -124,7 +127,14 @@ impl App {
                 }
             };
             // SAFETY: posting to the UI thread's message window from any thread.
-            let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_APP_NOTIFY, WPARAM(wp), LPARAM(lp)) };
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(target as _)),
+                    WM_APP_NOTIFY,
+                    WPARAM(wp),
+                    LPARAM(lp),
+                )
+            };
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
         for line in diagnostics {
@@ -147,7 +157,9 @@ impl App {
 
     /// The workspace, borrowed briefly. Never hold it across Win32 calls that send messages.
     pub fn ws(&self) -> RefMut<'_, Workspace> {
-        RefMut::map(self.workspace.borrow_mut(), |w| w.as_mut().expect("workspace loaded at startup"))
+        RefMut::map(self.workspace.borrow_mut(), |w| {
+            w.as_mut().expect("workspace loaded at startup")
+        })
     }
 
     pub fn hinstance(&self) -> HINSTANCE {
@@ -160,7 +172,9 @@ impl App {
             return Ok(gpu.clone());
         }
         if self.gpu_failed.get() {
-            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_NOTIMPL));
+            return Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_NOTIMPL,
+            ));
         }
         match Gpu::new() {
             Ok(gpu) => {
@@ -279,12 +293,19 @@ impl App {
 
     /// Normal (non-dropdown) native windows still open.
     pub fn normal_window_count(&self) -> usize {
-        self.live_windows().iter().filter(|w| w.kind() == WindowKind::Normal).count()
+        self.live_windows()
+            .iter()
+            .filter(|w| w.kind() == WindowKind::Normal)
+            .count()
     }
 
     /// The core held a close because programs still run there (`window.confirm_close`):
     /// ask with a task dialog, then let the core close or keep them.
-    fn confirm_close_request(self: &Rc<Self>, window: WindowId, id: kukka_core::workspace::CloseRequestId) {
+    fn confirm_close_request(
+        self: &Rc<Self>,
+        window: WindowId,
+        id: kukka_core::workspace::CloseRequestId,
+    ) {
         use kukka_core::Action;
         let request = {
             let ws = self.ws();
@@ -298,12 +319,18 @@ impl App {
                 let names: Vec<String> = request
                     .busy
                     .iter()
-                    .filter_map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map(|f| f.name))
+                    .filter_map(|p| {
+                        ws.session(*p)
+                            .and_then(|s| s.foreground_process())
+                            .map(|f| f.name)
+                    })
                     .collect();
                 (what, request.busy.len(), names)
             })
         };
-        let Some((what, count, names)) = request else { return };
+        let Some((what, count, names)) = request else {
+            return;
+        };
         let owner = self.window(window).map(|w| w.hwnd());
         let proceed = super::dialogs::confirm_close(owner, what, count, &names);
         self.ws().confirm_close(id, proceed);
@@ -338,7 +365,11 @@ impl App {
     }
 
     fn live_windows(&self) -> Vec<Rc<Window>> {
-        self.windows.borrow().iter().filter_map(Weak::upgrade).collect()
+        self.windows
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     fn window(&self, id: WindowId) -> Option<Rc<Window>> {
@@ -369,14 +400,19 @@ impl App {
 
     pub fn window_destroyed(&self, window: &Window) {
         let hwnd = window.hwnd();
-        self.windows.borrow_mut().retain(|w| w.upgrade().is_some_and(|w| w.hwnd() != hwnd));
+        self.windows
+            .borrow_mut()
+            .retain(|w| w.upgrade().is_some_and(|w| w.hwnd() != hwnd));
         // Closed natively (not through the core): tell the core so its sessions hang up.
         let id = window.core_id();
         let known = self.ws().windows().contains(&id);
         if known {
             self.ws().close_window(id);
         }
-        let normal_left = self.live_windows().iter().any(|w| w.kind() == WindowKind::Normal && w.hwnd() != hwnd);
+        let normal_left = self
+            .live_windows()
+            .iter()
+            .any(|w| w.kind() == WindowKind::Normal && w.hwnd() != hwnd);
         if window.kind() == WindowKind::Normal && !normal_left {
             // SAFETY: ends our own message loop.
             unsafe { PostQuitMessage(0) };
@@ -457,12 +493,18 @@ impl App {
                 }
             }
             WorkspaceEvent::Pane { pane, event } => self.pane_event(pane, event),
-            WorkspaceEvent::CopyToClipboard { text, target: ClipboardTarget::Standard } => {
+            WorkspaceEvent::CopyToClipboard {
+                text,
+                target: ClipboardTarget::Standard,
+            } => {
                 if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
                     log!("copy failed: {err}");
                 }
             }
-            WorkspaceEvent::PasteRequested { pane, target: ClipboardTarget::Standard } => {
+            WorkspaceEvent::PasteRequested {
+                pane,
+                target: ClipboardTarget::Standard,
+            } => {
                 if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
                     self.paste(pane, &text);
                 }
@@ -526,7 +568,6 @@ impl App {
                 self.save_session();
                 self.quit(0);
             }
-            // TODO(windows): per-pane font and badge (`ws.pane_font_config`, `ws.pane_badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.pane_appearance_changed(pane);
@@ -539,7 +580,11 @@ impl App {
         if self.window(id).is_some() {
             return;
         }
-        let kind = if self.dropdown_pending.replace(false) { WindowKind::Quake } else { WindowKind::Normal };
+        let kind = if self.dropdown_pending.replace(false) {
+            WindowKind::Quake
+        } else {
+            WindowKind::Normal
+        };
         match Window::create(self, kind, id) {
             Ok(window) => {
                 self.windows.borrow_mut().push(Rc::downgrade(&window));
@@ -587,9 +632,18 @@ impl App {
             }
             Event::ChildExited(status) => log!("pane {} exited: {status:?}", pane.get()),
             // Shell integration, logged for debug scripts (`expectlog`).
-            Event::Semantic(mark) if super::util::capturing_logs() => log!("pane {} mark {mark:?}", pane.get()),
-            Event::CommandFinished { exit_code, duration, command_line } if super::util::capturing_logs() => {
-                log!("pane {} command finished: exit {exit_code:?} after {duration:?}: {command_line:?}", pane.get());
+            Event::Semantic(mark) if super::util::capturing_logs() => {
+                log!("pane {} mark {mark:?}", pane.get())
+            }
+            Event::CommandFinished {
+                exit_code,
+                duration,
+                command_line,
+            } if super::util::capturing_logs() => {
+                log!(
+                    "pane {} command finished: exit {exit_code:?} after {duration:?}: {command_line:?}",
+                    pane.get()
+                );
             }
             Event::OpenUrl(url) => shell_open(&url, None),
             Event::Download { name, data } => {
@@ -605,7 +659,9 @@ impl App {
                 }
             }
             Event::OpenFile { path, line, column } => self.open_file_at(pane, &path, line, column),
-            Event::ClipboardReadRequest { target, confirm } => self.clipboard_read(pane, target, confirm),
+            Event::ClipboardReadRequest { target, confirm } => {
+                self.clipboard_read(pane, target, confirm)
+            }
             Event::StatusChanged(status) => {
                 if let Some(window) = window {
                     // OSC 9;4 / OSC 7501 progress on the taskbar button; the tab shows a dot.
@@ -620,7 +676,10 @@ impl App {
                 }
             }
             // `clipboard.osc52_write` is applied by the core (refused writes never arrive).
-            Event::ClipboardWrite { target: ClipboardTarget::Standard, text } => {
+            Event::ClipboardWrite {
+                target: ClipboardTarget::Standard,
+                text,
+            } => {
                 if let Err(err) = clipboard::set_text(self.message_hwnd.get(), &text) {
                     log!("OSC 52 clipboard write failed: {err}");
                 }
@@ -631,24 +690,40 @@ impl App {
 
     /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
     /// the system's handler for the file.
-    fn open_file_at(&self, pane: PaneId, path: &std::path::Path, line: Option<u32>, column: Option<u32>) {
+    fn open_file_at(
+        &self,
+        pane: PaneId,
+        path: &std::path::Path,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) {
         let (command, in_terminal) = {
             let ws = self.ws();
-            (ws.config().editor_command(path, line, column), ws.config().links.editor_in_terminal)
+            (
+                ws.config().editor_command(path, line, column),
+                ws.config().links.editor_in_terminal,
+            )
         };
         let Some(command) = command else {
             shell_open(&path.display().to_string(), None);
             return;
         };
         if in_terminal {
-            let options = kukka_core::workspace::SpawnOptions { command: Some(command), ..Default::default() };
-            let result = self.ws().perform_with(kukka_core::Action::NewTab, pane, &options);
+            let options = kukka_core::workspace::SpawnOptions {
+                command: Some(command),
+                ..Default::default()
+            };
+            let result = self
+                .ws()
+                .perform_with(kukka_core::Action::NewTab, pane, &options);
             if let Err(err) = result {
                 log!("opening {} in a tab failed: {err}", path.display());
             }
             return;
         }
-        let Some((program, args)) = command.split_first() else { return };
+        let Some((program, args)) = command.split_first() else {
+            return;
+        };
         // A detached editor process; it outlives us.
         if let Err(err) = std::process::Command::new(program).args(args).spawn() {
             log!("starting the editor `{program}` failed: {err}");
@@ -657,7 +732,9 @@ impl App {
 
     /// OSC 52 read: ask first when the policy says so (`clipboard.osc52_read = "ask"`).
     fn clipboard_read(&self, pane: PaneId, target: ClipboardTarget, confirm: bool) {
-        let Some(session) = self.ws().session_handle(pane) else { return };
+        let Some(session) = self.ws().session_handle(pane) else {
+            return;
+        };
         if target != ClipboardTarget::Standard {
             // Windows has no primary selection.
             session.answer_clipboard_read(target, None);
@@ -665,9 +742,18 @@ impl App {
         }
         if confirm {
             let owner = self.window_of_pane(pane).map(|w| w.hwnd());
-            let message = wide("A program in this terminal wants to read your clipboard.\n\nAllow it this time?");
+            let message = wide(
+                "A program in this terminal wants to read your clipboard.\n\nAllow it this time?",
+            );
             // SAFETY: modal message box; no borrows are held.
-            let answer = unsafe { MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
+            let answer = unsafe {
+                MessageBoxW(
+                    owner,
+                    pcwstr(&message),
+                    w!("kukka"),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                )
+            };
             if answer != IDYES {
                 session.answer_clipboard_read(target, None);
                 return;
@@ -682,7 +768,10 @@ impl App {
             *self.toaster.borrow_mut() = Some(Toaster::new()?);
         }
         let toaster = self.toaster.borrow();
-        toaster.as_ref().expect("created above").show(title, body, hwnd, pane.get())
+        toaster
+            .as_ref()
+            .expect("created above")
+            .show(title, body, hwnd, pane.get())
     }
 
     /// Paste with the core's safety check; risky text asks first.
@@ -697,7 +786,12 @@ impl App {
                 );
                 // SAFETY: modal message box; no borrows are held.
                 let answer = unsafe {
-                    MessageBoxW(owner, pcwstr(&message), w!("kukka"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2)
+                    MessageBoxW(
+                        owner,
+                        pcwstr(&message),
+                        w!("kukka"),
+                        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
+                    )
                 };
                 if answer == IDOK
                     && let Err(err) = self.ws().paste_unchecked(pane, text)
@@ -712,10 +806,13 @@ impl App {
     /// OSC 9;4 progress on the taskbar button.
     fn set_progress(&self, hwnd: HWND, progress: kukka_core::Progress) {
         use kukka_core::Progress;
-        use windows::Win32::UI::Shell::{TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED};
+        use windows::Win32::UI::Shell::{
+            TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+        };
         if self.taskbar.borrow().is_none() {
             // SAFETY: in-proc COM activation on the STA UI thread.
-            let created: Result<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) };
+            let created: Result<ITaskbarList3> =
+                unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) };
             match created.and_then(|t| unsafe { t.HrInit() }.map(|()| t)) {
                 Ok(taskbar) => *self.taskbar.borrow_mut() = Some(taskbar),
                 Err(err) => {
@@ -725,7 +822,9 @@ impl App {
             }
         }
         let taskbar = self.taskbar.borrow();
-        let Some(taskbar) = taskbar.as_ref() else { return };
+        let Some(taskbar) = taskbar.as_ref() else {
+            return;
+        };
         let (state, value) = match progress {
             Progress::Remove => (TBPF_NOPROGRESS, None),
             Progress::Set(v) => (TBPF_NORMAL, Some(v)),
@@ -823,7 +922,9 @@ impl App {
             return;
         };
         // SAFETY: as above.
-        if let Err(err) = unsafe { RegisterHotKey(Some(hwnd), HOTKEY_DROPDOWN, mods | MOD_NOREPEAT, vk) } {
+        if let Err(err) =
+            unsafe { RegisterHotKey(Some(hwnd), HOTKEY_DROPDOWN, mods | MOD_NOREPEAT, vk) }
+        {
             log!("global hotkey `{shortcut}` unavailable (another app owns it?): {err}");
         }
     }
@@ -831,20 +932,42 @@ impl App {
     fn smoke_report(&self) {
         let ws = self.ws();
         for id in ws.windows() {
-            let Some(pane) = ws.focused_pane(id) else { continue };
-            let Some(session) = ws.session(pane) else { continue };
+            let Some(pane) = ws.focused_pane(id) else {
+                continue;
+            };
+            let Some(session) = ws.session(pane) else {
+                continue;
+            };
             let mut frame = kukka_core::Frame::default();
             match session.fill_frame(&mut frame) {
                 Ok(_) => {
                     let lines: Vec<String> = frame
                         .rows
                         .iter()
-                        .map(|row| row.cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect::<String>())
+                        .map(|row| {
+                            row.cells
+                                .iter()
+                                .map(|c| {
+                                    if c.text.is_empty() {
+                                        " "
+                                    } else {
+                                        c.text.as_str()
+                                    }
+                                })
+                                .collect::<String>()
+                        })
                         .map(|line| line.trim_end().to_owned())
                         .filter(|line| !line.is_empty())
                         .take(8)
                         .collect();
-                    log!("smoke test: pane {} ({}x{}, pid {}): {:?}", pane.get(), frame.cols, frame.rows.len(), session.child_pid(), lines);
+                    log!(
+                        "smoke test: pane {} ({}x{}, pid {}): {:?}",
+                        pane.get(),
+                        frame.cols,
+                        frame.rows.len(),
+                        session.child_pid(),
+                        lines
+                    );
                 }
                 Err(err) => log!("smoke test: fill_frame failed: {err}"),
             }
@@ -880,14 +1003,28 @@ fn shell_open(target: &str, fallback: Option<&str>) {
     let file = wide(target);
     // SAFETY: shell activation with NUL-terminated strings. Values <= 32 are errors.
     unsafe {
-        let result = ShellExecuteW(None, w!("open"), pcwstr(&file), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let result = ShellExecuteW(
+            None,
+            w!("open"),
+            pcwstr(&file),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
         if result.0 as usize > 32 {
             return;
         }
         match fallback {
             Some(program) => {
                 let program = wide(program);
-                ShellExecuteW(None, w!("open"), pcwstr(&program), pcwstr(&file), PCWSTR::null(), SW_SHOWNORMAL);
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    pcwstr(&program),
+                    pcwstr(&file),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                );
             }
             None => log!("nothing opens `{target}`"),
         }
@@ -898,7 +1035,9 @@ fn shell_open(target: &str, fallback: Option<&str>) {
 fn record_progress(record: &kukka_core::ProgramRecord) -> kukka_core::Progress {
     use kukka_core::{ProgramState, Progress};
     match record.state {
-        ProgramState::Working => record.progress.map_or(Progress::Indeterminate, Progress::Set),
+        ProgramState::Working => record
+            .progress
+            .map_or(Progress::Indeterminate, Progress::Set),
         ProgramState::Blocked => Progress::Paused(record.progress),
         ProgramState::Error => Progress::Error(record.progress),
         ProgramState::Done | ProgramState::Idle | ProgramState::Clear => Progress::Remove,
@@ -947,7 +1086,9 @@ fn run_app() -> Result<i32> {
         // STA + OLE: required for drag and drop, the clipboard helpers and WinRT UISettings.
         OleInitialize(None)?;
     }
-    let smoke_exit_ms = std::env::var(SMOKE_EXIT_ENV).ok().and_then(|v| v.parse::<u32>().ok());
+    let smoke_exit_ms = std::env::var(SMOKE_EXIT_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok());
     // Test runs (smoke exit or a debug script) keep going without a GPU and log instead.
     let testing = smoke_exit_ms.is_some() || std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some();
     let app = App::new(testing)?;
@@ -963,7 +1104,11 @@ fn run_app() -> Result<i32> {
     }
     // Reopen the last session's windows (`[restore]`), else one new window.
     let restored = app.restore_session();
-    let opened = if restored { Ok(()) } else { app.ws().open_window(None).map(drop) };
+    let opened = if restored {
+        Ok(())
+    } else {
+        app.ws().open_window(None).map(drop)
+    };
     if let Err(err) = opened {
         // Not `Error::new`: it calls RoOriginateErrorW, which Wine does not implement.
         log!("could not start a shell: {err}");

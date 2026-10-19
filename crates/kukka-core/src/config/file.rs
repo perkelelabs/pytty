@@ -500,13 +500,18 @@ mod tests {
             (size - 20.0).abs() < f32::EPSILON,
             "got {size}, not our own write"
         );
-        // A broken save is reported with its location; fixing it reloads.
-        std::fs::write(&path, "[font]\nsize = \"big\"\n").unwrap();
+        // A broken save is reported with its location; fixing it reloads. (Saved by rename:
+        // a plain write can be seen half done, as an empty file.)
+        let save = |text: &str| {
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::rename(&tmp, &path).unwrap();
+        };
+        save("[font]\nsize = \"big\"\n");
         let Err(ConfigError::Parse(d)) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
             panic!("expected a parse error");
         };
         assert_eq!(d.line, Some(2));
-        std::fs::write(&path, "[font]\nsize = 20\n").unwrap();
+        save("[font]\nsize = 20\n");
         let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         assert!((size - 20.0).abs() < f32::EPSILON);
         let _ = std::fs::remove_dir_all(&dir);

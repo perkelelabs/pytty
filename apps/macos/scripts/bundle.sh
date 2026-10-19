@@ -57,12 +57,21 @@ if [[ -f $cli ]]; then
   mkdir -p "$app/Contents/Resources/bin"
   cp "$cli" "$app/Contents/Resources/bin/kukka"
 fi
+# The exec helper that gives each terminal's program its controlling terminal (kukka-pty,
+# helper/ctty_exec.c); the app tells kukka-pty where it is. Universal like the app in release.
+mkdir -p "$app/Contents/Helpers"
+arches=(-arch "$(uname -m)")
+[[ $config == release ]] && arches=(-arch arm64 -arch x86_64)
+clang -O2 "${arches[@]}" -mmacosx-version-min=14.0 -o "$app/Contents/Helpers/kukka-ctty-exec" \
+  "$repo/crates/kukka-pty/helper/ctty_exec.c"
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 runtime=(--options runtime)
 [[ $config == bench ]] && runtime=()
 # Nested code is signed first, then the app around it.
+codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none --identifier dev.kukka.ctty-exec \
+  --sign "${KUKKA_SIGN_IDENTITY:--}" "$app/Contents/Helpers/kukka-ctty-exec"
 if [[ -f $app/Contents/Resources/bin/kukka ]]; then
   codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
     --sign "${KUKKA_SIGN_IDENTITY:--}" "$app/Contents/Resources/bin/kukka"

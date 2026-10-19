@@ -12,9 +12,10 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::UI::Input::Ime::{
-    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR,
-    HIMC, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
-    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS,
+    GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
+    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
 };
 
 /// Borrowed input context, released on drop.
@@ -90,7 +91,11 @@ pub fn composition(hwnd: HWND, lp: LPARAM) -> Vec<Composition> {
     }
     if flags & GCS_COMPSTR.0 != 0 {
         let text = ctx.string(GCS_COMPSTR).unwrap_or_default();
-        let cursor = if flags & GCS_CURSORPOS.0 != 0 { ctx.cursor() } else { text.encode_utf16().count() };
+        let cursor = if flags & GCS_CURSORPOS.0 != 0 {
+            ctx.cursor()
+        } else {
+            text.encode_utf16().count()
+        };
         out.push(Composition::Preedit(Preedit { text, cursor }));
     } else if flags == 0 || flags & GCS_RESULTSTR.0 != 0 {
         // lParam 0: composition cancelled (Japanese IME does this on Escape).
@@ -104,9 +109,21 @@ pub fn set_cursor_rect(hwnd: HWND, cell: RECT) {
     let Some(ctx) = Context::get(hwnd) else {
         return;
     };
-    let at = POINT { x: cell.left, y: cell.top };
-    let comp = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: RECT::default() };
-    let cand = CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: at, rcArea: cell };
+    let at = POINT {
+        x: cell.left,
+        y: cell.top,
+    };
+    let comp = COMPOSITIONFORM {
+        dwStyle: CFS_POINT,
+        ptCurrentPos: at,
+        rcArea: RECT::default(),
+    };
+    let cand = CANDIDATEFORM {
+        dwIndex: 0,
+        dwStyle: CFS_EXCLUDE,
+        ptCurrentPos: at,
+        rcArea: cell,
+    };
     // SAFETY: valid structs and a live context.
     unsafe {
         let _ = ImmSetCompositionWindow(ctx.himc, &comp);

@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use kukka_frame::Rgb;
 
 use super::{Appearance, ColorLayer, ConfigError};
-use crate::theme::luminance;
 
 /// Colours layered over kukka's defaults. iTerm2 presets with separate light and dark
 /// colours carry both: `colors` is then the dark variant.
@@ -36,7 +35,7 @@ impl ColorScheme {
             .as_deref()
             .and_then(kukka_vt::parse_color)
             .unwrap_or(Rgb::new(0, 0, 0));
-        if luminance(background) > 0.5 {
+        if background.luminance() > 0.5 {
             Appearance::Light
         } else {
             Appearance::Dark

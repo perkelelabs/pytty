@@ -54,12 +54,12 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         post(pane: nil, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? "kukka", body: body)
     }
 
-    /// `notifications.bell`: sound, visual (the pane flashes), both or none; a bell in a
-    /// background app bounces the Dock icon with `bell_attention`.
+    /// `notifications.bell`: the sound for `sound` and `both` (the core's frames flash the
+    /// pane for `visual` and `both`); a bell in a background app bounces the Dock icon with
+    /// `bell_attention`.
     func bell(pane: PaneID) {
         let style = core.configString("notifications.bell") ?? "sound"
         if style == "sound" || style == "both" { NSSound.beep() }
-        if style == "visual" || style == "both" { windows.view(for: pane)?.flash() }
         if !NSApp.isActive, core.configBool("notifications.bell_attention") != false, !FocusPolicy.isSmokeTest {
             NSApp.requestUserAttention(.informationalRequest)
         }

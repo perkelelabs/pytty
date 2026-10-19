@@ -1,0 +1,399 @@
+//! `kukka doctor`: check the setup and print one line per finding, with what to do about
+//! each problem.
+
+use std::path::{Path, PathBuf};
+
+use kukka_core::config::ConfigFile;
+use kukka_core::{Config, Platform};
+use kukka_ipc::protocol::{Command, WindowInfo};
+use kukka_ipc::{Client, PANE_ENV};
+use kukka_text::{FontStyle, Fonts, RunCell};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Level {
+    Ok,
+    Note,
+    Warn,
+    Fail,
+}
+
+pub(crate) struct Finding {
+    pub level: Level,
+    pub topic: &'static str,
+    pub text: String,
+}
+
+fn finding(level: Level, topic: &'static str, text: impl Into<String>) -> Finding {
+    Finding {
+        level,
+        topic,
+        text: text.into(),
+    }
+}
+
+/// Run every check. `config_path` overrides the config location.
+pub(crate) fn run(config_path: Option<PathBuf>) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let config = check_config(config_path, &mut out);
+    check_font(&config, &mut out);
+    check_ipc_and_shell(&mut out);
+    check_terminfo(&mut out);
+    check_gpu(&mut out);
+    out
+}
+
+fn check_gpu(out: &mut Vec<Finding>) {
+    match kukka_render::adapter_info() {
+        Ok(adapter) if adapter.software => out.push(finding(
+            Level::Warn,
+            "gpu",
+            format!("{adapter}: rendering runs on the CPU and will be slow; install or update the GPU driver (Vulkan on Linux)"),
+        )),
+        Ok(adapter) => out.push(finding(Level::Ok, "gpu", adapter.to_string())),
+        Err(err) => out.push(finding(
+            Level::Fail,
+            "gpu",
+            format!("no usable GPU adapter ({err}): install a GPU driver (Mesa or the vendor's; Vulkan on Linux, Direct3D 12 on Windows)"),
+        )),
+    }
+}
+
+/// The findings as lines: `ok   config  ...`.
+pub(crate) fn report(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(|f| {
+            let level = match f.level {
+                Level::Ok => "ok",
+                Level::Note => "note",
+                Level::Warn => "warn",
+                Level::Fail => "FAIL",
+            };
+            format!("{level:<5}{:<7}{}\n", f.topic, f.text)
+        })
+        .collect()
+}
+
+fn check_config(path: Option<PathBuf>, out: &mut Vec<Finding>) -> Config {
+    let Some(path) = path.or_else(Config::default_path) else {
+        out.push(finding(
+            Level::Fail,
+            "config",
+            "no home directory: set KUKKA_CONFIG to a config file",
+        ));
+        return Config::default();
+    };
+    if !path.exists() {
+        out.push(finding(
+            Level::Ok,
+            "config",
+            format!("{} does not exist yet: the defaults apply (Open Configuration writes a commented one)", path.display()),
+        ));
+        return Config::default();
+    }
+    match ConfigFile::new(path.clone()).load() {
+        Ok(config) => {
+            let problems = config.diagnostics(Platform::current());
+            if problems.is_empty() {
+                out.push(finding(
+                    Level::Ok,
+                    "config",
+                    format!("{} loads without problems", path.display()),
+                ));
+            }
+            for problem in problems {
+                out.push(finding(
+                    Level::Warn,
+                    "config",
+                    format!("{problem} (this entry is ignored; fix it in the file)"),
+                ));
+            }
+            config
+        }
+        Err(err) => {
+            out.push(finding(
+                Level::Fail,
+                "config",
+                format!(
+                    "{} (kukka keeps the defaults until this is fixed)",
+                    err.diagnostic()
+                ),
+            ));
+            Config::default()
+        }
+    }
+}
+
+/// Characters a terminal commonly needs, and where they come from when missing.
+const SAMPLES: &[(&str, &str, &str)] = &[
+    (
+        "M",
+        "Latin text",
+        "install the font or change `font.family`",
+    ),
+    (
+        "\u{2500}",
+        "box drawing",
+        "turn on `font.builtin_box_drawing` or use a font with box drawing",
+    ),
+    (
+        "\u{e0b0}",
+        "powerline symbols",
+        "turn on `font.builtin_box_drawing`",
+    ),
+    (
+        "\u{f121}",
+        "Nerd Font icons",
+        "kukka ships Symbols Nerd Font; check `font.fallback`",
+    ),
+    (
+        "\u{1f600}",
+        "emoji",
+        "install an emoji font (Noto Color Emoji on Linux)",
+    ),
+    (
+        "\u{6f22}",
+        "CJK text",
+        "install a CJK font (Noto Sans CJK) or add one to `font.fallback`",
+    ),
+];
+
+fn check_font(config: &Config, out: &mut Vec<Finding>) {
+    let font_config = config.font_config(config.font.size);
+    let mut fonts = match Fonts::new(&font_config, 1.0) {
+        Ok(fonts) => fonts,
+        Err(err) => {
+            out.push(finding(
+                Level::Fail,
+                "font",
+                format!("cannot load fonts: {err}"),
+            ));
+            return;
+        }
+    };
+    let regular = fonts.face_for("M", FontStyle::Regular);
+    let family = fonts
+        .face_family(regular)
+        // System fonts can have hidden names (".SF NS Mono").
+        .map(|f| f.trim_start_matches('.').to_owned())
+        .unwrap_or_else(|| "(unnamed)".into());
+    match config.font.family.as_deref() {
+        Some(wanted) if !wanted.eq_ignore_ascii_case(&family) => out.push(finding(
+            Level::Fail,
+            "font",
+            format!("font.family \"{wanted}\" is not installed; kukka uses {family}. Install it or change font.family"),
+        )),
+        _ => out.push(finding(Level::Ok, "font", format!("{family} {} pt", config.font.size))),
+    }
+    let mut missing = Vec::new();
+    for (text, what, fix) in SAMPLES {
+        let c = text.chars().next().unwrap_or(' ');
+        if fonts.sprite_for_char(c).is_some() {
+            continue;
+        }
+        let wide = matches!(*what, "emoji" | "CJK text");
+        let face = fonts.face_for(text, FontStyle::Regular);
+        let glyphs = fonts.shape(face, &[RunCell { text, wide }]);
+        if glyphs.iter().all(|g| g.glyph == 0) {
+            missing.push(finding(
+                Level::Warn,
+                "font",
+                format!("no installed font has {what} ({text}): {fix}"),
+            ));
+        }
+    }
+    out.extend(missing);
+}
+
+fn check_ipc_and_shell(out: &mut Vec<Finding>) {
+    let socket = kukka_ipc::socket_path();
+    let windows = match Client::connect().and_then(|mut c| {
+        let hello = c.call(Command::Hello)?;
+        let list = c.call(Command::List)?;
+        Ok((hello, list))
+    }) {
+        Ok((hello, list)) => {
+            out.push(finding(
+                Level::Ok,
+                "app",
+                format!(
+                    "kukka {} answers at {} (protocol {})",
+                    hello["version"].as_str().unwrap_or("?"),
+                    socket
+                        .as_deref()
+                        .map(Path::display)
+                        .map(|d| d.to_string())
+                        .unwrap_or_default(),
+                    hello["protocol"]
+                ),
+            ));
+            serde_json::from_value::<Vec<WindowInfo>>(list).ok()
+        }
+        Err(err) => {
+            out.push(finding(
+                Level::Note,
+                "app",
+                format!("{err}: scripting needs the app running"),
+            ));
+            None
+        }
+    };
+
+    let Some(pane) = std::env::var(PANE_ENV)
+        .ok()
+        .and_then(|p| p.parse::<u64>().ok())
+    else {
+        out.push(finding(
+            Level::Note,
+            "shell",
+            "not running in a kukka pane: run `kukka doctor` there to check shell integration",
+        ));
+        return;
+    };
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let loaded = std::env::var("KUKKA_SHELL_INTEGRATION").ok();
+    let marks = windows.as_ref().and_then(|windows| {
+        windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .flat_map(|t| &t.panes)
+            .find(|p| p.id == pane)
+            .map(|p| p.prompt_marks)
+    });
+    match (loaded, marks) {
+        (Some(shell), Some(true)) | (Some(shell), None) => {
+            out.push(finding(Level::Ok, "shell", format!("{shell} integration is active in this pane")));
+        }
+        (Some(shell), Some(false)) => out.push(finding(
+            Level::Warn,
+            "shell",
+            format!("{shell} integration is loaded but no prompt was reported yet: press Enter once; if it stays, something in your shell config overrides the prompt hooks"),
+        )),
+        (None, Some(true)) => out.push(finding(Level::Ok, "shell", "the shell reports prompts (its own integration)")),
+        (None, _) => {
+            let hint = if cfg!(target_os = "macos") && shell == "/bin/bash" {
+                "macOS's bash 3.2 is too old: use zsh or a newer bash (Homebrew)".to_owned()
+            } else if Config::default_path().and_then(|p| Config::load(&p).ok()).is_some_and(|c| !c.shell_integration.enabled) {
+                "it is turned off: set shell_integration.enabled = true".to_owned()
+            } else {
+                format!("{shell} is not one kukka integrates (zsh, bash 4.4+, fish, nushell, PowerShell), or this is a nested shell: see docs/user-guide.md")
+            };
+            out.push(finding(Level::Warn, "shell", format!("shell integration is not active: {hint}")));
+        }
+    }
+}
+
+fn check_terminfo(out: &mut Vec<Finding>) {
+    if cfg!(windows) {
+        return;
+    }
+    let term = std::env::var("TERM").unwrap_or_default();
+    let inside = std::env::var_os(PANE_ENV).is_some();
+    if inside && term != "xterm-256color" {
+        out.push(finding(
+            Level::Warn,
+            "term",
+            format!("TERM is \"{term}\", not kukka's xterm-256color: something in your shell config sets it; remove that"),
+        ));
+    }
+    let name = if term.is_empty() {
+        "xterm-256color"
+    } else {
+        term.as_str()
+    };
+    if terminfo_entry(name).is_some() {
+        out.push(finding(
+            Level::Ok,
+            "term",
+            format!("TERM={name}, its terminfo entry is installed"),
+        ));
+    } else {
+        out.push(finding(
+            Level::Fail,
+            "term",
+            format!("no terminfo entry for {name}: install your system's terminfo package (ncurses-term, ncurses-base)"),
+        ));
+    }
+}
+
+/// Where the terminfo database has `name` (`x/xterm-256color`, or `78/...` on macOS).
+fn terminfo_entry(name: &str) -> Option<PathBuf> {
+    let first = name.chars().next()?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("TERMINFO") {
+        dirs.push(dir.into());
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(Path::new(&home).join(".terminfo"));
+    }
+    if let Ok(list) = std::env::var("TERMINFO_DIRS") {
+        dirs.extend(list.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
+    }
+    dirs.extend(
+        [
+            "/etc/terminfo",
+            "/lib/terminfo",
+            "/usr/share/terminfo",
+            "/usr/lib/terminfo",
+        ]
+        .map(PathBuf::from),
+    );
+    dirs.into_iter().find_map(|dir| {
+        [first.to_string(), format!("{:x}", u32::from(first))]
+            .into_iter()
+            .map(|sub| dir.join(sub).join(name))
+            .find(|p| p.is_file())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_one_line_per_finding() {
+        let findings = vec![
+            finding(Level::Ok, "font", "Menlo 13 pt"),
+            finding(Level::Fail, "term", "no terminfo"),
+        ];
+        assert_eq!(
+            report(&findings),
+            "ok   font   Menlo 13 pt\nFAIL term   no terminfo\n"
+        );
+    }
+
+    #[test]
+    fn checks_a_broken_config() {
+        let dir = std::env::temp_dir().join(format!("kukka-doctor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[font]\nsise = 3\n").unwrap();
+        let mut out = Vec::new();
+        check_config(Some(path.clone()), &mut out);
+        assert_eq!(out[0].level, Level::Fail);
+        assert!(out[0].text.contains(":2:"), "{}", out[0].text);
+        std::fs::write(&path, "[colors]\nforeground = \"nope\"\n").unwrap();
+        let mut out = Vec::new();
+        check_config(Some(path), &mut out);
+        assert_eq!(out[0].level, Level::Warn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_terminfo() {
+        // Every system kukka supports ships xterm-256color.
+        assert!(terminfo_entry("xterm-256color").is_some());
+        assert!(terminfo_entry("no-such-terminal-kukka").is_none());
+    }
+
+    #[test]
+    fn checks_fonts() {
+        let mut out = Vec::new();
+        check_font(
+            &Config::from_toml("[font]\nfamily = \"No Such Font Kukka\"\n").unwrap(),
+            &mut out,
+        );
+        assert_eq!(out[0].level, Level::Fail, "{}", report(&out));
+    }
+}

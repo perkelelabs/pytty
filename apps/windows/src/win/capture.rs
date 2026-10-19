@@ -10,11 +10,13 @@ use std::path::Path;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GdiFlush, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GdiFlush, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, PW_RENDERFULLCONTENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsWindowVisible, PW_RENDERFULLCONTENT,
+};
 
 /// A window's visible frame: screen position, size and RGBA pixels.
 struct Shot {
@@ -26,13 +28,28 @@ struct Shot {
 }
 
 pub fn window_png(hwnd: HWND, popups: &[HWND], path: &Path) -> Result<(u32, u32), String> {
-    let Shot { x: ox, y: oy, w, h, rgba: mut pixels } = window_pixels(hwnd)?;
+    let Shot {
+        x: ox,
+        y: oy,
+        w,
+        h,
+        rgba: mut pixels,
+    } = window_pixels(hwnd)?;
     for popup in popups {
         // SAFETY: plain query.
         if !unsafe { IsWindowVisible(*popup) }.as_bool() {
             continue;
         }
-        let Ok(Shot { x: px, y: py, w: pw, h: ph, rgba: popup_pixels }) = window_pixels(*popup) else { continue };
+        let Ok(Shot {
+            x: px,
+            y: py,
+            w: pw,
+            h: ph,
+            rgba: popup_pixels,
+        }) = window_pixels(*popup)
+        else {
+            continue;
+        };
         let (dx, dy) = (px - ox, py - oy);
         for y in 0..ph as i32 {
             for x in 0..pw as i32 {
@@ -54,7 +71,9 @@ pub fn window_png(hwnd: HWND, popups: &[HWND], path: &Path) -> Result<(u32, u32)
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&pixels)
+        .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
     Ok((w, h))
 }
@@ -103,7 +122,8 @@ fn window_pixels(hwnd: HWND) -> Result<Shot, String> {
         let old = SelectObject(dc, bitmap.into());
         let ok = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
         let _ = GdiFlush();
-        let copy = std::slice::from_raw_parts(bits as *const u8, (full_w * full_h * 4) as usize).to_vec();
+        let copy =
+            std::slice::from_raw_parts(bits as *const u8, (full_w * full_h * 4) as usize).to_vec();
         SelectObject(dc, old);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
@@ -125,5 +145,11 @@ fn window_pixels(hwnd: HWND) -> Result<Shot, String> {
             rgba.extend_from_slice(&[*r, *g, *b, 255]);
         }
     }
-    Ok(Shot { x: window.left + x0, y: window.top + y0, w: w as u32, h: h as u32, rgba })
+    Ok(Shot {
+        x: window.left + x0,
+        y: window.top + y0,
+        w: w as u32,
+        h: h as u32,
+        rgba,
+    })
 }

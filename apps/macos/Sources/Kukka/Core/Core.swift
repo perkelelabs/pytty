@@ -222,12 +222,6 @@ final class Core {
     @discardableResult
     func startIPC(socketPath: String?) -> Bool { kukka_app_start_ipc(handle, socketPath) }
 
-    func badge(_ pane: PaneID) -> String? {
-        guard let raw = kukka_app_pane_badge(handle, pane.raw) else { return nil }
-        defer { kukka_string_free(raw) }
-        return String(cString: raw)
-    }
-
     func cursorBlinking(_ pane: PaneID) -> Bool { kukka_app_cursor_blinking(handle, pane.raw) }
     func setCursorBlink(_ pane: PaneID, on: Bool) { kukka_app_set_cursor_blink_on(handle, pane.raw, on) }
 }
@@ -271,6 +265,7 @@ extension Core {
     func searchStatus(_ pane: PaneID) -> SearchStatus { SearchStatus(kukka_app_search_status(handle, pane.raw)) }
 }
 
+/// A core call that failed with a message for the user (search, import).
 struct SearchError: Error { let message: String }
 
 // MARK: - Config
@@ -541,4 +536,61 @@ extension Core {
 
     @discardableResult
     func runPaletteItem(_ id: String) -> Bool { kukka_app_run_palette_item(handle, id) }
+}
+
+// MARK: - Import from iTerm2
+
+/// What importing iTerm2's settings would change (`kukka_app_import_iterm2_plan`).
+struct ITerm2ImportPlan {
+    struct Skipped: Identifiable {
+        let id: Int
+        /// nil for global settings.
+        var profile: String?
+        var setting: String
+        var reason: String
+    }
+
+    var profiles: [String]
+    var triggers: Int
+    var linkRules: Int
+    var diff: String
+    var skipped: [Skipped]
+}
+
+extension Core {
+    /// Whether iTerm2's settings exist on this Mac.
+    static var iTerm2Available: Bool { kukka_iterm2_available() }
+
+    /// Plans the import (reads only); the core keeps the plan for `applyITerm2Import`.
+    func planITerm2Import() -> Result<ITerm2ImportPlan, SearchError> {
+        var plan: ITerm2ImportPlan?
+        var error: UnsafeMutablePointer<CChar>?
+        let ok = withUnsafeMutablePointer(to: &plan) { sink in
+            kukka_app_import_iterm2_plan(handle, { userdata, raw in
+                guard let userdata, let p = raw?.pointee else { return }
+                let skipped = UnsafeBufferPointer(start: p.skipped, count: p.skipped_count).enumerated().map { i, s in
+                    ITerm2ImportPlan.Skipped(id: i, profile: s.profile.map { String(cString: $0) },
+                                             setting: String(cString: s.setting), reason: String(cString: s.reason))
+                }
+                userdata.assumingMemoryBound(to: ITerm2ImportPlan?.self).pointee = ITerm2ImportPlan(
+                    profiles: String(cString: p.profiles).split(separator: "\n").map(String.init),
+                    triggers: p.triggers, linkRules: p.link_rules, diff: String(cString: p.diff), skipped: skipped)
+            }, sink, &error)
+        }
+        defer { kukka_string_free(error) }
+        guard ok, let plan else {
+            return .failure(SearchError(message: error.map { String(cString: $0) } ?? "nothing to import"))
+        }
+        return .success(plan)
+    }
+
+    /// Writes the planned import; the config reloads by itself.
+    func applyITerm2Import() -> Result<Void, SearchError> {
+        var error: UnsafeMutablePointer<CChar>?
+        defer { kukka_string_free(error) }
+        guard kukka_app_import_iterm2_apply(handle, &error) else {
+            return .failure(SearchError(message: error.map { String(cString: $0) } ?? "import failed"))
+        }
+        return .success(())
+    }
 }

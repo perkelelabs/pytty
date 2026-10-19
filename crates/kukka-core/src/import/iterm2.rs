@@ -971,7 +971,7 @@ fn place_new_tables(doc: &mut DocumentMut) {
         last
     }
     fn assign(table: &mut Table, next: &mut isize, trailing: &mut Option<String>) {
-        let mut place = |t: &mut Table, next: &mut isize, trailing: &mut Option<String>| {
+        let place = |t: &mut Table, next: &mut isize, trailing: &mut Option<String>| {
             if t.position().is_none() {
                 t.set_position(Some(*next));
                 *next += 1;
@@ -1027,14 +1027,21 @@ fn has_custom_rules(value: &Value) -> bool {
     })
 }
 
-/// `"JetBrainsMono-Regular 13"` as a family, size and whether the family name is a guess.
+/// `"JetBrainsMono-Regular 13"` as a family, size and whether the family name is a guess
+/// (the font is not installed here).
 fn parse_font(spec: &str) -> Option<(String, f64, bool)> {
     let (name, size) = spec.trim().rsplit_once(' ')?;
     let size: f64 = size.parse().ok()?;
-    let family = family_from_postscript(name);
-    // Only names that had to be split into words are guesses ("Menlo" is certain).
-    let guessed = family.contains(' ');
-    Some((family, size, guessed))
+    // The installed font knows its family; for fonts not installed here, guess. Only
+    // names that had to be split into words are guesses ("Menlo" is certain).
+    Some(match kukka_text::family_for_postscript_name(name) {
+        Some(family) => (family, size, false),
+        None => {
+            let family = family_from_postscript(name);
+            let guessed = family.contains(' ');
+            (family, size, guessed)
+        }
+    })
 }
 
 /// Guess a family from a PostScript name: drop the style suffix and split CamelCase

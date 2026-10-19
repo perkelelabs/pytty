@@ -17,6 +17,8 @@ if status is-interactive; and not set -q _kukka_features
     set -q KUKKA_SHELL_FEATURES; and set -g _kukka_features ",$KUKKA_SHELL_FEATURES,"
     set -e KUKKA_SHELL_FEATURES
     set -e KUKKA_SHELL_INTEGRATION_DIR
+    # Tells programs run from here (`kukka doctor`) that the integration is loaded.
+    set -gx KUKKA_SHELL_INTEGRATION fish
     # fish 4 and newer emit OSC 133 themselves.
     if string match -qr '^[0-3]\.' -- $version
         set -g _kukka_marks 1

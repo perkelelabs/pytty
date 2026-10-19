@@ -1,10 +1,11 @@
-//! Resolved colours for drawing a terminal, and the colour maths behind them.
+//! Resolved colours for drawing a terminal. The colour maths (luminance, contrast, mixing)
+//! is on [`Rgb`] in `kukka-frame`.
 
-use kukka_frame::Rgb;
+use kukka_frame::{BadgePosition, Rgb};
 use kukka_vt::{ColorScheme, TermColors};
 
 /// Everything colour-related a session needs, fully resolved (no names, no "unset" palette
-/// entries). Built from the config by [`crate::config::ThemeConfig::resolve`].
+/// entries). Built from the config by [`crate::config::Config::theme`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub foreground: Rgb,
@@ -30,7 +31,17 @@ pub struct Theme {
     /// How much of the text colour faint text keeps (the rest is background).
     pub faint_opacity: f32,
     pub background_opacity: f32,
+    /// Badge text colour; `None`: the foreground.
+    pub badge_color: Option<Rgb>,
+    /// Badge opacity, 0.0 to 1.0.
+    pub badge_alpha: f32,
+    pub badge_position: BadgePosition,
+    /// Cursor guide (a band across the cursor's row) colour; `None`: no guide.
+    pub cursor_guide: Option<Rgb>,
 }
+
+/// iTerm2's cursor guide colour, the default when the guide is on.
+pub const CURSOR_GUIDE: Rgb = Rgb::new(0xa6, 0xe8, 0xff);
 
 impl Default for Theme {
     fn default() -> Self {
@@ -52,6 +63,10 @@ impl Default for Theme {
             bold_is_bright: false,
             faint_opacity: 0.5,
             background_opacity: 1.0,
+            badge_color: None,
+            badge_alpha: 0.25,
+            badge_position: BadgePosition::TopRight,
+            cursor_guide: None,
         }
     }
 }
@@ -69,7 +84,7 @@ impl Theme {
 
     /// Light or dark, from the background's luminance; reported to programs that ask.
     pub fn color_scheme(&self) -> ColorScheme {
-        if luminance(self.background) > 0.5 {
+        if self.background.luminance() > 0.5 {
             ColorScheme::Light
         } else {
             ColorScheme::Dark
@@ -77,89 +92,9 @@ impl Theme {
     }
 }
 
-/// WCAG relative luminance, 0.0 (black) to 1.0 (white).
-pub fn luminance(c: Rgb) -> f32 {
-    fn channel(v: u8) -> f32 {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-}
-
-/// WCAG contrast ratio between two colours, 1.0 to 21.0.
-pub fn contrast(a: Rgb, b: Rgb) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
-}
-
-/// `from` moved towards `to` by `t` (0.0 keeps `from`).
-pub fn mix(from: Rgb, to: Rgb, t: f32) -> Rgb {
-    let t = t.clamp(0.0, 1.0);
-    let lerp = |a: u8, b: u8| {
-        let v = f32::from(a) + (f32::from(b) - f32::from(a)) * t;
-        // In 0..=255 after clamping, so the cast is exact.
-        v.round().clamp(0.0, 255.0) as u8
-    };
-    Rgb::new(lerp(from.r, to.r), lerp(from.g, to.g), lerp(from.b, to.b))
-}
-
-/// Move `fg` towards black or white, whichever reaches it, until it has at least
-/// `min_ratio` contrast with `bg`. Keeps the hue as long as possible (like iTerm2).
-pub fn ensure_contrast(fg: Rgb, bg: Rgb, min_ratio: f32) -> Rgb {
-    if min_ratio <= 1.0 || contrast(fg, bg) >= min_ratio {
-        return fg;
-    }
-    let black = Rgb::new(0, 0, 0);
-    let white = Rgb::new(255, 255, 255);
-    let target = if contrast(white, bg) >= contrast(black, bg) {
-        white
-    } else {
-        black
-    };
-    if contrast(target, bg) < min_ratio {
-        return target;
-    }
-    // Contrast grows monotonically along the blend, so bisect for the smallest step.
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..12 {
-        let mid = (lo + hi) / 2.0;
-        if contrast(mix(fg, target, mid), bg) >= min_ratio {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    mix(fg, target, hi)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn contrast_extremes() {
-        let black = Rgb::new(0, 0, 0);
-        let white = Rgb::new(255, 255, 255);
-        assert!((contrast(black, white) - 21.0).abs() < 0.01);
-        assert!((contrast(white, white) - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn raises_contrast_only_when_needed() {
-        let bg = Rgb::new(30, 30, 30);
-        let dim = Rgb::new(50, 50, 50);
-        let fixed = ensure_contrast(dim, bg, 4.5);
-        assert!(contrast(fixed, bg) >= 4.5);
-        assert!(contrast(fixed, bg) < 5.0, "moves no further than needed");
-        let fine = Rgb::new(220, 220, 220);
-        assert_eq!(ensure_contrast(fine, bg, 4.5), fine);
-        assert_eq!(ensure_contrast(dim, bg, 1.0), dim);
-    }
 
     #[test]
     fn scheme_follows_background() {

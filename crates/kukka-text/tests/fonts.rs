@@ -225,3 +225,22 @@ fn nerd_font_icons_fit_their_cells() {
     let [_, right, top, bottom] = place("\u{E0B6}", 1);
     assert!((right - w).abs() <= 1 && top <= 1 && bottom >= h - 1, "left half circle ends at the right edge: ..{right}, {top}..{bottom}");
 }
+
+/// "SF Mono" is macOS's monospaced system font, installed under the hidden family ".SF NS
+/// Mono": every style draws with it, and fallback continues from its own list (PingFang
+/// for Chinese, as the system UI's), not from Times New Roman's (Songti), which opening it
+/// by name gives.
+#[cfg(target_os = "macos")]
+#[test]
+fn sf_mono_draws_every_style_and_falls_back_like_it() {
+    let config = FontConfig { families: vec!["SF Mono".into()], thicken: Some(false), ..FontConfig::default() };
+    let mut fonts = Fonts::new(&config, 2.0).unwrap();
+    for style in FontStyle::ALL {
+        let face = fonts.face_for("a", style);
+        let family = fonts.face_family(face).unwrap_or_default();
+        assert!(matches!(family.as_str(), ".SF NS Mono" | "SF Mono"), "{style:?} draws with {family}");
+        let cjk = fonts.face_for("中", style);
+        let family = fonts.face_family(cjk).unwrap_or_default();
+        assert!(family.trim_start_matches('.').starts_with("PingFang"), "{style:?} falls back to {family} for Chinese");
+    }
+}

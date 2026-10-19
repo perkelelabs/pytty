@@ -22,8 +22,8 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
-use super::{FontLocation, Presentation, SystemFallback};
-use crate::collection::is_ignorable;
+use super::{FallbackBase, FontLocation, Presentation, SystemFallback};
+use crate::collection::{HIDDEN_FAMILIES, is_ignorable};
 use crate::raster::{
     BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW, synthetic_bold_width,
     unpremultiply,
@@ -56,36 +56,7 @@ impl Rasterizer for CoreTextRasterizer {
     }
 
     fn load_face(&mut self, source: &FaceSource<'_>) -> Result<Self::Face, Error> {
-        let descriptors = match source.path {
-            Some(path) => {
-                let url = CFURL::from_file_path(path).ok_or(Error::InvalidFont)?;
-                unsafe { CTFontManagerCreateFontDescriptorsFromURL(&url) }
-            }
-            None => {
-                let data = CFData::from_bytes(source.data.as_ref());
-                Some(unsafe { CTFontManagerCreateFontDescriptorsFromData(&data) })
-            }
-        }
-        .ok_or(Error::InvalidFont)?;
-        // SAFETY: CTFontManager returns an array of CTFontDescriptor.
-        let descriptors: CFRetained<CFArray<CTFontDescriptor>> = unsafe { CFRetained::cast_unchecked(descriptors) };
-        // Collections list one descriptor per face, variable fonts one per named instance:
-        // find ours by PostScript name, falling back to the position.
-        let name = FileRef::new(source.data.as_ref())
-            .ok()
-            .and_then(|file| file.fonts().nth(source.index as usize)?.ok())
-            .and_then(|font| postscript_name(&font));
-        let by_name = name.and_then(|name| {
-            descriptors.iter().find(|d| {
-                unsafe { d.attribute(kCTFontNameAttribute) }
-                    .and_then(|n| n.downcast::<CFString>().ok())
-                    .is_some_and(|n| n.to_string() == name)
-            })
-        });
-        let mut descriptor = by_name
-            .or_else(|| descriptors.get(source.index as usize))
-            .or_else(|| descriptors.get(0))
-            .ok_or(Error::InvalidFont)?;
+        let mut descriptor = face_descriptor(source.data.as_ref(), source.path, source.index).ok_or(Error::InvalidFont)?;
         for &(tag, value) in source.variations {
             let axis = CFNumber::new_i32(u32::from_be_bytes(tag.to_be_bytes()) as i32);
             descriptor = unsafe { descriptor.copy_with_variation(&axis, value as CGFloat) };
@@ -190,18 +161,11 @@ impl SystemFallback for CoreTextFallback {
         Self { bases: FxHashMap::default(), emoji: None }
     }
 
-    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, family: &str) -> Option<FontLocation> {
+    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, base: &FallbackBase<'_>) -> Option<FontLocation> {
         if presentation == Presentation::Emoji && let Some(location) = self.emoji_location() {
             return Some(location);
         }
-        let base = self.bases.entry((family.to_owned(), style)).or_insert_with(|| {
-            let font = unsafe { CTFont::with_name(&CFString::from_str(family), 12.0, ptr::null()) };
-            let mut traits = CTFontSymbolicTraits::empty();
-            traits.set(CTFontSymbolicTraits::TraitBold, style.bold());
-            traits.set(CTFontSymbolicTraits::TraitItalic, style.italic());
-            let mask = CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic;
-            unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, mask) }.unwrap_or(font)
-        });
+        let base = self.bases.entry((base.family.to_owned(), style)).or_insert_with(|| base_font(base, style));
         if presentation == Presentation::Text && let Some(location) = monochrome_in_cascade(base, text) {
             return Some(location);
         }
@@ -209,6 +173,61 @@ impl SystemFallback for CoreTextFallback {
         let font = unsafe { base.for_string(&string, CFRange::new(0, string.length())) };
         location_of(&font)
     }
+}
+
+/// The family of the installed font whose PostScript name is `name`. SF Mono's fonts,
+/// hidden (".SFNSMono-Bold") or installed ("SFMono-Bold"), are "SF Mono", which finds either.
+pub(crate) fn family_for_postscript_name(name: &str) -> Option<String> {
+    if let Some(family) = HIDDEN_FAMILIES.iter().find(|family| family.postscript.iter().any(|p| name.starts_with(p))) {
+        return Some(family.name.to_owned());
+    }
+    // Other hidden system fonts cannot be opened by name (CoreText answers with Times).
+    if name.is_empty() || name.starts_with('.') {
+        return None;
+    }
+    let font = unsafe { CTFont::with_name(&CFString::from_str(name), 12.0, ptr::null()) };
+    // An unknown name gets some other font.
+    (unsafe { font.post_script_name() }.to_string() == name).then(|| unsafe { font.family_name() }.to_string())
+}
+
+/// The font CoreText's fallback continues from: the style's primary face, opened from its
+/// file as the rasterizer opens it, with the style's traits. Not by family name: macOS's
+/// own families are hidden (SF Mono is ".SF NS Mono"), and CoreText answers those with
+/// Times New Roman (and a warning), whose fallback list has serif CJK fonts.
+fn base_font(base: &FallbackBase<'_>, style: FontStyle) -> CFRetained<CTFont> {
+    let font = match face_descriptor(base.data, base.path, base.index) {
+        Some(descriptor) => unsafe { CTFont::with_font_descriptor(&descriptor, 12.0, ptr::null()) },
+        None => unsafe { CTFont::with_name(&CFString::from_str(base.family), 12.0, ptr::null()) },
+    };
+    let mut traits = CTFontSymbolicTraits::empty();
+    traits.set(CTFontSymbolicTraits::TraitBold, style.bold());
+    traits.set(CTFontSymbolicTraits::TraitItalic, style.italic());
+    let mask = CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic;
+    unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, mask) }.unwrap_or(font)
+}
+
+/// The descriptor of face `index` of a font file (`path`), or of font `data` in memory.
+/// Collections list one descriptor per face and variable fonts one per named instance, so
+/// it is found by PostScript name, falling back to the position.
+fn face_descriptor(data: &[u8], path: Option<&Path>, index: u32) -> Option<CFRetained<CTFontDescriptor>> {
+    let descriptors = match path {
+        Some(path) => {
+            let url = CFURL::from_file_path(path)?;
+            unsafe { CTFontManagerCreateFontDescriptorsFromURL(&url) }?
+        }
+        None => unsafe { CTFontManagerCreateFontDescriptorsFromData(&CFData::from_bytes(data)) },
+    };
+    // SAFETY: CTFontManager returns an array of CTFontDescriptor.
+    let descriptors: CFRetained<CFArray<CTFontDescriptor>> = unsafe { CFRetained::cast_unchecked(descriptors) };
+    let name = FileRef::new(data).ok().and_then(|file| file.fonts().nth(index as usize)?.ok()).and_then(|font| postscript_name(&font));
+    let by_name = name.and_then(|name| {
+        descriptors.iter().find(|d| {
+            unsafe { d.attribute(kCTFontNameAttribute) }
+                .and_then(|n| n.downcast::<CFString>().ok())
+                .is_some_and(|n| n.to_string() == name)
+        })
+    });
+    by_name.or_else(|| descriptors.get(index as usize)).or_else(|| descriptors.get(0))
 }
 
 /// CoreText picks Apple Color Emoji even for VS15; walk the cascade list for the first

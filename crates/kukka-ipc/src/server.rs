@@ -403,6 +403,7 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                                 rows: size.rows,
                                 profile: ws.pane_profile(pane).map(str::to_owned),
                                 badge: ws.pane_badge(pane).map(str::to_owned),
+                                prompt_marks: ws.pane_reports_prompts(pane),
                             })
                         })
                         .collect(),

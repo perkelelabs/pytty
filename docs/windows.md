@@ -192,7 +192,8 @@ overlay's surface is released.
 `find` (`Ctrl+Shift+F`, core `ShowFind`) opens a Windows Terminal style search box at the top
 right of the pane (`src/win/findbar.rs`): an Edit control with a "Find" cue banner, `.*`
 (regex) and `Aa` (match case; off means the core's smart case) push-like toggles, a count
-label ("3/17", "No results", "Invalid" for a regex that does not compile; `labels.rs`, tested),
+label ("3/17" for a selected match, "17 matches" before one is selected, "No results",
+"Invalid" for a regex that does not compile; `labels.rs`, tested),
 previous/next and close buttons with Segoe Fluent glyphs. Every edit or toggle calls
 `Workspace::search_query`; Enter/F3 and the down arrow run `find_next` (towards older output),
 Shift+Enter and the up arrow `find_previous`; Esc or close sends an empty query (removes the
@@ -333,8 +334,10 @@ emulation, because the native aarch64 Zig 0.16.0 crashes there. `Swatinem/rust-c
 workspace crates too (the libghostty-vt build lives in a path crate's `OUT_DIR`); it and Zig's
 global cache are saved even when a later step fails, so a red run still spares the next one
 the engine build and the dependency downloads. `cargo test --workspace` runs natively (so
-PTY tests use real ConPTY), the render goldens (generated and uploaded as an artifact while no
-Windows goldens are committed), `kukka.exe`, `fetch-conpty.sh`, then a self-test that types
+PTY tests use real ConPTY), the render goldens (compared with the committed ones in
+`crates/kukka-render/tests/golden/windows/`; failing and missing scenes are uploaded as
+`.actual.png` and `.diff.png` in the `golden-diffs-<target>` artifact), `kukka.exe`,
+`fetch-conpty.sh`, then a self-test that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
 find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
 inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.

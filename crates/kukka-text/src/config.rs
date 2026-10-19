@@ -89,7 +89,7 @@ impl FontConfig {
     }
 
     /// Whether strokes are thickened: `thicken`, else the platform's setting.
-    pub fn thickens(&self) -> bool {
+    pub(crate) fn thickens(&self) -> bool {
         self.thicken.unwrap_or_else(system_font_smoothing)
     }
 

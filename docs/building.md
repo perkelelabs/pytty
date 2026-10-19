@@ -68,6 +68,7 @@ in about a second after the build.
 | macOS window: render time, present latency, live-resize gaps (opens a window that never takes focus; about 15 s) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]` |
 | Windows type check + lint | `CARGO_TARGET_DIR=target/render-win cargo xwin clippy -p kukka-text -p kukka-render --all-targets --target x86_64-pc-windows-msvc` |
 | Linux test + lint (Docker, includes dmabuf export) | `scripts/linux.sh cargo test -p kukka-text -p kukka-render --target-dir /target/render` (and `cargo clippy ... --all-targets`) |
+| Update Windows goldens (no local Windows GPU: CI renders them) | download the `golden-diffs-x86_64-pc-windows-msvc` artifact of a run, check the `.diff.png`s, then copy each `<case>.actual.png` to `crates/kukka-render/tests/golden/windows/<case>.png` |
 | Update Linux goldens | the test command above with `--config 'env.KUKKA_UPDATE_GOLDENS="1"'` (changes cargo's environment, so it rebuilds once) |
 
 Goldens are in `crates/kukka-render/tests/golden/<platform>/`; failures write
@@ -111,6 +112,7 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |
 | Run | `open target/macos/app/debug/Kukka.app` |
 | Scripted smoke test + screenshots | `apps/macos/scripts/smoke.sh steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
+| macOS input latency, keypress to presented frame, idle and busy, wake draw off and on (bench build; results in `target/macos/latency/`) | `apps/macos/scripts/latency.sh [--no-build] [samples]` |
 | macOS behaviour checks with assertions (Ctrl-C interrupts the foreground program, ...) | `apps/macos/scripts/checks.sh` |
 | Performance benchmark (bench build, no focus) | `apps/macos/scripts/bench.sh`, see [performance.md](performance.md) |
 
@@ -142,6 +144,8 @@ with `--ulimit core=0`, so a crash never drops a core file into the repo.
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
 | Any cargo command | `scripts/linux.sh cargo clippy -p kukka-linux --all-targets` |
 | Shell in the container | `scripts/linux.sh shell` |
+| Native packages (+ install test) | `scripts/linux.sh package [rpm\|deb\|flatpak]` -> `build/linux/packages/` |
+| Regenerate the Flatpak's offline sources | `scripts/linux.sh flatpak-sources` |
 
 The cargo binary is `kukka-linux` (so it does not collide with `kukka-windows`' `kukka` in
 workspace builds); install it as `kukka` together with `apps/linux/data/dev.kukka.Kukka.desktop`
@@ -149,3 +153,26 @@ and `apps/linux/data/icons/hicolor/scalable/apps/dev.kukka.Kukka.svg`. On macOS,
 `cargo build --workspace` compiles only the platform-independent parts of `kukka-linux`
 (`cargo test -p kukka-linux` runs its quoting tests natively). Design notes:
 [linux.md](linux.md).
+
+### Linux packages
+
+`scripts/linux.sh package` builds a stripped release binary and packages it; without an
+argument it makes the `.rpm` and the `.deb`:
+
+| Kind | Built in | Tool | Install test |
+|---|---|---|---|
+| `rpm` | `kukka-linux:dev` (Fedora 44) | `cargo-generate-rpm` 0.21; requires found by `find-requires` | clean `fedora:44`: `dnf install`, run `/usr/bin/kukka` headless, `build/linux/package-rpm.png` |
+| `deb` | `kukka-linux-deb:dev` (`docker/linux-deb.Dockerfile`, Ubuntu 26.04, own target volume) | `cargo-deb` 3.8; depends from `dpkg-shlibdeps` | clean `ubuntu:26.04`: `apt install`, `build/linux/package-deb.png` |
+| `flatpak` | `kukka-linux:dev`, privileged (bubblewrap), runtimes in volume `kukka-flatpak` | `flatpak-builder` with the GNOME 51 runtime from Flathub, `flatpak-builder-lint` | none yet (`build/linux/packages/kukka.flatpak`) |
+
+Every package installs `/usr/bin/kukka`, `dev.kukka.Kukka.desktop` (D-Bus activatable, with
+New Window and Toggle Quick Terminal actions), the D-Bus service
+`dev.kukka.Kukka.service`, the AppStream metainfo, hicolor icons (PNGs rendered from the
+SVG by the package step, plus scalable and symbolic SVGs), `LICENSE` (rpm:
+`/usr/share/licenses/kukka/`, deb: `/usr/share/doc/kukka/copyright`) and the third-party
+notices in `docs/licenses.md`. Shell-integration scripts are compiled into the binary. The
+desktop file and metainfo are validated (`desktop-file-validate`, `appstreamcli validate`)
+on every package build. `KUKKA_NO_PACKAGE_TEST=1` skips the install tests. Packaging
+metadata lives in `apps/linux/Cargo.toml`, the Flatpak manifest and its generated
+`cargo-sources.json` / `zig-packages.json` in `apps/linux/flatpak/`.
+

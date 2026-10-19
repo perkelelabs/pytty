@@ -55,6 +55,8 @@ pub(crate) enum Sniffed {
     /// `DCS 1000 p`: tmux started control mode (`tmux -CC`). Everything after it is tmux's
     /// control protocol until the ST that ends the DCS.
     TmuxControl,
+    /// OSC 133 `P;k=r`: a right prompt starts at the cursor (not part of the command line).
+    RightPrompt,
 }
 
 #[derive(Debug)]
@@ -324,6 +326,18 @@ impl OscSniffer {
         }
         let payload = String::from_utf8_lossy(&self.payload);
         if let Some(rest) = payload.strip_prefix("133;") {
+            // `P` with a kind: `k=r` a right prompt, `k=s` a continuation line, else a
+            // prompt.
+            if let Some(kind) = rest
+                .strip_prefix("P;")
+                .and_then(|fields| fields.split(';').find_map(|f| f.strip_prefix("k=")))
+            {
+                match kind {
+                    "r" => return Some(Sniffed::RightPrompt),
+                    "s" => return None,
+                    _ => {}
+                }
+            }
             parse_osc133(rest).map(|mark| Sniffed::Event(VtEvent::Semantic(mark)))
         } else if let Some(rest) = payload.strip_prefix("52;") {
             // Writes go through the engine; only reads (`?`) are reported here.

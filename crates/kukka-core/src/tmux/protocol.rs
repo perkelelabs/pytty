@@ -253,8 +253,10 @@ fn unescape(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A tmux command argument in single quotes, safe for any text.
+/// A tmux command argument in single quotes, safe for any text. Control characters are
+/// dropped: a line break would end the command.
 pub(crate) fn quote(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

@@ -194,6 +194,9 @@ pub struct PaneInfo {
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub badge: Option<String>,
+    /// The shell reported a prompt (OSC 133): shell integration works in this pane.
+    #[serde(default)]
+    pub prompt_marks: bool,
 }
 
 #[cfg(test)]

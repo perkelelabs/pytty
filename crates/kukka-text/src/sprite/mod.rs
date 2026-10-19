@@ -43,7 +43,7 @@ impl Sprite {
 
     /// Draws the sprite for one cell, positioned like a glyph whose pen origin is the cell's
     /// left edge on the baseline. `None` when nothing is visible.
-    pub fn draw(self, m: &CellMetrics) -> Option<GlyphBitmap> {
+    pub(crate) fn draw(self, m: &CellMetrics) -> Option<GlyphBitmap> {
         let mut canvas = Canvas::new(m.cell_width, m.cell_height);
         match self {
             Sprite::Char(c) => {

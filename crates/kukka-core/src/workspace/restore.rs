@@ -120,17 +120,24 @@ impl Workspace {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
+        // tmux's tabs are its own to bring back (attach again).
+        let local = |tab: &&Tab| !self.is_tmux_tab(tab.id());
         let windows = self
             .windows
             .iter()
+            .filter(|window| window.layout.tabs().iter().any(|tab| local(&tab)))
             .map(|window| SavedWindow {
-                active_tab: window.layout.active_index(),
+                active_tab: window.layout.tabs()[..window.layout.active_index()]
+                    .iter()
+                    .filter(local)
+                    .count(),
                 font_size: window.font_size,
                 frame: window.frame,
                 tabs: window
                     .layout
                     .tabs()
                     .iter()
+                    .filter(local)
                     .map(|tab| {
                         let mut nodes = Vec::new();
                         let mut save_pane = |pane: PaneId| {

@@ -35,7 +35,9 @@ impl Text<'_> {
     }
 
     fn is_space(&self, pos: usize) -> bool {
-        self.units.get(pos).is_some_and(|&u| u == u16::from(b' ') || u == u16::from(b'\n') || u == u16::from(b'\t'))
+        self.units.get(pos).is_some_and(|&u| {
+            u == u16::from(b' ') || u == u16::from(b'\n') || u == u16::from(b'\t')
+        })
     }
 
     /// Whether `pos` starts a unit (UIA ranges move between unit starts).
@@ -60,7 +62,10 @@ impl Text<'_> {
         }
         if unit == Unit::Line {
             let (row, _) = self.row_col(pos);
-            return (self.line_starts.get(row).copied().unwrap_or(0), self.line_end(row));
+            return (
+                self.line_starts.get(row).copied().unwrap_or(0),
+                self.line_end(row),
+            );
         }
         let mut start = pos;
         while start > 0 && !self.is_boundary(start, unit) {
@@ -80,7 +85,11 @@ impl Text<'_> {
         let mut moved = 0;
         if unit == Unit::Document {
             let target = if count > 0 { self.len() } else { 0 };
-            let moved = if count == 0 || target == pos { 0 } else { count.signum() };
+            let moved = if count == 0 || target == pos {
+                0
+            } else {
+                count.signum()
+            };
             return (target, moved);
         }
         while moved != count {
@@ -128,7 +137,10 @@ mod tests {
     #[test]
     fn rows_and_lines() {
         let (u, l) = text("ab cd\nef\n");
-        let t = Text { units: &u, line_starts: &l };
+        let t = Text {
+            units: &u,
+            line_starts: &l,
+        };
         assert_eq!(t.row_col(0), (0, 0));
         assert_eq!(t.row_col(7), (1, 1));
         assert_eq!(t.enclosing(7, Unit::Line), (6, 9));
@@ -139,7 +151,10 @@ mod tests {
     #[test]
     fn words_include_trailing_space() {
         let (u, l) = text("ab cd ef");
-        let t = Text { units: &u, line_starts: &l };
+        let t = Text {
+            units: &u,
+            line_starts: &l,
+        };
         assert_eq!(t.enclosing(1, Unit::Word), (0, 3));
         assert_eq!(t.move_by(0, Unit::Word, 2), (6, 2));
         assert_eq!(t.move_by(8, Unit::Word, -1), (6, -1));
@@ -148,7 +163,10 @@ mod tests {
     #[test]
     fn characters_skip_surrogate_halves() {
         let (u, l) = text("a\u{1F600}b");
-        let t = Text { units: &u, line_starts: &l };
+        let t = Text {
+            units: &u,
+            line_starts: &l,
+        };
         assert_eq!(t.move_by(1, Unit::Character, 1), (3, 1));
         assert_eq!(t.enclosing(1, Unit::Character), (1, 3));
         assert_eq!(t.move_by(0, Unit::Document, 1), (4, 1));

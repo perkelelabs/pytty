@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Downloads, FileSaveDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
-    SIGDN_FILESYSPATH,
+    FOLDERID_Downloads, FileSaveDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SIGDN_FILESYSPATH,
 };
 use windows::core::Result;
 
@@ -23,10 +23,13 @@ pub fn ask_save_path(owner: Option<HWND>, name: &str) -> Result<Option<PathBuf>>
     // SAFETY: the shell's Save dialog, modal on our UI thread; the returned path string is
     // freed with CoTaskMemFree.
     unsafe {
-        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
         dialog.SetTitle(pcwstr(&title))?;
         dialog.SetFileName(pcwstr(&file_name_w))?;
-        if let Ok(downloads) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) {
+        if let Ok(downloads) =
+            SHGetKnownFolderItem::<IShellItem>(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None)
+        {
             let _ = dialog.SetFolder(&downloads);
         }
         if dialog.Show(owner).is_err() {
@@ -49,5 +52,9 @@ fn safe_file_name(name: &str) -> String {
         .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') && !c.is_control())
         .collect();
     let cleaned = cleaned.trim().trim_end_matches('.').to_owned();
-    if cleaned.is_empty() { "download".to_owned() } else { cleaned }
+    if cleaned.is_empty() {
+        "download".to_owned()
+    } else {
+        cleaned
+    }
 }

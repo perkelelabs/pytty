@@ -7,7 +7,7 @@
 //! root
 //! ├── content      terminal-area background and split dividers
 //! │   └── panes    container
-//! │       └── pane*  one visual per pane (child: dimming and badge overlay), handed to kukka-render
+//! │       └── pane*  one visual per pane (child: dimming overlay), handed to kukka-render
 //! │                  (WindowsTarget::composition_visual); wgpu calls SetContent on it
 //! └── chrome       tab strip and caption buttons
 //! ```
@@ -23,16 +23,22 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory, ID2D1DeviceContext,
     ID2D1Factory1,
 };
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVirtualSurface,
-    IDCompositionVisual2,
+    DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDesktopDevice,
+    IDCompositionTarget, IDCompositionVirtualSurface, IDCompositionVisual2,
 };
-use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
+};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::{Interface, Result};
 use windows_numerics::Matrix3x2;
@@ -57,12 +63,18 @@ impl Gpu {
         let options = D2D1_FACTORY_OPTIONS::default();
         // SAFETY: plain factory/device creation; arguments are valid for the call.
         unsafe {
-            let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&options))?;
+            let d2d_factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&options))?;
             let dxgi: IDXGIDevice = d3d.cast()?;
             let d2d = d2d_factory.CreateDevice(&dxgi)?;
             let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&d2d)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Self { d3d, d2d_factory, dcomp, dwrite })
+            Ok(Self {
+                d3d,
+                d2d_factory,
+                dcomp,
+                dwrite,
+            })
         }
     }
 
@@ -110,7 +122,11 @@ impl Layer {
     pub fn new(gpu: &Gpu) -> Result<Self> {
         // SAFETY: creating a visual on a live device.
         let visual = unsafe { gpu.dcomp.CreateVisual()? };
-        Ok(Self { visual, surface: None, size: Cell::new((0, 0)) })
+        Ok(Self {
+            visual,
+            surface: None,
+            size: Cell::new((0, 0)),
+        })
     }
 
     /// Raw `IDCompositionVisual*` for the renderer (`WindowsTarget::CompositionVisual`).
@@ -185,7 +201,12 @@ impl Layer {
             // We draw in physical pixels; DPI scaling happens in our layout code.
             dc.SetDpi(96.0, 96.0);
             dc.SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
-            dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            dc.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
             let result = draw(&dc);
             surface.EndDraw()?;
             result
@@ -217,7 +238,13 @@ impl WindowTree {
             root.AddVisual(&chrome.visual, true, &content.visual)?;
             content.visual.AddVisual(&panes, false, None)?;
             target.SetRoot(&root)?;
-            Ok(Self { _target: target, root, content, panes, chrome })
+            Ok(Self {
+                _target: target,
+                root,
+                content,
+                panes,
+                chrome,
+            })
         }
     }
 
@@ -232,7 +259,13 @@ impl WindowTree {
                 let animation = gpu.dcomp.CreateAnimation()?;
                 if slide_in {
                     // v(t) = far (1 - t/d)^3, expanded into DComp's cubic coefficients.
-                    animation.AddCubic(0.0, far, -3.0 * far / d, 3.0 * far / (d * d), -far / (d * d * d))?;
+                    animation.AddCubic(
+                        0.0,
+                        far,
+                        -3.0 * far / d,
+                        3.0 * far / (d * d),
+                        -far / (d * d * d),
+                    )?;
                     animation.End(seconds, 0.0)?;
                 } else {
                     // v(t) = far (t/d)^3

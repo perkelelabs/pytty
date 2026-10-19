@@ -12,13 +12,14 @@
 use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicode, VIRTUAL_KEY,
-    VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_PACKET, VK_PROCESSKEY,
-    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    GetKeyState, GetKeyboardState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicode,
+    VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_NUMLOCK, VK_PACKET, VK_PROCESSKEY, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_KEYFIRST, WM_KEYLAST, WM_SYSCHAR, WM_SYSDEADCHAR,
+    MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, SPI_GETWHEELSCROLLLINES,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CHAR, WM_DEADCHAR, WM_KEYFIRST,
+    WM_KEYLAST, WM_SYSCHAR, WM_SYSDEADCHAR,
 };
 
 use crate::keymap::{ModState, consumed_mods};
@@ -67,7 +68,9 @@ fn key_code(vk: VIRTUAL_KEY, lp: LPARAM) -> KeyCode {
 fn unshifted(vk: VIRTUAL_KEY) -> Option<char> {
     // SAFETY: pure translation query. Bit 31 marks a dead key; the low word is the character.
     let mapped = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_CHAR) } & 0xFFFF;
-    char::from_u32(mapped).filter(|c| mapped != 0 && !c.is_control()).map(|c| c.to_lowercase().next().unwrap_or(c))
+    char::from_u32(mapped)
+        .filter(|c| mapped != 0 && !c.is_control())
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
 }
 
 /// The key's text with Ctrl and Alt released but Shift/Caps kept (Ctrl+Shift+T types "T").
@@ -75,7 +78,14 @@ fn text_without_ctrl_alt(vk: VIRTUAL_KEY, lp: LPARAM) -> Option<String> {
     let mut state = [0u8; 256];
     // SAFETY: out-buffer of the required size.
     unsafe { GetKeyboardState(&mut state) }.ok()?;
-    for k in [VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU] {
+    for k in [
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+    ] {
         state[usize::from(k.0)] = 0;
     }
     let scan = ((lp.0 as u32) >> 16) & 0xFF;
@@ -128,7 +138,10 @@ pub fn key_down(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> KeyDown {
 
     let state = mod_state();
     let mods = state.mods();
-    let typed: String = char::decode_utf16(units).filter_map(Result::ok).filter(|c| !c.is_control()).collect();
+    let typed: String = char::decode_utf16(units)
+        .filter_map(Result::ok)
+        .filter(|c| !c.is_control())
+        .collect();
     let text = if state.needs_plain_text() {
         text_without_ctrl_alt(vk, lp)
     } else {
@@ -136,7 +149,11 @@ pub fn key_down(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> KeyDown {
     };
     let unshifted = unshifted(vk);
     KeyDown::Event(KeyEvent {
-        action: if repeat { KeyAction::Repeat } else { KeyAction::Press },
+        action: if repeat {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        },
         code: key_code(vk, lp),
         mods,
         consumed_mods: consumed_mods(mods, text.as_deref(), unshifted),

@@ -38,6 +38,7 @@
 # scrollback_mb = 64          # memory budget per session
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
+# cursor_guide = false       # highlight the cursor's row
 # option_as_alt = "none"      # macOS: none, left, right, both
 # close_on_exit = true        # close a pane when its program exits
 # grapheme_clustering = true  # emoji sequences as one character (mode 2027)
@@ -64,6 +65,8 @@
 # selection_foreground = "#ffffff"
 # search_match = "#8a6d1f"
 # search_match_active = "#d08a18"
+# badge = "#d8dbe2"            # default: the foreground
+# cursor_guide = "#a6e8ff"     # with terminal.cursor_guide
 # palette = ["#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
 #            "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea"]
 # palette_overrides = { 208 = "#ff8700" }
@@ -71,6 +74,15 @@
 # The same keys again, for one appearance only:
 # [dark_colors]
 # [light_colors]
+
+[badge]
+# opacity = 0.25              # the profile badge in a pane's corner
+# position = "top-right"      # top-right, top-left, bottom-right, bottom-left
+
+[background]
+# image = "~/Pictures/terminal.png"  # under the text; profiles can set background_image
+# opacity = 0.5               # how much the image covers the background colour
+# fit = "cover"               # cover, contain, stretch, tile
 
 [hotkey]
 # shortcut = "ctrl+grave"     # global shortcut for the dropdown window; "" turns it off

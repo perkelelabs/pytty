@@ -2,25 +2,33 @@
 
 #[cfg(target_os = "linux")]
 mod dmabuf;
+mod frame;
 mod gpu;
+mod images;
 #[cfg(target_os = "macos")]
 mod metal;
 mod mipmap;
 mod output;
+mod pipelines;
+mod resources;
 mod staging;
 
 use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 
+pub(crate) use gpu::window_adapter;
+use gpu::Gpu;
+use images::ImageEntry;
 use kukka_frame::ImageData;
-use gpu::{Gpu, GpuImage};
 use output::{Output, Present};
+use pipelines::{Pipelines, globals_bind_group, image_bind_group};
+use resources::{GrowingBuffer, frame_encoder, texture, vertex_buffer};
 use rustc_hash::FxHashMap;
 use staging::Staging;
 use wgpu::util::DeviceExt;
 
-use super::{AtlasKind, Backend, DrawList, Quad, Uniforms};
+use super::{AtlasKind, Backend, DrawList, ErrorScope, Quad, Uniforms};
 use crate::{Image, RenderError, SurfaceTarget};
 
 const QUAD_SIZE: u64 = size_of::<Quad>() as u64;
@@ -74,85 +82,12 @@ pub(crate) struct WgpuBackend {
     /// GPU buffers and textures created, besides staging buffers.
     allocations: u64,
     image_rects_scratch: Vec<[f32; 8]>,
+    #[cfg(test)]
+    break_next_frame: bool,
+    #[cfg(target_os = "macos")]
+    present_trace: Option<super::PresentTrace>,
 }
 
-struct ImageEntry {
-    image: Arc<GpuImage>,
-    bind_group: wgpu::BindGroup,
-}
-
-struct Pipelines {
-    background: wgpu::RenderPipeline,
-    /// The default background everywhere, for images under non-default cell backgrounds...
-    default_background: wgpu::RenderPipeline,
-    /// ...which this draws over them.
-    cell_background: wgpu::RenderPipeline,
-    quad: wgpu::RenderPipeline,
-    image: wgpu::RenderPipeline,
-}
-
-/// A vertex buffer rewritten every frame, grown by doubling.
-struct GrowingBuffer {
-    label: &'static str,
-    buffer: wgpu::Buffer,
-}
-
-impl GrowingBuffer {
-    fn new(device: &wgpu::Device, label: &'static str) -> Self {
-        Self { label, buffer: vertex_buffer(device, label, 4096) }
-    }
-
-    /// Writes `parts` back to back from the start of the buffer. Returns whether the buffer
-    /// had to grow.
-    fn write(
-        &mut self,
-        device: &wgpu::Device,
-        staging: &mut Staging,
-        encoder: &mut wgpu::CommandEncoder,
-        parts: &[&[u8]],
-    ) -> bool {
-        let len: usize = parts.iter().map(|p| p.len()).sum();
-        let grow = len as u64 > self.buffer.size();
-        if grow {
-            self.buffer = vertex_buffer(device, self.label, (len as u64).next_power_of_two());
-        }
-        staging.write_buffer(device, encoder, &self.buffer, 0, parts);
-        grow
-    }
-}
-
-/// The command encoder of the frame being built, created by its first upload.
-fn frame_encoder<'a>(slot: &'a mut Option<wgpu::CommandEncoder>, device: &wgpu::Device) -> &'a mut wgpu::CommandEncoder {
-    slot.get_or_insert_with(|| device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka frame") }))
-}
-
-fn vertex_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size.max(QUAD_SIZE),
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn texture(
-    device: &wgpu::Device,
-    label: &str,
-    size: [u32; 2],
-    format: wgpu::TextureFormat,
-    extra: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | extra,
-        view_formats: &[],
-    })
-}
 
 
 impl WgpuBackend {
@@ -163,36 +98,7 @@ impl WgpuBackend {
         let (width, height) = (width.min(max_texture_size), height.min(max_texture_size));
         let output = Output::new(&target, surface, &gpu, width, height)?;
 
-        let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("kukka globals"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                texture_entry(1),
-                texture_entry(2),
-                texture_entry(3),
-            ],
-        });
-        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("kukka image"),
-            entries: &[
-                texture_entry(0),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+        let (globals_layout, image_layout) = pipelines::bind_group_layouts(&device);
         let pipelines = Pipelines::new(&device, &globals_layout, &image_layout, output.view_format());
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("kukka uniforms"),
@@ -262,6 +168,10 @@ impl WgpuBackend {
             // texel.
             allocations: 8,
             image_rects_scratch: Vec::new(),
+            #[cfg(test)]
+            break_next_frame: false,
+            #[cfg(target_os = "macos")]
+            present_trace: None,
         })
     }
 
@@ -294,185 +204,41 @@ impl WgpuBackend {
         self.globals = globals_bind_group(&self.device, &self.globals_layout, &self.uniforms, &self.backgrounds, &self.atlases);
     }
 
-    /// A texture holding `rgba` (sRGB, straight alpha, rows of `row_pixels`), cropped to
-    /// `size`, with mipmaps if asked for.
-    fn create_image(&mut self, label: &str, size: [u32; 2], row_pixels: u32, rgba: &[u8], mipmapped: bool) -> wgpu::Texture {
-        let levels = if mipmapped { u32::BITS - size[0].max(size[1]).max(1).leading_zeros() } else { 1 };
-        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        if levels > 1 {
-            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
-        }
-        let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: extent,
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: IMAGE_FORMAT,
-            usage,
-            view_formats: &[],
-        });
-        let premultiplied = super::premultiply_linear(rgba);
-        // A one-off upload: wgpu's own staging, freed afterwards, beats growing the ring.
-        self.allocations += 2;
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            premultiplied.as_deref().unwrap_or(rgba),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_pixels * 4), rows_per_image: None },
-            extent,
-        );
-        if levels > 1 {
-            // Submitted right away: another renderer may draw the shared image first.
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka mipmaps") });
-            self.gpu.mipmapper().generate(&self.device, &mut encoder, &texture);
-            let _queue = self.gpu.lock_queue();
-            self.queue.submit([encoder.finish()]);
-        }
-        texture
-    }
-}
-
-fn image_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    texture: &wgpu::Texture,
-    sampler: &wgpu::Sampler,
-) -> wgpu::BindGroup {
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("kukka image"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-        ],
-    })
-}
-
-fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
-}
-
-fn globals_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    uniforms: &wgpu::Buffer,
-    backgrounds: &wgpu::Texture,
-    atlases: &[wgpu::Texture; 2],
-) -> wgpu::BindGroup {
-    let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-    let (bg, alpha, color) = (view(backgrounds), view(&atlases[0]), view(&atlases[1]));
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("kukka globals"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bg) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&alpha) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&color) },
-        ],
-    })
-}
-
-impl Pipelines {
-    fn new(
-        device: &wgpu::Device,
-        globals: &wgpu::BindGroupLayout,
-        image: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-    ) -> Self {
-        let module = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let grid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("kukka grid"),
-            bind_group_layouts: &[Some(globals)],
-            immediate_size: 0,
-        });
-        let image_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("kukka images"),
-            bind_group_layouts: &[Some(globals), Some(image)],
-            immediate_size: 0,
-        });
-        let pipeline = |label: &str,
-                        layout: &wgpu::PipelineLayout,
-                        vs: &str,
-                        fs: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        topology: wgpu::PrimitiveTopology,
-                        blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-            0 => Sint16x2, 1 => Uint16x2, 2 => Uint16x2, 3 => Unorm8x4, 4 => Unorm8x4, 5 => Uint32
-        ];
-        const IMAGE_ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
-        let instanced = |stride: u64, attributes: &'static [wgpu::VertexAttribute]| wgpu::VertexBufferLayout {
-            array_stride: stride,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes,
-        };
-        // Backgrounds sample the background image, bound like an inline image.
-        let background = |label, fs| {
-            pipeline(label, &image_layout, "vs_background", fs, &[], wgpu::PrimitiveTopology::TriangleList, wgpu::BlendState::REPLACE)
-        };
-        Self {
-            background: background("kukka background", "fs_background"),
-            default_background: background("kukka default background", "fs_default_background"),
-            cell_background: background("kukka cell backgrounds", "fs_cell_background"),
-            quad: pipeline(
-                "kukka quads",
-                &grid_layout,
-                "vs_quad",
-                "fs_quad",
-                &[Some(instanced(QUAD_SIZE, &QUAD_ATTRIBUTES))],
-                wgpu::PrimitiveTopology::TriangleStrip,
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            ),
-            image: pipeline(
-                "kukka images",
-                &image_layout,
-                "vs_image",
-                "fs_image",
-                &[Some(instanced(IMAGE_INSTANCE_SIZE, &IMAGE_ATTRIBUTES))],
-                wgpu::PrimitiveTopology::TriangleStrip,
-                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            ),
-        }
-    }
 }
 
 impl Backend for WgpuBackend {
     fn max_texture_size(&self) -> u32 {
         self.max_texture_size
+    }
+
+    fn error_scope(&self) -> ErrorScope {
+        let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal]
+            .map(|filter| self.device.push_error_scope(filter));
+        ErrorScope(Box::new(move || {
+            // Innermost first. The futures are ready: native wgpu validates as it goes.
+            scopes.into_iter().rev().filter_map(|scope| pollster::block_on(scope.pop())).map(|error| error.to_string()).next()
+        }))
+    }
+
+    fn device_lost(&self) -> bool {
+        self.gpu.is_lost()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn trace_next_present(&mut self, trace: super::PresentTrace) {
+        self.present_trace = Some(trace);
+    }
+
+    #[cfg(test)]
+    fn break_next_frame(&mut self) {
+        self.break_next_frame = true;
+    }
+
+    #[cfg(test)]
+    fn lose_device(&mut self) {
+        self.device.destroy();
+        // The lost callback runs from a poll once the queue is empty.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     fn gpu_allocations(&self) -> u64 {
@@ -533,31 +299,7 @@ impl Backend for WgpuBackend {
     }
 
     fn upload_image(&mut self, image: &ImageData, mipmapped: bool) {
-        let source = image.rgba.as_ptr() as usize;
-        let shared = self
-            .gpu
-            .shared_image(image.id, source)
-            .filter(|shared| !mipmapped || shared.texture.mip_level_count() > 1);
-        let uploaded = match shared {
-            Some(shared) => shared,
-            None => {
-                let size = [image.width.min(self.max_texture_size), image.height.min(self.max_texture_size)];
-                let len = (image.width * image.height * 4) as usize;
-                if size.contains(&0) || image.rgba.len() < len {
-                    log::warn!("ignoring malformed image {}", image.id);
-                    return;
-                }
-                let texture = self.create_image("kukka image", size, image.width, &image.rgba[..len], mipmapped);
-                let shared = Arc::new(GpuImage { texture, size, source });
-                self.gpu.share_image(image.id, &shared);
-                shared
-            }
-        };
-        let bind_group = image_bind_group(&self.device, &self.image_layout, &uploaded.texture, &self.sampler);
-        if self.background.as_ref().is_some_and(|&(background, ..)| background == image.id) {
-            self.background = None;
-        }
-        self.images.insert(image.id, ImageEntry { image: uploaded, bind_group });
+        self.add_image(image, mipmapped);
     }
 
     fn remove_image(&mut self, id: u64) {
@@ -578,52 +320,24 @@ impl Backend for WgpuBackend {
         });
     }
 
-    fn draw(&mut self, list: &DrawList<'_>, wait: bool) -> Result<bool, RenderError> {
+    fn draw(&mut self, list: &DrawList<'_>) -> Result<(), RenderError> {
         if let Some((width, height)) = self.pending_size.take() {
             self.output.resize(&self.gpu, width, height);
             (self.width, self.height) = (width, height);
         }
-        let encoder = frame_encoder(&mut self.encoder, &self.device);
-        self.staging.write_buffer(&self.device, encoder, &self.uniforms, 0, &[bytemuck::bytes_of(&list.uniforms)]);
-        let (under, over) = (bytemuck::cast_slice(list.under), bytemuck::cast_slice(list.over));
-        let mut grown = self.misc.write(&self.device, &mut self.staging, encoder, &[under, over]) as u64;
-        let rects = &mut self.image_rects_scratch;
-        rects.clear();
-        rects.extend(list.images.iter().copied().flatten().map(|d| {
-            // The source rectangle in texture coordinates, within the uploaded image.
-            let [w, h] = self.images.get(&d.id).map_or([1, 1], |entry| entry.image.size).map(|v| v.max(1) as f32);
-            let [x, y, sw, sh] = d.source.map_or([0.0, 0.0, w, h], |s| s.map(|v| v as f32));
-            let (x0, y0) = (x.min(w), y.min(h));
-            let (x1, y1) = ((x + sw).min(w), (y + sh).min(h));
-            [d.pos[0], d.pos[1], d.size[0], d.size[1], x0 / w, y0 / h, x1 / w, y1 / h]
-        }));
-        // The badge goes last, all of its texture.
-        let badge = list.badge.filter(|_| self.badge.is_some()).map(|[x, y, w, h]| {
-            rects.push([x, y, w, h, 0.0, 0.0, 1.0, 1.0]);
-            rects.len() as u32 - 1
-        });
-        grown += self.image_rects.write(&self.device, &mut self.staging, encoder, &[bytemuck::cast_slice(rects)]) as u64;
-        self.allocations += grown;
-        if let Some((id, repeat)) = list.background_image
-            && self.background.as_ref().is_none_or(|&(bound, bound_repeat, _)| (bound, bound_repeat) != (id, repeat))
-        {
-            let sampler = &self.background_samplers[usize::from(repeat)];
-            self.background = self
-                .images
-                .get(&id)
-                .map(|entry| (id, repeat, image_bind_group(&self.device, &self.image_layout, &entry.image.texture, sampler)));
-        }
-        let background = match (list.background_image, &self.background) {
-            (Some(_), Some((.., bind_group))) => bind_group,
-            _ => &self.no_background,
-        };
-
+        let badge = self.upload_frame(list);
+        self.update_background(list);
         // Waiting for a drawable happens outside the queue lock, so other panes keep going.
-        let mut encoder = self.encoder.take().expect("created above");
-        let Some(target) = self.output.acquire(&self.gpu, list.uniforms.padding_color, wait)? else {
-            // Nothing to draw into (occluded, or no drawable free); the uploads still go out.
-            self.submit(encoder, None)?;
-            return Ok(false);
+        let mut encoder = self.encoder.take().expect("created by the uploads");
+        #[cfg(test)]
+        if std::mem::take(&mut self.break_next_frame) {
+            // The uniform buffer cannot be a copy source.
+            encoder.copy_buffer_to_buffer(&self.uniforms, 0, &self.rows, 0, 4);
+        }
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "a presentation trace goes with drawables"))]
+        let Some(mut target) = self.output.acquire(&self.gpu, list.uniforms.padding_color)? else {
+            // Nothing to draw into (occluded, or no drawable freed up); the uploads still go out.
+            return self.submit(encoder, None);
         };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -639,84 +353,13 @@ impl Backend for WgpuBackend {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.globals, &[]);
-            pass.set_bind_group(1, background, &[]);
-
-            // Images are clipped to the grid.
-            let [ox, oy] = list.uniforms.grid_origin;
-            let [cw, ch] = list.uniforms.cell_size;
-            let [cols, rows] = list.uniforms.grid_size;
-            let x0 = (ox.max(0.0) as u32).min(self.width);
-            let y0 = (oy.max(0.0) as u32).min(self.height);
-            let x1 = ((ox + cw * cols as f32) as u32).clamp(x0, self.width);
-            let y1 = ((oy + ch * rows as f32) as u32).clamp(y0, self.height);
-            let images = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>, ids: &[super::ImageDraw]| {
-                if ids.is_empty() || x1 == x0 || y1 == y0 {
-                    return;
-                }
-                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                pass.set_pipeline(&self.pipelines.image);
-                pass.set_vertex_buffer(0, self.image_rects.buffer.slice(..));
-                for (i, draw) in range.zip(ids) {
-                    if let Some(entry) = self.images.get(&draw.id) {
-                        pass.set_bind_group(1, &entry.bind_group, &[]);
-                        pass.draw(0..4, i as u32..i as u32 + 1);
-                    }
-                }
-                pass.set_scissor_rect(0, 0, self.width, self.height);
-            };
-            let [below_backgrounds, below_text, above_text] = list.images;
-            let (first, second) = (below_backgrounds.len(), below_backgrounds.len() + below_text.len());
-            if below_backgrounds.is_empty() {
-                pass.set_pipeline(&self.pipelines.background);
-                pass.draw(0..3, 0..1);
-            } else {
-                // Default background, the images under cell backgrounds, then the
-                // non-default cell backgrounds over them.
-                pass.set_pipeline(&self.pipelines.default_background);
-                pass.draw(0..3, 0..1);
-                images(&mut pass, 0..first, below_backgrounds);
-                pass.set_pipeline(&self.pipelines.cell_background);
-                pass.set_bind_group(1, background, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            // Over the backgrounds anywhere in the pane, padding included.
-            if let (Some(i), Some(bind_group)) = (badge, &self.badge) {
-                pass.set_pipeline(&self.pipelines.image);
-                pass.set_vertex_buffer(0, self.image_rects.buffer.slice(..));
-                pass.set_bind_group(1, bind_group, &[]);
-                pass.draw(0..4, i..i + 1);
-            }
-            images(&mut pass, first..second, below_text);
-
-            pass.set_pipeline(&self.pipelines.quad);
-            let under = list.under.len() as u32;
-            if under > 0 {
-                pass.set_vertex_buffer(0, self.misc.buffer.slice(..));
-                pass.draw(0..4, 0..under);
-            }
-            if self.row_capacity > 0 {
-                pass.set_vertex_buffer(0, self.rows.slice(..));
-                for (row, &len) in list.row_lengths.iter().enumerate() {
-                    let start = row as u32 * self.row_capacity;
-                    let len = len.min(self.row_capacity);
-                    if len > 0 {
-                        pass.draw(0..4, start..start + len);
-                    }
-                }
-            }
-
-            images(&mut pass, second..second + above_text.len(), above_text);
-
-            let over = list.over.len() as u32;
-            if over > 0 {
-                pass.set_pipeline(&self.pipelines.quad);
-                pass.set_vertex_buffer(0, self.misc.buffer.slice(..));
-                pass.draw(0..4, under..under + over);
-            }
+            self.record(&mut pass, list, badge);
         }
-        self.submit(encoder, target.present)?;
-        Ok(true)
+        #[cfg(target_os = "macos")]
+        if let Some(Present::Drawable(_, trace)) = &mut target.present {
+            *trace = self.present_trace.take();
+        }
+        self.submit(encoder, target.present)
     }
 
     fn read_pixels(&mut self) -> Result<Image, RenderError> {

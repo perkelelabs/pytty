@@ -28,17 +28,37 @@ pub fn place(position: HotkeyPosition, percent: u8, work: Rect, monitor: Rect) -
     let share = f32::from(percent.clamp(10, 100)) / 100.0;
     let (h, w) = ((work.h * share).round(), (work.w * share).round());
     let (rect, away, resize_edge) = match position {
-        HotkeyPosition::Top => (Rect::new(work.x, work.y, work.w, h), Some((0.0, -h)), Some(Edge::Bottom)),
-        HotkeyPosition::Bottom => (Rect::new(work.x, work.bottom() - h, work.w, h), Some((0.0, h)), Some(Edge::Top)),
-        HotkeyPosition::Left => (Rect::new(work.x, work.y, w, work.h), Some((-w, 0.0)), Some(Edge::Right)),
-        HotkeyPosition::Right => (Rect::new(work.right() - w, work.y, w, work.h), Some((w, 0.0)), Some(Edge::Left)),
+        HotkeyPosition::Top => (
+            Rect::new(work.x, work.y, work.w, h),
+            Some((0.0, -h)),
+            Some(Edge::Bottom),
+        ),
+        HotkeyPosition::Bottom => (
+            Rect::new(work.x, work.bottom() - h, work.w, h),
+            Some((0.0, h)),
+            Some(Edge::Top),
+        ),
+        HotkeyPosition::Left => (
+            Rect::new(work.x, work.y, w, work.h),
+            Some((-w, 0.0)),
+            Some(Edge::Right),
+        ),
+        HotkeyPosition::Right => (
+            Rect::new(work.right() - w, work.y, w, work.h),
+            Some((w, 0.0)),
+            Some(Edge::Left),
+        ),
         HotkeyPosition::Center => {
             let (cx, cy) = (work.x + (work.w - w) / 2.0, work.y + (work.h - h) / 2.0);
             (Rect::new(cx.round(), cy.round(), w, h), None, None)
         }
         HotkeyPosition::Fullscreen => (monitor, None, None),
     };
-    Placement { rect, away, resize_edge }
+    Placement {
+        rect,
+        away,
+        resize_edge,
+    }
 }
 
 /// The `size` percent a user-resized window corresponds to.
@@ -48,7 +68,9 @@ pub fn percent_for(position: HotkeyPosition, window: Rect, work: Rect) -> Option
         HotkeyPosition::Left | HotkeyPosition::Right => window.w / work.w,
         HotkeyPosition::Center | HotkeyPosition::Fullscreen => return None,
     };
-    share.is_finite().then(|| (share * 100.0).round().clamp(10.0, 100.0) as u8)
+    share
+        .is_finite()
+        .then(|| (share * 100.0).round().clamp(10.0, 100.0) as u8)
 }
 
 #[cfg(test)]
@@ -75,7 +97,10 @@ mod tests {
     #[test]
     fn fixed() {
         let full = place(HotkeyPosition::Fullscreen, 40, WORK, MONITOR);
-        assert_eq!((full.rect, full.away, full.resize_edge), (MONITOR, None, None));
+        assert_eq!(
+            (full.rect, full.away, full.resize_edge),
+            (MONITOR, None, None)
+        );
         let center = place(HotkeyPosition::Center, 50, WORK, MONITOR);
         assert_eq!(center.rect, Rect::new(480.0, 260.0, 960.0, 520.0));
     }
@@ -85,6 +110,9 @@ mod tests {
         let top = place(HotkeyPosition::Top, 40, WORK, MONITOR);
         assert_eq!(percent_for(HotkeyPosition::Top, top.rect, WORK), Some(40));
         assert_eq!(percent_for(HotkeyPosition::Center, top.rect, WORK), None);
-        assert_eq!(percent_for(HotkeyPosition::Left, Rect::new(0.0, 0.0, 5.0, 10.0), WORK), Some(10));
+        assert_eq!(
+            percent_for(HotkeyPosition::Left, Rect::new(0.0, 0.0, 5.0, 10.0), WORK),
+            Some(10)
+        );
     }
 }

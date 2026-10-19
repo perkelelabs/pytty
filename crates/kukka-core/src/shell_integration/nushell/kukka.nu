@@ -2,6 +2,8 @@
 # Nushell emits OSC 133, OSC 7 and titles itself: turn them on and add user@host.
 let kukka_features = ($env.KUKKA_SHELL_FEATURES? | default "marks,cwd,host,title" | split row ",")
 hide-env -i KUKKA_SHELL_FEATURES KUKKA_SHELL_INTEGRATION_DIR
+# Tells programs run from here (`kukka doctor`) that the integration is loaded.
+$env.KUKKA_SHELL_INTEGRATION = "nu"
 if "marks" in $kukka_features { $env.config.shell_integration.osc133 = true }
 if "cwd" in $kukka_features { $env.config.shell_integration.osc7 = true }
 if "title" in $kukka_features { $env.config.shell_integration.osc2 = true }

@@ -68,8 +68,16 @@ case "$cmd" in
                     IMAGE=kukka-linux-deb:dev TARGET_VOLUME=kukka-target-deb run docker/package.sh deb
                     ;;
                 flatpak)
+                    # Offline sources follow Cargo.lock, which changes often: refresh first.
+                    run docker/flatpak-sources.sh
                     docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v kukka-flatpak:/flatpak \
+                        -v kukka-flatpak-system:/var/lib/flatpak \
                         -w /src "$IMAGE" docker/flatpak-build.sh
+                    if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
+                        docker run --rm --ulimit core=0 --privileged --device /dev/udmabuf \
+                            --device /dev/dma_heap/system -v "$ROOT":/src -v kukka-flatpak-system:/var/lib/flatpak \
+                            -w /src "$IMAGE" docker/flatpak-test.sh
+                    fi
                     continue
                     ;;
                 *) echo "package: rpm, deb or flatpak" >&2; exit 2 ;;

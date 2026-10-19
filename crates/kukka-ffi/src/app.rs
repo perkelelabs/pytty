@@ -25,6 +25,8 @@ pub struct KukkaApp {
     /// Close confirmations waiting for an answer, by the number Swift sees.
     pub(crate) close_requests: Vec<(u64, kukka_core::workspace::CloseRequestId)>,
     pub(crate) next_close_request: u64,
+    /// The iTerm2 import the user is looking at, until applied.
+    pub(crate) import_plan: Option<kukka_core::import::iterm2::ImportPlan>,
 }
 
 /// `userdata` is the caller's; it is only handed back to the callback.
@@ -75,6 +77,7 @@ pub unsafe extern "C" fn kukka_app_new(
         ipc: None,
         close_requests: Vec::new(),
         next_close_request: 1,
+        import_plan: None,
     }))
 }
 
@@ -241,18 +244,6 @@ pub unsafe extern "C" fn kukka_app_set_appearance(app: *mut KukkaApp, dark: bool
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_window_padding(app: *mut KukkaApp) -> f32 {
     f32::from(unsafe { self::app(app) }.ws.config().window.padding)
-}
-
-/// The pane's badge text (owned, `kukka_string_free`), or NULL without one.
-///
-/// # Safety
-/// `app` is a live `KukkaApp` (main thread).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_pane_badge(app: *mut KukkaApp, pane: u64) -> *mut c_char {
-    unsafe { self::app(app) }
-        .ws
-        .pane_badge(self::pane(pane))
-        .map_or(std::ptr::null_mut(), owned_string)
 }
 
 /// Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes

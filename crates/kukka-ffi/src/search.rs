@@ -5,7 +5,7 @@ use std::ffi::c_char;
 use kukka_core::{SearchCase, SearchQuery, SearchStatus};
 
 use crate::app::{KukkaApp, app, pane};
-use crate::{owned_string, read_str};
+use crate::read_str;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,15 +73,12 @@ pub unsafe extern "C" fn kukka_app_search(
             true
         }
         Err(err) => {
-            if !error.is_null() {
-                let message = match err {
-                    kukka_core::Error::Vt(kukka_vt_error) => kukka_vt_error.to_string(),
-                    other => other.to_string(),
-                };
-                // SAFETY: guaranteed by the caller.
-                unsafe { *error = owned_string(&message) };
-            }
-            false
+            let message = match err {
+                kukka_core::Error::Vt(kukka_vt_error) => kukka_vt_error.to_string(),
+                other => other.to_string(),
+            };
+            // SAFETY: guaranteed by the caller.
+            unsafe { crate::fail(error, &message) }
         }
     }
 }

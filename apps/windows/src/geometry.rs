@@ -37,7 +37,12 @@ impl Rect {
     }
 
     pub fn inset(&self, dx: f32, dy: f32) -> Self {
-        Self::new(self.x + dx, self.y + dy, (self.w - 2.0 * dx).max(0.0), (self.h - 2.0 * dy).max(0.0))
+        Self::new(
+            self.x + dx,
+            self.y + dy,
+            (self.w - 2.0 * dx).max(0.0),
+            (self.h - 2.0 * dy).max(0.0),
+        )
     }
 
     /// Snap edges to whole pixels so adjacent rects never overlap or leave hairline gaps.

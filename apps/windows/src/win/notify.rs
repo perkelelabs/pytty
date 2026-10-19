@@ -16,7 +16,9 @@ use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastNotifier};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::System::LibraryLoader::{FindResourceW, LoadResource, LockResource, SizeofResource};
+use windows::Win32::System::LibraryLoader::{
+    FindResourceW, LoadResource, LockResource, SizeofResource,
+};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RT_ICON, WM_APP};
@@ -67,7 +69,11 @@ fn set_value(key: &[u16], name: &str, value: &str) {
 fn write_icon(hinstance: HINSTANCE) -> Option<PathBuf> {
     // SAFETY: resource lookups in our own module; the locked data lives as long as the module.
     let png = unsafe {
-        let res = FindResourceW(Some(hinstance.into()), PCWSTR(ICON_256_ID as usize as *const u16), RT_ICON);
+        let res = FindResourceW(
+            Some(hinstance.into()),
+            PCWSTR(ICON_256_ID as usize as *const u16),
+            RT_ICON,
+        );
         if res.is_invalid() {
             return None;
         }
@@ -94,7 +100,9 @@ pub struct Toaster {
 
 impl Toaster {
     pub fn new() -> Result<Self> {
-        Ok(Self { notifier: ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))? })
+        Ok(Self {
+            notifier: ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?,
+        })
     }
 
     /// Show a toast; a click posts [`WM_APP_TOAST`] with `pane` to `window`. A newer toast
@@ -110,16 +118,28 @@ impl Toaster {
         let toast = ToastNotification::CreateToastNotification(&doc)?;
         toast.SetTag(&HSTRING::from(format!("pane-{pane}")))?;
         let target = window.0 as isize;
-        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
-            // Runs on a WinRT thread: hand over to the UI thread.
-            // SAFETY: posting to a window owned by the UI thread; a stale HWND just fails.
-            let _ = unsafe { PostMessageW(Some(HWND(target as _)), WM_APP_TOAST, WPARAM(pane as usize), LPARAM(0)) };
-            Ok(())
-        }))?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, _| {
+                // Runs on a WinRT thread: hand over to the UI thread.
+                // SAFETY: posting to a window owned by the UI thread; a stale HWND just fails.
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(target as _)),
+                        WM_APP_TOAST,
+                        WPARAM(pane as usize),
+                        LPARAM(0),
+                    )
+                };
+                Ok(())
+            },
+        ))?;
         self.notifier.Show(&toast)
     }
 }
 
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }

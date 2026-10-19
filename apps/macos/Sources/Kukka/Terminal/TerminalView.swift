@@ -27,7 +27,6 @@ final class TerminalView: NSView {
     var markedText = NSMutableAttributedString()
     /// Non-nil only while `keyDown` runs `interpretKeyEvents`: collects committed text.
     var keyTextAccumulator: [String]?
-    var badgeLabel: PassthroughLabel?
     private var veil: CALayer?
     /// The find bar, created on first use.
     var findBar: FindBar?
@@ -230,29 +229,6 @@ final class TerminalView: NSView {
         pointerShape().set()
     }
 
-    /// The badge (`kukka set-badge`, profile badge): large translucent text at the top right.
-    func showBadge(_ text: String?) {
-        guard let text, !text.isEmpty else {
-            badgeLabel?.removeFromSuperview()
-            badgeLabel = nil
-            return
-        }
-        let label = badgeLabel ?? {
-            let l = PassthroughLabel(labelWithString: "")
-            l.font = .systemFont(ofSize: 36, weight: .bold)
-            l.textColor = NSColor.white.withAlphaComponent(0.25)
-            l.alignment = .right
-            l.autoresizingMask = [.minXMargin, .maxYMargin]
-            l.setAccessibilityElement(false)
-            addSubview(l)
-            badgeLabel = l
-            return l
-        }()
-        label.stringValue = text
-        label.sizeToFit()
-        label.setFrameOrigin(NSPoint(x: bounds.maxX - label.frame.width - 16, y: 12))
-    }
-
     /// `window.dim_inactive_panes`: a veil of the pane's own background colour over a pane
     /// that is not its tab's focused one (0 removes it). Kept out of the frames, so focus
     /// changes never cause full redraws.
@@ -285,24 +261,6 @@ final class TerminalView: NSView {
                        blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
     }
 
-    /// Visual bell: a brief white flash over the pane.
-    func flash() {
-        guard let layer else { return }
-        let flash = CALayer()
-        flash.frame = layer.bounds
-        flash.backgroundColor = NSColor.white.cgColor
-        flash.opacity = 0
-        layer.addSublayer(flash)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { flash.removeFromSuperlayer() }
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.25
-        fade.toValue = 0
-        fade.duration = 0.2
-        flash.add(fade, forKey: "flash")
-        CATransaction.commit()
-    }
-
     // MARK: Core actions (menus, context menu, key equivalents)
 
     @IBAction func performCoreAction(_ sender: Any?) {
@@ -310,9 +268,4 @@ final class TerminalView: NSView {
         // Closing running programs asks first: the core sends KUKKA_UI_CONFIRM_CLOSE.
         core.perform(id, pane: pane)
     }
-}
-
-/// A label that never takes clicks (badge over the terminal).
-final class PassthroughLabel: NSTextField {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

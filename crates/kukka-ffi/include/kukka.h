@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 6
+#define KUKKA_ABI_VERSION 8
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -626,6 +626,39 @@ typedef struct {
 
 typedef void (*KukkaCloseRequestCallback)(void *userdata, const KukkaCloseRequest *request);
 
+/**
+ * A setting the import leaves out. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The iTerm2 profile, NULL for global settings.
+   */
+  const char *profile;
+  const char *setting;
+  const char *reason;
+} KukkaImportSkipped;
+
+/**
+ * What importing would change. Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * Imported profile names, one per line.
+   */
+  const char *profiles;
+  size_t profile_count;
+  size_t triggers;
+  size_t link_rules;
+  /**
+   * Unified diff of the config file plus the colour scheme files to be written.
+   */
+  const char *diff;
+  const KukkaImportSkipped *skipped;
+  size_t skipped_count;
+} KukkaImportPlan;
+
+typedef void (*KukkaImportPlanCallback)(void *userdata, const KukkaImportPlan *plan);
+
 typedef struct {
   KukkaKeyAction action;
   /**
@@ -901,14 +934,6 @@ void kukka_app_set_appearance(KukkaApp *app, bool dark);
  * `app` is a live `KukkaApp` (main thread).
  */
 float kukka_app_window_padding(KukkaApp *app);
-
-/**
- * The pane's badge text (owned, `kukka_string_free`), or NULL without one.
- *
- * # Safety
- * `app` is a live `KukkaApp` (main thread).
- */
-char *kukka_app_pane_badge(KukkaApp *app, uint64_t pane);
 
 /**
  * Background opacity from `[window] opacity` (0.0 to 1.0). Below 1.0 the frontend makes
@@ -1267,6 +1292,35 @@ bool kukka_app_close_request(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread).
  */
 bool kukka_app_confirm_close(KukkaApp *app, uint64_t request, bool proceed);
+
+/**
+ * Whether iTerm2's settings exist on this Mac (offer the import).
+ */
+bool kukka_iterm2_available(void);
+
+/**
+ * Plans importing iTerm2's settings into the config file without writing anything, calls
+ * `callback` with the plan and keeps it for `kukka_app_import_iterm2_apply`. False with
+ * `error` set (owned) when there is nothing to import or it cannot be read.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid; `error` is NULL or
+ * valid for writing.
+ */
+bool kukka_app_import_iterm2_plan(KukkaApp *app,
+                                  KukkaImportPlanCallback callback,
+                                  void *userdata,
+                                  char **error);
+
+/**
+ * Writes the planned import (colour schemes and the config file); the config watcher
+ * reloads it and `CONFIG_RELOADED` follows. False with `error` set (owned) without a plan
+ * or when writing fails.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or valid for writing.
+ */
+bool kukka_app_import_iterm2_apply(KukkaApp *app, char **error);
 
 /**
  * A key for `pane`: a bound shortcut performs its action, anything else is encoded for the

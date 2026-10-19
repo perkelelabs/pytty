@@ -20,7 +20,7 @@ use collection::FaceSet;
 use icons::{GlyphBox, IconMetrics};
 pub use config::{DEFAULT_FAMILIES, FontConfig, PX_PER_PT};
 pub use face::FaceId;
-pub use icons::{is_symbol, symbol_cols};
+pub use icons::symbol_cols;
 pub use metrics::CellMetrics;
 use platform::PlatformRasterizer;
 pub use raster::{BitmapFormat, GlyphBitmap, TextContrast, unpremultiply};
@@ -28,6 +28,13 @@ use raster::{RasterOptions, Rasterizer};
 use shape::Shaper;
 pub use shape::{Fit, RunCell, ShapedGlyph};
 pub use sprite::Sprite;
+
+/// The family of the installed font with PostScript name `name` (`"JetBrainsMono-Bold"` is
+/// JetBrains Mono), for settings that name fonts that way (iTerm2's). `None` when no
+/// installed font has that name. macOS's hidden SF Mono answers as "SF Mono".
+pub fn family_for_postscript_name(name: &str) -> Option<String> {
+    platform::family_for_postscript_name(name)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -191,6 +198,16 @@ impl Fonts {
         sprite.draw(&self.metrics)
     }
 
+    /// Family name of a face, as its font names it (typographic family, else family).
+    pub fn face_family(&self, face: FaceId) -> Option<String> {
+        let face = self.faces.faces.get(face.index())?;
+        let font = skrifa::FontRef::from_index(face.data.as_ref(), face.index).ok()?;
+        [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME]
+            .into_iter()
+            .find_map(|id| skrifa::MetadataProvider::localized_strings(&font, id).english_or_first())
+            .map(|name| name.chars().collect())
+    }
+
     /// Whether `c` is drawn as a sprite with this configuration.
     pub fn sprite_for_char(&self, c: char) -> Option<Sprite> {
         if self.config.builtin_sprites { Sprite::for_char(c) } else { None }
@@ -227,6 +244,26 @@ mod tests {
     #[cfg(not(windows))]
     fn under_wine() -> bool {
         false
+    }
+
+    #[test]
+    fn postscript_names_name_installed_families() {
+        assert_eq!(family_for_postscript_name("NoSuchFont-Regular"), None);
+        let (name, family) = if cfg!(target_os = "macos") {
+            ("Menlo-Bold", "Menlo")
+        } else if cfg!(windows) {
+            ("Consolas-Bold", "Consolas")
+        } else {
+            ("Adwaita-Mono-Bold", "Adwaita Mono")
+        };
+        // Wine has none of Windows' fonts.
+        if !under_wine() {
+            assert_eq!(family_for_postscript_name(name).as_deref(), Some(family));
+        }
+        #[cfg(target_os = "macos")]
+        for name in ["SFMono-Regular", ".SFNSMono-BoldItalic"] {
+            assert_eq!(family_for_postscript_name(name).as_deref(), Some("SF Mono"), "{name}");
+        }
     }
 
     #[test]

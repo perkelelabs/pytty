@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 etcetera = "0.11.0"
 frizbee = "0.13.0"
 globset = "0.4.20"
@@ -26,6 +27,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.1.8"
 toml_edit = "0.25.17"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [target."cfg(windows)".dev-dependencies]
 # The session harness detects Wine (no usable ConPTY) through ntdll.

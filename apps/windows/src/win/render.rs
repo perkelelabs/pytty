@@ -59,7 +59,8 @@ pub fn lock(pane: &SharedPane) -> MutexGuard<'_, PaneRender> {
 impl PaneRender {
     /// Fill and present the frame if anything changed. Returns whether it drew.
     pub fn draw(&mut self) -> bool {
-        if !self.visible || self.renderer.is_none() || !(self.force || self.session.needs_render()) {
+        if !self.visible || self.renderer.is_none() || !(self.force || self.session.needs_render())
+        {
             return false;
         }
         self.refresh();
@@ -90,7 +91,17 @@ impl PaneRender {
             .rows
             .iter()
             .map(|row| {
-                let line: String = row.cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect();
+                let line: String = row
+                    .cells
+                    .iter()
+                    .map(|c| {
+                        if c.text.is_empty() {
+                            " "
+                        } else {
+                            c.text.as_str()
+                        }
+                    })
+                    .collect();
                 line.trim_end().to_owned()
             })
             .collect::<Vec<_>>()
@@ -118,7 +129,12 @@ impl PaneRender {
             self.background = background;
             // SAFETY: posting to a window owned by the UI thread; a stale HWND just fails.
             let _ = unsafe {
-                PostMessageW(Some(HWND(self.window as _)), WM_APP_PANE_STATE, WPARAM(self.pane.get() as usize), LPARAM(0))
+                PostMessageW(
+                    Some(HWND(self.window as _)),
+                    WM_APP_PANE_STATE,
+                    WPARAM(self.pane.get() as usize),
+                    LPARAM(0),
+                )
             };
         }
     }
@@ -175,12 +191,18 @@ impl RenderThread {
     }
 
     pub fn add(&self, pane: SharedPane) {
-        self.panes.lock().unwrap_or_else(PoisonError::into_inner).push(pane);
+        self.panes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(pane);
         self.wake();
     }
 
     pub fn remove(&self, pane: &SharedPane) {
-        self.panes.lock().unwrap_or_else(PoisonError::into_inner).retain(|p| !Arc::ptr_eq(p, pane));
+        self.panes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|p| !Arc::ptr_eq(p, pane));
     }
 }
 
@@ -195,7 +217,8 @@ fn run(panes: &Mutex<Vec<SharedPane>>, signal: &Signal) {
                 wait_for_vblank(interval);
             }
             last = Instant::now();
-            let list: Vec<SharedPane> = panes.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let list: Vec<SharedPane> =
+                panes.lock().unwrap_or_else(PoisonError::into_inner).clone();
             let mut drew = false;
             for pane in &list {
                 drew |= lock(pane).draw();
@@ -218,7 +241,10 @@ fn wait_for_vblank(interval: Duration) {
 }
 
 fn refresh_interval() -> Option<Duration> {
-    let mut timing = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
     let mut qpc_per_second = 0i64;
     // SAFETY: valid out-structs.
     unsafe {
@@ -226,5 +252,7 @@ fn refresh_interval() -> Option<Duration> {
         QueryPerformanceFrequency(&mut qpc_per_second).ok()?;
     }
     let secs = timing.qpcRefreshPeriod as f64 / qpc_per_second.max(1) as f64;
-    (0.002..0.1).contains(&secs).then(|| Duration::from_secs_f64(secs))
+    (0.002..0.1)
+        .contains(&secs)
+        .then(|| Duration::from_secs_f64(secs))
 }

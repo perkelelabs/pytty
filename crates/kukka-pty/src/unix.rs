@@ -4,9 +4,14 @@
 //! `posix_spawn` instead of `fork`: forking a multithreaded process runs libSystem's
 //! atfork handlers in the child, and on macOS those abort (the child dies with SIGKILL)
 //! when another thread was initialising a library at that moment, e.g. CoreFoundation
-//! state used by FSEvents. `posix_spawn` runs no code in the child before `exec`. The new
-//! session (`POSIX_SPAWN_SETSID`) is created before the file actions run, so opening the
-//! slave as the child's stdin makes it the controlling terminal on macOS and Linux.
+//! state used by FSEvents. `posix_spawn` runs no code in the child before `exec`.
+//!
+//! The slave becomes the controlling terminal differently per system. glibc creates the
+//! new session (`POSIX_SPAWN_SETSID`) before the file actions run, so on Linux opening the
+//! slave as the child's stdin makes it the session's controlling terminal. macOS runs the
+//! file actions first, so the session starts without one; there the child is a tiny exec
+//! helper (`helper/ctty_exec.c`, built by `build.rs`) that claims the terminal
+//! (`TIOCSCTTY`) and then runs the program.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
@@ -51,18 +56,23 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     // Without the parent's copy, reads see end of file once the child side is gone.
     drop(slave);
 
+    let (reader, writer) = (master.try_clone()?, master.try_clone()?);
+    let child = Child {
+        pid,
+        reaped: Mutex::new(false),
+        status: OnceLock::new(),
+    };
+    // Linux wraps both for Flatpak sessions; elsewhere the conversions change nothing.
+    #[allow(clippy::useless_conversion)]
+    let (master, child) = (
+        PtyMaster(Master(master).into()),
+        crate::Child(child.into()),
+    );
     Ok(Pty {
-        reader: PtyReader(File::from(master.try_clone()?)),
-        writer: PtyWriter(File::from(master.try_clone()?)),
-        master: PtyMaster(Master(master).into()),
-        child: crate::Child(
-            Child {
-                pid,
-                reaped: Mutex::new(false),
-                status: OnceLock::new(),
-            }
-            .into(),
-        ),
+        reader: PtyReader(File::from(reader)),
+        writer: PtyWriter(File::from(writer)),
+        master,
+        child,
     })
 }
 
@@ -109,15 +119,15 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
             (shell, argv0)
         }
     };
-    let program = c_string(&program)?;
+    let environment = environment(command);
     let argv = std::iter::once(argv0.as_os_str())
         .chain(command.args.iter().map(OsString::as_os_str))
         .map(c_string)
         .collect::<io::Result<Vec<_>>>()?;
-    let envp = environment(command)
-        .into_iter()
+    let envp = environment
+        .iter()
         .map(|(key, value)| {
-            let mut pair = key;
+            let mut pair = key.clone();
             pair.push("=");
             pair.push(value);
             c_string(&pair)
@@ -127,7 +137,43 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         .working_dir()
         .map(|dir| c_string(dir.as_os_str()))
         .transpose()?;
+    #[cfg(target_os = "macos")]
+    let spawned = {
+        // The helper runs the program, found here so a missing one fails the spawn.
+        let path = environment
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.as_os_str());
+        let found = resolve_program(&program, command.working_dir().as_deref(), path)?;
+        let program = c_string(found.as_os_str())?;
+        let spawn = |helper: &Path| {
+            let helper = c_string(helper.as_os_str())?;
+            let argv: Vec<CString> = [helper.clone(), program.clone()]
+                .into_iter()
+                .chain(argv.iter().cloned())
+                .collect();
+            posix_spawn_child(&helper, &argv, &envp, tty, cwd.as_deref())
+        };
+        match spawn(&ctty_exec(false)?) {
+            // The system cleaned the temporary directory since: write the helper again.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => spawn(&ctty_exec(true)?),
+            result => result,
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let spawned = posix_spawn_child(&c_string(&program)?, &argv, &envp, tty, cwd.as_deref());
+    spawned
+}
 
+/// `posix_spawn` (`posix_spawnp` for a bare name) in a new session, with `tty` as stdin,
+/// stdout and stderr, signals at their defaults, and no other descriptors.
+fn posix_spawn_child(
+    program: &CStr,
+    argv: &[CString],
+    envp: &[CString],
+    tty: &CStr,
+    cwd: Option<&CStr>,
+) -> io::Result<Pid> {
     let mut attr = SpawnAttr::new()?;
     let flags = POSIX_SPAWN_SETSID
         | POSIX_SPAWN_CLOEXEC_DEFAULT
@@ -159,16 +205,16 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         ))?;
         check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 1))?;
         check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 2))?;
-        if let Some(cwd) = &cwd {
+        if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(
                 &mut actions.0,
                 cwd.as_ptr(),
             ))?;
         }
 
-        let argv_ptrs = null_terminated(&argv);
-        let envp_ptrs = null_terminated(&envp);
-        let spawn = if program.as_bytes().contains(&b'/') {
+        let argv_ptrs = null_terminated(argv);
+        let envp_ptrs = null_terminated(envp);
+        let spawn = if program.to_bytes().contains(&b'/') {
             libc::posix_spawn
         } else {
             libc::posix_spawnp
@@ -184,6 +230,95 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         ))?;
         Pid::from_raw(pid).ok_or_else(|| io::Error::other("posix_spawn returned no pid"))
     }
+}
+
+/// macOS: the exec helper, built for this target by `build.rs`.
+#[cfg(target_os = "macos")]
+const CTTY_EXEC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kukka-ctty-exec"));
+
+/// The exec helper on disk, written once per process (again with `refresh`): in a private
+/// directory of the per-user temporary directory, named by its contents.
+#[cfg(target_os = "macos")]
+fn ctty_exec(refresh: bool) -> io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+
+    static WRITTEN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+    let mut written = WRITTEN.lock();
+    if let Some(path) = written.as_ref().filter(|_| !refresh) {
+        return Ok(path.clone());
+    }
+    let uid = rustix::process::getuid().as_raw();
+    let dir = std::env::temp_dir().join(format!("kukka-{uid}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    // Only a directory of our own that nobody else can write into.
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not a private directory", dir.display()),
+        ));
+    }
+    // FNV-1a: a new build gets a new name, so running sessions keep theirs.
+    let hash = CTTY_EXEC.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let path = dir.join(format!("ctty-exec-{hash:016x}"));
+    if std::fs::read(&path).ok().as_deref() != Some(CTTY_EXEC) {
+        let temporary = dir.join(format!("ctty-exec.{}.tmp", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o700)
+            .open(&temporary)?;
+        file.write_all(CTTY_EXEC)?;
+        drop(file);
+        std::fs::rename(&temporary, &path)?;
+    }
+    *written = Some(path.clone());
+    Ok(path)
+}
+
+/// `program` as `posix_spawnp` would find it: a path with a `/` as it is (relative to the
+/// working directory the child gets), a bare name on `path` (the child's `PATH`).
+#[cfg(target_os = "macos")]
+fn resolve_program(
+    program: &OsStr,
+    cwd: Option<&Path>,
+    path: Option<&OsStr>,
+) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |candidate: &Path| {
+        candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let not_found = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} not found", program.to_string_lossy()),
+        )
+    };
+    if program.as_bytes().contains(&b'/') {
+        let program = Path::new(program);
+        let in_cwd = match cwd {
+            Some(cwd) if program.is_relative() => cwd.join(program),
+            _ => program.to_owned(),
+        };
+        return runnable(&in_cwd).then(|| program.to_owned()).ok_or_else(not_found);
+    }
+    let path = path.unwrap_or(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
+    std::env::split_paths(path)
+        .map(|dir| match cwd {
+            Some(cwd) if dir.is_relative() => cwd.join(dir).join(program),
+            _ => dir.join(program),
+        })
+        .find(|candidate| runnable(candidate))
+        .ok_or_else(not_found)
 }
 
 /// The inherited environment with the command's changes applied in order.

@@ -5,6 +5,8 @@
 //! `None` otherwise, so one binary is both the app and the CLI. On macOS the standalone
 //! binary from this crate (`kukka-cli`) ships in the app bundle as `Resources/bin/kukka`.
 
+mod doctor;
+
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -133,6 +135,12 @@ enum Cmd {
     },
     /// Print the running kukka's version and protocol
     Status,
+    /// Check the setup: config, fonts, shell integration, the app, terminfo
+    Doctor {
+        /// The kukka config file [default: the platform location]
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Import settings from another terminal into the config file (works without kukka running)
     Import {
         #[command(subcommand)]
@@ -246,6 +254,18 @@ pub fn usage() -> ExitCode {
 fn execute(cmd: Cmd) -> Result<(), ClientError> {
     let request = match cmd {
         Cmd::Import { from } => return import(from).map_err(ClientError::Failed),
+        Cmd::Doctor { config } => {
+            let findings = doctor::run(config);
+            print!("{}", doctor::report(&findings));
+            let failed = findings
+                .iter()
+                .filter(|f| f.level == doctor::Level::Fail)
+                .count();
+            return match failed {
+                0 => Ok(()),
+                n => Err(ClientError::Failed(format!("{n} problem(s) need fixing"))),
+            };
+        }
         Cmd::List { json } => {
             let value = Client::connect()?.call(Command::List)?;
             if json {

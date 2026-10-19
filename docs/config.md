@@ -14,6 +14,9 @@ keeping your comments and formatting.
 | macOS, Linux | `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) |
 | Windows | `%APPDATA%\kukka\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\kukka` |
 
+`KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
+(`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native install's.
+
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
@@ -69,6 +72,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `scrollback_mb` | integer, 0 to 65536 | `64` | Scrollback memory budget per session, in MiB; 0 keeps no scrollback. |
 | `cursor_style` | `block`, `bar`, `underline` | `"block"` | Cursor shape. |
 | `cursor_blink` | bool | `false` | Blink the cursor. |
+| `cursor_guide` | bool | `false` | Highlight the cursor's row (colour: `colors.cursor_guide`). |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
 | `close_on_exit` | bool | `true` | Close a pane when its program exits. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
@@ -98,6 +102,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
 | `search_match_active` | colour | unset | The selected search match. |
+| `badge` | colour | unset | Badge text; unset uses the foreground. |
+| `cursor_guide` | colour | unset | The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`. |
 
 ## `[dark_colors]` Dark Colors
 
@@ -113,6 +119,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
 | `search_match_active` | colour | unset | The selected search match. |
+| `badge` | colour | unset | Badge text; unset uses the foreground. |
+| `cursor_guide` | colour | unset | The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`. |
 
 ## `[light_colors]` Light Colors
 
@@ -128,6 +136,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
 | `search_match_active` | colour | unset | The selected search match. |
+| `badge` | colour | unset | Badge text; unset uses the foreground. |
+| `cursor_guide` | colour | unset | The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`. |
 
 ## `[hotkey]` Hotkey Window
 
@@ -168,6 +178,21 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `editor` | string | `""` | Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
 | `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. |
+
+## `[badge]` Badge
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `opacity` | number, 0 to 1 | `0.25` | Badge opacity, 0.0 to 1.0 (its colour is `colors.badge`). |
+| `position` | `top-right`, `top-left`, `bottom-right`, `bottom-left` | `"top-right"` | Corner it sits in. |
+
+## `[background]` Background Image
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `image` | string | unset | Image file (PNG, JPEG...) under the text; `~` is your home. Unset: none. |
+| `opacity` | number, 0 to 1 | `0.5` | How much the image covers the background colour, 0.0 to 1.0 (window opacity applies on top). |
+| `fit` | `cover`, `contain`, `stretch`, `tile` | `"cover"` | How the image fills the pane. |
 
 ## `[restore]` Session Restore
 

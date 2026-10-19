@@ -68,7 +68,10 @@ fn render(size: u32) -> Vec<u8> {
 /// Map a point of the macOS design (1024 canvas, y up) to our normalized space (y down).
 fn mac(x: f32, y: f32) -> (f32, f32) {
     let k = (1.0 - 2.0 * MARGIN) / MAC_BODY_SIZE;
-    (MARGIN + (x - MAC_BODY_START) * k, MARGIN + (1024.0 - y - MAC_BODY_START) * k)
+    (
+        MARGIN + (x - MAC_BODY_START) * k,
+        MARGIN + (1024.0 - y - MAC_BODY_START) * k,
+    )
 }
 
 /// Map a macOS design length to normalized space.
@@ -87,7 +90,10 @@ fn shade(x: f32, y: f32) -> Rgba {
     for i in 0..5 {
         // y is flipped relative to the macOS drawing, so the angle is negated.
         let angle = -(i as f32 * TAU / 5.0 + TAU / 4.0);
-        let (px, py) = (cx + angle.cos() * mac_len(95.0), cy + angle.sin() * mac_len(95.0));
+        let (px, py) = (
+            cx + angle.cos() * mac_len(95.0),
+            cy + angle.sin() * mac_len(95.0),
+        );
         if dist(x, y, px, py) <= mac_len(72.0) {
             c = PETAL;
         }

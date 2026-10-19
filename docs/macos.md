@@ -95,6 +95,9 @@ config. The Swift side mirrors it and does platform work only:
   events. The renderers share one GPU device; device-level work is serialized inside
   kukka-render (docs/rendering.md, threading contract). Main-thread calls
   (`kukka_surface_resize`, `kukka_surface_set_font_size`) only record the change.
+  `KUKKA_WAKE_DRAW=1` (an A/B switch for `scripts/latency.sh`) makes a paused pane draw
+  as soon as it wakes instead of on the next refresh; the link then runs, so output that
+  follows stays vsync-paced.
 - **Keyboard.** `keyDown` runs `interpretKeyEvents` so input methods see every key;
   `insertText` during keyDown accumulates committed text, `setMarkedText` holds the preedit.
   One `KukkaKeyEvent` per committed string goes to `kukka_app_key` (native keycode, mods with
@@ -156,6 +159,17 @@ config. The Swift side mirrors it and does platform work only:
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
   core's `open_config` action (it writes the template if the file is missing).
+- **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
+  config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
+  window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
+  summary from `kukka_app_import_iterm2_plan` and "Show details" (the exact config file
+  diff and a table of what is not imported and why). Import (default button) writes it
+  (`kukka_app_import_iterm2_apply`, the config then reloads by itself); Not Now asks again
+  next launch while there is still no config file; Never stops asking (UserDefaults). The
+  app menu and Settings open the same view as a window any time. iTerm2's files are only
+  read. `KUKKA_ITERM2_DIR` replaces their location: `smoke.sh` points it at
+  `crates/kukka-core/tests/fixtures/iterm2`, and a smoke run without it sees no iTerm2
+  settings, so tests never read the user's. Smoke runs never offer it on their own.
 - **Config problems.** Startup diagnostics, `CONFIG_FAILED` and reload warnings (with
   `path:line:column`) show as a non-modal banner at the top of every terminal window and in
   Settings, with "Open Config File"; a clean reload removes it.
@@ -260,6 +274,12 @@ config. The Swift side mirrors it and does platform work only:
 - **Entitlements.** Not sandboxed. Hardened runtime with camera, microphone, contacts,
   calendars, location, photos and Apple Events entitlements plus usage strings: TCC attributes
   requests from programs run in the terminal to the app, and without these they are denied.
+- **Controlling terminal helper.** macOS `posix_spawn` opens the PTY before `setsid`, so
+  kukka-pty starts each program through a tiny exec helper that takes the terminal as
+  controlling terminal (`TIOCSCTTY`) and then execs it (Ctrl-C and job control depend on
+  it). `bundle.sh` builds `crates/kukka-pty/helper/ctty_exec.c` into
+  `Kukka.app/Contents/Helpers/kukka-ctty-exec` (universal in release) and signs it before
+  the app; `scripts/checks.sh` checks that Ctrl-C interrupts `sleep`.
 - **Licenses.** `bundle.sh` copies `docs/licenses.md` to `Kukka.app/Contents/Resources`;
   "Acknowledgements" in the Help menu opens it.
 
@@ -313,7 +333,8 @@ smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes)
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `hotkey`, `quit`.
+banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+(into `KUKKA_CONFIG`), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`

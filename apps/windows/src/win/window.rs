@@ -13,14 +13,16 @@ use std::sync::{Arc, Mutex};
 
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
-    CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, MouseOutcome, PaneId,
-    SearchCase, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
+    CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
+    MouseEvent, MouseOutcome, PaneId, SearchCase, SearchQuery, Session, TabId, WindowId,
+    WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
-    ScreenToClient, ValidateRect,
+    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    ValidateRect,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
@@ -28,7 +30,8 @@ use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON}
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, VK_CONTROL, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4, VK_SPACE,
+    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_CONTROL, VK_F4, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
@@ -36,20 +39,22 @@ use windows::core::{PCWSTR, Result};
 use super::app::App;
 use super::compositor::{Gpu, Layer, WindowTree};
 use super::dragdrop::{DropTarget, Dropped, paths_as_text};
+use super::findbar::FindBar;
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
-use super::paint::{self, ChromeView, Fonts};
-use super::findbar::FindBar;
-use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
-use super::uia;
-use windows::Win32::UI::Accessibility::{IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId};
 use super::notify;
+use super::paint::{self, ChromeView, Fonts};
+use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
+use super::uia;
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+use windows::Win32::UI::Accessibility::{
+    IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
+};
 
 mod debug;
 
@@ -65,9 +70,6 @@ const TIMER_BLINK: usize = 1;
 const TIMER_DROPDOWN_HIDE: usize = 3;
 /// Refreshes the find bar's match count while it is open (output keeps arriving).
 const TIMER_FIND_COUNT: usize = 4;
-/// Visual bell: the tab strip lights up this long.
-const TIMER_BELL_FLASH: usize = 5;
-const BELL_FLASH_MS: u32 = 120;
 const FIND_COUNT_MS: u32 = 250;
 /// Re-evaluate the active look after focus moved between this window and its find bar.
 const WM_APP_ACTIVE: u32 = WM_APP + 5;
@@ -101,7 +103,8 @@ struct Fullscreen {
 struct PaneView {
     shared: SharedPane,
     layer: Option<Layer>,
-    /// Child of `layer`, above the terminal: inactive-pane dimming and the badge.
+    /// Child of `layer`, above the terminal: inactive-pane dimming (badges and the visual
+    /// bell are in the core's frame).
     overlay: Option<Layer>,
     /// The font the renderer was last given (per-pane profiles can differ).
     font: Option<FontConfig>,
@@ -158,8 +161,6 @@ struct State {
     blink_on: bool,
     /// Dropdown: how it is docked (resize edge) and where its content slides from.
     dock: Option<frame::Dock>,
-    /// Visual bell in progress.
-    bell_flash: bool,
     slide_away: Option<(f32, f32)>,
     /// A slide-out is running; the window hides when it ends.
     dropdown_hiding: bool,
@@ -178,7 +179,12 @@ impl State {
 
     fn content_rect(&self) -> Rect {
         let top = self.chrome.height();
-        Rect::new(0.0, 0.0, self.size.0 as f32, (self.size.1 as f32 - top).max(0.0))
+        Rect::new(
+            0.0,
+            0.0,
+            self.size.0 as f32,
+            (self.size.1 as f32 - top).max(0.0),
+        )
     }
 
     fn focused_pane(&self) -> Option<PaneId> {
@@ -187,7 +193,10 @@ impl State {
     }
 
     fn relayout_chrome(&mut self, kind: WindowKind) {
-        let (count, selected) = self.snapshot.as_ref().map_or((0, 0), |s| (s.tabs.len(), s.active_tab));
+        let (count, selected) = self
+            .snapshot
+            .as_ref()
+            .map_or((0, 0), |s| (s.tabs.len(), s.active_tab));
         self.chrome = ChromeLayout::compute(&ChromeParams {
             width: self.size.0 as f32,
             scale: self.scale(),
@@ -296,7 +305,6 @@ impl Window {
                 blink_timer: false,
                 blink_on: true,
                 dock: None,
-                bell_flash: false,
                 slide_away: None,
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
@@ -312,9 +320,15 @@ impl Window {
         });
 
         let (style, ex_style) = match kind {
-            WindowKind::Normal => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP),
+            WindowKind::Normal => (
+                WS_OVERLAPPEDWINDOW,
+                WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            ),
             // WS_THICKFRAME only so the bottom edge can resize it (WM_NCCALCSIZE drops the frame).
-            WindowKind::Quake => (WS_POPUP | WS_THICKFRAME, WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP),
+            WindowKind::Quake => (
+                WS_POPUP | WS_THICKFRAME,
+                WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            ),
         };
         // The window procedure takes ownership of this reference in WM_NCCREATE and releases
         // it in WM_NCDESTROY.
@@ -362,18 +376,27 @@ impl Window {
             unsafe {
                 // Keep the taskbar visible: a captionless window can otherwise be treated as
                 // "rude" fullscreen (https://devblogs.microsoft.com/oldnewthing/20250522-00/?p=111211).
-                let _ = SetPropW(hwnd, windows::core::w!("NonRudeHWND"), Some(windows::Win32::Foundation::HANDLE(1 as _)));
+                let _ = SetPropW(
+                    hwnd,
+                    windows::core::w!("NonRudeHWND"),
+                    Some(windows::Win32::Foundation::HANDLE(1 as _)),
+                );
                 // "Settings" in the window menu (Alt+Space, right-click on the tab strip).
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
                 }
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
                 let saved = app.ws().window_frame(core);
                 let (x, y, keep_pos) = match app.take_next_window_position() {
-                    Some(at) => (at.x - s.px(48.0) as i32, at.y - s.px(20.0) as i32, SWP_NOZORDER),
+                    Some(at) => (
+                        at.x - s.px(48.0) as i32,
+                        at.y - s.px(20.0) as i32,
+                        SWP_NOZORDER,
+                    ),
                     None => (0, 0, SWP_NOMOVE | SWP_NOZORDER),
                 };
                 match saved {
@@ -405,7 +428,10 @@ impl Window {
                 let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
             }
         }
-        log!("{kind:?} window created: dpi {dpi}, Windows build {}", frame::os_build());
+        log!(
+            "{kind:?} window created: dpi {dpi}, Windows build {}",
+            frame::os_build()
+        );
         if let Some(script) = app.take_debug_script() {
             window.start_script(script);
         }
@@ -462,7 +488,11 @@ impl Window {
                 .and_then(|s| s.tabs.get(s.active_tab))
                 .map_or_else(|| "kukka".to_owned(), |t| t.title.clone())
         };
-        let title = if title.is_empty() { "kukka".to_owned() } else { title };
+        let title = if title.is_empty() {
+            "kukka".to_owned()
+        } else {
+            title
+        };
         let w = wide(&title);
         // SAFETY: our own window; sends WM_SETTEXT re-entrantly (no borrow held).
         let _ = unsafe { SetWindowTextW(self.hwnd(), pcwstr(&w)) };
@@ -526,13 +556,19 @@ impl Window {
             if st.size.0 == 0 || st.size.1 == 0 {
                 return;
             }
-            let Some(snap) = st.snapshot.as_ref() else { return };
-            let Some(tab) = snap.tabs.get(snap.active_tab) else { return };
+            let Some(snap) = st.snapshot.as_ref() else {
+                return;
+            };
+            let Some(tab) = snap.tabs.get(snap.active_tab) else {
+                return;
+            };
             (tab.id, st.content_rect(), st.gap())
         };
         let (rects, live, fonts, points, padding) = {
             let ws = self.app.ws();
-            let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else { return };
+            let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else {
+                return;
+            };
             let snap = ws.snapshot(self.core);
             let live: HashMap<PaneId, Arc<Session>> = snap
                 .iter()
@@ -545,8 +581,18 @@ impl Window {
                 .collect();
             let points = snap.map_or(ws.config().font.size, |s| s.font_size);
             // Each pane's font: its profile's family and features at the window's size.
-            let fonts: HashMap<PaneId, FontConfig> = rects.panes.iter().map(|p| (p.pane, ws.pane_font_config(p.pane))).collect();
-            (rects, live, fonts, points, f32::from(ws.config().window.padding))
+            let fonts: HashMap<PaneId, FontConfig> = rects
+                .panes
+                .iter()
+                .map(|p| (p.pane, ws.pane_font_config(p.pane)))
+                .collect();
+            (
+                rects,
+                live,
+                fonts,
+                points,
+                f32::from(ws.config().window.padding),
+            )
         };
         let gpu = self.ensure_gfx();
         self.state.borrow_mut().font_points = points;
@@ -560,7 +606,12 @@ impl Window {
             let scale = st.scale();
 
             // Drop views of panes that left this window (closed, or their tab moved away).
-            let dead: Vec<PaneId> = st.panes.keys().filter(|id| !live.contains_key(id)).copied().collect();
+            let dead: Vec<PaneId> = st
+                .panes
+                .keys()
+                .filter(|id| !live.contains_key(id))
+                .copied()
+                .collect();
             for id in dead {
                 if let Some(view) = st.panes.remove(&id) {
                     self.app.renderer().remove(&view.shared);
@@ -584,7 +635,9 @@ impl Window {
             }
 
             for placed in &rects.panes {
-                let Some(session) = live.get(&placed.pane) else { continue };
+                let Some(session) = live.get(&placed.pane) else {
+                    continue;
+                };
                 let rect = Rect::from(placed.rect).snapped();
                 let view = st.panes.entry(placed.pane).or_insert_with(|| {
                     let shared = Arc::new(Mutex::new(PaneRender {
@@ -599,7 +652,14 @@ impl Window {
                         window: self.hwnd().0 as isize,
                     }));
                     self.app.renderer().add(shared.clone());
-                    PaneView { shared, layer: None, overlay: None, font: None, rect: Rect::default(), attached: false }
+                    PaneView {
+                        shared,
+                        layer: None,
+                        overlay: None,
+                        font: None,
+                        rect: Rect::default(),
+                        attached: false,
+                    }
                 });
                 if let (Some(gpu), Some(gfx)) = (gpu.as_ref(), st.gfx.as_ref()) {
                     if view.layer.is_none() {
@@ -633,7 +693,9 @@ impl Window {
                 {
                     // SAFETY: wgpu keeps its own reference to the visual, which lives in
                     // `view.layer` until the pane view is dropped.
-                    let target = SurfaceTarget::Windows(unsafe { WindowsTarget::composition_visual(layer.visual_ptr()) });
+                    let target = SurfaceTarget::Windows(unsafe {
+                        WindowsTarget::composition_visual(layer.visual_ptr())
+                    });
                     match Renderer::new(target, (w, h), scale.0, font.clone()) {
                         Ok(mut renderer) => {
                             renderer.set_padding(Padding::uniform(padding));
@@ -669,7 +731,14 @@ impl Window {
                     let pad = (padding * scale.0).round() as u32;
                     resized.push((
                         placed.pane,
-                        GridSize { cols, rows, cell_width: cw, cell_height: ch, padding_x: pad, padding_y: pad },
+                        GridSize {
+                            cols,
+                            rows,
+                            cell_width: cw,
+                            cell_height: ch,
+                            padding_x: pad,
+                            padding_y: pad,
+                        },
                     ));
                     if st.fit_pending {
                         st.fit_pending = false;
@@ -704,7 +773,12 @@ impl Window {
             let cfg = &ws.config().window;
             let st = self.state.borrow();
             let single = st.dividers.is_empty();
-            (u32::from(cfg.columns), u32::from(cfg.rows), st.chrome.height() as i32, !single)
+            (
+                u32::from(cfg.columns),
+                u32::from(cfg.rows),
+                st.chrome.height() as i32,
+                !single,
+            )
         };
         if splits || self.state.borrow().maximized {
             return;
@@ -715,15 +789,23 @@ impl Window {
         // SAFETY: geometry queries and a resize of our own window; no borrows held.
         unsafe {
             let (mut window, mut client) = (RECT::default(), RECT::default());
-            if GetWindowRect(hwnd, &mut window).is_err() || GetClientRect(hwnd, &mut client).is_err() {
+            if GetWindowRect(hwnd, &mut window).is_err()
+                || GetClientRect(hwnd, &mut client).is_err()
+            {
                 return;
             }
             let extra_w = (window.right - window.left) - (client.right - client.left);
             let extra_h = (window.bottom - window.top) - (client.bottom - client.top);
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
             let (max_w, max_h) = if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                (info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top)
+                (
+                    info.rcWork.right - info.rcWork.left,
+                    info.rcWork.bottom - info.rcWork.top,
+                )
             } else {
                 (i32::MAX, i32::MAX)
             };
@@ -773,15 +855,26 @@ impl Window {
         };
         // SAFETY: coordinate conversion for our own window.
         let _ = unsafe { ClientToScreen(self.hwnd(), &mut origin) };
-        Some(uia::Geometry { x: f64::from(origin.x), y: f64::from(origin.y), cell_w: f64::from(cw), cell_h: f64::from(ch) })
+        Some(uia::Geometry {
+            x: f64::from(origin.x),
+            y: f64::from(origin.y),
+            cell_w: f64::from(cw),
+            cell_h: f64::from(ch),
+        })
     }
 
     /// The viewport cell at a screen point, if it is over `pane`.
     pub fn accessibility_cell_at(&self, pane: PaneId, x: f64, y: f64) -> Option<CellPoint> {
-        let mut pt = POINT { x: x as i32, y: y as i32 };
+        let mut pt = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
         // SAFETY: coordinate conversion for our own window.
         let _ = unsafe { ScreenToClient(self.hwnd(), &mut pt) };
-        let (px, py) = self.state.borrow().pane_point(pane, pt.x as f32, pt.y as f32)?;
+        let (px, py) = self
+            .state
+            .borrow()
+            .pane_point(pane, pt.x as f32, pt.y as f32)?;
         Some(self.app.ws().session(pane)?.cell_at(px, py))
     }
 
@@ -803,7 +896,11 @@ impl Window {
     fn announce_text_change(&self, pane: PaneId) {
         let provider = self.uia.borrow().clone();
         let Some(provider) = provider else { return };
-        let generation = self.app.ws().session(pane).map_or(0, |s| s.content_generation());
+        let generation = self
+            .app
+            .ws()
+            .session(pane)
+            .map_or(0, |s| s.content_generation());
         let caret_only = self.uia_generation.replace(generation) == generation;
         uia::raise_text_changed(&provider, caret_only);
     }
@@ -813,7 +910,12 @@ impl Window {
         let (focused, background) = {
             let st = self.state.borrow();
             let focused = st.focused_pane() == Some(pane);
-            (focused, st.panes.get(&pane).and_then(|v| render::lock(&v.shared).background))
+            (
+                focused,
+                st.panes
+                    .get(&pane)
+                    .and_then(|v| render::lock(&v.shared).background),
+            )
         };
         if !focused {
             return;
@@ -840,7 +942,10 @@ impl Window {
             let ws = self.app.ws();
             let st = self.state.borrow();
             st.focused
-                && st.focused_pane().and_then(|p| ws.session(p)).is_some_and(|s| s.cursor_blinking())
+                && st
+                    .focused_pane()
+                    .and_then(|p| ws.session(p))
+                    .is_some_and(|s| s.cursor_blinking())
         };
         let mut st = self.state.borrow_mut();
         if blinking == st.blink_timer {
@@ -896,7 +1001,13 @@ impl Window {
             let tree = WindowTree::new(&gpu, self.hwnd());
             let fonts = Fonts::new(&gpu.dwrite, st.scale());
             match (tree, fonts) {
-                (Ok(tree), Ok(fonts)) => st.gfx = Some(Gfx { gpu: gpu.clone(), tree, fonts }),
+                (Ok(tree), Ok(fonts)) => {
+                    st.gfx = Some(Gfx {
+                        gpu: gpu.clone(),
+                        tree,
+                        fonts,
+                    })
+                }
                 (Err(err), _) | (_, Err(err)) => {
                     log!("window graphics failed: {err}");
                     return None;
@@ -925,12 +1036,10 @@ impl Window {
     fn render_chrome_with(&self, gpu: &Rc<Gpu>) -> Result<()> {
         let (opacity, dim_amount) = {
             let ws = self.app.ws();
-            (ws.config().window.opacity.clamp(0.0, 1.0), ws.config().window.dim_inactive_panes.clamp(0.0, 1.0))
-        };
-        let badges: Vec<(PaneId, String)> = {
-            let ids: Vec<PaneId> = self.state.borrow().panes.iter().filter(|(_, v)| v.attached).map(|(id, _)| *id).collect();
-            let ws = self.app.ws();
-            ids.into_iter().filter_map(|id| ws.pane_badge(id).map(|b| (id, b.to_owned()))).collect()
+            (
+                ws.config().window.opacity.clamp(0.0, 1.0),
+                ws.config().window.dim_inactive_panes.clamp(0.0, 1.0),
+            )
         };
         let mut guard = self.state.borrow_mut();
         let st = &mut *guard;
@@ -940,7 +1049,9 @@ impl Window {
         let scale = st.scale();
         let focused = st.focused_pane();
         let split = st.panes.values().filter(|v| v.attached).count() > 1;
-        let Some(gfx) = st.gfx.as_mut() else { return Ok(()) };
+        let Some(gfx) = st.gfx.as_mut() else {
+            return Ok(());
+        };
         if gfx.fonts.scale != scale {
             gfx.fonts = Fonts::new(&gpu.dwrite, scale)?;
         }
@@ -949,9 +1060,6 @@ impl Window {
         if let Some(bg) = st.terminal_bg {
             palette.terminal_bg = Color::from_rgb(bg, opacity);
             palette.tab_selected = palette.terminal_bg;
-        }
-        if st.bell_flash {
-            palette.strip = palette.text.with_alpha(0.25);
         }
         let (w, h) = st.size;
         let strip_h = st.chrome.height();
@@ -966,13 +1074,20 @@ impl Window {
                             kukka_core::LayoutNodeKind::Pane(p) => Some(p),
                             _ => None,
                         });
-                        panes.filter_map(|p| st.statuses.get(&p)).filter_map(status_dot).min_by_key(|(rank, _)| *rank).map(|(_, c)| c)
+                        panes
+                            .filter_map(|p| st.statuses.get(&p))
+                            .filter_map(status_dot)
+                            .min_by_key(|(rank, _)| *rank)
+                            .map(|(_, c)| c)
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let titles: Vec<String> =
-            st.snapshot.as_ref().map(|s| s.tabs.iter().map(|t| t.title.clone()).collect()).unwrap_or_default();
+        let titles: Vec<String> = st
+            .snapshot
+            .as_ref()
+            .map(|s| s.tabs.iter().map(|t| t.title.clone()).collect())
+            .unwrap_or_default();
         let selected = st.snapshot.as_ref().map_or(0, |s| s.active_tab);
 
         if strip_h > 0.0 {
@@ -987,49 +1102,59 @@ impl Window {
                 palette: &palette,
                 indicators: &indicators,
             };
-            gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view))?;
+            gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| {
+                paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view)
+            })?;
         } else {
             gfx.tree.chrome.clear()?;
         }
 
         let content = Rect::new(0.0, strip_h, w as f32, (h as f32 - strip_h).max(0.0));
-        let dividers: Vec<Rect> = st.dividers.iter().map(|d| Rect::from(d.rect).snapped()).collect();
+        let dividers: Vec<Rect> = st
+            .dividers
+            .iter()
+            .map(|d| Rect::from(d.rect).snapped())
+            .collect();
         gfx.tree.content.set_bounds(content)?;
-        gfx.tree.content.draw(gpu, content.w as u32, content.h as u32, |dc| {
-            paint::content(dc, (content.w, content.h), &dividers, palette.terminal_bg, palette.divider)
-        })?;
+        gfx.tree
+            .content
+            .draw(gpu, content.w as u32, content.h as u32, |dc| {
+                paint::content(
+                    dc,
+                    (content.w, content.h),
+                    &dividers,
+                    palette.terminal_bg,
+                    palette.divider,
+                )
+            })?;
 
-        // Overlays: dim inactive split panes (`window.dim_inactive_panes`), draw badges.
+        // Overlays: dim inactive split panes (`window.dim_inactive_panes`).
         for (id, view) in st.panes.iter_mut().filter(|(_, v)| v.attached) {
-            let Some(layer) = view.layer.as_ref() else { continue };
-            let badge = badges.iter().find(|(p, _)| p == id).map(|(_, b)| b.as_str());
+            let Some(layer) = view.layer.as_ref() else {
+                continue;
+            };
             let background = render::lock(&view.shared).background;
-            let dim = (split && Some(*id) != focused && dim_amount > 0.0)
-                .then(|| background.map_or(palette.terminal_bg, |bg| Color::from_rgb(bg, 1.0)).with_alpha(dim_amount));
-            if dim.is_none() && badge.is_none() {
+            let dim = (split && Some(*id) != focused && dim_amount > 0.0).then(|| {
+                background
+                    .map_or(palette.terminal_bg, |bg| Color::from_rgb(bg, 1.0))
+                    .with_alpha(dim_amount)
+            });
+            let Some(dim) = dim else {
                 if let Some(overlay) = view.overlay.as_mut() {
                     overlay.clear()?;
                 }
                 continue;
-            }
+            };
             if view.overlay.is_none() {
                 let overlay = Layer::new(gpu)?;
                 layer.add_child(&overlay)?;
                 view.overlay = Some(overlay);
             }
-            let (w, h) = (view.rect.w, view.rect.h);
-            let badge_format = match badge {
-                Some(_) => Some(paint::badge_format(&gpu.dwrite, (h / 8.0).clamp(scale.px(24.0), scale.px(96.0)))?),
-                None => None,
-            };
-            let badge_color = palette.terminal_fg.with_alpha(0.3);
-            let overlay_view = paint::PaneOverlay {
-                size: (w, h),
-                dim,
-                badge: badge.zip(badge_format.as_ref()).map(|(text, format)| (text, format, badge_color)),
-            };
+            let size = (view.rect.w, view.rect.h);
             if let Some(overlay) = view.overlay.as_mut() {
-                overlay.draw(gpu, w as u32, h as u32, |dc| paint::pane_overlay(dc, &overlay_view, scale))?;
+                overlay.draw(gpu, size.0 as u32, size.1 as u32, |dc| {
+                    paint::pane_dim(dc, size, dim)
+                })?;
             }
         }
 
@@ -1070,20 +1195,34 @@ impl Window {
                         0,
                         0,
                         0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOOWNERZORDER
+                            | SWP_FRAMECHANGED,
                     );
                 }
                 None => {
                     let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
-                    let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    let mut placement = WINDOWPLACEMENT {
+                        length: size_of::<WINDOWPLACEMENT>() as u32,
+                        ..Default::default()
+                    };
                     let _ = GetWindowPlacement(hwnd, &mut placement);
                     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let mut info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
                     if !GetMonitorInfoW(monitor, &mut info).as_bool() {
                         return;
                     }
                     self.state.borrow_mut().fullscreen = Some(Fullscreen { style, placement });
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, ((style & !WS_OVERLAPPEDWINDOW) | WS_POPUP).0 as isize);
+                    SetWindowLongPtrW(
+                        hwnd,
+                        GWL_STYLE,
+                        ((style & !WS_OVERLAPPEDWINDOW) | WS_POPUP).0 as isize,
+                    );
                     let r = info.rcMonitor;
                     let _ = SetWindowPos(
                         hwnd,
@@ -1115,12 +1254,18 @@ impl Window {
         let _ = unsafe { KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE) };
         self.state.borrow_mut().dropdown_hiding = false;
         let cfg = self.app.ws().config().hotkey.clone();
-        let Some((work, monitor)) = dropdown_monitor(cfg.screen) else { return };
+        let Some((work, monitor)) = dropdown_monitor(cfg.screen) else {
+            return;
+        };
         let placement = crate::dropdown::place(cfg.position, cfg.size, work, monitor);
         let animate = slide_enabled(cfg.animation_ms) && placement.away.is_some();
         {
             let mut st = self.state.borrow_mut();
-            st.dock = Some(placement.resize_edge.map_or(frame::Dock::Fixed, frame::Dock::Resizable));
+            st.dock = Some(
+                placement
+                    .resize_edge
+                    .map_or(frame::Dock::Fixed, frame::Dock::Resizable),
+            );
             st.slide_away = placement.away;
         }
         let r = placement.rect;
@@ -1213,7 +1358,10 @@ impl Window {
         let previous = self.find_pane.replace(Some(pane));
         if previous.is_some_and(|p| p != pane) {
             // Moving to another pane: clear the old pane's highlights.
-            let _ = self.app.ws().search_query(previous.expect("checked"), &SearchQuery::default());
+            let _ = self
+                .app
+                .ws()
+                .search_query(previous.expect("checked"), &SearchQuery::default());
         }
         self.place_find();
         let bar = self.find.borrow().clone();
@@ -1228,12 +1376,18 @@ impl Window {
 
     /// The field or a toggle changed: search again.
     pub fn find_changed(&self) {
-        let (Some(pane), Some(bar)) = (self.find_pane.get(), self.find.borrow().clone()) else { return };
+        let (Some(pane), Some(bar)) = (self.find_pane.get(), self.find.borrow().clone()) else {
+            return;
+        };
         let q = bar.query();
         let query = SearchQuery {
             pattern: q.pattern.clone(),
             regex: q.regex,
-            case: if q.case_sensitive { SearchCase::Sensitive } else { SearchCase::Smart },
+            case: if q.case_sensitive {
+                SearchCase::Sensitive
+            } else {
+                SearchCase::Smart
+            },
         };
         let result = self.app.ws().search_query(pane, &query);
         let status = match result {
@@ -1243,14 +1397,22 @@ impl Window {
                 None
             }
         };
-        bar.set_count(&crate::labels::search_count(status.as_ref(), q.pattern.is_empty()));
+        bar.set_count(&crate::labels::search_count(
+            status.as_ref(),
+            q.pattern.is_empty(),
+        ));
         self.app.wake_renderer();
     }
 
     /// Enter / Shift+Enter / the arrow buttons: `older` walks into history.
     pub fn find_step(&self, older: bool) {
-        let Some(pane) = self.find_pane.get() else { return };
-        self.perform(if older { "find_next" } else { "find_previous" }, Some(pane));
+        let Some(pane) = self.find_pane.get() else {
+            return;
+        };
+        self.perform(
+            if older { "find_next" } else { "find_previous" },
+            Some(pane),
+        );
     }
 
     /// `SearchUpdated` from the core (F3 in the terminal, or our own steps).
@@ -1265,7 +1427,9 @@ impl Window {
     }
 
     fn refresh_find_count(&self) {
-        let Some(pane) = self.find_pane.get() else { return };
+        let Some(pane) = self.find_pane.get() else {
+            return;
+        };
         let status = self.app.ws().session(pane).map(|s| s.search_status());
         if let Some(Ok(status)) = status {
             self.find_status(pane, &status);
@@ -1274,7 +1438,9 @@ impl Window {
 
     /// Esc or the close button: end the search and give the terminal its focus back.
     pub fn close_find(&self) {
-        let Some(pane) = self.find_pane.take() else { return };
+        let Some(pane) = self.find_pane.take() else {
+            return;
+        };
         let _ = self.app.ws().search_query(pane, &SearchQuery::default());
         if let Some(bar) = self.find.borrow().as_ref() {
             bar.hide();
@@ -1290,7 +1456,9 @@ impl Window {
 
     /// Keep the bar at its pane's top right; hide it while that pane is not visible.
     fn place_find(&self) {
-        let Some(bar) = self.find.borrow().clone() else { return };
+        let Some(bar) = self.find.borrow().clone() else {
+            return;
+        };
         let target = self.find_pane.get().and_then(|pane| {
             let st = self.state.borrow();
             let view = st.panes.get(&pane).filter(|v| v.attached)?;
@@ -1324,8 +1492,15 @@ impl Window {
     }
 
     fn is_own_popup(&self, hwnd: HWND) -> bool {
-        self.find.borrow().as_ref().is_some_and(|bar| bar.hwnd() == hwnd)
-            || self.palette.borrow().as_ref().is_some_and(|p| p.hwnd() == hwnd)
+        self.find
+            .borrow()
+            .as_ref()
+            .is_some_and(|bar| bar.hwnd() == hwnd)
+            || self
+                .palette
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.hwnd() == hwnd)
     }
 
     // ---- command palette, shortcuts, Find in All Panes ---------------------------------------
@@ -1358,17 +1533,34 @@ impl Window {
     /// The core's actions for the focused pane: every enabled one with its shortcut, or
     /// (`shortcuts_only`) every bound one with all its shortcuts.
     fn action_entries(&self, shortcuts_only: bool) -> Vec<PaletteEntry> {
-        let Some(pane) = self.focused_pane() else { return Vec::new() };
+        let Some(pane) = self.focused_pane() else {
+            return Vec::new();
+        };
         let ws = self.app.ws();
         let platform = ws.platform();
         let mut entries: Vec<PaletteEntry> = ws
             .actions(pane)
             .into_iter()
-            .filter(|a| if shortcuts_only { !a.shortcuts.is_empty() } else { a.enabled })
+            .filter(|a| {
+                if shortcuts_only {
+                    !a.shortcuts.is_empty()
+                } else {
+                    a.enabled
+                }
+            })
             .map(|a| {
                 let labels: Vec<String> = a.shortcuts.iter().map(|c| c.label(platform)).collect();
-                let detail = if shortcuts_only { labels.join(", ") } else { labels.first().cloned().unwrap_or_default() };
-                PaletteEntry { title: a.title, matched: Vec::new(), detail, action: EntryAction::Perform(a.id) }
+                let detail = if shortcuts_only {
+                    labels.join(", ")
+                } else {
+                    labels.first().cloned().unwrap_or_default()
+                };
+                PaletteEntry {
+                    title: a.title,
+                    matched: Vec::new(),
+                    detail,
+                    action: EntryAction::Perform(a.id),
+                }
             })
             .collect();
         if shortcuts_only {
@@ -1385,7 +1577,10 @@ impl Window {
             .palette_items(query)
             .into_iter()
             .map(|item| PaletteEntry {
-                detail: item.shortcut_label.clone().unwrap_or_else(|| item.subtitle.clone()),
+                detail: item
+                    .shortcut_label
+                    .clone()
+                    .unwrap_or_else(|| item.subtitle.clone()),
                 title: item.title,
                 matched: item.matched,
                 action: EntryAction::PaletteItem(item.id),
@@ -1420,7 +1615,11 @@ impl Window {
     /// Re-read the global search results into an open Find in All Panes palette.
     pub fn palette_results_changed(&self) {
         let palette = self.palette.borrow().clone();
-        let Some(palette) = palette.filter(|p| p.is_open() && p.mode() == PaletteMode::FindGlobally) else { return };
+        let Some(palette) =
+            palette.filter(|p| p.is_open() && p.mode() == PaletteMode::FindGlobally)
+        else {
+            return;
+        };
         let entries: Vec<PaletteEntry> = {
             let ws = self.app.ws();
             ws.search_results()
@@ -1428,9 +1627,17 @@ impl Window {
                 .filter(|m| m.match_count > 0)
                 .map(|m| {
                     let more = if m.complete { "" } else { "+" };
-                    let plural = if m.match_count == 1 { "match" } else { "matches" };
+                    let plural = if m.match_count == 1 {
+                        "match"
+                    } else {
+                        "matches"
+                    };
                     PaletteEntry {
-                        title: format!("{} ({}{more} {plural})", ws.pane_title(m.pane), m.match_count),
+                        title: format!(
+                            "{} ({}{more} {plural})",
+                            ws.pane_title(m.pane),
+                            m.match_count
+                        ),
                         matched: Vec::new(),
                         detail: m.first_match_preview.map(|p| p.text).unwrap_or_default(),
                         action: EntryAction::Reveal(m.pane),
@@ -1508,19 +1715,14 @@ impl Window {
         }
     }
 
-    /// Terminal bell, as `[notifications] bell` and `bell_attention` say.
+    /// Terminal bell, as `[notifications] bell` and `bell_attention` say. The visual bell is
+    /// the core's (`Frame::flash`, drawn by the renderer).
     pub fn bell(&self, style: kukka_core::config::BellStyle, attention: bool) {
         use kukka_core::config::BellStyle;
         if matches!(style, BellStyle::Sound | BellStyle::Both) {
             // The user's "Default Beep" system sound.
             // SAFETY: plain call.
             let _ = unsafe { MessageBeep(MB_OK) };
-        }
-        if matches!(style, BellStyle::Visual | BellStyle::Both) {
-            self.state.borrow_mut().bell_flash = true;
-            self.invalidate();
-            // SAFETY: timer on our own window.
-            unsafe { SetTimer(Some(self.hwnd()), TIMER_BELL_FLASH, BELL_FLASH_MS, None) };
         }
         // SAFETY: plain query.
         if attention && unsafe { GetForegroundWindow() } != self.hwnd() {
@@ -1543,7 +1745,9 @@ impl Window {
     }
 
     fn perform(&self, id: &str, pane: Option<PaneId>) {
-        let Some(pane) = pane.or_else(|| self.focused_pane()) else { return };
+        let Some(pane) = pane.or_else(|| self.focused_pane()) else {
+            return;
+        };
         let result = self.app.ws().perform_id(id, pane);
         if let Err(err) = result {
             log!("action {id} failed: {err}");
@@ -1554,7 +1758,9 @@ impl Window {
     // ---- input -----------------------------------------------------------------------------
 
     fn send_key(&self, ev: &KeyEvent) {
-        let Some(pane) = self.focused_pane() else { return };
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
         let result = self.app.ws().key(pane, ev);
         if let Err(err) = result {
             log!("key failed: {err}");
@@ -1591,7 +1797,11 @@ impl Window {
 
     fn track_mouse(&self, nonclient: bool) {
         let mut st = self.state.borrow_mut();
-        let flag = if nonclient { &mut st.tracking_nc } else { &mut st.tracking_client };
+        let flag = if nonclient {
+            &mut st.tracking_nc
+        } else {
+            &mut st.tracking_client
+        };
         if *flag {
             return;
         }
@@ -1599,7 +1809,11 @@ impl Window {
         drop(st);
         let mut tme = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: if nonclient { TME_LEAVE | TME_NONCLIENT } else { TME_LEAVE },
+            dwFlags: if nonclient {
+                TME_LEAVE | TME_NONCLIENT
+            } else {
+                TME_LEAVE
+            },
             hwndTrack: self.hwnd(),
             dwHoverTime: 0,
         };
@@ -1612,8 +1826,21 @@ impl Window {
         (x as f32, y as f32)
     }
 
-    fn mouse_to_pane(&self, pane: PaneId, action: MouseAction, button: Option<MouseButton>, x: f32, y: f32) -> MouseOutcome {
-        let ev = MouseEvent { action, button, mods: input::mouse_mods(), x, y };
+    fn mouse_to_pane(
+        &self,
+        pane: PaneId,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        x: f32,
+        y: f32,
+    ) -> MouseOutcome {
+        let ev = MouseEvent {
+            action,
+            button,
+            mods: input::mouse_mods(),
+            x,
+            y,
+        };
         let outcome = self.app.ws().mouse(pane, &ev);
         match outcome {
             Ok(outcome) => {
@@ -1635,10 +1862,19 @@ impl Window {
         if button == MouseButton::Left {
             match hit {
                 ChromeHit::Tab(i) => {
-                    let tab = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(i).map(|t| t.id));
+                    let tab = self
+                        .state
+                        .borrow()
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.tabs.get(i).map(|t| t.id));
                     self.state.borrow_mut().pressed = hit;
                     if let Some(tab) = tab {
-                        self.state.borrow_mut().tab_drag = Some(TabDrag { tab, start: (x, y), dragging: false });
+                        self.state.borrow_mut().tab_drag = Some(TabDrag {
+                            tab,
+                            start: (x, y),
+                            dragging: false,
+                        });
                         // SAFETY: capture for our own window so a drag-out reports its release.
                         unsafe { SetCapture(self.hwnd()) };
                         // WinUI selects on press, not release.
@@ -1666,10 +1902,15 @@ impl Window {
             unsafe { SetCapture(self.hwnd()) };
             return;
         }
-        let Some((pane, px, py)) = self.state.borrow().pane_at(x, y) else { return };
+        let Some((pane, px, py)) = self.state.borrow().pane_at(x, y) else {
+            return;
+        };
         // Ctrl-click opens the link there instead of selecting (OpenUrl / OpenFile follow).
         let modifier = self.app.ws().link_modifier();
-        if button == MouseButton::Left && !modifier.is_empty() && input::mouse_mods().contains(modifier) {
+        if button == MouseButton::Left
+            && !modifier.is_empty()
+            && input::mouse_mods().contains(modifier)
+        {
             let cell = self.app.ws().session(pane).map(|s| s.cell_at(px, py));
             let opened = cell.is_some_and(|cell| self.app.ws().open_link(pane, Some(cell)));
             if opened {
@@ -1686,7 +1927,12 @@ impl Window {
             match button {
                 // Windows console convention: right-click copies a selection, else pastes.
                 MouseButton::Right => {
-                    let selection = self.app.ws().session(pane).and_then(|s| s.selected_text()).filter(|t| !t.is_empty());
+                    let selection = self
+                        .app
+                        .ws()
+                        .session(pane)
+                        .and_then(|s| s.selected_text())
+                        .filter(|t| !t.is_empty());
                     match selection {
                         Some(text) => {
                             if let Err(err) = clipboard::set_text(self.hwnd(), &text) {
@@ -1730,7 +1976,9 @@ impl Window {
                 (std::mem::take(&mut st.pressed), st.chrome.hit(x, y))
             };
             match (pressed, hit) {
-                (ChromeHit::TabClose(a), ChromeHit::TabClose(b)) if a == b => return self.close_tab(a),
+                (ChromeHit::TabClose(a), ChromeHit::TabClose(b)) if a == b => {
+                    return self.close_tab(a);
+                }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
                 (ChromeHit::None, _) => {}
                 _ => return self.invalidate(),
@@ -1803,7 +2051,10 @@ impl Window {
         };
         let (target, previous) = {
             let st = self.state.borrow();
-            let target = st.pointer.and_then(|(x, y)| st.pane_at(x, y)).filter(|_| held);
+            let target = st
+                .pointer
+                .and_then(|(x, y)| st.pane_at(x, y))
+                .filter(|_| held);
             (target, st.link_hover)
         };
         let next = target.map(|(pane, _, _)| pane);
@@ -1860,7 +2111,9 @@ impl Window {
     /// Tab drag in progress: reorder live while the pointer stays near the strip.
     /// Returns whether a tab drag owns the pointer.
     fn drag_tab(&self, x: f32, y: f32) -> bool {
-        let Some(mut drag) = self.state.borrow().tab_drag else { return false };
+        let Some(mut drag) = self.state.borrow().tab_drag else {
+            return false;
+        };
         if !drag.dragging {
             // SAFETY: plain metric queries.
             let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
@@ -1874,8 +2127,14 @@ impl Window {
             let st = self.state.borrow();
             let strip = st.chrome.height();
             let near_strip = y >= -strip && y < 2.0 * strip;
-            let current = st.snapshot.as_ref().and_then(|s| s.tabs.iter().position(|t| t.id == drag.tab));
-            (near_strip.then(|| st.chrome.tab_slot_at(x)).flatten(), current)
+            let current = st
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.tabs.iter().position(|t| t.id == drag.tab));
+            (
+                near_strip.then(|| st.chrome.tab_slot_at(x)).flatten(),
+                current,
+            )
         };
         if let (Some(target), Some(current)) = (target, current)
             && target != current
@@ -1902,7 +2161,12 @@ impl Window {
         let destination = match self.app.window_by_hwnd(target) {
             Some(other) => Some((other.core_id(), other.drop_index(pt))),
             None => {
-                let tabs = self.state.borrow().snapshot.as_ref().map_or(0, |s| s.tabs.len());
+                let tabs = self
+                    .state
+                    .borrow()
+                    .snapshot
+                    .as_ref()
+                    .map_or(0, |s| s.tabs.len());
                 if tabs < 2 {
                     // Dragging the only tab out would just move this window.
                     return;
@@ -1928,12 +2192,21 @@ impl Window {
         }
         let x = client.x as f32;
         // Insert before the tab whose centre is right of the pointer.
-        st.chrome.tabs.iter().position(|t| x < t.rect.x + t.rect.w / 2.0).unwrap_or(count)
+        st.chrome
+            .tabs
+            .iter()
+            .position(|t| x < t.rect.x + t.rect.w / 2.0)
+            .unwrap_or(count)
     }
 
     /// The core asks first (`AppUi::ConfirmClose`) when programs still run in the tab.
     fn close_tab(&self, index: usize) {
-        let pane = self.state.borrow().snapshot.as_ref().and_then(|s| s.tabs.get(index).map(|t| t.focused));
+        let pane = self
+            .state
+            .borrow()
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.tabs.get(index).map(|t| t.focused));
         if pane.is_some() {
             self.perform("close_tab", pane);
         }
@@ -1944,7 +2217,8 @@ impl Window {
     fn remember_frame(&self) {
         let hwnd = self.hwnd();
         // SAFETY: plain queries on our own window.
-        let normal = unsafe { !IsIconic(hwnd).as_bool() && !IsZoomed(hwnd).as_bool() } && self.state.borrow().fullscreen.is_none();
+        let normal = unsafe { !IsIconic(hwnd).as_bool() && !IsZoomed(hwnd).as_bool() }
+            && self.state.borrow().fullscreen.is_none();
         let mut r = RECT::default();
         // SAFETY: as above.
         if !normal || unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
@@ -1985,7 +2259,11 @@ impl Window {
         }
         // Horizontal scrolling only matters to programs with mouse reporting: whole notches.
         let notches = self.state.borrow_mut().wheel.horizontal(delta);
-        let button = if notches > 0 { MouseButton::WheelRight } else { MouseButton::WheelLeft };
+        let button = if notches > 0 {
+            MouseButton::WheelRight
+        } else {
+            MouseButton::WheelLeft
+        };
         for _ in 0..notches.unsigned_abs() {
             self.mouse_to_pane(pane, MouseAction::Press, Some(button), px, py);
         }
@@ -1999,7 +2277,9 @@ impl Window {
 
     fn refresh_theme(&self) {
         // Report the OS setting first: with `theme.appearance = "system"` it picks the scheme.
-        self.app.ws().set_appearance(super::theme::system_appearance());
+        self.app
+            .ws()
+            .set_appearance(super::theme::system_appearance());
         let theme = Theme::from_config(self.app.ws().config(), self.kind == WindowKind::Quake);
         let changed = {
             let mut st = self.state.borrow_mut();
@@ -2008,7 +2288,12 @@ impl Window {
             changed
         };
         if changed {
-            frame::apply_dwm(self.hwnd(), theme.dark, self.kind == WindowKind::Normal, theme.backdrop);
+            frame::apply_dwm(
+                self.hwnd(),
+                theme.dark,
+                self.kind == WindowKind::Normal,
+                theme.backdrop,
+            );
             self.place_find();
             self.app.wake_renderer();
             self.invalidate();
@@ -2018,7 +2303,11 @@ impl Window {
     /// The IME composition goes to the focused pane's session; the renderer draws
     /// `Frame::preedit` at the cursor. An empty text ends it.
     fn set_preedit(&self, preedit: Preedit) {
-        let target = if preedit.text.is_empty() { None } else { self.focused_pane() };
+        let target = if preedit.text.is_empty() {
+            None
+        } else {
+            self.focused_pane()
+        };
         let previous = {
             let mut st = self.state.borrow_mut();
             st.preedit = preedit.clone();
@@ -2076,8 +2365,15 @@ impl Window {
                 // Cloned so no borrow is held across DefWindowProc.
                 let (chrome, maximized, fullscreen, dpi, dock) = {
                     let st = self.state.borrow();
-                    let dock = (self.kind == WindowKind::Quake).then(|| st.dock.unwrap_or(frame::Dock::Fixed));
-                    (st.chrome.clone(), st.maximized, st.fullscreen.is_some(), st.dpi, dock)
+                    let dock = (self.kind == WindowKind::Quake)
+                        .then(|| st.dock.unwrap_or(frame::Dock::Fixed));
+                    (
+                        st.chrome.clone(),
+                        st.maximized,
+                        st.fullscreen.is_some(),
+                        st.dpi,
+                        dock,
+                    )
                 };
                 let params = frame::HitParams {
                     chrome: &chrome,
@@ -2090,7 +2386,8 @@ impl Window {
             }
             WM_NCMOUSEMOVE => {
                 self.track_mouse(true);
-                let hover = frame::button_for_hit(wp.0 as u32).map_or(ChromeHit::None, ChromeHit::Button);
+                let hover =
+                    frame::button_for_hit(wp.0 as u32).map_or(ChromeHit::None, ChromeHit::Button);
                 self.set_hover(hover);
                 None
             }
@@ -2126,7 +2423,11 @@ impl Window {
                                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
                             }
                             CaptionButton::Maximize => {
-                                let cmd = if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
+                                let cmd = if IsZoomed(hwnd).as_bool() {
+                                    SW_RESTORE
+                                } else {
+                                    SW_MAXIMIZE
+                                };
                                 let _ = ShowWindow(hwnd, cmd);
                             }
                             CaptionButton::Close => {
@@ -2178,7 +2479,8 @@ impl Window {
                 // SAFETY: plain query.
                 let foreground = unsafe { GetForegroundWindow() };
                 let active = foreground == hwnd || self.is_own_popup(foreground);
-                let changed = std::mem::replace(&mut self.state.borrow_mut().active, active) != active;
+                let changed =
+                    std::mem::replace(&mut self.state.borrow_mut().active, active) != active;
                 if changed {
                     self.invalidate();
                 }
@@ -2187,13 +2489,6 @@ impl Window {
             WM_MOVE => {
                 self.place_find();
                 None
-            }
-            WM_TIMER if wp.0 == TIMER_BELL_FLASH => {
-                // SAFETY: our own timer.
-                let _ = unsafe { KillTimer(Some(hwnd), TIMER_BELL_FLASH) };
-                self.state.borrow_mut().bell_flash = false;
-                self.invalidate();
-                Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_FIND_COUNT => {
                 self.refresh_find_count();
@@ -2214,13 +2509,23 @@ impl Window {
                 // Keep the size the user dragged the dropdown to: it goes into the config.
                 let position = self.app.ws().config().hotkey.position;
                 let mut rect = RECT::default();
-                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
                 // SAFETY: geometry queries on our own window.
                 let ok = unsafe {
                     GetWindowRect(hwnd, &mut rect).is_ok()
-                        && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+                        && GetMonitorInfoW(
+                            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                            &mut info,
+                        )
+                        .as_bool()
                 };
-                if ok && let Some(percent) = crate::dropdown::percent_for(position, rect_of(rect), rect_of(info.rcWork)) {
+                if ok
+                    && let Some(percent) =
+                        crate::dropdown::percent_for(position, rect_of(rect), rect_of(info.rcWork))
+                {
                     let result = self.app.ws().set_config("hotkey.size", i64::from(percent));
                     if let Err(err) = result {
                         log!("saving hotkey.size failed: {err}");
@@ -2248,7 +2553,8 @@ impl Window {
                 let (x, y) = Self::client_point(lp);
                 // Middle click on a tab closes it, as in browsers and Windows Terminal.
                 if msg == WM_MBUTTONUP
-                    && let ChromeHit::Tab(i) | ChromeHit::TabClose(i) = self.state.borrow().chrome.hit(x, y)
+                    && let ChromeHit::Tab(i) | ChromeHit::TabClose(i) =
+                        self.state.borrow().chrome.hit(x, y)
                 {
                     self.close_tab(i);
                     return Some(LRESULT(0));
@@ -2275,7 +2581,10 @@ impl Window {
                     self.update_link_hover();
                 }
                 // Alt+F4 closes, Alt+Space opens the system menu: leave both to Windows.
-                if msg == WM_SYSKEYDOWN && mods.contains(Mods::ALT) && (vk == VK_F4.0 || vk == VK_SPACE.0) {
+                if msg == WM_SYSKEYDOWN
+                    && mods.contains(Mods::ALT)
+                    && (vk == VK_F4.0 || vk == VK_SPACE.0)
+                {
                     return None;
                 }
                 match input::key_down(hwnd, wp, lp) {
@@ -2301,7 +2610,10 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CHAR | WM_SYSCHAR => {
-                if msg == WM_SYSCHAR && input::mod_state().mods().contains(Mods::ALT) && wp.0 == ' ' as usize {
+                if msg == WM_SYSCHAR
+                    && input::mod_state().mods().contains(Mods::ALT)
+                    && wp.0 == ' ' as usize
+                {
                     return None;
                 }
                 let c = self.state.borrow_mut().chars.push(wp.0 as u16);
@@ -2389,7 +2701,10 @@ impl Window {
                 let s = self.state.borrow().scale();
                 // SAFETY: lParam is the system's MINMAXINFO.
                 let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT { x: s.px(MIN_SIZE_DIP.0) as i32, y: s.px(MIN_SIZE_DIP.1) as i32 };
+                info.ptMinTrackSize = POINT {
+                    x: s.px(MIN_SIZE_DIP.0) as i32,
+                    y: s.px(MIN_SIZE_DIP.1) as i32,
+                };
                 Some(LRESULT(0))
             }
             WM_ERASEBKGND => Some(LRESULT(1)),
@@ -2485,7 +2800,14 @@ impl Window {
                 if self.uia.borrow_mut().take().is_some() {
                     // Disconnect UIA clients from this window's providers.
                     // SAFETY: documented WM_DESTROY call with a null provider.
-                    let _ = unsafe { UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None::<&IRawElementProviderSimple>) };
+                    let _ = unsafe {
+                        UiaReturnRawElementProvider(
+                            hwnd,
+                            WPARAM(0),
+                            LPARAM(0),
+                            None::<&IRawElementProviderSimple>,
+                        )
+                    };
                 }
                 if let Some(bar) = self.find.borrow_mut().take() {
                     // SAFETY: our own popup.
@@ -2583,13 +2905,21 @@ fn utf16_to_byte(text: &str, units: usize) -> usize {
 }
 
 fn rect_of(r: RECT) -> Rect {
-    Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
+    Rect::new(
+        r.left as f32,
+        r.top as f32,
+        (r.right - r.left) as f32,
+        (r.bottom - r.top) as f32,
+    )
 }
 
 /// Work area and full rectangle of the monitor `[hotkey] screen` names.
 fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect)> {
     use kukka_core::config::HotkeyScreen;
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
     // SAFETY: monitor queries.
     unsafe {
         let monitor = match screen {
@@ -2598,10 +2928,14 @@ fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, R
                 let _ = GetCursorPos(&mut cursor);
                 MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
             }
-            HotkeyScreen::Focused => MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST),
+            HotkeyScreen::Focused => {
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST)
+            }
             HotkeyScreen::Primary => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
         };
-        GetMonitorInfoW(monitor, &mut info).as_bool().then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor)))
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor)))
     }
 }
 
@@ -2666,6 +3000,8 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // destroy the window and release the one owned by GWLP_USERDATA.
         Rc::increment_strong_count(ptr);
         let window = Rc::from_raw(ptr);
-        window.handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+        window
+            .handle(msg, wp, lp)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
 }

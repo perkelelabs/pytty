@@ -6,17 +6,18 @@ use std::path::PathBuf;
 use std::ptr;
 
 use fontconfig_sys::constants::{
-    FC_CHARSET, FC_COLOR, FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT,
-    FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR,
+    FC_CHARSET, FC_COLOR, FC_FAMILY, FC_FILE, FC_INDEX, FC_POSTSCRIPT_NAME, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN,
+    FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR,
 };
 use fontconfig_sys::{
     FcCharSet, FcCharSetAddChar, FcCharSetCreate, FcCharSetDestroy, FcCharSetHasChar, FcConfig, FcConfigSubstitute,
-    FcDefaultSubstitute, FcFontSetDestroy, FcFontSort, FcInitLoadConfigAndFonts, FcMatchPattern, FcPattern,
-    FcPatternAddBool, FcPatternAddCharSet, FcPatternAddInteger, FcPatternAddString, FcPatternCreate,
-    FcPatternDestroy, FcPatternGetBool, FcPatternGetCharSet, FcPatternGetInteger, FcPatternGetString, FcResultMatch,
+    FcDefaultSubstitute, FcFontList, FcFontSetDestroy, FcFontSort, FcInitLoadConfigAndFonts, FcMatchPattern,
+    FcObjectSetAdd, FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddBool, FcPatternAddCharSet,
+    FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetBool, FcPatternGetCharSet,
+    FcPatternGetInteger, FcPatternGetString, FcResultMatch,
 };
 
-use super::{FontLocation, Presentation, SystemFallback};
+use super::{FallbackBase, FontLocation, Presentation, SystemFallback};
 use crate::FontStyle;
 use crate::collection::is_ignorable;
 
@@ -32,10 +33,11 @@ impl SystemFallback for FontconfigFallback {
         Self { config: unsafe { FcInitLoadConfigAndFonts() } }
     }
 
-    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, family: &str) -> Option<FontLocation> {
+    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, base: &FallbackBase<'_>) -> Option<FontLocation> {
         if self.config.is_null() {
             return None;
         }
+        let family = base.family;
         let chars: Vec<char> = text.chars().filter(|&c| !is_ignorable(c)).collect();
         // Many systems also have the monochrome "Noto Emoji", which `monospace` lists before
         // the colour font: ask for the wanted kind explicitly first.
@@ -91,8 +93,7 @@ impl FontconfigFallback {
             if set.is_null() {
                 return None;
             }
-            let fonts = std::slice::from_raw_parts((*set).fonts, (*set).nfont.max(0) as usize);
-            let found = fonts.iter().find_map(|&font| {
+            let found = fonts_of(set).iter().find_map(|&font| {
                 if color.is_some_and(|color| color != get_bool(font, FC_COLOR.as_ptr())) {
                     return None;
                 }
@@ -115,6 +116,45 @@ impl FontconfigFallback {
             FcFontSetDestroy(set);
             found
         }
+    }
+}
+
+/// The family of the installed font whose PostScript name is `name`.
+pub(crate) fn family_for_postscript_name(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    unsafe {
+        let pattern = Pattern(FcPatternCreate());
+        let objects = FcObjectSetCreate();
+        if pattern.0.is_null() || objects.is_null() {
+            return None;
+        }
+        FcPatternAddString(pattern.0, FC_POSTSCRIPT_NAME.as_ptr(), name.as_ptr().cast());
+        FcObjectSetAdd(objects, FC_FAMILY.as_ptr());
+        // The default configuration, loaded on first use.
+        let set = FcFontList(ptr::null_mut(), pattern.0, objects);
+        FcObjectSetDestroy(objects);
+        if set.is_null() {
+            return None;
+        }
+        let family = fonts_of(set).first().and_then(|&font| {
+            let mut family: *mut u8 = ptr::null_mut();
+            (FcPatternGetString(font, FC_FAMILY.as_ptr(), 0, &mut family) == FcResultMatch && !family.is_null())
+                .then(|| CStr::from_ptr(family.cast()).to_string_lossy().into_owned())
+        });
+        FcFontSetDestroy(set);
+        family
+    }
+}
+
+/// The fonts of a font set; empty sets may have no array at all.
+///
+/// # Safety
+/// `set` is a live font set, and outlives the slice.
+unsafe fn fonts_of<'a>(set: *const fontconfig_sys::FcFontSet) -> &'a [*mut FcPattern] {
+    let set = unsafe { &*set };
+    match usize::try_from(set.nfont) {
+        Ok(len) if len > 0 && !set.fonts.is_null() => unsafe { std::slice::from_raw_parts(set.fonts, len) },
+        _ => &[],
     }
 }
 

@@ -286,6 +286,29 @@ Research (2026-10): a global hotkey on Linux has two halves, with different supp
    plain window of the same size. `hide_on_focus_loss` hides it on deactivation everywhere.
    `animation_ms` and `all_workspaces` need compositor support we do not have yet.
 
+## Packaging and Flatpak
+
+Native packages and the Flatpak are built by `scripts/linux.sh package` (see
+[building.md](building.md#linux-packages)). App id `dev.kukka.Kukka` everywhere; the desktop
+file is `DBusActivatable`, so desktop actions arrive as the app's `new-window` and
+`toggle-quick-terminal` GActions.
+
+**Flatpak** (`apps/linux/flatpak/dev.kukka.Kukka.yml`, GNOME 51 runtime, offline build from
+`cargo-sources.json` and Ghostty's `zig-packages.json` at the pinned commit): a terminal in a
+sandbox must run the user's shell on the host. kukka follows Ptyxis: `kukka-pty`'s
+`flatpak` module starts `kukka-host-agent` on the host (`flatpak-spawn --host --watch-bus
+--forward-fd=3 <app-path>/libexec/kukka-host-agent --socket-fd=3`, `app-path` from
+`/.flatpak-info`), which opens the PTYs and spawns the shells there with the native Unix
+code and passes each PTY master back with `SCM_RIGHTS`. Reading, writing and resizing then
+use the descriptor directly; foreground process, process working directory, the default
+shell and exit statuses come from the agent, because host PIDs are invisible in the
+sandbox. The agent is a static musl binary, so it runs against any host's libc. If it does
+not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=dri`,
+`--device=all` (host PTYs), Wayland/X11, `--talk-name=org.freedesktop.Flatpak`
+(`flatpak-spawn --host`) and `--filesystem=xdg-config/kukka:create` (the host's config; the
+core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak). `KUKKA_PTY_NATIVE=1` forces in-sandbox
+terminals, `KUKKA_HOST_AGENT` overrides the agent path.
+
 ## Verification
 
 ```

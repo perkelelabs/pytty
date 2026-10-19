@@ -20,7 +20,7 @@ use unicode_properties::{EmojiStatus, UnicodeEmoji};
 
 use crate::config::{DEFAULT_FAMILIES, FontConfig};
 use crate::face::{Face, FaceId, WGHT, has_color_tables};
-use crate::platform::{FontLocation, PlatformFallback, Presentation, SystemFallback};
+use crate::platform::{FallbackBase, FontLocation, PlatformFallback, Presentation, SystemFallback};
 use crate::raster::{FaceSource, Rasterizer};
 use crate::{Error, FontStyle};
 
@@ -313,7 +313,12 @@ impl<R: Rasterizer> FaceSet<R> {
         if let Some(id) = known {
             return id;
         }
-        if let Some(location) = self.system.find(cluster, style, presentation, &self.family)
+        let location = {
+            let face = &self.faces[primary.index()];
+            let base = FallbackBase { family: &self.family, data: face.data.as_ref(), path: face.path.as_deref(), index: face.index };
+            self.system.find(cluster, style, presentation, &base)
+        };
+        if let Some(location) = location
             && let Some(id) = self.load_fallback(&location, style, rasterizer)
             && covers(&self.faces[id.index()])
         {
@@ -411,12 +416,24 @@ fn slanted(data: &Blob<u8>, index: u32) -> bool {
     })
 }
 
-/// `name`, or the hidden name the platform ships it under when it is not installed as such:
-/// macOS has SF Mono only as its monospaced system font, ".SF NS Mono" (Terminal.app bundles
-/// a copy of its own).
+/// A family macOS ships only under a hidden name, as its monospaced system font
+/// (Terminal.app bundles its own copy of SF Mono).
+pub(crate) struct HiddenFamily {
+    /// The name people use.
+    pub name: &'static str,
+    pub hidden: &'static str,
+    /// PostScript names of its fonts start with one of these, hidden or installed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "macOS only"))]
+    pub postscript: &'static [&'static str],
+}
+
+pub(crate) const HIDDEN_FAMILIES: &[HiddenFamily] =
+    &[HiddenFamily { name: "SF Mono", hidden: ".SF NS Mono", postscript: &[".SFNSMono-", "SFMono-"] }];
+
+/// `name`, or the hidden name the platform ships it under when it is not installed as such.
 fn installed_name<'a>(collection: &mut Collection, name: &'a str) -> &'a str {
-    match name {
-        "SF Mono" if cfg!(target_os = "macos") && collection.family_id(name).is_none() => ".SF NS Mono",
+    match HIDDEN_FAMILIES.iter().find(|family| family.name == name) {
+        Some(family) if cfg!(target_os = "macos") && collection.family_id(name).is_none() => family.hidden,
         _ => name,
     }
 }

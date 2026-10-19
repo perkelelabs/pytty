@@ -42,10 +42,10 @@ WORKDIR /src
 # Linux frontend checks, last so the toolchain layers above stay cached: layer-shell quick
 # terminal (gtk4-layer-shell; sway is a headless wlroots compositor that implements it) and
 # accessibility (AT-SPI bus + pyatspi to query the terminal widget); zsh, fish and nushell
-# for the core's shell-integration tests.
+# for the core's shell-integration tests; tmux for its tmux -CC end-to-end test.
 RUN dnf -y install --setopt=install_weak_deps=False \
         gtk4-layer-shell-devel sway at-spi2-core python3-pyatspi dbus-tools \
-        zsh fish nushell \
+        zsh fish nushell tmux \
     && dnf clean all
 
 # Packaging (`scripts/linux.sh package`): RPM via cargo-generate-rpm (find-requires from

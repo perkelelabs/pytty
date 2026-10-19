@@ -14,6 +14,7 @@ use libghostty_vt::style::{self, StyleColor};
 
 use crate::images::{ImageFrame, ImageSync};
 use crate::search::MatchSpan;
+use crate::triggers::TriggerSpan;
 use crate::{CellPoint, Result, Scrollbar, TermColors, from_rgb};
 
 /// Render state for one [`crate::Vt`], reused across frames.
@@ -57,6 +58,7 @@ pub(crate) struct Overlays {
     pub(crate) prompts: Vec<(u16, Option<i32>)>,
     pub(crate) matches: Vec<MatchSpan>,
     pub(crate) active_match: Option<MatchSpan>,
+    pub(crate) triggers: Vec<TriggerSpan>,
 }
 
 pub(crate) fn begin<'a>(
@@ -207,6 +209,17 @@ pub struct Highlight {
     pub active: bool,
 }
 
+/// A trigger's highlight on one viewport row, columns inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TriggerHighlight {
+    pub row: u16,
+    pub start: u16,
+    pub end: u16,
+    pub color: Rgb,
+    /// Text colour of the highlighted cells; `None` keeps theirs.
+    pub text: Option<Rgb>,
+}
+
 /// A frame's images; see [`RenderFrame::take_images`].
 #[derive(Debug, Default)]
 pub struct FrameImages {
@@ -309,45 +322,74 @@ impl RenderFrame<'_> {
     /// Search matches visible in the viewport, split into per-row spans.
     pub fn search_highlights(&self) -> Vec<Highlight> {
         let overlays = &self.parts.overlays;
-        let (cols, rows) = (self.cols(), self.rows());
-        let top = overlays.scrollbar.offset;
         let mut out = Vec::new();
-        let mut push = |span: &MatchSpan, active: bool| {
-            for y in span.start.row..=span.end.row {
-                let Some(row) = y
-                    .checked_sub(top)
-                    .and_then(|row| u16::try_from(row).ok())
-                    .filter(|&row| row < rows)
-                else {
-                    continue;
-                };
-                let start = if y == span.start.row {
-                    span.start.col
-                } else {
-                    0
-                };
-                let end = if y == span.end.row {
-                    span.end.col
-                } else {
-                    cols.saturating_sub(1)
-                };
+        for span in &overlays.matches {
+            if Some(*span) != overlays.active_match {
+                self.split_rows(span, |row, start, end| {
+                    out.push(Highlight {
+                        row,
+                        start,
+                        end,
+                        active: false,
+                    });
+                });
+            }
+        }
+        if let Some(span) = &overlays.active_match {
+            self.split_rows(span, |row, start, end| {
                 out.push(Highlight {
                     row,
                     start,
                     end,
-                    active,
+                    active: true,
                 });
-            }
-        };
-        for span in &overlays.matches {
-            if Some(*span) != overlays.active_match {
-                push(span, false);
-            }
-        }
-        if let Some(span) = &overlays.active_match {
-            push(span, true);
+            });
         }
         out
+    }
+
+    /// Highlights triggers left in the viewport, split into per-row spans.
+    pub fn trigger_highlights(&self) -> Vec<TriggerHighlight> {
+        let mut out = Vec::new();
+        for trigger in &self.parts.overlays.triggers {
+            self.split_rows(&trigger.span, |row, start, end| {
+                out.push(TriggerHighlight {
+                    row,
+                    start,
+                    end,
+                    color: trigger.color,
+                    text: trigger.text,
+                });
+            });
+        }
+        out
+    }
+
+    /// Call `f` with (viewport row, first column, last column) for each visible row of
+    /// `span`.
+    fn split_rows(&self, span: &MatchSpan, mut f: impl FnMut(u16, u16, u16)) {
+        let (cols, rows) = (self.cols(), self.rows());
+        let top = self.parts.overlays.scrollbar.offset;
+        for y in span.start.row..=span.end.row {
+            let Some(row) = y
+                .checked_sub(top)
+                .and_then(|row| u16::try_from(row).ok())
+                .filter(|&row| row < rows)
+            else {
+                continue;
+            };
+            let start = if y == span.start.row {
+                span.start.col
+            } else {
+                0
+            };
+            let end = if y == span.end.row {
+                span.end.col
+            } else {
+                cols.saturating_sub(1)
+            };
+            f(row, start, end);
+        }
     }
 
     /// Call `f` for each viewport row, top to bottom, or only for rows that changed.

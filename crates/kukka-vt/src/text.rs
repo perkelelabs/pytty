@@ -55,6 +55,17 @@ impl LineText {
         self.rows.is_empty()
     }
 
+    /// Each row: its screen row and text.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.rows.iter().enumerate().map(|(i, &(y, start))| {
+            let end = self
+                .rows
+                .get(i + 1)
+                .map_or(self.text.len(), |&(_, next)| next);
+            (y, &self.text[start..end])
+        })
+    }
+
     /// The row holding byte `byte`: its screen row, text and first byte.
     fn row_of(&self, byte: usize) -> (u64, &str, usize) {
         let index = self.rows.partition_point(|&(_, start)| start <= byte) - 1;

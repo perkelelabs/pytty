@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fontique::Blob;
@@ -15,7 +16,7 @@ use crate::raster::{FaceSource, Rasterizer};
 pub struct FaceId(pub(crate) u16);
 
 impl FaceId {
-    pub fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
 }
@@ -24,6 +25,8 @@ impl FaceId {
 /// rasterization objects built from them.
 pub(crate) struct Face<F> {
     pub data: Blob<u8>,
+    /// The file `data` was mapped from; `None` for fonts only in memory.
+    pub path: Option<PathBuf>,
     pub index: u32,
     /// Shaping font at the instance's variation location.
     pub font: harfrust::Font,
@@ -70,6 +73,7 @@ impl<F> Face<F> {
         let raster = rasterizer.load_face(&FaceSource { variations: &variations, ..source })?;
         Ok(Self {
             data: source.data.clone(),
+            path: source.path.map(PathBuf::from),
             index: source.index,
             font,
             color: has_color_tables(&font_ref),

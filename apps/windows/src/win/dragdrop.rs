@@ -10,8 +10,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
-    ReleaseStgMedium,
+    CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget,
+    IDropTarget_Impl, ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DragQueryFileW, HDROP, IDropTargetHelper};
@@ -33,13 +33,26 @@ pub struct DropTarget {
 impl DropTarget {
     pub fn create(hwnd: HWND, on_drop: Box<dyn Fn(Dropped)>) -> IDropTarget {
         // SAFETY: standard in-proc COM activation; failure only loses the drag image.
-        let helper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
-        Self { hwnd, helper, accepted: Cell::new(false), on_drop }.into()
+        let helper =
+            unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
+        Self {
+            hwnd,
+            helper,
+            accepted: Cell::new(false),
+            on_drop,
+        }
+        .into()
     }
 }
 
 fn format(cf: u16) -> FORMATETC {
-    FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+    FORMATETC {
+        cfFormat: cf,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    }
 }
 
 fn has(data: &IDataObject, cf: u16) -> bool {
@@ -48,7 +61,11 @@ fn has(data: &IDataObject, cf: u16) -> bool {
 }
 
 fn effect(accepted: bool) -> DROPEFFECT {
-    if accepted { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
+    if accepted {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_NONE
+    }
 }
 
 fn read(data: &IDataObject) -> Option<Dropped> {
@@ -99,7 +116,9 @@ impl IDropTarget_Impl for DropTarget_Impl {
         pt: &POINTL,
         effect_out: *mut DROPEFFECT,
     ) -> Result<()> {
-        let accepted = data.as_ref().is_some_and(|d| has(d, CF_HDROP.0) || has(d, CF_UNICODETEXT.0));
+        let accepted = data
+            .as_ref()
+            .is_some_and(|d| has(d, CF_HDROP.0) || has(d, CF_UNICODETEXT.0));
         self.accepted.set(accepted);
         let eff = effect(accepted);
         // SAFETY: OLE passes a valid out-pointer.
@@ -112,7 +131,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect_out: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(
+        &self,
+        _keys: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        effect_out: *mut DROPEFFECT,
+    ) -> Result<()> {
         let eff = effect(self.accepted.get());
         // SAFETY: OLE passes a valid out-pointer.
         unsafe { *effect_out = eff };
@@ -132,7 +156,13 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 
-    fn Drop(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect_out: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(
+        &self,
+        data: Ref<IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        effect_out: *mut DROPEFFECT,
+    ) -> Result<()> {
         let eff = effect(self.accepted.get());
         // SAFETY: OLE passes a valid out-pointer.
         unsafe { *effect_out = eff };
@@ -156,7 +186,11 @@ pub fn paths_as_text(paths: &[PathBuf]) -> String {
         .iter()
         .map(|p| {
             let s = p.display().to_string();
-            if s.contains(' ') { format!("\"{s}\"") } else { s }
+            if s.contains(' ') {
+                format!("\"{s}\"")
+            } else {
+                s
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")

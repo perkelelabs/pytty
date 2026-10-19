@@ -33,6 +33,9 @@ struct SettingsSectionView: View {
                     Text(model.configPath.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No config file")
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     Spacer()
+                    if Core.iTerm2Available {
+                        Button("Import from iTerm2\u{2026}") { AppDelegate.shared.importFromITerm2(nil) }
+                    }
                     Button("Open Config File") { model.openConfigFile() }
                 }
             } footer: {

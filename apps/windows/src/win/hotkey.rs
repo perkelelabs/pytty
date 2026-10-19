@@ -3,7 +3,8 @@
 use kukka_core::action::Key;
 use kukka_core::{KeyChord, KeyCode, Mods};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, VkKeyScanW,
+    HOT_KEY_MODIFIERS, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+    MapVirtualKeyW, VkKeyScanW,
 };
 
 /// Scan code of the key left of `1` (`` ` `` on US, `§` on Finnish/Swedish). `grave` names
@@ -13,7 +14,12 @@ const SCAN_GRAVE: u16 = 0x29;
 pub fn to_win32(shortcut: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let chord: KeyChord = shortcut.parse().ok()?;
     let mut mods = HOT_KEY_MODIFIERS(0);
-    for (flag, win) in [(Mods::CTRL, MOD_CONTROL), (Mods::ALT, MOD_ALT), (Mods::SHIFT, MOD_SHIFT), (Mods::SUPER, MOD_WIN)] {
+    for (flag, win) in [
+        (Mods::CTRL, MOD_CONTROL),
+        (Mods::ALT, MOD_ALT),
+        (Mods::SHIFT, MOD_SHIFT),
+        (Mods::SUPER, MOD_WIN),
+    ] {
         if chord.mods.contains(flag) {
             mods |= win;
         }
@@ -37,7 +43,9 @@ pub fn to_win32(shortcut: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
 
 /// The scan code `KeyCode::from_windows_scancode` maps to `code`.
 fn scan_code_of(code: KeyCode) -> Option<u16> {
-    (1..0x80u16).chain(0xE001..0xE080).find(|&s| KeyCode::from_windows_scancode(s) == code)
+    (1..0x80u16)
+        .chain(0xE001..0xE080)
+        .find(|&s| KeyCode::from_windows_scancode(s) == code)
 }
 
 fn vk_for_scan(scan: u16) -> Option<u32> {

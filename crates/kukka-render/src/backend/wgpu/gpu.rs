@@ -5,6 +5,7 @@
 //! waits for the whole device to go idle and fails if another thread submits meanwhile, so
 //! configuring, submitting, presenting and waiting all happen under [`Gpu::lock_queue`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use rustc_hash::FxHashMap;
@@ -23,6 +24,8 @@ pub(super) struct Gpu {
     /// every pane shows is uploaded once.
     images: Mutex<FxHashMap<u64, Weak<GpuImage>>>,
     mipmapper: OnceLock<Mipmapper>,
+    /// The device was lost: its renderers start over on a new one.
+    lost: Arc<AtomicBool>,
 }
 
 /// An uploaded image (alpha premultiplied in linear light).
@@ -43,7 +46,7 @@ impl Gpu {
     pub fn for_target(target: &SurfaceTarget) -> Result<(Arc<Gpu>, Option<wgpu::Surface<'static>>), RenderError> {
         let backends = backends_for(target);
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        shared.retain(|(_, gpu)| gpu.strong_count() > 0);
+        shared.retain(|(_, gpu)| gpu.upgrade().is_some_and(|gpu| !gpu.is_lost()));
         let existing = shared.iter().find(|(b, _)| *b == backends).and_then(|(_, gpu)| gpu.upgrade());
         if let Some(gpu) = existing {
             let surface = super::output::create_surface(&gpu.instance, target)?;
@@ -51,17 +54,9 @@ impl Gpu {
                 return Ok((gpu, surface));
             }
         }
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = backends;
-        let instance = wgpu::Instance::new(desc.with_env());
+        let instance = instance(backends);
         let surface = super::output::create_surface(&instance, target)?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            force_fallback_adapter: false,
-            compatible_surface: surface.as_ref(),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| RenderError::Adapter(e.to_string()))?;
+        let adapter = request_adapter(&instance, surface.as_ref())?;
         let info = adapter.get_info();
         log::debug!("GPU adapter: {} ({:?})", info.name, info.backend);
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -77,6 +72,14 @@ impl Gpu {
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| RenderError::Device(e.to_string()))?;
+        // wgpu panics on errors nobody captures; frames capture theirs (`error_scope`).
+        device.on_uncaptured_error(Arc::new(|error| log::error!("GPU error outside a frame: {error}")));
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            log::error!("GPU device lost ({reason:?}): {message}");
+            flag.store(true, Ordering::Release);
+        });
         let gpu = Arc::new(Gpu {
             instance,
             adapter,
@@ -86,6 +89,7 @@ impl Gpu {
             queue_lock: Mutex::new(()),
             images: Mutex::default(),
             mipmapper: OnceLock::new(),
+            lost,
         });
         shared.push((backends, Arc::downgrade(&gpu)));
         Ok((gpu, surface))
@@ -96,6 +100,10 @@ impl Gpu {
     /// Held while configuring a surface, submitting, presenting or waiting on the queue.
     pub fn lock_queue(&self) -> MutexGuard<'_, ()> {
         self.queue_lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
     }
 
     /// The image a renderer uploaded as `id` from the pixels at `source`, if still in use.
@@ -117,14 +125,46 @@ impl Gpu {
     }
 }
 
+/// Renderers in windows: Metal, Direct3D 12, Vulkan (dmabufs).
+const WINDOW_BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
+    wgpu::Backends::METAL
+} else if cfg!(windows) {
+    wgpu::Backends::DX12
+} else {
+    wgpu::Backends::VULKAN
+};
+
+/// Offscreen renderers take whatever works, software rasterizers included.
+const OFFSCREEN_BACKENDS: wgpu::Backends = wgpu::Backends::PRIMARY.union(wgpu::Backends::GL);
+
 fn backends_for(target: &SurfaceTarget) -> wgpu::Backends {
     match target {
-        #[cfg(target_os = "macos")]
-        SurfaceTarget::MetalLayer(_) => wgpu::Backends::METAL,
-        #[cfg(windows)]
-        SurfaceTarget::Windows(_) => wgpu::Backends::DX12,
-        #[cfg(target_os = "linux")]
-        SurfaceTarget::Dmabuf => wgpu::Backends::VULKAN,
-        SurfaceTarget::Offscreen => wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+        SurfaceTarget::Offscreen => OFFSCREEN_BACKENDS,
+        _ => WINDOW_BACKENDS,
     }
+}
+
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    wgpu::Instance::new(desc.with_env())
+}
+
+/// The adapter renderers use: low power, able to present to `surface` if there is one.
+fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, RenderError> {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        force_fallback_adapter: false,
+        compatible_surface: surface,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|e| RenderError::Adapter(e.to_string()))
+}
+
+/// The adapter a renderer in a window would get, without a device or a surface; failing
+/// that, the offscreen one (the Linux frontend falls back to offscreen rendering).
+pub(crate) fn window_adapter() -> Result<wgpu::AdapterInfo, RenderError> {
+    request_adapter(&instance(WINDOW_BACKENDS), None)
+        .or_else(|_| request_adapter(&instance(OFFSCREEN_BACKENDS), None))
+        .map(|adapter| adapter.get_info())
 }

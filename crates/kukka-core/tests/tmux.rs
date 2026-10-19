@@ -151,6 +151,13 @@ fn shows_tmux_windows_as_tabs() {
     h.wait("the second pane's contents", |h| h.text(second).contains("hello pane 2"));
     assert_eq!(h.ws.snapshot(window).unwrap().tabs[1].title, "win2");
 
+    // Saved sessions leave tmux's windows to tmux.
+    let dir = std::env::temp_dir().join(format!("kukka-tmux-save-{}", std::process::id()));
+    h.ws.save_session(&dir, false).unwrap();
+    let saved = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(saved.matches("[[windows]]").count(), 1, "{saved}");
+
     // Escape in the gateway detaches: the tmux window closes, the pane is a terminal again.
     assert!(h.ws.key(gateway, &KeyEvent::press(KeyCode::Escape, Mods::empty())).unwrap());
     h.wait("the tmux window to close", |h| {

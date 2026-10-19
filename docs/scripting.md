@@ -21,6 +21,7 @@ kukka toggle-hotkey-window                  # also `kukka --toggle-quick-termina
 kukka notify --title Build "finished"
 kukka status                                # version and protocol of the running app
 kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
+kukka doctor                                # check config, fonts, shell integration, app, terminfo, GPU
 ```
 
 `--pane N` takes ids from `kukka list`. Without it, a command acts on the pane it runs in
@@ -32,6 +33,14 @@ errors exit with 2.
 with the hotkey window shown when it is not running (bind it as a desktop shortcut where
 there is no global shortcuts portal). The Windows app has no console of its own; CLI output
 is written to the console of the shell that ran it, which may print after its next prompt.
+
+`kukka doctor` checks the setup and prints one line per finding: whether the config loads
+(and every ignored entry with its line), the font kukka resolves and any common characters
+no installed font has (box drawing, powerline, Nerd Font icons, emoji, CJK), whether shell
+integration is active in the pane it runs in (the shell exports `KUKKA_SHELL_INTEGRATION`,
+and the app reports whether prompts were seen), whether the app answers on its socket, and
+`TERM` with its terminfo entry, and the GPU adapter the renderer would use (warning on a
+software one). It exits with status 1 when something needs fixing.
 
 ## The binary
 
@@ -72,7 +81,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `cmd` | Fields | Result |
 |---|---|---|
 | `hello` | | `{version, protocol, pid}` |
-| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, cwd?, pid, columns, rows, profile?, badge?}]}]}]` |
+| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |

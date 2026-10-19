@@ -11,9 +11,8 @@
 //!   display refresh like the app's render thread, and with `presentsWithTransaction` (the new
 //!   size and its frame commit together). A last run uses the layer background the renderer
 //!   sets (the terminal background) instead of magenta;
-//! - panes: four panes rendered from one thread at 120 Hz with every row changing, through
-//!   `render` (waits for each pane's drawable in turn) and through `try_render` (skips panes
-//!   without a free drawable, never waits);
+//! - panes: four panes rendered from one thread at 120 Hz with every row changing (`render`
+//!   waits for each pane's drawable in turn; the frontends give each pane its own thread);
 //! - present latency: Metal clears into the same layer (wgpu's drawable count, format and
 //!   sync), timestamped by Metal's presented handler, from commit to the frame being on
 //!   screen. wgpu presents through the same `presentDrawable`, so this is the display
@@ -164,8 +163,7 @@ mod macos {
         }
         drop(pane.renderer);
         if section("panes") {
-            panes(&pane.window, true);
-            panes(&pane.window, false);
+            panes(&pane.window);
             pane.window.contentView().unwrap().setLayer(Some(&pane.layer));
         }
         if section("latency") {
@@ -389,8 +387,7 @@ mod macos {
     }
 
     /// Four panes rendered from one thread at 120 Hz, every row changing every frame.
-    /// `blocking` renders with `render`, else with `try_render`.
-    fn panes(window: &NSWindow, blocking: bool) {
+    fn panes(window: &NSWindow) {
         let scale = window.backingScaleFactor();
         let view = window.contentView().unwrap();
         let root = CALayer::new();
@@ -412,19 +409,14 @@ mod macos {
         }
         pump(0.2);
         let tick = Duration::from_secs_f64(1.0 / 120.0);
-        let (mut busy, mut shown, mut skipped) = (Vec::new(), 0, 0);
+        let mut busy = Vec::new();
         let start = Instant::now();
         for t in 1..=240 {
             let begin = Instant::now();
             for (renderer, frame, _) in &mut panes {
                 frame.rows.rotate_left(1);
                 frame.full_redraw = true;
-                let presented = if blocking { renderer.render(frame).map(|_| true) } else { renderer.try_render(frame) };
-                if presented.unwrap() {
-                    shown += 1;
-                } else {
-                    skipped += 1;
-                }
+                renderer.render(frame).unwrap();
             }
             busy.push(begin.elapsed());
             if let Some(left) = (start + tick * t).checked_duration_since(Instant::now()) {
@@ -432,9 +424,8 @@ mod macos {
             }
         }
         let elapsed = start.elapsed().as_secs_f64();
-        let call = if blocking { "render" } else { "try_render" };
-        stats(&format!("4 panes on one thread with {call}, time per 120 Hz tick"), busy);
-        println!("  {:.0} frames per pane per second shown, {skipped} pane frames skipped", shown as f64 / 4.0 / elapsed);
+        stats("4 panes on one thread, time per 120 Hz tick", busy);
+        println!("  {:.0} frames per pane per second", 240.0 / elapsed);
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]

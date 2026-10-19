@@ -12,18 +12,21 @@ use std::rc::{Rc, Weak};
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL,
-    DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DeleteObject, FW_NORMAL,
-    FillRect, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, SetBkColor, SetTextColor,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DeleteObject, FW_NORMAL, FillRect, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS,
+    SetBkColor, SetTextColor,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::UI::Accessibility::{CLSID_AccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::System::SystemServices::{SS_CENTER, SS_CENTERIMAGE};
+use windows::Win32::UI::Accessibility::{CLSID_AccPropServices, IAccPropServices, PROPID_ACC_NAME};
 use windows::Win32::UI::Controls::{BST_CHECKED, EM_SETCUEBANNER, EM_SETSEL, SetWindowTheme};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_F3, VK_RETURN, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VK_ESCAPE, VK_F3, VK_RETURN, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -33,7 +36,7 @@ use super::window::Window;
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaFindBar");
 /// Size in DIPs.
-const WIDTH: f32 = 414.0;
+const WIDTH: f32 = 424.0;
 const HEIGHT: f32 = 36.0;
 /// Gap to the pane's top and right edges.
 const MARGIN: f32 = 8.0;
@@ -75,9 +78,19 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 
 fn colors(dark: bool) -> Colors {
     if dark {
-        Colors { bar: rgb(0x2C, 0x2C, 0x2C), field: rgb(0x1F, 0x1F, 0x1F), text: rgb(0xFF, 0xFF, 0xFF), dim: rgb(0xC5, 0xC5, 0xC5) }
+        Colors {
+            bar: rgb(0x2C, 0x2C, 0x2C),
+            field: rgb(0x1F, 0x1F, 0x1F),
+            text: rgb(0xFF, 0xFF, 0xFF),
+            dim: rgb(0xC5, 0xC5, 0xC5),
+        }
     } else {
-        Colors { bar: rgb(0xF9, 0xF9, 0xF9), field: rgb(0xFF, 0xFF, 0xFF), text: rgb(0x1A, 0x1A, 0x1A), dim: rgb(0x5C, 0x5C, 0x5C) }
+        Colors {
+            bar: rgb(0xF9, 0xF9, 0xF9),
+            field: rgb(0xFF, 0xFF, 0xFF),
+            text: rgb(0x1A, 0x1A, 0x1A),
+            dim: rgb(0x5C, 0x5C, 0x5C),
+        }
     }
 }
 
@@ -116,7 +129,12 @@ impl FindBar {
         Ok(())
     }
 
-    pub fn create(hinstance: HINSTANCE, owner: &Rc<Window>, dark: bool, dpi: u32) -> windows::core::Result<Rc<Self>> {
+    pub fn create(
+        hinstance: HINSTANCE,
+        owner: &Rc<Window>,
+        dark: bool,
+        dpi: u32,
+    ) -> windows::core::Result<Rc<Self>> {
         // SAFETY: creating an owned popup and its child controls; every handle is ours.
         unsafe {
             let hwnd = CreateWindowExW(
@@ -133,23 +151,24 @@ impl FindBar {
                 Some(hinstance),
                 None,
             )?;
-            let child = |class: PCWSTR, text: &str, style: u32, id: u16| -> windows::core::Result<HWND> {
-                let text = wide(text);
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    class,
-                    pcwstr(&text),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(style),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(hwnd),
-                    Some(HMENU(usize::from(id) as _)),
-                    Some(hinstance),
-                    None,
-                )
-            };
+            let child =
+                |class: PCWSTR, text: &str, style: u32, id: u16| -> windows::core::Result<HWND> {
+                    let text = wide(text);
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        class,
+                        pcwstr(&text),
+                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(style),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(hwnd),
+                        Some(HMENU(usize::from(id) as _)),
+                        Some(hinstance),
+                        None,
+                    )
+                };
             let toggle = (BS_AUTOCHECKBOX | BS_PUSHLIKE) as u32;
             let edit = child(w!("EDIT"), "", ES_AUTOHSCROLL as u32, ID_EDIT)?;
             let regex = child(w!("BUTTON"), ".*", toggle, ID_REGEX)?;
@@ -159,7 +178,12 @@ impl FindBar {
             let next = child(w!("BUTTON"), GLYPH_DOWN, BS_PUSHBUTTON as u32, ID_NEXT)?;
             let close = child(w!("BUTTON"), GLYPH_CLOSE, BS_PUSHBUTTON as u32, ID_CLOSE)?;
             let cue = wide("Find");
-            SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+            SendMessageW(
+                edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
             set_accessible_names(&[
                 (edit, "Find"),
                 (regex, "Regular expression"),
@@ -218,7 +242,11 @@ impl FindBar {
                     size_of::<windows::core::BOOL>() as u32,
                 );
                 // The same control themes Explorer and the common file dialog use in dark mode.
-                let (edit_theme, button_theme) = if dark { (w!("DarkMode_CFD"), w!("DarkMode_Explorer")) } else { (w!("CFD"), w!("Explorer")) };
+                let (edit_theme, button_theme) = if dark {
+                    (w!("DarkMode_CFD"), w!("DarkMode_Explorer"))
+                } else {
+                    (w!("CFD"), w!("Explorer"))
+                };
                 let _ = SetWindowTheme(self.edit, edit_theme, PCWSTR::null());
                 for id in [ID_REGEX, ID_CASE, ID_PREV, ID_NEXT, ID_CLOSE] {
                     let _ = SetWindowTheme(self.control(id), button_theme, PCWSTR::null());
@@ -270,21 +298,34 @@ impl FindBar {
                     (ID_NEXT, icons),
                     (ID_CLOSE, icons),
                 ] {
-                    SendMessageW(self.control(id), WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+                    SendMessageW(
+                        self.control(id),
+                        WM_SETFONT,
+                        Some(WPARAM(font.0 as usize)),
+                        Some(LPARAM(1)),
+                    );
                 }
                 let (h, button) = (px(28.0), px(28.0));
                 let y = px(4.0);
                 let mut x = px(6.0);
                 for (id, w) in [
-                    (ID_EDIT, px(190.0)),
+                    (ID_EDIT, px(160.0)),
                     (ID_REGEX, button),
                     (ID_CASE, button),
-                    (ID_COUNT, px(56.0)),
+                    (ID_COUNT, px(96.0)),
                     (ID_PREV, button),
                     (ID_NEXT, button),
                     (ID_CLOSE, button),
                 ] {
-                    let _ = SetWindowPos(self.control(id), None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.control(id),
+                        None,
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                     x += w + px(2.0);
                 }
             }
@@ -300,12 +341,27 @@ impl FindBar {
     /// Show at the top right of `pane` (client rect of the owner, physical pixels).
     pub fn place(&self, owner: HWND, pane: RECT) {
         let s = self.dpi.get() as f32 / 96.0;
-        let (w, h, m) = ((WIDTH * s).round() as i32, (HEIGHT * s).round() as i32, (MARGIN * s).round() as i32);
-        let mut origin = windows::Win32::Foundation::POINT { x: (pane.right - w - m).max(pane.left), y: pane.top + m };
+        let (w, h, m) = (
+            (WIDTH * s).round() as i32,
+            (HEIGHT * s).round() as i32,
+            (MARGIN * s).round() as i32,
+        );
+        let mut origin = windows::Win32::Foundation::POINT {
+            x: (pane.right - w - m).max(pane.left),
+            y: pane.top + m,
+        };
         // SAFETY: coordinate conversion and positioning of our own windows.
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(owner, &mut origin);
-            let _ = SetWindowPos(self.hwnd, None, origin.x, origin.y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                origin.x,
+                origin.y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
         }
     }
 
@@ -330,8 +386,13 @@ impl FindBar {
             let len = GetWindowTextLengthW(self.edit).max(0) as usize;
             let mut buf = vec![0u16; len + 1];
             let n = GetWindowTextW(self.edit, &mut buf).max(0) as usize;
-            let checked = |h: HWND| SendMessageW(h, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize;
-            Query { pattern: String::from_utf16_lossy(&buf[..n]), regex: checked(self.regex), case_sensitive: checked(self.case) }
+            let checked =
+                |h: HWND| SendMessageW(h, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize;
+            Query {
+                pattern: String::from_utf16_lossy(&buf[..n]),
+                regex: checked(self.regex),
+                case_sensitive: checked(self.case),
+            }
         }
     }
 
@@ -397,10 +458,21 @@ impl FindBar {
                 let is_edit = msg == WM_CTLCOLOREDIT;
                 // SAFETY: colouring the control's DC as the message asks.
                 unsafe {
-                    SetTextColor(hdc, if HWND(lp.0 as _) == self.count { c.dim } else { c.text });
+                    SetTextColor(
+                        hdc,
+                        if HWND(lp.0 as _) == self.count {
+                            c.dim
+                        } else {
+                            c.text
+                        },
+                    );
                     SetBkColor(hdc, if is_edit { c.field } else { c.bar });
                 }
-                let brush = if is_edit { self.field_brush.get() } else { self.bar_brush.get() };
+                let brush = if is_edit {
+                    self.field_brush.get()
+                } else {
+                    self.bar_brush.get()
+                };
                 Some(LRESULT(brush.0 as isize))
             }
             _ => None,
@@ -431,18 +503,30 @@ impl Drop for FindBar {
 fn set_accessible_names(names: &[(HWND, &str)]) {
     // SAFETY: in-proc COM activation and annotation calls on our own controls.
     unsafe {
-        let Ok(props): windows::core::Result<IAccPropServices> = CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) else {
+        let Ok(props): windows::core::Result<IAccPropServices> =
+            CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER)
+        else {
             return;
         };
         for (control, name) in names {
             let name = wide(name);
-            let _ = props.SetHwndPropStr(*control, OBJID_CLIENT.0 as u32, CHILDID_SELF, PROPID_ACC_NAME, pcwstr(&name));
+            let _ = props.SetHwndPropStr(
+                *control,
+                OBJID_CLIENT.0 as u32,
+                CHILDID_SELF,
+                PROPID_ACC_NAME,
+                pcwstr(&name),
+            );
         }
     }
 }
 
 fn icon_family() -> PCWSTR {
-    if super::frame::is_windows_11() { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
+    if super::frame::is_windows_11() {
+        w!("Segoe Fluent Icons")
+    } else {
+        w!("Segoe MDL2 Assets")
+    }
 }
 
 /// Enter, Shift+Enter, F3 and Escape in the edit field (the Edit control would just beep).
@@ -460,7 +544,12 @@ unsafe extern "system" fn edit_subclass(
         let shift = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
         match msg {
             WM_KEYDOWN if wp.0 as u16 == VK_RETURN.0 || wp.0 as u16 == VK_F3.0 => {
-                let _ = PostMessageW(Some(bar), WM_APP_STEP, WPARAM(usize::from(!shift)), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(bar),
+                    WM_APP_STEP,
+                    WPARAM(usize::from(!shift)),
+                    LPARAM(0),
+                );
                 return LRESULT(0);
             }
             WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
@@ -489,6 +578,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         Rc::increment_strong_count(ptr);
         let bar = Rc::from_raw(ptr);
-        bar.handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+        bar.handle(msg, wp, lp)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
 }

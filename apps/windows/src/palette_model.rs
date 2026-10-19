@@ -4,7 +4,11 @@
 /// How well `query` matches `text`: `None` when its characters do not all appear in order.
 /// Higher is better: matches at the start of words and consecutive matches score more.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).collect();
+    let query: Vec<char> = query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if query.is_empty() {
         return Some(0);
     }
@@ -35,8 +39,11 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
 
 /// Indices of `texts` matching `query`, best first (stable for equal scores).
 pub fn filter<'a>(texts: impl IntoIterator<Item = &'a str>, query: &str) -> Vec<usize> {
-    let mut scored: Vec<(usize, i32)> =
-        texts.into_iter().enumerate().filter_map(|(i, t)| fuzzy_score(query, t).map(|s| (i, s))).collect();
+    let mut scored: Vec<(usize, i32)> = texts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, t)| fuzzy_score(query, t).map(|s| (i, s)))
+        .collect();
     if !query.trim().is_empty() {
         scored.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
     }

@@ -149,6 +149,10 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         }
     }
 
+    /// A/B for input latency (docs/performance.md): with `KUKKA_WAKE_DRAW=1` an idle pane
+    /// draws as soon as it wakes instead of on the next refresh.
+    private static let wakeDraw = ProcessInfo.processInfo.environment["KUKKA_WAKE_DRAW"] == "1"
+
     /// New output or a resize: render on the next refresh. Any thread; coalesced.
     func wake() {
         let queued = wakePending.withLock { pending -> Bool in
@@ -158,7 +162,13 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         guard !queued else { return }
         thread.perform { [self] in
             self.wakePending.withLock { $0 = false }
-            self.link?.isPaused = false
+            guard let link = self.link else { return }
+            if Self.wakeDraw, link.isPaused, self.surface != nil {
+                // Idle pane: draw now. The link runs afterwards either way, so a burst of
+                // output that follows is paced by vsync, not drawn on every wake.
+                _ = self.draw()
+            }
+            link.isPaused = false
         }
     }
 
@@ -172,17 +182,18 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
     }
 
     @objc func tick(_ link: CADisplayLink) {
-        guard let surface else {
-            link.isPaused = true
-            return
-        }
-        #if DEBUG || KUKKA_AUTOMATION
-        let more = RenderStats.measure(pane: name) { kukka_surface_draw(surface) }
-        #else
-        let more = kukka_surface_draw(surface)
-        #endif
         // Idle until the next wake: no vsync callbacks while nothing changes.
-        if !more { link.isPaused = true }
+        if !draw() { link.isPaused = true }
+    }
+
+    /// Draws the pane if it changed; whether it still needs rendering (render thread).
+    private func draw() -> Bool {
+        guard let surface else { return false }
+        #if DEBUG || KUKKA_AUTOMATION
+        return RenderStats.measure(pane: name) { kukka_surface_draw(surface) }
+        #else
+        return kukka_surface_draw(surface)
+        #endif
     }
 }
 

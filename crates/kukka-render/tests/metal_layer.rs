@@ -1,13 +1,13 @@
 //! macOS: the real presentation path into a `CAMetalLayer` (created without a window):
 //! configure, colour space, display sync, backdrop, drawables fetched ahead and presented,
-//! `try_render`, translucency and resize.
+//! presentation traces, translucency and resize.
 
 #![cfg(target_os = "macos")]
 
 mod support;
 
 use std::ptr::NonNull;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kukka_render::{MetalLayer, Renderer, SurfaceTarget};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -23,7 +23,11 @@ fn renders_and_presents_to_a_metal_layer() {
     let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&*layer).cast()) });
     let mut renderer = Renderer::new(target, (640, 240), 2.0, support::test_font()).unwrap();
     let mut frame = support::text_scene();
+    // Traced presentation: a layer outside any window shows nothing, so its time is 0.
+    let (sender, presented) = std::sync::mpsc::channel();
+    renderer.trace_next_present(move |time| sender.send(time).unwrap());
     renderer.render(&frame).unwrap();
+    assert_eq!(presented.recv_timeout(Duration::from_secs(1)), Ok(0.0), "the trace reports the presentation");
 
     assert!(layer.isOpaque());
     assert_eq!((layer.drawableSize().width, layer.drawableSize().height), (640.0, 240.0));
@@ -42,13 +46,6 @@ fn renders_and_presents_to_a_metal_layer() {
     let name = |space: Option<&CGColorSpace>| CGColorSpace::name(space).map(|n| n.to_string());
     let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
     assert_eq!(name(layer.colorspace().as_deref()), name(srgb.as_deref()), "colour-matched as sRGB");
-
-    // try_render never waits; the next drawable is fetched while this thread does other work.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !renderer.try_render(&frame).unwrap() {
-        assert!(Instant::now() < deadline, "a drawable frees up");
-        std::thread::sleep(Duration::from_millis(1));
-    }
 
     frame.background_opacity = 0.5;
     renderer.render(&frame).unwrap();

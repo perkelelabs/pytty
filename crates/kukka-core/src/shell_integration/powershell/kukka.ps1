@@ -12,6 +12,8 @@ $Global:__KukkaIntegration = @{
     User = if ($env:USER) { $env:USER } else { $env:USERNAME }
 }
 Remove-Item Env:KUKKA_SHELL_FEATURES, Env:KUKKA_SHELL_INTEGRATION_DIR -ErrorAction SilentlyContinue
+# Tells programs run from here (`kukka doctor`) that the integration is loaded.
+$env:KUKKA_SHELL_INTEGRATION = 'pwsh'
 
 function Global:__KukkaHas([string]$Feature) {
     $Global:__KukkaIntegration.Features -like "*,$Feature,*"

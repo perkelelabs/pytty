@@ -43,6 +43,11 @@ import KukkaCore
 ///   mem:<path>          append "<label> footprint_mb resident_mb" (label after a space)
 ///   stats:<path>        append and reset the render thread's per-tick draw cost
 ///   menu:<path>         the menu bar (titles, shortcuts, enabled state) as text
+///   import:iterm2       the Import from iTerm2 window (snapshots capture it; reads
+///                       KUKKA_ITERM2_DIR, which smoke.sh sets to the test fixture)
+///   import:offer        the first-launch offer as a sheet on the terminal window
+///   import:details      open "Show details" (import:skipped: the Not Imported table)
+///   import:apply        click Import (writes into KUKKA_CONFIG)
 ///   hotkey              toggle the hotkey window
 ///   quit
 enum DebugAutomation {
@@ -248,9 +253,21 @@ enum DebugAutomation {
             try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
+        case "import":
+            let controller = AppDelegate.shared.iTerm2Import
+            switch arg {
+            case "apply": controller.importNow()
+            case "offer": if let window = targetWindow { controller.offer(on: window) }
+            case "details": controller.disclosure.expanded = true
+            case "skipped": controller.disclosure.tab = 1
+            default: controller.show()
+            }
+            snapshotOverride = controller.window
         case "hotkey":
             AppDelegate.shared.toggleHotkeyWindow(nil)
         case "quit":
+            // AppKit refuses to terminate while a sheet is open.
+            for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
             NSApp.terminate(nil)
         default:
             NSLog("kukka debug: unknown step \(step)")

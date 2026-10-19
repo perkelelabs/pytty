@@ -81,7 +81,11 @@ impl ChromeLayout {
         if p.caption_buttons {
             let bw = s.px(CAPTION_BUTTON_WIDTH);
             let mut x = p.width - 3.0 * bw;
-            for button in [CaptionButton::Minimize, CaptionButton::Maximize, CaptionButton::Close] {
+            for button in [
+                CaptionButton::Minimize,
+                CaptionButton::Maximize,
+                CaptionButton::Close,
+            ] {
                 buttons.push((button, Rect::new(x, 0.0, bw, strip.h)));
                 x += bw;
             }
@@ -92,7 +96,9 @@ impl ChromeLayout {
         let new_tab_w = s.px(NEW_TAB_WIDTH);
         let available = (buttons_left - left - new_tab_w - s.px(MIN_DRAG_WIDTH)).max(0.0);
         let n = p.tab_count.max(1) as f32;
-        let tab_w = (available / n).clamp(s.px(TAB_MIN_WIDTH), s.px(TAB_MAX_WIDTH)).floor();
+        let tab_w = (available / n)
+            .clamp(s.px(TAB_MIN_WIDTH), s.px(TAB_MAX_WIDTH))
+            .floor();
         let tab_top = s.px(TAB_TOP);
         let tab_h = strip.h - tab_top;
 
@@ -115,9 +121,19 @@ impl ChromeLayout {
 
         let tabs_right = left + p.tab_count as f32 * tab_w;
         let new_h = s.px(NEW_TAB_HEIGHT).min(tab_h);
-        let new_tab = Rect::new(tabs_right, tab_top + (tab_h - new_h) / 2.0, new_tab_w, new_h);
+        let new_tab = Rect::new(
+            tabs_right,
+            tab_top + (tab_h - new_h) / 2.0,
+            new_tab_w,
+            new_h,
+        );
 
-        Self { strip, tabs, new_tab, buttons }
+        Self {
+            strip,
+            tabs,
+            new_tab,
+            buttons,
+        }
     }
 
     pub fn height(&self) -> f32 {
@@ -126,13 +142,21 @@ impl ChromeLayout {
 
     #[cfg(test)]
     pub fn button_rect(&self, button: CaptionButton) -> Option<Rect> {
-        self.buttons.iter().find(|(b, _)| *b == button).map(|(_, r)| *r)
+        self.buttons
+            .iter()
+            .find(|(b, _)| *b == button)
+            .map(|(_, r)| *r)
     }
 
     /// Index of the tab slot under `x`, clamped to the existing tabs (live drag reorder).
     pub fn tab_slot_at(&self, x: f32) -> Option<usize> {
         let last = self.tabs.len().checked_sub(1)?;
-        Some(self.tabs.iter().position(|t| x < t.rect.right()).unwrap_or(last))
+        Some(
+            self.tabs
+                .iter()
+                .position(|t| x < t.rect.right())
+                .unwrap_or(last),
+        )
     }
 
     /// Hit test in client pixels. Caption buttons span the full strip height (Fitts's law:
@@ -182,7 +206,10 @@ mod tests {
         let close = l.button_rect(CaptionButton::Close).unwrap();
         assert_eq!(close.right(), 1000.0);
         assert_eq!(l.hit(999.0, 0.0), ChromeHit::Button(CaptionButton::Close));
-        assert_eq!(l.hit(1000.0 - 46.0 - 1.0, 20.0), ChromeHit::Button(CaptionButton::Maximize));
+        assert_eq!(
+            l.hit(1000.0 - 46.0 - 1.0, 20.0),
+            ChromeHit::Button(CaptionButton::Maximize)
+        );
     }
 
     #[test]
@@ -223,7 +250,10 @@ mod tests {
         assert_eq!(l.tab_slot_at(-50.0), Some(0));
         assert_eq!(l.tab_slot_at(l.tabs[1].rect.x + 1.0), Some(1));
         assert_eq!(l.tab_slot_at(5000.0), Some(2));
-        assert_eq!(ChromeLayout::compute(&params(1200.0, 0)).tab_slot_at(10.0), None);
+        assert_eq!(
+            ChromeLayout::compute(&params(1200.0, 0)).tab_slot_at(10.0),
+            None
+        );
     }
 
     #[test]

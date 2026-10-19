@@ -155,7 +155,8 @@ fn reports_the_foreground_process_and_its_directory() {
             std::thread::yield_now();
         }
     };
-    let idle = wait_for("idle shell", &|p| p.pid == shell);
+    // The shell, once it runs (a moment before, the process is still kukka's exec helper).
+    let idle = wait_for("idle shell", &|p| p.pid == shell && p.name.ends_with("sh"));
     assert!(idle.name.ends_with("sh"), "{idle:?}");
     assert_eq!(kukka_pty::process_cwd(shell), Some(dir.clone()));
     pty.writer.write_all(b"sleep 30\n").unwrap();
@@ -163,6 +164,40 @@ fn reports_the_foreground_process_and_its_directory() {
     assert_ne!(job.pid, shell);
     assert_eq!(kukka_pty::process_cwd(job.pid), Some(dir));
     assert!(kukka_pty::hostname().is_some());
+    pty.child.hangup().unwrap();
+    pty.child.wait().unwrap();
+    drop((pty.writer, pty.master));
+    reader.join().unwrap();
+}
+
+/// The PTY is the controlling terminal of the program itself, not only of shells that take
+/// one (interactive shells may claim it themselves): the terminal knows `sleep` as its
+/// foreground process group from the start.
+#[cfg(unix)]
+#[test]
+fn the_terminal_controls_a_program_without_a_shell() {
+    use std::time::{Duration, Instant};
+
+    let command = Command::new("sleep").arg("30");
+    let pty = spawn(&command, PtySize::new(80, 24)).unwrap();
+    let reader = std::thread::spawn(move || read_to_end(pty.reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // On macOS the exec helper holds the terminal for a moment before it runs `sleep`.
+    let mut seen = None;
+    let process = loop {
+        if let Some(process) = pty.master.foreground_process(&pty.child) {
+            if process.name == "sleep" {
+                break process;
+            }
+            seen = Some(process);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sleep never had the terminal; last seen: {seen:?}"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(process.pid, pty.child.pid());
     pty.child.hangup().unwrap();
     pty.child.wait().unwrap();
     drop((pty.writer, pty.master));

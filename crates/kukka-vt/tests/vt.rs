@@ -149,6 +149,25 @@ fn describes_the_screen_for_screen_readers() {
 }
 
 #[test]
+fn right_prompts_are_not_part_of_command_lines() {
+    let mut vt = Vt::new(40, 6).unwrap();
+    // The prompt, then a right prompt drawn at the edge (cursor saved and restored around
+    // it), the typed command, Enter.
+    vt.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b7\x1b[1;33H\x1b]133;P;k=r\x07[12:00]\x1b8");
+    vt.feed(b"ls -la\r\n\x1b]133;C\x07");
+    let lines: Vec<_> = vt
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            VtEvent::CommandLine(line) => Some(line),
+            VtEvent::Semantic(SemanticMark::PromptStart { .. }) => Some("prompt".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["prompt", "ls -la"], "one prompt, the command without the clock");
+}
+
+#[test]
 fn reads_command_lines_and_selects_output() {
     let mut vt = Vt::new(20, 8).unwrap();
     let command = |line: &str, output: &str, code: u8| {

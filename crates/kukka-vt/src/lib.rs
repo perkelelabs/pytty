@@ -23,6 +23,7 @@ mod render;
 mod search;
 mod status;
 mod text;
+mod triggers;
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -42,18 +43,19 @@ use libghostty_vt::terminal::{
 use libghostty_vt::{Terminal, focus, key, mouse, paste, style};
 
 pub use event::{ClipboardTarget, Progress, SemanticMark, VtEvent};
-pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage};
+pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage, decode_picture};
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
 pub use keycode::KeyCode;
 pub use kukka_frame::Rgb;
 pub use render::{
     CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
-    RowPrompt, RowView, VtCell, VtColor,
+    RowPrompt, RowView, TriggerHighlight, VtCell, VtColor,
 };
 pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
 pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
 pub use accessibility::AccessibilityText;
 pub use text::{LineText, ScreenPoint};
+pub use triggers::{OutputLine, TriggerLines};
 
 use images::{Geometry, InlineImages, Prepared};
 use osc::{OscSniffer, Sniffed};
@@ -299,7 +301,11 @@ pub struct Vt {
     command_start: Option<TrackedGridRef>,
     /// Where the last command's output starts (OSC 133 `C`).
     last_output: Option<TrackedGridRef>,
+    /// Where the current prompt's right prompt starts (OSC 133 `P;k=r`).
+    right_prompt: Option<TrackedGridRef>,
     images: InlineImages,
+    /// Output lines handed to triggers, and the highlights they left.
+    triggers: triggers::TriggerState,
     // Declared last so it is dropped after everything that refers into it.
     term: Terminal<'static, 'static>,
 }
@@ -388,7 +394,9 @@ impl Vt {
             marks: Vec::new(),
             command_start: None,
             last_output: None,
+            right_prompt: None,
             images: InlineImages::new(0),
+            triggers: triggers::TriggerState::default(),
             term,
         };
         vt.set_image_memory(DEFAULT_IMAGE_MEMORY)?;
@@ -466,6 +474,7 @@ impl Vt {
                         .replies
                         .extend_from_slice(reply.as_bytes());
                 }
+                Some(Sniffed::RightPrompt) => self.right_prompt = self.track_cursor(),
                 Some(Sniffed::Image(_)) | None => {}
             }
         }
@@ -530,13 +539,17 @@ impl Vt {
     /// starts.
     fn on_sniffed(&mut self, event: &VtEvent) -> Option<String> {
         match event {
-            VtEvent::Semantic(SemanticMark::PromptStart { .. }) => self.add_prompt_mark(),
+            VtEvent::Semantic(SemanticMark::PromptStart { .. }) => {
+                self.right_prompt = None;
+                self.add_prompt_mark();
+            }
             VtEvent::Semantic(SemanticMark::CommandStart) => {
                 self.command_start = self.track_cursor();
             }
             VtEvent::Semantic(SemanticMark::CommandExecuted) => {
                 let command_line = self.command_line();
                 self.command_start = None;
+                self.right_prompt = None;
                 self.last_output = self.track_cursor();
                 return command_line;
             }
@@ -558,17 +571,31 @@ impl Vt {
 
     /// The text from the end of the prompt to the cursor, where the output starts.
     fn command_line(&self) -> Option<String> {
-        let start = self.command_start.as_ref()?.snapshot(&self.term).ok()??;
+        let start_ref = self.command_start.as_ref()?;
+        let start = start_ref.snapshot(&self.term).ok()??;
         let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
         // The command ends before the cursor: on the row above when it is at the start of
         // a row, as after the shell's newline.
-        let end = match x.checked_sub(1) {
+        let mut end = match x.checked_sub(1) {
             Some(x) => PointCoordinate { x, y: y.into() },
             None => PointCoordinate {
                 x: self.size.cols - 1,
                 y: u32::from(y.checked_sub(1)?),
             },
         };
+        // A right prompt drawn after the input is not part of the command.
+        let active = |r: &TrackedGridRef| r.point(PointSpace::Active).ok().flatten();
+        if let (Some(begin), Some(right)) =
+            (active(start_ref), self.right_prompt.as_ref().and_then(active))
+            && (begin.y, begin.x) < (right.y, right.x)
+            && (right.y, right.x) <= (end.y, end.x)
+            && right.x > 0
+        {
+            end = PointCoordinate {
+                x: right.x - 1,
+                y: right.y,
+            };
+        }
         let end = self.term.grid_ref(Point::Active(end)).ok()?;
         let selection = Selection::new(start, end, false);
         let options = FormatOptions::new()
@@ -601,6 +628,10 @@ impl Vt {
         let Some(at) = self.track_cursor() else {
             return;
         };
+        self.push_mark(at);
+    }
+
+    fn push_mark(&mut self, at: TrackedGridRef) {
         self.marks.retain(|mark| mark.at.has_value());
         if self.marks.len() >= MAX_PROMPT_MARKS {
             self.marks.remove(0);
@@ -662,10 +693,55 @@ impl Vt {
         at_prompt
     }
 
+    /// Output lines completed since the last call, for triggers: at most about
+    /// `budget_rows` rows (older ones beyond are skipped and counted), then with `partial`
+    /// the cursor's unfinished line when it changed. The alternate screen is not scanned.
+    pub fn trigger_lines(&mut self, budget_rows: u64, partial: bool) -> TriggerLines {
+        let alt = self.alt_screen();
+        self.triggers.lines(&self.term, alt, budget_rows, partial)
+    }
+
+    /// Highlight bytes `bytes` of `line` (from batch `batch`, the latest) in `color`, its
+    /// text in `text` if set. Returns whether the line is still there to highlight.
+    pub fn add_trigger_highlight(
+        &mut self,
+        batch: u64,
+        line: &OutputLine,
+        bytes: Range<usize>,
+        color: Rgb,
+        text: Option<Rgb>,
+    ) -> bool {
+        let Some(span) = self.triggers.locate(&self.term, batch, line, bytes) else {
+            return false;
+        };
+        let added = self.triggers.add_highlight(&self.term, span, color, text);
+        if added {
+            self.touch();
+        }
+        added
+    }
+
+    /// Put a mark (like a prompt mark, without an exit status) on the first row of `line`.
+    pub fn add_trigger_mark(&mut self, batch: u64, line: &OutputLine) -> bool {
+        let first = line.text().chars().next().map_or(1, char::len_utf8);
+        let Some((start, _)) = self.triggers.locate(&self.term, batch, line, 0..first) else {
+            return false;
+        };
+        let Some(at) = text::point(&self.term, 0, start.row)
+            .and_then(|at| self.term.track_grid_ref(at).ok())
+        else {
+            return false;
+        };
+        self.push_mark(at);
+        self.touch();
+        true
+    }
+
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.term.reset();
         self.marks.clear();
+        self.triggers.clear_highlights();
         self.touch();
     }
 
@@ -1332,6 +1408,7 @@ impl Vt {
             prompts,
             matches,
             active_match,
+            triggers: self.triggers.visible(scrollbar.offset, rows),
         }
     }
 }

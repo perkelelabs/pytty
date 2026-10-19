@@ -104,9 +104,42 @@ pub(crate) struct DrawList<'a> {
     pub badge: Option<[f32; 4]>,
 }
 
+/// Called with the host time (seconds) at which a frame reached the display.
+#[cfg(target_os = "macos")]
+pub(crate) type PresentTrace = Box<dyn FnOnce(f64) + Send>;
+
+/// GPU errors raised on this thread while the scope is open (see [`Backend::error_scope`]).
+pub(crate) struct ErrorScope(Box<dyn FnOnce() -> Option<String>>);
+
+impl ErrorScope {
+    /// Closes the scope; the first error raised while it was open.
+    pub fn finish(self) -> Option<String> {
+        (self.0)()
+    }
+}
+
 pub(crate) trait Backend: Send {
     /// Largest texture side the device supports.
     fn max_texture_size(&self) -> u32;
+
+    /// Collects the GPU errors (validation, out of memory, internal) of the work that follows
+    /// on this thread until the scope is finished, instead of failing elsewhere.
+    fn error_scope(&self) -> ErrorScope;
+
+    /// The device is gone (driver reset, GPU removed): nothing this backend does shows.
+    fn device_lost(&self) -> bool;
+
+    /// Reports when the next presented frame reaches the display.
+    #[cfg(target_os = "macos")]
+    fn trace_next_present(&mut self, trace: PresentTrace);
+
+    /// Makes the next frame fail GPU validation.
+    #[cfg(test)]
+    fn break_next_frame(&mut self);
+
+    /// Destroys the device, as a GPU reset would.
+    #[cfg(test)]
+    fn lose_device(&mut self);
 
     /// GPU buffers and textures created so far (see [`crate::Renderer::gpu_allocations`]).
     fn gpu_allocations(&self) -> u64;
@@ -140,9 +173,8 @@ pub(crate) trait Backend: Send {
     /// Replaces the badge texture (sRGB RGBA8, straight alpha, `size` px), or removes it.
     fn set_badge(&mut self, badge: Option<([u32; 2], &[u8])>);
 
-    /// Draws and presents a frame; `false` when it was skipped (occluded, or with `wait`
-    /// false, no drawable free right now).
-    fn draw(&mut self, list: &DrawList<'_>, wait: bool) -> Result<bool, RenderError>;
+    /// Draws and presents a frame, unless the window is occluded or no drawable frees up.
+    fn draw(&mut self, list: &DrawList<'_>) -> Result<(), RenderError>;
 
     /// The pixels of the last frame (offscreen targets only).
     fn read_pixels(&mut self) -> Result<Image, RenderError>;
@@ -153,6 +185,75 @@ pub(crate) trait Backend: Send {
 
     #[cfg(target_os = "linux")]
     fn release_dmabuf(&mut self, id: u64);
+}
+
+/// Stands in for a backend that could not be (re)created: draws fail, so the renderer tries
+/// again on the next frame.
+pub(crate) struct Unavailable;
+
+impl Backend for Unavailable {
+    fn max_texture_size(&self) -> u32 {
+        2048
+    }
+
+    fn error_scope(&self) -> ErrorScope {
+        ErrorScope(Box::new(|| None))
+    }
+
+    fn device_lost(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn trace_next_present(&mut self, _: PresentTrace) {}
+
+    #[cfg(test)]
+    fn break_next_frame(&mut self) {}
+
+    #[cfg(test)]
+    fn lose_device(&mut self) {}
+
+    fn gpu_allocations(&self) -> u64 {
+        0
+    }
+
+    fn resize(&mut self, _: u32, _: u32) {}
+
+    fn resize_atlas(&mut self, _: AtlasKind, _: u32) {}
+
+    fn upload_atlas(&mut self, _: AtlasKind, _: [u32; 2], _: [u32; 2], _: &[u8]) {}
+
+    fn resize_grid(&mut self, _: u16, _: u16, _: u32) {}
+
+    fn upload_backgrounds(&mut self, _: u16, _: &[[u8; 4]]) {}
+
+    fn upload_row(&mut self, _: u16, _: &[Quad]) {}
+
+    fn upload_image(&mut self, _: &ImageData, _: bool) {}
+
+    fn remove_image(&mut self, _: u64) {}
+
+    fn image_size(&self, _: u64) -> Option<[u32; 2]> {
+        None
+    }
+
+    fn set_badge(&mut self, _: Option<([u32; 2], &[u8])>) {}
+
+    fn draw(&mut self, _: &DrawList<'_>) -> Result<(), RenderError> {
+        Err(RenderError::DeviceLost)
+    }
+
+    fn read_pixels(&mut self) -> Result<Image, RenderError> {
+        Err(RenderError::DeviceLost)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dmabuf(&mut self) -> Option<crate::DmabufFrame> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_dmabuf(&mut self, _: u64) {}
 }
 
 /// Converts straight-alpha sRGB RGBA8 to alpha premultiplied in linear light, still

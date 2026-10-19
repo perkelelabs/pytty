@@ -33,8 +33,20 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
+| `adapter_info() -> AdapterInfo` | The GPU a renderer in a window would use (Metal, Direct3D 12, Vulkan; else the offscreen fallback), without creating a device or surface: name, API, whether it is a software rasterizer, driver. Displays as "Apple M5 Pro (Metal)" or "llvmpipe (LLVM 22.1.8, 128 bits) (Vulkan, software)". For `kukka doctor`. |
 
 Use one `Renderer` per terminal surface (pane); they share one GPU device per process.
+
+**GPU errors.** wgpu panics on errors nobody captures, so every frame (`render`,
+`try_render`) and `read_pixels` collects its GPU errors (validation, out of memory,
+internal) in error scopes, and the shared device logs any other error instead of panicking.
+A frame that hits one returns `RenderError::Gpu`; a lost device (driver reset, GPU
+removed) makes the next frame return `RenderError::DeviceLost`. Either way the renderer
+starts over by itself at the next frame: a new backend, on a new device if the old one is
+lost, glyphs rasterized and rows built again. Images are gone until sent again, so after
+such an error give the renderer a new `Frame` (`Frame::default()`): the core then sends
+everything again, images included. Recreating the renderer is not needed. If no device can be
+created, every frame fails with `DeviceLost` and the next one tries again.
 
 **Threading contract.** `Renderer` is `Send` but not `Sync`:
 
@@ -82,7 +94,9 @@ follows the platform: on macOS the system's font smoothing setting, elsewhere of
 `bold_family`, `italic_family` and `bold_italic_family` (drawn instead of the first of
 `families` for that style; bold italic falls back to the italic, then the bold family), and
 `variations` (variable font axes for the configured families, `"wdth=87.5"`; weight comes
-from `weight` and `bold_weight`).
+from `weight` and `bold_weight`). `kukka_text::family_for_postscript_name` turns PostScript
+names (iTerm2's font settings: `"JetBrainsMono-Bold"`) into installed family names
+(CoreText, DirectWrite font sets, fontconfig); SF Mono's fonts answer "SF Mono".
 
 ## Surface targets
 
@@ -288,8 +302,8 @@ shows exactly the configured colour at 50 %.
 | Concern | Implementation |
 |---|---|
 | Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic, the style's own family first when one is configured. Variable fonts get explicit values for every axis: the configured `variations`, otherwise the weight and slant asked for (fontique asks for italic as `slnt=14`, which leans left, so it is negated) or the default; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
-| Per-codepoint fallback | First the regular family for a style with a family of its own, then the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString`, Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
-| Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts. ZWJ in other scripts (Indic, Arabic) stays with the text font. |
+| Per-codepoint fallback | First the regular family for a style with a family of its own, then the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString` from the style's primary face (opened from its file, not by name: SF Mono's hidden family ".SF NS Mono" would open as Times New Roman, whose list has serif CJK fonts; SF Mono's own gives PingFang), Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
+| Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts, Segoe UI Symbol on Windows (DirectWrite's fallback alone answers with Segoe UI Emoji). ZWJ in other scripts (Indic, Arabic) stays with the text font. |
 | Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Default ignorables (variation selectors, ZWJ) are removed after shaping, so they never draw on their own. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells, and scaled down to them when wider. Shaped runs are cached by content. |
 | Nerd Font icons | Work out of the box: Symbols Nerd Font 3.5.1 (the non-Mono variant Ghostty bundles, 2.5 MB; licenses in [licenses.md](licenses.md)) is compiled in with `include_bytes!` and parsed only when a character falls back to it; a configured or patched Nerd Font still wins. Every codepoint the Nerd Fonts patcher places (10 624 in Nerd Fonts 3.5.1: private use icons, powerline extras, a few symbols) gets the patcher's rule, from whichever font draws it: sized to the cell width or the icon height (between cap and line height), centred, or stretched to the full cell for powerline shapes, with icon groups keeping their relative sizes. The rules are generated into `kukka-text/src/icons/table.rs` by `scripts/nerd_fonts.py` from font-patcher and Symbols Nerd Font, the way Ghostty does (identical to Ghostty's table for Nerd Fonts 3.4.0), and applied with a port of Ghostty's constraint code: the glyph's exact outline bounds map to their place in the cell, rasterized at that scale (horizontally stretched if need be) from a fractional pen position. A one-cell symbol (private use, arrows, dingbats, emoticons and other symbol blocks) followed by a blank cell may draw into it, unless the previous cell holds a symbol too (Ghostty's rule); other symbols are only scaled down to fit that room. |
 | Metrics | `skrifa`: cell width = widest printable ASCII advance, height = ascent + descent + line gap, rounded to integers; baseline centred. Underline and strikethrough from `post`/`OS/2`, never thinner than about the stem width (size / 15), so lines are not hairlines on HiDPI. |
@@ -324,7 +338,7 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 
 | Test | Covers |
 |---|---|
-| `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, ignorables (VS15, ZWJ) never drawing on their own, fallback glyphs staying inside their cells, every sprite codepoint draws, Nerd Font icons from the built-in fallback filling and centred in their cell, growing into a blank cell, powerline extras stretched to the full height. |
+| `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, ignorables (VS15, ZWJ) never drawing on their own, fallback glyphs staying inside their cells, every sprite codepoint draws, Nerd Font icons from the built-in fallback filling and centred in their cell, growing into a blank cell, powerline extras stretched to the full height; on macOS, "SF Mono" drawing every style from the system's SF Mono and falling back to PingFang for Chinese. |
 | `kukka-text` `tests/style_families.rs` | A bold family drawing bold and bold italic text, and the regular family supplying what it lacks before the platform fallback. A process of its own, as it registers a second font file. |
 | `kukka-text` unit tests | Icon rule lookup and constraint math, the two-cell symbol rule, every rasterizer moving glyphs by fractional pen offsets and stretching them alike, parsing `variations`, configured axes over synthesized ones, and bold italic's family fallback. |
 | `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
@@ -333,7 +347,7 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, `try_render`, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |
 | `kukka-render` `tests/threads.rs` | Pane A rendering on one thread while pane B resizes and renders on another, offscreen everywhere and with real `CAMetalLayer` surfaces on macOS (the case that used to panic in `Surface::configure`). |
-| `kukka-render` unit tests | Atlas growth to the limit, LRU eviction, clearing; image premultiplication. |
+| `kukka-render` unit tests | Atlas growth to the limit, LRU eviction, clearing; image premultiplication; a forced validation error failing the frame with `RenderError::Gpu` (no panic) and a destroyed device, each followed by a frame identical to the one before (the renderer started over, on a new device after the loss). |
 
 Goldens live per platform in `crates/kukka-render/tests/golden/{macos,linux}` because each
 platform rasterizes with its own stack and fallback fonts. They use the bundled JetBrains Mono
@@ -341,12 +355,22 @@ platform rasterizes with its own stack and fallback fonts. They use the bundled 
 fonts do not matter; CJK and emoji come from the system, so an OS update that changes those
 fonts needs a golden update. A mismatch
 writes `<name>.actual.png` and `<name>.diff.png` under the cargo target dir (the failure
-message has the path). Tolerance: channel difference 16 on at most 0.1 % of the pixels.
-Windows has no goldens yet (no Windows runner); it is type-checked and linted with `cargo xwin`.
+message has the path), and so does a missing golden (`<name>.actual.png`). Tolerance: channel
+difference 16 on at most 0.1 % of the pixels. Windows goldens come from CI (real Windows,
+WARP): the `windows-goldens-<target>` artifact holds each failing or missing scene's
+`.actual.png`; review them and commit them under `tests/golden/windows/`. One set serves x64
+and arm64: they differ only in a few emoji pixels, well within the tolerance.
+
+Windows text compared with the other platforms (same JetBrains Mono coverage): 8.5 % more ink
+than macOS for light text on dark backgrounds and 3 % more for dark text on white, from
+DirectWrite's gamma alpha correction and enhanced contrast as Windows Terminal applies them
+(Linux is within 1-1.5 % of macOS). Colour emoji are Segoe UI Emoji's, and flags show as
+regional letters, as everywhere on Windows.
 
 ## Known gaps
 
-- Windows has no golden images and no runtime test on real Windows yet. Under Wine (see
+- Windows goldens cover the scenes of CI run 4; text-presentation emoji (now drawn from Segoe
+  UI Symbol, monochrome) and later scenes wait for the next run's artifacts. Under Wine (see
   [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen rendering
   work; variable-font instances and colour emoji depend on Windows itself.
 - Linux dmabufs are LINEAR only and `render()` waits for the GPU instead of exporting a sync

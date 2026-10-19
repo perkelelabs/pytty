@@ -3,7 +3,7 @@
 //! queue, as wgpu's own surface does. What differs is acquisition: `nextDrawable` blocks
 //! until Core Animation frees a drawable, which with heavy output kept render threads
 //! waiting most of the time. A helper thread fetches each next drawable ahead, so the render
-//! thread finds one ready or, in `try_render`, skips the frame without blocking.
+//! thread usually finds one ready.
 //!
 //! Drawables are not counted from Metal's presented handlers: Core Animation frees a drawable
 //! 6 to 16 ms before the handler of the frame replacing it runs (measured with
@@ -13,6 +13,7 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -25,6 +26,7 @@ use wgpu::hal::api::Metal;
 use super::gpu::Gpu;
 use super::output::FrameTarget;
 use crate::RenderError;
+use crate::backend::PresentTrace;
 
 /// The drawables' format; frames render through an sRGB view of it, and the layer is told
 /// its colours are sRGB.
@@ -140,8 +142,8 @@ impl MetalOutput {
     }
 
     /// The next drawable to draw a frame into, `None` to skip the frame: the window is
-    /// occluded, or no drawable is free within [`WAIT`] (`wait`) or right now (not `wait`).
-    pub fn acquire(&mut self, gpu: &Gpu, background: [f32; 4], wait: bool) -> Result<Option<FrameTarget>, RenderError> {
+    /// occluded, or no drawable is free within [`WAIT`].
+    pub fn acquire(&mut self, gpu: &Gpu, background: [f32; 4]) -> Result<Option<FrameTarget>, RenderError> {
         self.set_backdrop(background);
         let opaque = background[3] >= 1.0;
         if opaque != self.opaque {
@@ -151,7 +153,7 @@ impl MetalOutput {
         if occluded(&self.layer.0) {
             return Ok(None);
         }
-        let Some(drawable) = self.take(wait.then_some(WAIT)) else { return Ok(None) };
+        let Some(drawable) = self.take() else { return Ok(None) };
         let raw = drawable.0.0.texture();
         let (width, height) = (raw.width() as u32, raw.height() as u32);
         let extent = wgpu::hal::CopyExtent { width, height, depth: 1 };
@@ -175,13 +177,13 @@ impl MetalOutput {
             )
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(VIEW_FORMAT), ..Default::default() });
-        Ok(Some(FrameTarget { view, present: Some(super::output::Present::Drawable(drawable)) }))
+        Ok(Some(FrameTarget { view, present: Some(super::output::Present::Drawable(drawable, None)) }))
     }
 
-    /// Takes the ready drawable, waiting up to `wait` for one. Drawables of an older size
+    /// Takes the ready drawable, waiting up to [`WAIT`] for one. Drawables of an older size
     /// (fetched before a resize) are dropped, which hands them back to Core Animation.
-    fn take(&self, wait: Option<Duration>) -> Option<Drawable> {
-        let deadline = wait.map(|wait| Instant::now() + wait);
+    fn take(&self) -> Option<Drawable> {
+        let deadline = Instant::now() + WAIT;
         let mut slot = self.fetcher.lock();
         loop {
             if let Some(drawable) = slot.ready.take() {
@@ -193,7 +195,7 @@ impl MetalOutput {
                 }
                 continue;
             }
-            let left = deadline?.checked_duration_since(Instant::now())?;
+            let left = deadline.checked_duration_since(Instant::now())?;
             slot = self.fetcher.changed.wait_timeout(slot, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
@@ -201,12 +203,24 @@ impl MetalOutput {
     /// Presents `drawable` once the commands submitted so far (the frame drawing into it)
     /// have run. Inside a Core Animation transaction when the frontend asked for one
     /// (`presentsWithTransaction`, live resize).
-    pub fn present(&self, drawable: Drawable) {
+    pub fn present(&self, drawable: Drawable, trace: Option<PresentTrace>) {
         let Some(buffer) = self.queue.0.commandBuffer() else {
             log::warn!("no Metal command buffer to present with");
             return;
         };
         let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable.0.0);
+        if let Some(trace) = trace {
+            // The block may be called only once, but Metal wants a reusable one.
+            let trace = Mutex::new(Some(trace));
+            let handler = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                if let Some(trace) = trace.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                    // SAFETY: Metal passes the presented drawable.
+                    trace(unsafe { drawable.as_ref() }.presentedTime());
+                }
+            });
+            // SAFETY: added before the drawable is presented; Metal copies the block.
+            unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&handler)) };
+        }
         if self.layer.0.presentsWithTransaction() {
             buffer.commit();
             buffer.waitUntilScheduled();

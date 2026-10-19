@@ -255,3 +255,94 @@ fn config_reference_is_current() {
         "docs/config.md is stale: run `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`"
     );
 }
+
+#[test]
+fn badge_cursor_guide_and_background_image() {
+    let (theme, _) = Config::default().theme(Appearance::Dark, None);
+    assert_eq!(
+        theme.cursor_guide, None,
+        "off by default, even with a colour"
+    );
+    assert_eq!(theme.badge_color, None);
+    let config = Config::from_toml(
+        "[terminal]\ncursor_guide = true\n[badge]\nopacity = 0.5\nposition = \"bottom-left\"\n[colors]\nbadge = \"red\"\n[background]\nimage = \"~/bg.png\"\nfit = \"tile\"\n[profiles.p]\nbackground_image = \"/p.png\"\n",
+    )
+    .unwrap();
+    let (theme, _) = config.theme(Appearance::Dark, None);
+    assert_eq!(theme.cursor_guide, Some(crate::theme::CURSOR_GUIDE));
+    assert_eq!(theme.badge_color, Some(Rgb::new(0xff, 0, 0)));
+    assert!((theme.badge_alpha - 0.5).abs() < f32::EPSILON);
+    assert_eq!(theme.badge_position, kukka_frame::BadgePosition::BottomLeft);
+    let image = config.background_image(None).unwrap();
+    assert!(image.path.ends_with("bg.png"));
+    assert_eq!(image.fit, kukka_frame::ImageFit::Tile);
+    assert_eq!(
+        config.background_image(Some("p")).unwrap().path,
+        Path::new("/p.png")
+    );
+    assert_eq!(Config::default().background_image(None), None);
+}
+
+#[test]
+fn default_path_honours_overrides_and_flatpak() {
+    let native = || Some(PathBuf::from("/home/me/.config"));
+    let env = |vars: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            vars.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    };
+    let host = &[("HOST_XDG_CONFIG_HOME", "/home/me/.config")];
+    assert_eq!(
+        resolve_default_path(env(&[]), false, native),
+        Some(PathBuf::from("/home/me/.config/kukka/config.toml"))
+    );
+    let flatpak_private = || Some(PathBuf::from("/home/me/.var/app/dev.kukka.Kukka/config"));
+    assert_eq!(
+        resolve_default_path(env(host), true, flatpak_private),
+        Some(PathBuf::from("/home/me/.config/kukka/config.toml")),
+        "the host's config inside Flatpak"
+    );
+    assert_eq!(
+        resolve_default_path(env(host), false, || Some(PathBuf::from("/x"))),
+        Some(PathBuf::from("/x/kukka/config.toml")),
+        "HOST_XDG_CONFIG_HOME only counts inside Flatpak"
+    );
+    assert_eq!(
+        resolve_default_path(env(&[]), true, flatpak_private),
+        Some(PathBuf::from(
+            "/home/me/.var/app/dev.kukka.Kukka/config/kukka/config.toml"
+        ))
+    );
+    let both = &[
+        ("KUKKA_CONFIG", "/tmp/k.toml"),
+        ("HOST_XDG_CONFIG_HOME", "/h"),
+    ];
+    assert_eq!(
+        resolve_default_path(env(both), true, native),
+        Some(PathBuf::from("/tmp/k.toml"))
+    );
+}
+
+/// The shortcut table in `docs/user-guide.md` is generated from the action table; run with
+/// `KUKKA_BLESS=1` to update it.
+#[test]
+fn user_guide_shortcuts_are_current() {
+    const BEGIN: &str = "<!-- shortcuts:begin (generated, see config/reference.rs) -->\n";
+    const END: &str = "<!-- shortcuts:end -->";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/user-guide.md");
+    let guide = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let start = guide.find(BEGIN).expect("begin marker") + BEGIN.len();
+    let end = guide.find(END).expect("end marker");
+    let generated = reference::shortcuts_markdown();
+    if std::env::var_os("KUKKA_BLESS").is_some() {
+        let updated = format!("{}{generated}{}", &guide[..start], &guide[end..]);
+        std::fs::write(&path, updated).unwrap();
+        return;
+    }
+    assert!(
+        guide[start..end] == generated,
+        "docs/user-guide.md shortcuts are stale: run `KUKKA_BLESS=1 cargo test -p kukka-core user_guide`"
+    );
+}

@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos,
+    GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer,
+    SetWindowPos,
 };
 
 use super::super::capture;
@@ -75,7 +76,11 @@ impl Script {
             steps.push_back(format!("shot {}", path.display()));
             steps.push_back("quit".into());
         }
-        Some(Self { steps, waiting: Waiting::None, failed: false })
+        Some(Self {
+            steps,
+            waiting: Waiting::None,
+            failed: false,
+        })
     }
 }
 
@@ -90,7 +95,9 @@ impl Window {
 
     /// One timer tick: finish a pending wait, or run the next step.
     pub(super) fn script_tick(self: &Rc<Self>) {
-        let Some(mut script) = self.script.borrow_mut().take() else { return };
+        let Some(mut script) = self.script.borrow_mut().take() else {
+            return;
+        };
         let done = self.advance(&mut script);
         if done {
             // SAFETY: our own timer.
@@ -112,7 +119,10 @@ impl Window {
                 } else if since.elapsed() > EXPECT_TIMEOUT {
                     let screen = self.focused_screen_text();
                     let shown: Vec<&str> = screen.lines().filter(|l| !l.is_empty()).collect();
-                    log!("debug script: expected {text:?}, screen was:\n{}", shown.join("\n"));
+                    log!(
+                        "debug script: expected {text:?}, screen was:\n{}",
+                        shown.join("\n")
+                    );
                     script.failed = true;
                     return true;
                 } else {
@@ -139,18 +149,38 @@ impl Window {
             }
             Waiting::None => {}
         }
-        let Some(line) = script.steps.pop_front() else { return true };
+        let Some(line) = script.steps.pop_front() else {
+            return true;
+        };
         let (step, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         log!("debug script: {line}");
         match step {
             "do" => self.perform(arg, None),
             "type" => self.script_type(arg),
-            "expect" => script.waiting = Waiting::Expect { text: arg.to_owned(), since: Instant::now() },
-            "expectlog" => script.waiting = Waiting::ExpectLog { text: arg.to_owned(), since: Instant::now() },
-            "settle" => script.waiting = Waiting::Settle { quiet: 0, since: Instant::now() },
+            "expect" => {
+                script.waiting = Waiting::Expect {
+                    text: arg.to_owned(),
+                    since: Instant::now(),
+                }
+            }
+            "expectlog" => {
+                script.waiting = Waiting::ExpectLog {
+                    text: arg.to_owned(),
+                    since: Instant::now(),
+                }
+            }
+            "settle" => {
+                script.waiting = Waiting::Settle {
+                    quiet: 0,
+                    since: Instant::now(),
+                }
+            }
             "select" => self.script_select(arg),
             "preedit" => {
-                self.set_preedit(Preedit { text: arg.to_owned(), cursor: arg.encode_utf16().count() });
+                self.set_preedit(Preedit {
+                    text: arg.to_owned(),
+                    cursor: arg.encode_utf16().count(),
+                });
                 self.update_ime_position();
             }
             "commit" => {
@@ -167,7 +197,11 @@ impl Window {
                 }
             }
             "settings" => self.app.open_settings(),
-            "shotsettings" => match self.app.settings_window().map(|h| capture::window_png(h, &[], arg.as_ref())) {
+            "shotsettings" => match self
+                .app
+                .settings_window()
+                .map(|h| capture::window_png(h, &[], arg.as_ref()))
+            {
                 Some(Ok((w, h))) => log!("debug script: saved {arg} ({w}x{h})"),
                 Some(Err(err)) => {
                     log!("debug script: settings screenshot failed: {err}");
@@ -203,7 +237,9 @@ impl Window {
 
     fn focused_screen_text(&self) -> String {
         let st = self.state.borrow();
-        let Some(view) = st.focused_pane().and_then(|p| st.panes.get(&p)) else { return String::new() };
+        let Some(view) = st.focused_pane().and_then(|p| st.panes.get(&p)) else {
+            return String::new();
+        };
         let mut pane = render::lock(&view.shared);
         // Same frame and lock as the render thread, so dirty tracking stays intact.
         if pane.session.needs_render() {
@@ -245,7 +281,10 @@ impl Window {
                     self.send_text(&std::mem::take(&mut plain));
                 }
                 self.send_key(&KeyEvent::press(code, Mods::empty()));
-                self.send_key(&KeyEvent { action: KeyAction::Release, ..KeyEvent::press(code, Mods::empty()) });
+                self.send_key(&KeyEvent {
+                    action: KeyAction::Release,
+                    ..KeyEvent::press(code, Mods::empty())
+                });
             }
         }
         if !plain.is_empty() {
@@ -254,18 +293,28 @@ impl Window {
     }
 
     fn script_select(&self, arg: &str) {
-        let n: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let n: Vec<f32> = arg
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
         let [c1, r1, c2, r2] = n[..] else {
             log!("debug script: select needs 4 numbers");
             return;
         };
-        let Some(pane) = self.focused_pane() else { return };
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
         let cell = {
             let st = self.state.borrow();
             st.panes.get(&pane).and_then(|v| {
                 let shared = render::lock(&v.shared);
                 let size = shared.session.size();
-                shared.renderer.as_ref().map(|r| (r.cell_size(), (size.padding_x as f32, size.padding_y as f32)))
+                shared.renderer.as_ref().map(|r| {
+                    (
+                        r.cell_size(),
+                        (size.padding_x as f32, size.padding_y as f32),
+                    )
+                })
             })
         };
         let ((cw, ch), (px, py)) = cell.unwrap_or(((8, 16), (0.0, 0.0)));
@@ -279,7 +328,10 @@ impl Window {
     }
 
     fn script_resize(&self, arg: &str) {
-        let n: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let n: Vec<f32> = arg
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
         let [w, h] = n[..] else {
             log!("debug script: resize needs width and height");
             return;
@@ -289,7 +341,9 @@ impl Window {
         // SAFETY: geometry queries and a resize of our own window; no borrows held.
         unsafe {
             let (mut window, mut client) = (Default::default(), Default::default());
-            if GetWindowRect(hwnd, &mut window).is_err() || GetClientRect(hwnd, &mut client).is_err() {
+            if GetWindowRect(hwnd, &mut window).is_err()
+                || GetClientRect(hwnd, &mut client).is_err()
+            {
                 return;
             }
             let window: windows::Win32::Foundation::RECT = window;

@@ -517,3 +517,47 @@ impl Child {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Arguments survive the trip through a command line as Windows programs split it.
+    #[test]
+    fn command_lines_split_back_into_the_arguments() {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+        use windows::core::PCWSTR;
+
+        let args: Vec<OsString> = [
+            "-NoExit",
+            "-Command",
+            ". 'C:\\Program Files\\kukka\\kukka.ps1'",
+            "",
+            "say \"hi\"",
+            "C:\\dir with space\\",
+            "back\\\\slashes\\\"quote",
+            "tab\there",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let program = OsStr::new("C:\\Program Files\\PowerShell\\7\\pwsh.exe");
+        let line = command_line(program, &args);
+        let mut count = 0;
+        // SAFETY: `line` is NUL-terminated; the result is freed with LocalFree below.
+        let argv = unsafe { CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut count) };
+        assert!(!argv.is_null());
+        // SAFETY: CommandLineToArgvW returned `count` valid strings.
+        let split: Vec<OsString> = (0..count as usize)
+            .map(|i| unsafe { OsString::from_wide((*argv.add(i)).as_wide()) })
+            .collect();
+        // SAFETY: allocated by CommandLineToArgvW.
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(argv.cast())));
+        }
+        assert_eq!(split[0], program);
+        assert_eq!(&split[1..], &args[..]);
+    }
+}

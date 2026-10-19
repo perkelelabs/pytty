@@ -21,6 +21,8 @@ pub(super) struct TmuxClient {
     gateway: Arc<Gateway>,
     /// tmux window id to the tab showing it.
     tabs: HashMap<u32, TabId>,
+    /// The tmux session attached to.
+    session: Option<u32>,
     /// The size last asked of tmux (`refresh-client -C`).
     client_size: Option<(u16, u16)>,
     /// Rows tmux keeps from that size for itself (the status line).
@@ -49,6 +51,7 @@ impl Workspace {
                 gateway_pane,
                 gateway,
                 tabs: HashMap::new(),
+                session: None,
                 client_size: None,
                 status_rows: 0,
             });
@@ -128,12 +131,16 @@ impl Workspace {
                     self.focus_pane(pane);
                 }
             }
-            // Another session's windows: show the new one's from scratch.
-            Message::SessionChanged { .. } => {
-                for tab in std::mem::take(&mut self.tmux[client].tabs).into_values() {
-                    self.close_tmux_tab(tab);
+            // Switched to another session: show its windows instead. (The first one is the
+            // session attached to, already being listed.)
+            Message::SessionChanged { session, .. } => {
+                let previous = self.tmux[client].session.replace(session);
+                if previous.is_some_and(|previous| previous != session) {
+                    for tab in std::mem::take(&mut self.tmux[client].tabs).into_values() {
+                        self.close_tmux_tab(tab);
+                    }
+                    self.list_tmux_windows(client, None);
                 }
-                self.list_tmux_windows(client, None);
             }
             Message::Exit { .. } | Message::Output { .. } | Message::Reply { .. } | Message::End => {
             }
@@ -491,8 +498,38 @@ impl Workspace {
         }
     }
 
+    /// The user focused a tmux pane: make it tmux's active pane and window too, so tmux
+    /// (and the next attach) agrees.
+    pub(super) fn select_tmux_pane(&self, pane: PaneId) {
+        let Some(tmux) = self.panes.get(&pane).and_then(|p| p.tmux) else {
+            return;
+        };
+        if let Some(client) = self.tmux_client(tmux.gateway) {
+            let pane = tmux.pane;
+            client
+                .gateway
+                .send(&format!("select-window -t %{pane}"), Request::Ignore);
+            client
+                .gateway
+                .send(&format!("select-pane -t %{pane}"), Request::Ignore);
+        }
+    }
+
     /// Whether `tab` shows a tmux window (tmux owns its layout).
     pub(super) fn is_tmux_tab(&self, tab: TabId) -> bool {
         self.tmux.iter().any(|c| c.tabs.values().any(|t| *t == tab))
+    }
+
+    /// A window with tmux's tabs is closing: their clients detach (tmux keeps running).
+    pub(super) fn detach_tmux_in(&self, window: WindowId) {
+        for client in &self.tmux {
+            let shown = client
+                .tabs
+                .values()
+                .any(|&tab| self.window_of_tab(tab) == Some(window));
+            if shown {
+                client.gateway.send("detach-client", Request::Ignore);
+            }
+        }
     }
 }

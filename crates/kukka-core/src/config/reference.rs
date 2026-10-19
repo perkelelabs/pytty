@@ -25,6 +25,9 @@ keeping your comments and formatting.
 | macOS, Linux | `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) |
 | Windows | `%APPDATA%\\kukka\\config.toml` | `themes\\` next to the config file | `%LOCALAPPDATA%\\kukka` |
 
+`KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
+(`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native install's.
+
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
@@ -206,4 +209,43 @@ fn kind_text(kind: OptionKind) -> String {
         OptionKind::ColorList => "list of colours".into(),
         OptionKind::Table => "table".into(),
     }
+}
+
+/// The default shortcuts per platform as a Markdown table, from the core's action table
+/// (`docs/user-guide.md` embeds it between markers).
+pub fn shortcuts_markdown() -> String {
+    use crate::action::{Action, KeyBindings, Platform};
+    let platforms = [Platform::MacOs, Platform::Windows, Platform::Linux];
+    let bindings: Vec<KeyBindings> = platforms.iter().map(|p| KeyBindings::defaults(*p)).collect();
+    let rows: Vec<(String, [String; 3])> = Action::all()
+        .into_iter()
+        .map(|action| {
+            let cell = |i: usize| {
+                let labels: Vec<String> = bindings[i]
+                    .chords_for(action)
+                    .iter()
+                    .map(|chord| format!("`{}`", chord.label(platforms[i])))
+                    .collect();
+                labels.join(", ")
+            };
+            (action.title(), [cell(0), cell(1), cell(2)])
+        })
+        .filter(|(_, cells)| cells.iter().any(|c| !c.is_empty()))
+        .collect();
+    let same_pc = rows.iter().all(|(_, c)| c[1] == c[2]);
+    let mut out = String::new();
+    if same_pc {
+        out.push_str("| Action | macOS | Windows and Linux |\n|---|---|---|\n");
+    } else {
+        out.push_str("| Action | macOS | Windows | Linux |\n|---|---|---|---|\n");
+    }
+    for (title, [mac, win, linux]) in rows {
+        let dash = |c: String| if c.is_empty() { "-".to_owned() } else { c };
+        if same_pc {
+            let _ = writeln!(out, "| {title} | {} | {} |", dash(mac), dash(win));
+        } else {
+            let _ = writeln!(out, "| {title} | {} | {} | {} |", dash(mac), dash(win), dash(linux));
+        }
+    }
+    out
 }

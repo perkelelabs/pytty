@@ -212,7 +212,7 @@ impl Constraint {
 /// Symbol-like characters (Ghostty's set): private use, arrows, dingbats, emoticons,
 /// miscellaneous symbols, enclosed alphanumerics and their supplement, miscellaneous symbols
 /// and pictographs, transport and map symbols.
-pub fn is_symbol(c: char) -> bool {
+pub(crate) fn is_symbol(c: char) -> bool {
     matches!(
         c as u32,
         0xE000..=0xF8FF

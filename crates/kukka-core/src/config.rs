@@ -68,6 +68,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub clipboard: ClipboardConfig,
     pub links: LinksConfig,
+    pub badge: BadgeConfig,
+    pub background: BackgroundConfig,
     pub restore: RestoreConfig,
     pub shell_integration: ShellIntegrationConfig,
     pub images: ImagesConfig,
@@ -172,6 +174,8 @@ section! {
         cursor_style: CursorStyleName = CursorStyleName::Block, "Cursor style";
         /// Blink the cursor.
         cursor_blink: bool = false, "Blinking cursor";
+        /// Highlight the cursor's row (colour: `colors.cursor_guide`).
+        cursor_guide: bool = false, "Cursor guide";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
         /// Close a pane when its program exits.
@@ -233,6 +237,52 @@ section! {
         search_match: Option<String> = None, "Search match", OptionKind::Color;
         /// The selected search match.
         search_match_active: Option<String> = None, "Current search match", OptionKind::Color;
+        /// Badge text; unset uses the foreground.
+        badge: Option<String> = None, "Badge", OptionKind::Color;
+        /// The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`.
+        cursor_guide: Option<String> = None, "Cursor guide", OptionKind::Color;
+    }
+}
+
+choice! {
+    /// The corner a badge sits in.
+    pub enum BadgeCorner {
+        TopRight => "top-right", "Top Right";
+        TopLeft => "top-left", "Top Left";
+        BottomRight => "bottom-right", "Bottom Right";
+        BottomLeft => "bottom-left", "Bottom Left";
+    }
+}
+
+section! {
+    /// `[badge]`: the large label in a pane's corner (profile `badge`, scripting, OSC 1337).
+    pub struct BadgeConfig {
+        /// Badge opacity, 0.0 to 1.0 (its colour is `colors.badge`).
+        opacity: f32 = 0.25, "Badge opacity", float(0.0, 1.0);
+        /// Corner it sits in.
+        position: BadgeCorner = BadgeCorner::TopRight, "Badge position";
+    }
+}
+
+choice! {
+    /// How a background image fills the pane.
+    pub enum ImageFitName {
+        Cover => "cover", "Fill (crop)";
+        Contain => "contain", "Fit";
+        Stretch => "stretch", "Stretch";
+        Tile => "tile", "Tile";
+    }
+}
+
+section! {
+    /// `[background]`: an image under the text.
+    pub struct BackgroundConfig {
+        /// Image file (PNG, JPEG...) under the text; `~` is your home. Unset: none.
+        image: Option<String> = None, "Background image";
+        /// How much the image covers the background colour, 0.0 to 1.0 (window opacity applies on top).
+        opacity: f32 = 0.5, "Image opacity", float(0.0, 1.0);
+        /// How the image fills the pane.
+        fit: ImageFitName = ImageFitName::Cover, "Image fit";
     }
 }
 
@@ -378,6 +428,15 @@ section! {
     }
 }
 
+/// A pane's background image, resolved from the config.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundImage {
+    pub path: PathBuf,
+    /// How much it covers the background colour, 0.0 to 1.0.
+    pub opacity: f32,
+    pub fit: kukka_frame::ImageFit,
+}
+
 /// A named set of overrides for new sessions.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -397,6 +456,8 @@ pub struct Profile {
     pub font_size: Option<f32>,
     /// Text drawn large and translucent in the pane's corner, e.g. `"PROD"`.
     pub badge: Option<String>,
+    /// Background image instead of `background.image`.
+    pub background_image: Option<String>,
     /// Switch panes to this profile automatically while one of these rules matches.
     pub when: Vec<ProfileRule>,
 }
@@ -494,10 +555,16 @@ const GENERAL: SectionInfo = SectionInfo {
 };
 
 impl Config {
-    /// The config file location for this platform.
+    /// The config file location: `$KUKKA_CONFIG` if set, else `kukka/config.toml` in the
+    /// platform's config directory. Inside Flatpak, whose `XDG_CONFIG_HOME` is private to the
+    /// app, the host's (`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native
+    /// install's.
     pub fn default_path() -> Option<PathBuf> {
-        let strategy = etcetera::choose_base_strategy().ok()?;
-        Some(strategy.config_dir().join("kukka").join("config.toml"))
+        resolve_default_path(
+            |key| std::env::var_os(key),
+            Path::new("/.flatpak-info").exists(),
+            || Some(etcetera::choose_base_strategy().ok()?.config_dir()),
+        )
     }
 
     /// Where state belongs (session restore, recent searches; never in the config):
@@ -589,6 +656,8 @@ impl Config {
             notifications,
             clipboard,
             links,
+            badge,
+            background,
             restore,
             shell_integration,
             images,
@@ -642,6 +711,12 @@ impl Config {
             &mut out,
         );
         links.collect_options(&defaults.links, section("links", "Links"), &mut out);
+        badge.collect_options(&defaults.badge, section("badge", "Badge"), &mut out);
+        background.collect_options(
+            &defaults.background,
+            section("background", "Background Image"),
+            &mut out,
+        );
         restore.collect_options(
             &defaults.restore,
             section("restore", "Session Restore"),
@@ -756,6 +831,13 @@ impl Config {
             bold_is_bright: self.terminal.bold_is_bright,
             minimum_contrast: self.terminal.minimum_contrast.max(1.0),
             background_opacity: self.window.opacity.clamp(0.0, 1.0),
+            badge_alpha: self.badge.opacity.clamp(0.0, 1.0),
+            badge_position: match self.badge.position {
+                BadgeCorner::TopRight => kukka_frame::BadgePosition::TopRight,
+                BadgeCorner::TopLeft => kukka_frame::BadgePosition::TopLeft,
+                BadgeCorner::BottomRight => kukka_frame::BadgePosition::BottomRight,
+                BadgeCorner::BottomLeft => kukka_frame::BadgePosition::BottomLeft,
+            },
             ..Theme::default()
         };
 
@@ -805,6 +887,11 @@ impl Config {
                 problems.push(self.diagnostic(&path, message));
             }
         }
+        // A colour alone does not turn the cursor guide on.
+        theme.cursor_guide = self
+            .terminal
+            .cursor_guide
+            .then(|| theme.cursor_guide.unwrap_or(crate::theme::CURSOR_GUIDE));
         (theme, problems)
     }
 
@@ -963,6 +1050,8 @@ impl Config {
             clipboard_read: self.clipboard.osc52_read,
             clipboard_write: self.clipboard.osc52_write,
             image_memory: self.image_memory(),
+            downloads: self.images.downloads,
+            visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
         }
     }
 
@@ -971,11 +1060,51 @@ impl Config {
         u64::from(self.images.memory_limit_mb) << 20
     }
 
+    /// The background image for a pane using `profile` (its `background_image`, else
+    /// `background.image`), with `~` expanded; `None` without one.
+    pub fn background_image(&self, profile: Option<&str>) -> Option<BackgroundImage> {
+        let path = self
+            .profile(profile)
+            .and_then(|p| p.background_image.as_deref())
+            .or(self.background.image.as_deref())
+            .filter(|p| !p.trim().is_empty())?;
+        Some(BackgroundImage {
+            path: expand_home(path),
+            opacity: self.background.opacity.clamp(0.0, 1.0),
+            fit: match self.background.fit {
+                ImageFitName::Cover => kukka_frame::ImageFit::Cover,
+                ImageFitName::Contain => kukka_frame::ImageFit::Contain,
+                ImageFitName::Stretch => kukka_frame::ImageFit::Stretch,
+                ImageFitName::Tile => kukka_frame::ImageFit::Tile,
+            },
+        })
+    }
+
     /// How long a command must run before its end is notified (`None`: never).
     pub fn long_command_threshold(&self) -> Option<Duration> {
         let seconds = self.notifications.long_command_seconds;
         (seconds > 0).then(|| Duration::from_secs(u64::from(seconds)))
     }
+}
+
+fn resolve_default_path(
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+    in_flatpak: bool,
+    config_dir: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let set = |key: &str| {
+        env(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(path) = set("KUKKA_CONFIG") {
+        return Some(path);
+    }
+    let dir = in_flatpak
+        .then(|| set("HOST_XDG_CONFIG_HOME"))
+        .flatten()
+        .or_else(config_dir)?;
+    Some(dir.join("kukka").join("config.toml"))
 }
 
 /// Environment variable names that usually hold credentials.
@@ -1030,6 +1159,12 @@ impl ColorLayer {
         }
         if let Some(c) = parse("search_match_active", self.search_match_active.as_deref()) {
             theme.search_match_active = c;
+        }
+        if let Some(c) = parse("badge", self.badge.as_deref()) {
+            theme.badge_color = Some(c);
+        }
+        if let Some(c) = parse("cursor_guide", self.cursor_guide.as_deref()) {
+            theme.cursor_guide = Some(c);
         }
         for (index, value) in self.palette.iter().take(16).enumerate() {
             if let Some(c) = parse("palette", Some(value)) {

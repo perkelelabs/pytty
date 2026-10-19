@@ -34,7 +34,10 @@ pub struct ResFile {
 
 impl ResFile {
     pub fn new() -> Self {
-        let mut file = Self { buf: Vec::new(), next_icon_id: 1 };
+        let mut file = Self {
+            buf: Vec::new(),
+            next_icon_id: 1,
+        };
         // Every .res file starts with an empty entry (type 0, name 0) marking it as 32-bit.
         file.add(0, 0, 0, 0, &[]);
         file
@@ -49,7 +52,10 @@ impl ResFile {
         let mut group = Vec::new();
         push_u16(&mut group, 0); // reserved
         push_u16(&mut group, 1); // type: icon
-        push_u16(&mut group, u16::try_from(images.len()).expect("too many icons"));
+        push_u16(
+            &mut group,
+            u16::try_from(images.len()).expect("too many icons"),
+        );
         for (size, png) in images {
             let id = self.next_icon_id;
             self.next_icon_id += 1;
@@ -59,14 +65,29 @@ impl ResFile {
             group.extend_from_slice(&[dim, dim, 0, 0]);
             push_u16(&mut group, 1); // planes
             push_u16(&mut group, 32); // bit count
-            push_u32(&mut group, u32::try_from(png.len()).expect("icon too large"));
+            push_u32(
+                &mut group,
+                u32::try_from(png.len()).expect("icon too large"),
+            );
             push_u16(&mut group, id);
         }
-        self.add(RT_GROUP_ICON, group_id, LANG_EN_US, MOVEABLE_PURE_DISCARDABLE, &group);
+        self.add(
+            RT_GROUP_ICON,
+            group_id,
+            LANG_EN_US,
+            MOVEABLE_PURE_DISCARDABLE,
+            &group,
+        );
     }
 
     pub fn add_manifest(&mut self, xml: &[u8]) {
-        self.add(RT_MANIFEST, CREATEPROCESS_MANIFEST_RESOURCE_ID, LANG_EN_US, 0x0030, xml);
+        self.add(
+            RT_MANIFEST,
+            CREATEPROCESS_MANIFEST_RESOURCE_ID,
+            LANG_EN_US,
+            0x0030,
+            xml,
+        );
     }
 
     pub fn add_version(&mut self, info: &VersionInfo<'_>) {
@@ -102,8 +123,10 @@ impl ResFile {
             ("ProductName", info.product),
             ("ProductVersion", info.version_string),
         ];
-        let string_children: Vec<Vec<u8>> =
-            strings.iter().map(|(key, value)| version_string(key, value)).collect();
+        let string_children: Vec<Vec<u8>> = strings
+            .iter()
+            .map(|(key, value)| version_string(key, value))
+            .collect();
         let table = version_block("040904B0", &[], 0, 1, &string_children);
         let string_file_info = version_block("StringFileInfo", &[], 0, 1, &[table]);
         let mut translation = Vec::new();
@@ -111,13 +134,22 @@ impl ResFile {
         push_u16(&mut translation, CODEPAGE_UNICODE);
         let var = version_block("Translation", &translation, 4, 0, &[]);
         let var_file_info = version_block("VarFileInfo", &[], 0, 1, &[var]);
-        let root = version_block("VS_VERSION_INFO", &fixed, 52, 0, &[string_file_info, var_file_info]);
+        let root = version_block(
+            "VS_VERSION_INFO",
+            &fixed,
+            52,
+            0,
+            &[string_file_info, var_file_info],
+        );
         self.add(RT_VERSION, VS_VERSION_INFO, LANG_EN_US, 0x0030, &root);
     }
 
     fn add(&mut self, kind: u16, name: u16, lang: u16, flags: u16, data: &[u8]) {
         let mut header = Vec::with_capacity(32);
-        push_u32(&mut header, u32::try_from(data.len()).expect("resource too large"));
+        push_u32(
+            &mut header,
+            u32::try_from(data.len()).expect("resource too large"),
+        );
         push_u32(&mut header, 32); // header size: fixed because TYPE and NAME are ordinals
         push_u16(&mut header, 0xFFFF);
         push_u16(&mut header, kind);
@@ -135,7 +167,13 @@ impl ResFile {
 }
 
 /// One node of the VS_VERSIONINFO tree: `wLength, wValueLength, wType, szKey, pad, Value, pad, Children`.
-fn version_block(key: &str, value: &[u8], value_len: u16, kind: u16, children: &[Vec<u8>]) -> Vec<u8> {
+fn version_block(
+    key: &str,
+    value: &[u8],
+    value_len: u16,
+    kind: u16,
+    children: &[Vec<u8>],
+) -> Vec<u8> {
     let mut block = vec![0, 0]; // wLength, patched below
     push_u16(&mut block, value_len);
     push_u16(&mut block, kind);

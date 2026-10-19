@@ -86,11 +86,7 @@ final class TerminalWindows: CoreDelegate {
     func views(for layout: WindowLayout) -> [PaneID: TerminalView] {
         var result: [PaneID: TerminalView] = [:]
         for pane in layout.panes {
-            let view = paneViews[pane] ?? {
-                let view = TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
-                view.showBadge(core.badge(pane))
-                return view
-            }()
+            let view = paneViews[pane] ?? TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
             view.fontSize = layout.fontSize
             paneViews[pane] = view
             result[pane] = view
@@ -167,7 +163,6 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = true
         case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
-            paneViews[event.pane]?.showBadge(core.badge(event.pane))
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
         case KUKKA_EVENT_KIND_STATUS_CHANGED:
@@ -202,8 +197,10 @@ final class TerminalWindows: CoreDelegate {
             FocusPolicy.show(window)
             FocusPolicy.activate()
         case KUKKA_EVENT_KIND_QUIT:
-            // The core already asked about running programs.
+            // The core already asked about running programs. An open sheet would block
+            // termination, so it goes first.
             quitting = true
+            for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
             NSApp.terminate(nil)
         default:
             // Cwd, notifications, exits (the core closes exited panes itself), search updates.

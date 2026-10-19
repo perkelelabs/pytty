@@ -3,12 +3,12 @@
 //! overlays placed, and rows that did not change left untouched.
 
 use kukka_frame::{
-    Attrs, Cell, CellRect, Cursor, CursorShape, Frame, Overlay, OverlayKind, Preedit, Rgb, Row,
-    Style,
+    Attrs, Badge, Cell, CellRect, Cursor, CursorShape, Frame, Overlay, OverlayKind, Preedit, Rgb,
+    Row, Style,
 };
 use kukka_vt::{CellFlags, Dirty, RenderFrame, ScreenPoint, TermColors, Vt, VtCell, VtColor};
 
-use crate::theme::{Theme, ensure_contrast, mix};
+use crate::theme::Theme;
 
 /// Per-call state the frame depends on besides the terminal.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +23,10 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) hover_drawn: Option<HoverSpan>,
     /// Text the input method is composing, with the caret as a byte offset.
     pub(crate) preedit: Option<(&'a str, usize)>,
+    /// The badge text, interpolated.
+    pub(crate) badge: Option<&'a str>,
+    /// The visual bell's flash, 0.0 to 1.0.
+    pub(crate) flash: f32,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -90,9 +94,24 @@ pub(crate) fn fill(
         row.dirty = full;
     }
     let colors = render.colors();
+    let overlays = overlays(render, theme);
+    // Minimum contrast holds against what fills leave under the text, so rows whose fills
+    // changed are resolved again.
+    let contrast = theme.minimum_contrast > 1.0;
+    let refills: Vec<u16> = if contrast && !full {
+        (0..rows)
+            .filter(|&y| fills(&overlays, y).ne(fills(&frame.overlays, y)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut any_row = false;
-    if full || dirty != Dirty::Clean {
-        render.for_each_row(!full, |view| {
+    if full || dirty != Dirty::Clean || !refills.is_empty() {
+        let only_dirty = !full && refills.is_empty();
+        render.for_each_row(only_dirty, |view| {
+            if !(full || view.dirty || refills.contains(&view.y)) {
+                return;
+            }
             let Some(row) = frame.rows.get_mut(usize::from(view.y)) else {
                 return;
             };
@@ -100,11 +119,21 @@ pub(crate) fn fill(
             row.dirty = true;
             row.wrapped = view.wrapped;
             row.cells.clear();
+            let row_fills: Vec<_> = if contrast {
+                fills(&overlays, view.y).collect()
+            } else {
+                Vec::new()
+            };
             row.cells
                 .extend(view.cells.iter().enumerate().map(|(x, cell)| {
                     let x = u16::try_from(x).unwrap_or(u16::MAX);
                     let selected = view.selection.is_some_and(|(s, e)| (s..=e).contains(&x));
-                    resolve_cell(cell, selected, &colors, theme)
+                    let fill = row_fills
+                        .iter()
+                        .rev()
+                        .find(|(start, end, ..)| (*start..*end).contains(&x))
+                        .map(|&(_, _, color, alpha)| (color, alpha));
+                    resolve_cell(cell, selected, fill, &colors, theme)
                 }));
             row.cells.resize(usize::from(cols), blank_cell(&colors));
         })?;
@@ -113,7 +142,30 @@ pub(crate) fn fill(
     let hover_changed = underline_hover(frame, inputs.hover, inputs.hover_drawn);
 
     let cursor = cursor(frame, render, theme, &colors, inputs);
-    let overlays = overlays(render, theme);
+    let mut overlays = overlays;
+    // The cursor guide marks the cursor's row, also while a blinking cursor is off.
+    if let Some(guide) = theme.cursor_guide
+        && let state = render.cursor()
+        && state.visible
+        && let Some(at) = state.position
+    {
+        overlays.push(Overlay {
+            kind: OverlayKind::CursorGuide,
+            rect: CellRect {
+                col: 0,
+                row: at.row,
+                cols,
+                rows: 1,
+            },
+            color: guide,
+        });
+    }
+    let badge = inputs.badge.filter(|text| !text.is_empty()).map(|text| Badge {
+        text: text.to_owned(),
+        color: theme.badge_color.unwrap_or(colors.foreground),
+        alpha: theme.badge_alpha,
+        position: theme.badge_position,
+    });
     // The composition sits at the cursor, also while the program hides it.
     let preedit = inputs.preedit.and_then(|(text, caret)| {
         let at = render.cursor().position?;
@@ -135,13 +187,29 @@ pub(crate) fn fill(
         || cursor != frame.cursor
         || overlays != frame.overlays
         || background != frame.background
-        || theme.background_opacity != frame.background_opacity;
+        || theme.background_opacity != frame.background_opacity
+        || badge != frame.badge
+        || inputs.flash != frame.flash;
     frame.cursor = cursor;
     frame.preedit = preedit;
     frame.overlays = overlays;
     frame.background = background;
     frame.background_opacity = theme.background_opacity;
+    frame.badge = badge;
+    frame.flash = inputs.flash;
     Ok(changed)
+}
+
+/// The fills (overlays drawn under the text) on row `y`, in drawing order: start and end
+/// column (exclusive), colour and opacity.
+fn fills(overlays: &[Overlay], y: u16) -> impl Iterator<Item = (u16, u16, Rgb, u8)> + '_ {
+    overlays.iter().filter_map(move |overlay| {
+        let alpha = overlay.kind.fill_alpha()?;
+        let rect = overlay.rect;
+        (rect.row..rect.row.saturating_add(rect.rows))
+            .contains(&y)
+            .then(|| (rect.col, rect.col.saturating_add(rect.cols), overlay.color, alpha))
+    })
 }
 
 /// Mark the cells of the link under the pointer `HOVERED_LINK` (again, on rows the engine
@@ -185,7 +253,15 @@ fn color(color: VtColor, default: Rgb, palette: &[Rgb; 256]) -> Rgb {
     }
 }
 
-fn resolve_cell(cell: &VtCell, selected: bool, colors: &TermColors, theme: &Theme) -> Cell {
+/// A cell's final colours and attributes; `fill` is a translucent fill drawn under its text
+/// (colour and opacity), which the text keeps its minimum contrast against.
+fn resolve_cell(
+    cell: &VtCell,
+    selected: bool,
+    fill: Option<(Rgb, u8)>,
+    colors: &TermColors,
+    theme: &Theme,
+) -> Cell {
     let flags = cell.flags;
     let fg_index = match cell.fg {
         VtColor::Palette(i) if i < 8 && theme.bold_is_bright && flags.contains(CellFlags::BOLD) => {
@@ -199,7 +275,7 @@ fn resolve_cell(cell: &VtCell, selected: bool, colors: &TermColors, theme: &Them
         std::mem::swap(&mut fg, &mut bg);
     }
     if flags.contains(CellFlags::FAINT) {
-        fg = mix(bg, fg, theme.faint_opacity);
+        fg = bg.mix(fg, theme.faint_opacity);
     }
     if selected {
         match theme.selection_background {
@@ -210,7 +286,8 @@ fn resolve_cell(cell: &VtCell, selected: bool, colors: &TermColors, theme: &Them
             None => std::mem::swap(&mut fg, &mut bg),
         }
     }
-    fg = ensure_contrast(fg, bg, theme.minimum_contrast);
+    let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
+    fg = fg.ensure_contrast(under, theme.minimum_contrast);
 
     let mut attrs = Attrs::empty();
     for (flag, attr) in [
@@ -336,6 +413,7 @@ mod tests {
         let c = resolve_cell(
             &cell(VtColor::Palette(1), VtColor::Default, CellFlags::empty()),
             false,
+            None,
             &colors,
             &theme,
         );
@@ -344,6 +422,7 @@ mod tests {
         let c = resolve_cell(
             &cell(VtColor::Palette(1), VtColor::Default, CellFlags::INVERSE),
             false,
+            None,
             &colors,
             &theme,
         );
@@ -352,6 +431,7 @@ mod tests {
         let c = resolve_cell(
             &cell(VtColor::Default, VtColor::Default, CellFlags::empty()),
             true,
+            None,
             &colors,
             &theme,
         );
@@ -362,6 +442,7 @@ mod tests {
         let c = resolve_cell(
             &cell(VtColor::Palette(1), VtColor::Default, CellFlags::BOLD),
             false,
+            None,
             &colors,
             &bright,
         );
@@ -376,19 +457,67 @@ mod tests {
         let c = resolve_cell(
             &cell(VtColor::Default, VtColor::Default, CellFlags::FAINT),
             false,
+            None,
             &colors,
             &theme,
         );
-        assert_eq!(c.style.fg, mix(theme.background, theme.foreground, 0.5));
+        assert_eq!(c.style.fg, theme.background.mix(theme.foreground, 0.5));
 
         theme.minimum_contrast = 7.0;
         let dark = VtColor::Rgb(Rgb::new(40, 40, 40));
         let c = resolve_cell(
             &cell(dark, VtColor::Default, CellFlags::empty()),
             false,
+            None,
             &colors,
             &theme,
         );
-        assert!(crate::theme::contrast(c.style.fg, theme.background) >= 7.0);
+        assert!(c.style.fg.contrast(theme.background) >= 7.0);
+    }
+
+    #[test]
+    fn text_keeps_its_contrast_under_fills() {
+        let theme = Theme {
+            minimum_contrast: 4.5,
+            ..Theme::default()
+        };
+        let colors = TermColors {
+            foreground: Rgb::new(0x90, 0x90, 0x90),
+            background: Rgb::new(0x10, 0x10, 0x10),
+            ..TermColors::default()
+        };
+        let plain = cell(VtColor::Default, VtColor::Default, CellFlags::empty());
+        // Grey text is fine on the dark background...
+        let c = resolve_cell(&plain, false, None, &colors, &theme);
+        assert_eq!(c.style.fg, colors.foreground);
+        // ...but not on a bright fill drawn under it, so it changes to keep 4.5:1 there.
+        let fill = (Rgb::new(0xff, 0xff, 0x00), 0xA0);
+        let c = resolve_cell(&plain, false, Some(fill), &colors, &theme);
+        let under = fill.0.over(colors.background, fill.1);
+        assert!(c.style.fg.contrast(under) >= 4.5, "{:?} on {under:?}", c.style.fg);
+        assert_eq!(c.style.bg, colors.background, "the cell keeps its own background");
+    }
+
+    #[test]
+    fn finds_the_fills_of_a_row() {
+        let overlay = |kind, col, cols| Overlay {
+            kind,
+            rect: CellRect {
+                col,
+                row: 2,
+                cols,
+                rows: 1,
+            },
+            color: Rgb::new(1, 1, 1),
+        };
+        let overlays = [
+            overlay(OverlayKind::PromptMark { success: None }, 0, 1),
+            overlay(OverlayKind::SearchMatch, 3, 4),
+        ];
+        assert_eq!(
+            fills(&overlays, 2).collect::<Vec<_>>(),
+            vec![(3, 7, Rgb::new(1, 1, 1), 0x60)]
+        );
+        assert_eq!(fills(&overlays, 1).count(), 0);
     }
 }

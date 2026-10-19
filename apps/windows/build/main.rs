@@ -29,10 +29,15 @@ fn main() {
     let numeric = parse_version(&version);
     let manifest = fs::read_to_string("resources/kukka.manifest")
         .expect("read resources/kukka.manifest")
-        .replace("{version}", &format!("{}.{}.{}.0", numeric[0], numeric[1], numeric[2]));
+        .replace(
+            "{version}",
+            &format!("{}.{}.{}.0", numeric[0], numeric[1], numeric[2]),
+        );
 
-    let icons: Vec<(u32, Vec<u8>)> =
-        ICON_SIZES.iter().map(|&size| (size, icon::render_png(size))).collect();
+    let icons: Vec<(u32, Vec<u8>)> = ICON_SIZES
+        .iter()
+        .map(|&size| (size, icon::render_png(size)))
+        .collect();
 
     let mut out = res::ResFile::new();
     out.add_icon_group(res::IDI_APP, &icons);

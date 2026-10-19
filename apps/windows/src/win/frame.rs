@@ -14,17 +14,23 @@ use std::sync::OnceLock;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
-use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
+use windows::Win32::UI::Shell::{
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE,
+    APPBARDATA, SHAppBarMessage,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowRect, HTBOTTOM, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, WM_NCCALCSIZE, WM_NCHITTEST,
+    DefWindowProcW, GetWindowRect, HTBOTTOM, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON,
+    HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER,
+    SM_CYSIZEFRAME, WM_NCCALCSIZE, WM_NCHITTEST,
 };
 
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
@@ -40,10 +46,17 @@ const AUTOHIDE_TASKBAR_GAP: i32 = 2;
 pub fn os_build() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
     *BUILD.get_or_init(|| {
-        let mut info = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
         // SAFETY: `info` is a properly sized, writable OSVERSIONINFOW.
         let status = unsafe { RtlGetVersion(&mut info) };
-        if status.is_ok() { info.dwBuildNumber } else { 0 }
+        if status.is_ok() {
+            info.dwBuildNumber
+        } else {
+            0
+        }
     })
 }
 
@@ -57,7 +70,14 @@ pub fn is_windows_11() -> bool {
 
 fn set_attr<T>(hwnd: HWND, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE, value: &T) {
     // SAFETY: `value` points to a live `T` whose size we pass; DWM copies it.
-    let result = unsafe { DwmSetWindowAttribute(hwnd, attr, (value as *const T).cast(), size_of::<T>() as u32) };
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attr,
+            (value as *const T).cast(),
+            size_of::<T>() as u32,
+        )
+    };
     if let Err(err) = result {
         super::util::log!("DwmSetWindowAttribute({}) failed: {err}", attr.0);
     }
@@ -67,9 +87,17 @@ fn set_attr<T>(hwnd: HWND, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBU
 /// `Backdrop::None` areas without content are fully transparent (a translucent terminal
 /// without blur, the dropdown sliding its content in over the desktop).
 pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: super::theme::Backdrop) {
-    set_attr(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &windows::core::BOOL::from(dark));
+    set_attr(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &windows::core::BOOL::from(dark),
+    );
     if is_windows_11() {
-        let corners: DWM_WINDOW_CORNER_PREFERENCE = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        let corners: DWM_WINDOW_CORNER_PREFERENCE = if rounded {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
         set_attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners);
     }
     if system_backdrop_supported() {
@@ -86,14 +114,22 @@ pub fn apply_dwm(hwnd: HWND, dark: bool, rounded: bool, backdrop: super::theme::
 /// Height of the invisible top resize band (there is no SM_CYPADDEDBORDER; X is used for both).
 pub fn resize_band(dpi: u32) -> i32 {
     // SAFETY: plain metric queries.
-    unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) }
+    unsafe {
+        GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+    }
 }
 
 /// `WM_NCCALCSIZE` with `wParam == TRUE`.
 ///
 /// # Safety
 /// `lp` must be the `NCCALCSIZE_PARAMS*` the system passed with this message.
-pub unsafe fn nc_calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM, maximized: bool, dpi: u32) -> LRESULT {
+pub unsafe fn nc_calc_size(
+    hwnd: HWND,
+    wp: WPARAM,
+    lp: LPARAM,
+    maximized: bool,
+    dpi: u32,
+) -> LRESULT {
     let params = lp.0 as *mut NCCALCSIZE_PARAMS;
     // SAFETY: guaranteed by the caller.
     let original_top = unsafe { (*params).rgrc[0].top };
@@ -114,14 +150,20 @@ pub unsafe fn nc_calc_size(hwnd: HWND, wp: WPARAM, lp: LPARAM, maximized: bool, 
 }
 
 fn leave_room_for_autohide_taskbar(hwnd: HWND, rect: &mut RECT) {
-    let mut state = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let mut state = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
     // SAFETY: valid APPBARDATA.
     if unsafe { SHAppBarMessage(ABM_GETSTATE, &mut state) } as u32 & ABS_AUTOHIDE == 0 {
         return;
     }
     // SAFETY: hwnd is our live window.
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
     // SAFETY: valid MONITORINFO.
     if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         return;
@@ -225,7 +267,9 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
         ChromeHit::Button(CaptionButton::Close) => HTCLOSE,
         ChromeHit::Caption if p.dock.is_some() => HTCLIENT,
         ChromeHit::Caption => HTCAPTION,
-        ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::None => HTCLIENT,
+        ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::None => {
+            HTCLIENT
+        }
     };
     LRESULT(code as isize)
 }
@@ -244,9 +288,9 @@ pub fn button_for_hit(code: u32) -> Option<CaptionButton> {
 /// (`DefWindowProc` does not open it for a custom frame).
 pub fn show_system_menu(hwnd: HWND, x: i32, y: i32, maximized: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnableMenuItem, GetSystemMenu, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
-        SC_CLOSE, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SetMenuDefaultItem, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, WM_SYSCOMMAND,
+        EnableMenuItem, GetSystemMenu, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED,
+        PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SetMenuDefaultItem,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_SYSCOMMAND,
     };
     let state = |enabled: bool| MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED };
     // SAFETY: menu calls on our own window's system menu, on the UI thread.
@@ -265,7 +309,15 @@ pub fn show_system_menu(hwnd: HWND, x: i32, y: i32, maximized: bool) {
             let _ = EnableMenuItem(menu, item, flags);
         }
         let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, hwnd, None);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            x,
+            y,
+            None,
+            hwnd,
+            None,
+        );
         if cmd.0 != 0 {
             let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd.0 as usize), LPARAM(0));
         }

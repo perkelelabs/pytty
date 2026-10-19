@@ -27,8 +27,16 @@ impl ModState {
 
     pub fn mods(&self) -> Mods {
         let altgr = self.altgr();
-        let ctrl = if altgr { self.rctrl } else { self.lctrl || self.rctrl };
-        let alt = if altgr { self.lalt } else { self.lalt || self.ralt };
+        let ctrl = if altgr {
+            self.rctrl
+        } else {
+            self.lctrl || self.rctrl
+        };
+        let alt = if altgr {
+            self.lalt
+        } else {
+            self.lalt || self.ralt
+        };
         let mut m = Mods::empty();
         let mut set = |on: bool, flag: Mods| {
             if on {
@@ -44,7 +52,10 @@ impl ModState {
         // Right-side bits only when that side alone holds the modifier.
         set(self.rshift && !self.lshift, Mods::SHIFT_RIGHT);
         // Under AltGr the left Ctrl is synthetic, so a held right Ctrl is the only one.
-        set(ctrl && self.rctrl && (!self.lctrl || altgr), Mods::CTRL_RIGHT);
+        set(
+            ctrl && self.rctrl && (!self.lctrl || altgr),
+            Mods::CTRL_RIGHT,
+        );
         set(alt && self.ralt && !self.lalt && !altgr, Mods::ALT_RIGHT);
         set(self.rwin && !self.lwin, Mods::SUPER_RIGHT);
         m
@@ -79,7 +90,11 @@ mod tests {
 
     #[test]
     fn altgr_drops_ctrl_and_alt() {
-        let s = ModState { lctrl: true, ralt: true, ..Default::default() };
+        let s = ModState {
+            lctrl: true,
+            ralt: true,
+            ..Default::default()
+        };
         assert!(s.altgr());
         assert_eq!(s.mods(), Mods::empty());
         assert!(!s.needs_plain_text());
@@ -87,24 +102,45 @@ mod tests {
 
     #[test]
     fn altgr_with_extra_right_ctrl() {
-        let s = ModState { lctrl: true, ralt: true, rctrl: true, ..Default::default() };
+        let s = ModState {
+            lctrl: true,
+            ralt: true,
+            rctrl: true,
+            ..Default::default()
+        };
         assert_eq!(s.mods(), Mods::CTRL | Mods::CTRL_RIGHT);
     }
 
     #[test]
     fn plain_modifiers() {
-        let s = ModState { lctrl: true, rshift: true, ..Default::default() };
+        let s = ModState {
+            lctrl: true,
+            rshift: true,
+            ..Default::default()
+        };
         assert_eq!(s.mods(), Mods::CTRL | Mods::SHIFT | Mods::SHIFT_RIGHT);
         assert!(s.needs_plain_text());
-        let alt = ModState { ralt: true, ..Default::default() };
+        let alt = ModState {
+            ralt: true,
+            ..Default::default()
+        };
         assert_eq!(alt.mods(), Mods::ALT | Mods::ALT_RIGHT);
     }
 
     #[test]
     fn consumed() {
-        assert_eq!(consumed_mods(Mods::SHIFT, Some("A"), Some('a')), Mods::SHIFT);
-        assert_eq!(consumed_mods(Mods::SHIFT | Mods::CTRL, Some("!"), Some('1')), Mods::SHIFT);
-        assert_eq!(consumed_mods(Mods::CTRL, Some("a"), Some('a')), Mods::empty());
+        assert_eq!(
+            consumed_mods(Mods::SHIFT, Some("A"), Some('a')),
+            Mods::SHIFT
+        );
+        assert_eq!(
+            consumed_mods(Mods::SHIFT | Mods::CTRL, Some("!"), Some('1')),
+            Mods::SHIFT
+        );
+        assert_eq!(
+            consumed_mods(Mods::CTRL, Some("a"), Some('a')),
+            Mods::empty()
+        );
         assert_eq!(consumed_mods(Mods::SHIFT, None, None), Mods::empty());
     }
 }

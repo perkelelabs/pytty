@@ -870,6 +870,82 @@ fn wheel_scrolls_the_viewport() {
     h.wait_for("scrolled up 3 lines", |h| h.lines()[0] == "row 34");
 }
 
+/// The visual bell flashes the pane and fades within a fraction of a second; the cursor
+/// guide marks the cursor's row; a badge shows in its corner.
+#[test]
+fn flashes_guides_and_badges() {
+    let Some(mut h) = Harness::spawn_with(
+        &script("printf 'ready\\a'; read x", "echo ready\u{7}& pause>nul"),
+        |config| {
+            config.visual_bell = true;
+            config.theme.cursor_guide = Some(kukka_core::frame_types::Rgb::new(1, 2, 3));
+        },
+    ) else {
+        return;
+    };
+    h.wait_for("the flash", |h| h.frame.flash > 0.0);
+    assert!(h.session.needs_render(), "keeps rendering while it fades");
+    let deadline = Instant::now() + TIMEOUT;
+    while h.frame.flash > 0.0 {
+        assert!(Instant::now() < deadline, "the flash never ended");
+        h.session.fill_frame(&mut h.frame).unwrap();
+        std::thread::yield_now();
+    }
+    let cursor_row = h.frame.cursor.map(|c| c.row);
+    let guide = h
+        .frame
+        .overlays
+        .iter()
+        .find(|o| o.kind == OverlayKind::CursorGuide)
+        .expect("a cursor guide");
+    assert_eq!(Some(guide.rect.row), cursor_row);
+    assert_eq!(guide.rect.cols, 80);
+
+    h.session.set_badge(Some("WORK".into()));
+    h.session.fill_frame(&mut h.frame).unwrap();
+    let badge = h.frame.badge.as_ref().expect("a badge");
+    assert_eq!(badge.text, "WORK");
+    assert_eq!(badge.color, Theme::default().foreground);
+    h.session.set_badge(None);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.badge.is_none());
+    h.session.write(b"\n");
+}
+
+/// A background image is decoded once, sent with the frame that first shows it, and
+/// dropped when it goes.
+#[test]
+fn shows_a_background_image() {
+    let Some(mut h) = Harness::spawn(&script("echo ready; read x", "echo ready& pause>nul")) else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("kukka-bg-session-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bg.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]))
+        .save(&path)
+        .unwrap();
+    h.session.set_background(Some(kukka_core::config::BackgroundImage {
+        path,
+        opacity: 0.4,
+        fit: kukka_core::frame_types::ImageFit::Cover,
+    }));
+    let mut uploaded = Vec::new();
+    h.wait_for("the background image", |h| h.frame.background_image.is_some());
+    uploaded.extend(h.frame.new_images.iter().map(|i| i.id));
+    let shown = h.frame.background_image.unwrap();
+    assert!(uploaded.contains(&shown.image_id), "sent with its first frame");
+    assert_eq!(shown.fit, kukka_core::frame_types::ImageFit::Cover);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.new_images.is_empty());
+    h.session.set_background(None);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.background_image.is_none());
+    assert_eq!(h.frame.dropped_images, vec![shown.image_id]);
+    let _ = std::fs::remove_dir_all(&dir);
+    h.session.write(b"\n");
+}
+
 // The system ConPTY lays clusters out per codepoint, so this is checked on Unix.
 #[cfg(unix)]
 #[test]

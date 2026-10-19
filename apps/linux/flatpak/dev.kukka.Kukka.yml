@@ -76,6 +76,12 @@ modules:
     build-commands:
       - cargo --offline build --release -p kukka-linux
       - install -Dm755 target/release/kukka-linux /app/bin/kukka
+      # The host agent runs outside the sandbox against the host's libc: link it statically
+      # with musl (Ptyxis reaches the same with libc-compat). rust-stable ships no musl std,
+      # so the matching official rust-std archive (below) is its sysroot, for this crate only.
+      - CARGO_ENCODED_RUSTFLAGS="--sysroot=$PWD/rust-std-musl/rust-std-${FLATPAK_ARCH}-unknown-linux-musl"
+        cargo --offline build --release -p kukka-host-agent --target ${FLATPAK_ARCH}-unknown-linux-musl
+      - install -Dm755 target/${FLATPAK_ARCH}-unknown-linux-musl/release/kukka-host-agent -t /app/libexec
       - install -Dm644 apps/linux/data/dev.kukka.Kukka.desktop -t /app/share/applications
       - install -Dm644 apps/linux/data/dev.kukka.Kukka.metainfo.xml -t /app/share/metainfo
       - sed 's|/usr/bin/kukka|/app/bin/kukka|' apps/linux/data/dev.kukka.Kukka.service
@@ -107,3 +113,14 @@ modules:
         commit: 3425025e585a3403340d4dc6d65132f42e05e605
         dest: ghostty
       - zig-packages.json
+      # musl std for the host agent; must match the rust-stable extension's rustc (1.98.0).
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-std-1.98.0-aarch64-unknown-linux-musl.tar.xz
+        sha256: 36f82e96e86ec8a02d0a0a66574f4b7be086771cec41bb8e9d40ba5cbd64c93a
+        dest: rust-std-musl
+        only-arches: [aarch64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-std-1.98.0-x86_64-unknown-linux-musl.tar.xz
+        sha256: 1a76f782db2d540e1cd16ea47829b323f4a8f4dda64bca4b23be189109c510f8
+        dest: rust-std-musl
+        only-arches: [x86_64]

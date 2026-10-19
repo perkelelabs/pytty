@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use kukka_frame::Frame;
 use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::config::{BackgroundImage as BackgroundImageConfig, DownloadPolicy};
+use kukka_frame::{BackgroundImage, ImageData};
 use crate::tmux::{self, Gateway};
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CursorStyle, GridSize, KeyAction, KeyCode,
@@ -43,6 +45,9 @@ const READ_BUFFER: usize = 64 * 1024;
 const WHEEL_LINES: isize = 3;
 /// How long the exit report waits for the child's remaining output.
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long the visual bell's flash takes to fade.
+const FLASH_DURATION: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -78,6 +83,10 @@ pub struct SessionConfig {
     /// Memory for inline images (kitty graphics, iTerm2 files, sixel) in bytes, per screen
     /// (primary and alternate); the oldest images go when it runs out. 0 turns them off.
     pub image_memory: u64,
+    /// Files programs send (OSC 1337 File, `inline=0`): with `Deny`, no [`Event::Download`].
+    pub downloads: DownloadPolicy,
+    /// Flash the pane on a bell ([`kukka_frame::Frame::flash`]).
+    pub visual_bell: bool,
 }
 
 impl Default for SessionConfig {
@@ -100,6 +109,8 @@ impl Default for SessionConfig {
             clipboard_read: Osc52Read::Ask,
             clipboard_write: true,
             image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
+            downloads: DownloadPolicy::Ask,
+            visual_bell: false,
         }
     }
 }
@@ -360,6 +371,14 @@ struct Shared {
     last_output: Mutex<Instant>,
     /// tmux control mode runs on this session's PTY ([`crate::tmux`]).
     tmux: Mutex<Option<Arc<Gateway>>>,
+    downloads_denied: AtomicBool,
+    visual_bell: AtomicBool,
+    /// When the last visual bell rang, while its flash fades.
+    flash_since: Mutex<Option<Instant>>,
+    /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
+    user_vars: Mutex<std::collections::BTreeMap<String, String>>,
+    /// The configured background image, and its pixels once decoded.
+    background: Mutex<Option<(BackgroundImageConfig, Option<Arc<ImageData>>)>>,
 }
 
 /// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
@@ -409,7 +428,27 @@ impl Shared {
             last_output: Mutex::new(Instant::now()),
             remote: Mutex::new(HostTracker::default()),
             tmux: Mutex::new(None),
+            downloads_denied: AtomicBool::new(false),
+            visual_bell: AtomicBool::new(false),
+            flash_since: Mutex::new(None),
+            user_vars: Mutex::new(std::collections::BTreeMap::new()),
+            background: Mutex::new(None),
         }
+    }
+
+    /// How strongly the visual bell still flashes: 1.0 when it rang, easing out to 0 over
+    /// [`FLASH_DURATION`].
+    fn flash(&self) -> f32 {
+        let mut since = self.flash_since.lock();
+        let Some(rang) = *since else {
+            return 0.0;
+        };
+        let t = rang.elapsed().as_secs_f32() / FLASH_DURATION.as_secs_f32();
+        if t >= 1.0 {
+            *since = None;
+            return 0.0;
+        }
+        (1.0 - t) * (1.0 - t)
     }
 
     /// Compress the scrollback a bounded step at a time, handing the terminal to the reader
@@ -446,6 +485,18 @@ impl Shared {
                     commands.running = Some((Instant::now(), None));
                 }
                 VtEvent::ClipboardWrite { .. } if !self.clipboard.lock().writes => continue,
+                VtEvent::Download { .. } if self.downloads_denied.load(Ordering::Acquire) => {
+                    continue;
+                }
+                VtEvent::Bell if self.visual_bell.load(Ordering::Acquire) => {
+                    *self.flash_since.lock() = Some(Instant::now());
+                    self.mark_dirty();
+                }
+                VtEvent::ITerm2 { key, value } if key == "SetUserVar" => {
+                    if let Some((name, value)) = value.as_deref().and_then(decode_user_var) {
+                        self.user_vars.lock().insert(name, value);
+                    }
+                }
                 VtEvent::ITerm2 { key, value } if key == "RemoteHost" => {
                     let reported = value.as_deref().and_then(RemoteHost::parse);
                     if let Some(host) = self.remote.lock().reported(reported, HostSource::ITerm2) {
@@ -616,6 +667,10 @@ struct RenderSide {
     theme_dirty: bool,
     /// The link underline in the frame now, so it can be taken off again.
     hover_drawn: Option<HoverSpan>,
+    /// The badge text, interpolated ([`Session::set_badge`]).
+    badge: Option<String>,
+    /// The background image the renderer was given.
+    background_sent: Option<u64>,
 }
 
 /// Pointer and focus state, touched by input calls.
@@ -782,6 +837,8 @@ impl Session {
                 theme: config.theme,
                 theme_dirty: true,
                 hover_drawn: None,
+                badge: None,
+                background_sent: None,
             }),
             pointer: Mutex::new(InputSide {
                 focused: true,
@@ -1139,6 +1196,91 @@ impl Session {
         drop(render);
         self.shared.mark_dirty();
         Ok(())
+    }
+
+    /// Whether files programs send become [`Event::Download`]s (`Ask`) or are dropped
+    /// (`Deny`); see [`SessionConfig::downloads`].
+    pub fn set_downloads(&self, policy: DownloadPolicy) {
+        self.shared
+            .downloads_denied
+            .store(policy == DownloadPolicy::Deny, Ordering::Release);
+    }
+
+    /// Flash the pane on a bell; see [`SessionConfig::visual_bell`].
+    pub fn set_visual_bell(&self, on: bool) {
+        self.shared.visual_bell.store(on, Ordering::Release);
+    }
+
+    /// The badge to draw in a corner of the pane, its `\(...)` already filled in
+    /// (`Workspace` does that); `None` removes it. Colour, opacity and corner come from the
+    /// theme.
+    pub fn set_badge(&self, text: Option<String>) {
+        let mut side = self.render.lock();
+        if side.badge != text {
+            side.badge = text;
+            drop(side);
+            self.shared.mark_dirty();
+        }
+    }
+
+    /// The picture to draw under the text ([`crate::config::Config::background_image`]);
+    /// `None` removes it. It is decoded once for all panes, off this thread; frames show it
+    /// once it is ready.
+    pub fn set_background(&self, background: Option<BackgroundImageConfig>) {
+        let mut slot = self.shared.background.lock();
+        if slot.as_ref().map(|(config, _)| config) == background.as_ref() {
+            return;
+        }
+        let path = background.as_ref().map(|b| b.path.clone());
+        *slot = background.map(|config| (config, None));
+        drop(slot);
+        self.shared.mark_dirty();
+        let Some(path) = path else {
+            return;
+        };
+        let shared = Arc::downgrade(&self.shared);
+        crate::background::load(&path.clone(), move |image| {
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            if let Some((config, pixels)) = shared.background.lock().as_mut()
+                && config.path == path
+            {
+                *pixels = image;
+            }
+            shared.mark_dirty();
+        });
+    }
+
+    /// Put the background image in `frame`, with its pixels the first time and the previous
+    /// one's dropped. Returns whether that changed anything.
+    fn fill_background(&self, frame: &mut Frame, sent: &mut Option<u64>) -> bool {
+        let background = self.shared.background.lock().as_ref().and_then(|(config, image)| {
+            let image = image.clone()?;
+            Some((image, config.opacity, config.fit))
+        });
+        let shown = background.as_ref().map(|(image, opacity, fit)| BackgroundImage {
+            image_id: image.id,
+            opacity: *opacity,
+            fit: *fit,
+        });
+        let id = shown.map(|b| b.image_id);
+        let mut changed = shown != frame.background_image;
+        if *sent != id {
+            frame.dropped_images.extend(sent.take());
+            if let Some((image, ..)) = background {
+                frame.new_images.push((*image).clone());
+            }
+            *sent = id;
+            changed = true;
+        }
+        frame.background_image = shown;
+        changed
+    }
+
+    /// A variable the program set with OSC 1337 SetUserVar.
+    pub fn user_var(&self, name: &str) -> Option<String> {
+        self.shared.user_vars.lock().get(name).cloned()
     }
 
     /// Memory for inline images in bytes per screen; 0 turns them off (see
@@ -1599,6 +1741,7 @@ impl Session {
         if frame.rows.is_empty() {
             // A new frame, so maybe a new renderer: it has none of the images.
             side.view.forget_images();
+            side.background_sent = None;
         }
         let (pending, search, hover) = {
             let mut vt = self.shared.vt.lock();
@@ -1614,6 +1757,7 @@ impl Session {
         };
         self.report_search(search);
         let mut render = pending.finish()?;
+        let flash = self.shared.flash();
         let changed = frame::fill(
             frame,
             &mut render,
@@ -1627,8 +1771,15 @@ impl Session {
                 preedit: preedit
                     .as_ref()
                     .map(|(text, caret)| (text.as_str(), *caret)),
+                badge: side.badge.as_deref(),
+                flash,
             },
         )?;
+        if flash > 0.0 {
+            // The next frame flashes less: keep rendering until it is over.
+            self.shared.render_dirty.store(true, Ordering::Release);
+        }
+        let changed = self.fill_background(frame, &mut side.background_sent) || changed;
         side.hover_drawn = hover;
         self.cursor_blinking
             .store(render.cursor().blinking, Ordering::Release);
@@ -1892,6 +2043,22 @@ fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shar
         clipboard.writes = config.clipboard_write;
     }
     shared
+        .downloads_denied
+        .store(config.downloads == DownloadPolicy::Deny, Ordering::Release);
+    shared
+        .visual_bell
+        .store(config.visual_bell, Ordering::Release);
+    shared
+}
+
+/// `name=base64` from OSC 1337 SetUserVar, decoded.
+fn decode_user_var(value: &str) -> Option<(String, String)> {
+    use base64::Engine as _;
+    let (name, encoded) = value.split_once('=')?;
+    let decoded = base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT
+        .decode(encoded.trim())
+        .ok()?;
+    Some((name.to_owned(), String::from_utf8_lossy(&decoded).into_owned()))
 }
 
 fn write_loop(mut writer: PtyWriter, input: &mpsc::Receiver<Vec<u8>>) {

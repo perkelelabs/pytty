@@ -11,10 +11,14 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 use kukka_core::{CellPoint, PaneId};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Foundation::{
+    E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, VARIANT_FALSE, VARIANT_TRUE,
+};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
-use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_BOOL, VT_BSTR, VT_I4, VT_R8, VT_UNKNOWN};
+use windows::Win32::System::Variant::{
+    VARENUM, VARIANT, VT_BOOL, VT_BSTR, VT_I4, VT_R8, VT_UNKNOWN,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{BOOL, BSTR, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -30,7 +34,11 @@ pub struct TerminalProvider {
 
 impl TerminalProvider {
     pub fn create(hwnd: HWND, window: &Rc<Window>) -> IRawElementProviderSimple {
-        Self { hwnd, window: Rc::downgrade(window) }.into()
+        Self {
+            hwnd,
+            window: Rc::downgrade(window),
+        }
+        .into()
     }
 }
 
@@ -45,13 +53,20 @@ struct Snapshot {
 
 impl Snapshot {
     fn text(&self) -> Text<'_> {
-        Text { units: &self.units, line_starts: &self.line_starts }
+        Text {
+            units: &self.units,
+            line_starts: &self.line_starts,
+        }
     }
 }
 
 fn snapshot(window: &Weak<Window>) -> Result<Snapshot> {
-    let window = window.upgrade().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
-    let (pane, text) = window.accessibility_text().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+    let window = window
+        .upgrade()
+        .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+    let (pane, text) = window
+        .accessibility_text()
+        .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
     Ok(Snapshot {
         pane,
         units: text.text.encode_utf16().collect(),
@@ -156,7 +171,9 @@ impl IRawElementProviderSimple_Impl for TerminalProvider_Impl {
             variant_str("Terminal")
         } else if property == UIA_AutomationIdPropertyId {
             variant_str("KukkaTerminal")
-        } else if property == UIA_IsKeyboardFocusablePropertyId || property == UIA_IsTextPatternAvailablePropertyId {
+        } else if property == UIA_IsKeyboardFocusablePropertyId
+            || property == UIA_IsTextPatternAvailablePropertyId
+        {
             variant_bool(true)
         } else if property == UIA_HasKeyboardFocusPropertyId {
             // SAFETY: plain query.
@@ -208,11 +225,22 @@ impl ITextProvider_Impl for TerminalProvider_Impl {
 
     fn RangeFromPoint(&self, point: &UiaPoint) -> Result<ITextRangeProvider> {
         let snap = snapshot(&self.window)?;
-        let window = self.window.upgrade().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let window = self
+            .window
+            .upgrade()
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
         let cell = window.accessibility_cell_at(snap.pane, point.x, point.y);
         let pos = cell.map_or(0, |c| {
-            let start = snap.line_starts.get(usize::from(c.row)).copied().unwrap_or(snap.units.len());
-            let end = snap.line_starts.get(usize::from(c.row) + 1).copied().unwrap_or(snap.units.len());
+            let start = snap
+                .line_starts
+                .get(usize::from(c.row))
+                .copied()
+                .unwrap_or(snap.units.len());
+            let end = snap
+                .line_starts
+                .get(usize::from(c.row) + 1)
+                .copied()
+                .unwrap_or(snap.units.len());
             (start + usize::from(c.col)).min(end)
         });
         Ok(self.range(pos, pos))
@@ -258,7 +286,11 @@ fn other(range: Ref<ITextRangeProvider>) -> Result<(usize, usize)> {
 
 impl TextRange_Impl {
     fn endpoint(&self, endpoint: TextPatternRangeEndpoint) -> usize {
-        if endpoint == TextPatternRangeEndpoint_Start { self.start.get() } else { self.end.get() }
+        if endpoint == TextPatternRangeEndpoint_Start {
+            self.start.get()
+        } else {
+            self.end.get()
+        }
     }
 
     fn set_endpoint(&self, endpoint: TextPatternRangeEndpoint, pos: usize) {
@@ -281,7 +313,13 @@ impl TextRange_Impl {
     }
 
     fn copy(&self, start: usize, end: usize) -> ITextRangeProvider {
-        TextRange { window: self.window.clone(), owner: self.owner.clone(), start: Cell::new(start), end: Cell::new(end) }.into()
+        TextRange {
+            window: self.window.clone(),
+            owner: self.owner.clone(),
+            start: Cell::new(start),
+            end: Cell::new(end),
+        }
+        .into()
     }
 }
 
@@ -292,7 +330,9 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
 
     fn Compare(&self, range: Ref<ITextRangeProvider>) -> Result<BOOL> {
         let (start, end) = other(range)?;
-        Ok(BOOL::from(start == self.start.get() && end == self.end.get()))
+        Ok(BOOL::from(
+            start == self.start.get() && end == self.end.get(),
+        ))
     }
 
     fn CompareEndpoints(
@@ -302,7 +342,11 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         target_endpoint: TextPatternRangeEndpoint,
     ) -> Result<i32> {
         let (start, end) = other(target)?;
-        let theirs = if target_endpoint == TextPatternRangeEndpoint_Start { start } else { end };
+        let theirs = if target_endpoint == TextPatternRangeEndpoint_Start {
+            start
+        } else {
+            end
+        };
         Ok(self.endpoint(endpoint) as i32 - theirs as i32)
     }
 
@@ -315,12 +359,22 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         Ok(())
     }
 
-    fn FindAttribute(&self, _attribute: UIA_TEXTATTRIBUTE_ID, _value: &VARIANT, _backward: BOOL) -> Result<ITextRangeProvider> {
+    fn FindAttribute(
+        &self,
+        _attribute: UIA_TEXTATTRIBUTE_ID,
+        _value: &VARIANT,
+        _backward: BOOL,
+    ) -> Result<ITextRangeProvider> {
         // No attribute runs are exposed: "not found" is a null range.
         Err(windows::core::Error::empty())
     }
 
-    fn FindText(&self, text: &BSTR, backward: BOOL, ignore_case: BOOL) -> Result<ITextRangeProvider> {
+    fn FindText(
+        &self,
+        text: &BSTR,
+        backward: BOOL,
+        ignore_case: BOOL,
+    ) -> Result<ITextRangeProvider> {
         let snap = snapshot(&self.window)?;
         self.clamp(snap.units.len());
         let haystack = String::from_utf16_lossy(&snap.units[self.start.get()..self.end.get()]);
@@ -330,21 +384,34 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         } else {
             (haystack, needle)
         };
-        let found = if backward.as_bool() { haystack.rfind(&needle) } else { haystack.find(&needle) };
-        let Some(byte) = found else { return Err(windows::core::Error::empty()) };
+        let found = if backward.as_bool() {
+            haystack.rfind(&needle)
+        } else {
+            haystack.find(&needle)
+        };
+        let Some(byte) = found else {
+            return Err(windows::core::Error::empty());
+        };
         let start = self.start.get() + haystack[..byte].encode_utf16().count();
         Ok(self.copy(start, start + needle.encode_utf16().count()))
     }
 
     fn GetAttributeValue(&self, _attribute: UIA_TEXTATTRIBUTE_ID) -> Result<VARIANT> {
         // SAFETY: the documented "not supported" sentinel.
-        Ok(variant_unknown(unsafe { UiaGetReservedNotSupportedValue()? }))
+        Ok(variant_unknown(unsafe {
+            UiaGetReservedNotSupportedValue()?
+        }))
     }
 
     fn GetBoundingRectangles(&self) -> Result<*mut SAFEARRAY> {
         let snap = snapshot(&self.window)?;
-        let window = self.window.upgrade().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
-        let Some(geometry) = window.accessibility_geometry(snap.pane) else { return double_array(&[]) };
+        let window = self
+            .window
+            .upgrade()
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let Some(geometry) = window.accessibility_geometry(snap.pane) else {
+            return double_array(&[]);
+        };
         self.clamp(snap.units.len());
         let text = snap.text();
         let (start, end) = (self.start.get(), self.end.get());
@@ -353,7 +420,11 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         let (last_row, _) = text.row_col(end.saturating_sub(1).max(start));
         for row in first_row..=last_row {
             let row_start = snap.line_starts.get(row).copied().unwrap_or(0);
-            let row_end = snap.line_starts.get(row + 1).copied().unwrap_or(snap.units.len());
+            let row_end = snap
+                .line_starts
+                .get(row + 1)
+                .copied()
+                .unwrap_or(snap.units.len());
             let (a, b) = (start.max(row_start), end.min(row_end));
             if a > b {
                 continue;
@@ -389,7 +460,11 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         let text = snap.text();
         let unit = unit_of(unit);
         let degenerate = self.start.get() == self.end.get();
-        let from = if degenerate { self.start.get() } else { text.enclosing(self.start.get(), unit).0 };
+        let from = if degenerate {
+            self.start.get()
+        } else {
+            text.enclosing(self.start.get(), unit).0
+        };
         let (pos, moved) = text.move_by(from, unit, count);
         if degenerate {
             self.start.set(pos);
@@ -402,10 +477,17 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         Ok(moved)
     }
 
-    fn MoveEndpointByUnit(&self, endpoint: TextPatternRangeEndpoint, unit: TextUnit, count: i32) -> Result<i32> {
+    fn MoveEndpointByUnit(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        unit: TextUnit,
+        count: i32,
+    ) -> Result<i32> {
         let snap = snapshot(&self.window)?;
         self.clamp(snap.units.len());
-        let (pos, moved) = snap.text().move_by(self.endpoint(endpoint), unit_of(unit), count);
+        let (pos, moved) = snap
+            .text()
+            .move_by(self.endpoint(endpoint), unit_of(unit), count);
         self.set_endpoint(endpoint, pos);
         Ok(moved)
     }
@@ -417,7 +499,11 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
         target_endpoint: TextPatternRangeEndpoint,
     ) -> Result<()> {
         let (start, end) = other(target)?;
-        let pos = if target_endpoint == TextPatternRangeEndpoint_Start { start } else { end };
+        let pos = if target_endpoint == TextPatternRangeEndpoint_Start {
+            start
+        } else {
+            end
+        };
         self.set_endpoint(endpoint, pos);
         Ok(())
     }
@@ -425,11 +511,17 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
     fn Select(&self) -> Result<()> {
         let snap = snapshot(&self.window)?;
         self.clamp(snap.units.len());
-        let window = self.window.upgrade().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let window = self
+            .window
+            .upgrade()
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
         let text = snap.text();
         let to_cell = |pos: usize| {
             let (row, col) = text.row_col(pos);
-            CellPoint { col: col as u16, row: row as u16 }
+            CellPoint {
+                col: col as u16,
+                row: row as u16,
+            }
         };
         let (start, end) = (self.start.get(), self.end.get());
         let range = (start < end).then(|| (to_cell(start), to_cell(end - 1)));

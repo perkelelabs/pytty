@@ -34,6 +34,8 @@ _kukka_features=",${KUKKA_SHELL_FEATURES-marks,cwd,host,title},"
 _kukka_status=0
 _kukka_running=
 builtin unset KUKKA_SHELL_FEATURES KUKKA_SHELL_INTEGRATION_DIR
+# Tells programs run from here (`kukka doctor`) that the integration is loaded.
+builtin export KUKKA_SHELL_INTEGRATION=bash
 
 _kukka_has() { [[ $_kukka_features == *,$1,* ]]; }
 

@@ -18,7 +18,11 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
             Some(section) => section.options.push(option),
             None => out.push(Section {
                 key: option.section,
-                title: if option.section.is_empty() { "General" } else { option.section_title },
+                title: if option.section.is_empty() {
+                    "General"
+                } else {
+                    option.section_title
+                },
                 options: vec![option],
             }),
         }
@@ -53,11 +57,21 @@ pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
         return Ok(ConfigValue::Unset);
     }
     Ok(match kind {
-        OptionKind::Integer { .. } => ConfigValue::Integer(text.parse().map_err(|_| format!("`{text}` is not a whole number"))?),
-        OptionKind::Float { .. } => ConfigValue::Float(text.parse().map_err(|_| format!("`{text}` is not a number"))?),
-        OptionKind::TextList | OptionKind::ColorList => {
-            ConfigValue::List(text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
-        }
+        OptionKind::Integer { .. } => ConfigValue::Integer(
+            text.parse()
+                .map_err(|_| format!("`{text}` is not a whole number"))?,
+        ),
+        OptionKind::Float { .. } => ConfigValue::Float(
+            text.parse()
+                .map_err(|_| format!("`{text}` is not a number"))?,
+        ),
+        OptionKind::TextList | OptionKind::ColorList => ConfigValue::List(
+            text.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        ),
         OptionKind::Bool => ConfigValue::Bool(matches!(text, "true" | "on" | "yes" | "1")),
         _ => ConfigValue::Text(text.to_owned()),
     })
@@ -65,12 +79,16 @@ pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
 
 /// The choice a value (or, when unset, the default) selects.
 pub fn choice_index(option: &ConfigOption) -> Option<usize> {
-    let OptionKind::Choice(choices) = option.kind else { return None };
+    let OptionKind::Choice(choices) = option.kind else {
+        return None;
+    };
     let current = match &option.value {
         ConfigValue::Unset => &option.default,
         value => value,
     };
-    choices.iter().position(|c| Some(c.value) == current.as_str())
+    choices
+        .iter()
+        .position(|c| Some(c.value) == current.as_str())
 }
 
 /// A switch's state: the value, else the default.
@@ -83,7 +101,11 @@ pub fn bool_value(option: &ConfigOption) -> bool {
 
 fn format_float(f: f64) -> String {
     let text = format!("{f}");
-    if text.contains('.') || text.contains('e') { text } else { format!("{text}.0") }
+    if text.contains('.') || text.contains('e') {
+        text
+    } else {
+        format!("{text}.0")
+    }
 }
 
 #[cfg(test)]
@@ -91,14 +113,20 @@ mod tests {
     use super::*;
 
     fn option(key: &str) -> ConfigOption {
-        kukka_core::Config::schema().into_iter().find(|o| o.key == key).expect("schema option")
+        kukka_core::Config::schema()
+            .into_iter()
+            .find(|o| o.key == key)
+            .expect("schema option")
     }
 
     #[test]
     fn sections_keep_order_and_name_general() {
         let s = sections(kukka_core::Config::schema());
         assert_eq!(s[0].title, "General");
-        assert!(s.iter().any(|s| s.key == "font" && s.options.iter().any(|o| o.key == "font.size")));
+        assert!(
+            s.iter()
+                .any(|s| s.key == "font" && s.options.iter().any(|o| o.key == "font.size"))
+        );
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
         let mut dedup = keys.clone();
         dedup.dedup();
@@ -107,14 +135,23 @@ mod tests {
 
     #[test]
     fn text_round_trip() {
-        assert_eq!(parse_text(OptionKind::Integer { min: 0, max: 9 }, " 7 "), Ok(ConfigValue::Integer(7)));
+        assert_eq!(
+            parse_text(OptionKind::Integer { min: 0, max: 9 }, " 7 "),
+            Ok(ConfigValue::Integer(7))
+        );
         assert!(parse_text(OptionKind::Integer { min: 0, max: 9 }, "x").is_err());
-        assert_eq!(parse_text(OptionKind::Float { min: 0.0, max: 1.0 }, ""), Ok(ConfigValue::Unset));
+        assert_eq!(
+            parse_text(OptionKind::Float { min: 0.0, max: 1.0 }, ""),
+            Ok(ConfigValue::Unset)
+        );
         assert_eq!(
             parse_text(OptionKind::TextList, "a, b,,c"),
             Ok(ConfigValue::List(vec!["a".into(), "b".into(), "c".into()]))
         );
-        assert_eq!(value_text(&ConfigValue::List(vec!["a".into(), "b".into()])), "a, b");
+        assert_eq!(
+            value_text(&ConfigValue::List(vec!["a".into(), "b".into()])),
+            "a, b"
+        );
         assert_eq!(value_text(&ConfigValue::Float(1.0)), "1.0");
         assert_eq!(value_text(&ConfigValue::Unset), "");
     }

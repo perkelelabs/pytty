@@ -11,7 +11,7 @@ use kukka_core::{
 
 use crate::app::{KukkaApp, app, pane};
 use crate::search::KukkaSearchCase;
-use crate::{c_string, log_err, owned_string, read_bytes, read_str};
+use crate::{c_string, log_err, read_bytes, read_str};
 
 // ---- links --------------------------------------------------------------------------
 
@@ -352,13 +352,8 @@ pub unsafe extern "C" fn kukka_app_search_all(
             emit_matches(results, callback, userdata);
             true
         }
-        Err(err) => {
-            if !error.is_null() {
-                // SAFETY: guaranteed by the caller.
-                unsafe { *error = owned_string(&err.to_string()) };
-            }
-            false
-        }
+        // SAFETY: guaranteed by the caller.
+        Err(err) => unsafe { crate::fail(error, &err.to_string()) },
     }
 }
 

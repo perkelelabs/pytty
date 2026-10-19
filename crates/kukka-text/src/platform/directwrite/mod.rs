@@ -1,10 +1,11 @@
-//! Windows: DirectWrite rasterization (Direct2D for colour glyphs) and
+//! Windows: DirectWrite rasterization (Direct2D for colour glyphs), and
 //! `IDWriteFontFallback::MapCharacters` fallback.
 
-use std::ffi::{OsString, c_void};
+mod contrast;
+mod fallback;
+
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
@@ -15,24 +16,22 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FACE_TYPE,
     DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
-    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory, IDWriteFactory,
-    IDWriteFactory2, IDWriteFactory5, IDWriteFactory6, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
-    IDWriteFontFallback, IDWriteFontFile, IDWriteInMemoryFontFileLoader, IDWriteLocalFontFileLoader,
-    IDWriteNumberSubstitution, IDWriteRenderingParams1, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFactory6, IDWriteFontFace,
+    IDWriteFontFile, IDWriteInMemoryFontFileLoader,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::core::{BOOL, HSTRING, Interface, OutRef, implement};
+use windows::core::{BOOL, HSTRING, Interface};
 use windows_numerics::Vector2;
 
-use super::{FontLocation, Presentation, SystemFallback};
+use crate::Error;
 use crate::raster::{BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, TextContrast, unpremultiply};
-use crate::{Error, FontStyle};
+use contrast::system_contrast;
+pub(crate) use fallback::{DirectWriteFallback, family_for_postscript_name};
 
 fn platform(_: windows::core::Error) -> Error {
     Error::Platform("DirectWrite")
@@ -298,181 +297,4 @@ fn trim_bgra(bgra: &[u8], dim: u32, origin: Vector2) -> Option<GlyphBitmap> {
         format: BitmapFormat::Rgba,
         data,
     })
-}
-
-pub(crate) struct DirectWriteFallback {
-    fonts: Option<(IDWriteFontFallback, IDWriteFontCollection)>,
-    text: Vec<u16>,
-}
-
-// Free-threaded DirectWrite objects.
-unsafe impl Send for DirectWriteFallback {}
-
-const EMOJI_FAMILY: &str = "Segoe UI Emoji";
-
-impl SystemFallback for DirectWriteFallback {
-    fn new() -> Self {
-        let fonts = (|| -> windows::core::Result<_> {
-            let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-            let fallback = unsafe { factory.GetSystemFontFallback() }?;
-            let mut collection = None;
-            unsafe { factory.GetSystemFontCollection(&mut collection, false) }?;
-            Ok((fallback, collection.ok_or_else(windows::core::Error::empty)?))
-        })();
-        Self { fonts: fonts.inspect_err(|e| log::warn!("DirectWrite fallback unavailable: {e}")).ok(), text: Vec::new() }
-    }
-
-    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, family: &str) -> Option<FontLocation> {
-        let (fallback, collection) = self.fonts.as_ref()?;
-        let weight = DWRITE_FONT_WEIGHT(if style.bold() { 700 } else { 400 });
-        let slant = if style.italic() { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
-        self.text.clear();
-        self.text.extend(text.encode_utf16());
-        let locale: [u16; 1] = [0];
-        let source: IDWriteTextAnalysisSource = TextSource { text: &self.text, locale: &locale }.into();
-        let families: &[&str] = if presentation == Presentation::Emoji { &[EMOJI_FAMILY, family] } else { &[family] };
-        for base in families {
-            let base = HSTRING::from(*base);
-            let mut mapped_len = 0;
-            let mut mapped: Option<IDWriteFont> = None;
-            let mut scale = 1.0;
-            let ok = unsafe {
-                fallback.MapCharacters(
-                    &source,
-                    0,
-                    self.text.len() as u32,
-                    collection,
-                    &base,
-                    weight,
-                    slant,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    &mut mapped_len,
-                    &mut mapped,
-                    &mut scale,
-                )
-            }
-            .is_ok();
-            if ok && let Some(font) = mapped {
-                return location_of(&font);
-            }
-        }
-        None
-    }
-}
-
-fn location_of(font: &IDWriteFont) -> Option<FontLocation> {
-    unsafe {
-        let face = font.CreateFontFace().ok()?;
-        let mut count = 1;
-        let mut file: Option<IDWriteFontFile> = None;
-        face.GetFiles(&mut count, Some(&mut file)).ok()?;
-        let file = file?;
-        let mut key: *mut c_void = std::ptr::null_mut();
-        let mut key_size = 0;
-        file.GetReferenceKey(&mut key, &mut key_size).ok()?;
-        let loader: IDWriteLocalFontFileLoader = file.GetLoader().ok()?.cast().ok()?;
-        let len = loader.GetFilePathLengthFromKey(key, key_size).ok()?;
-        let mut path = vec![0u16; len as usize + 1];
-        loader.GetFilePathFromKey(key, key_size, &mut path).ok()?;
-        path.truncate(len as usize);
-        Some(FontLocation { path: PathBuf::from(OsString::from_wide(&path)), index: face.GetIndex() })
-    }
-}
-
-/// The text handed to `MapCharacters`: one grapheme cluster, left to right, no locale.
-#[implement(IDWriteTextAnalysisSource)]
-struct TextSource<'a> {
-    text: &'a [u16],
-    /// NUL-terminated locale name.
-    locale: &'a [u16],
-}
-
-impl IDWriteTextAnalysisSource_Impl for TextSource_Impl<'_> {
-    fn GetTextAtPosition(&self, position: u32, text: *mut *mut u16, length: *mut u32) -> windows::core::Result<()> {
-        let rest = self.text.get(position as usize..).unwrap_or_default();
-        unsafe {
-            *text = rest.as_ptr() as *mut u16;
-            *length = rest.len() as u32;
-        }
-        Ok(())
-    }
-
-    fn GetTextBeforePosition(&self, position: u32, text: *mut *mut u16, length: *mut u32) -> windows::core::Result<()> {
-        let before = self.text.get(..position as usize).unwrap_or_default();
-        unsafe {
-            *text = before.as_ptr() as *mut u16;
-            *length = before.len() as u32;
-        }
-        Ok(())
-    }
-
-    fn GetParagraphReadingDirection(&self) -> DWRITE_READING_DIRECTION {
-        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
-    }
-
-    fn GetLocaleName(&self, position: u32, length: *mut u32, locale: *mut *mut u16) -> windows::core::Result<()> {
-        unsafe {
-            *length = (self.text.len() as u32).saturating_sub(position);
-            *locale = self.locale.as_ptr() as *mut u16;
-        }
-        Ok(())
-    }
-
-    fn GetNumberSubstitution(
-        &self,
-        position: u32,
-        length: *mut u32,
-        substitution: OutRef<'_, IDWriteNumberSubstitution>,
-    ) -> windows::core::Result<()> {
-        substitution.write(None)?;
-        unsafe { *length = (self.text.len() as u32).saturating_sub(position) };
-        Ok(())
-    }
-}
-
-/// The system's text rendering parameters (display gamma and grayscale enhanced contrast, as
-/// set with the ClearType tuner), as Windows Terminal reads them.
-fn system_contrast(factory: &IDWriteFactory2) -> TextContrast {
-    let Ok(params) = (unsafe { factory.CreateRenderingParams() }) else {
-        return TextContrast::default();
-    };
-    let gamma = unsafe { params.GetGamma() };
-    let enhanced_contrast = params.cast::<IDWriteRenderingParams1>().map_or(1.0, |p| unsafe { p.GetGrayscaleEnhancedContrast() });
-    TextContrast { gamma_ratios: gamma_ratios(gamma), enhanced_contrast }
-}
-
-/// DirectWrite's alpha correction constants for a display gamma, from Windows Terminal's
-/// `DWrite_GetGammaRatios` (dwrite_helpers.cpp, MIT, Copyright (c) Microsoft Corporation).
-fn gamma_ratios(gamma: f32) -> [f32; 4] {
-    const RATIOS: [[f32; 4]; 13] = [
-        [0.0000, 0.0000, 0.0000, 0.0000],
-        [0.0166, -0.0807, 0.2227, -0.0751],
-        [0.0350, -0.1760, 0.4325, -0.1370],
-        [0.0543, -0.2821, 0.6302, -0.1876],
-        [0.0739, -0.3963, 0.8167, -0.2287],
-        [0.0933, -0.5161, 0.9926, -0.2616],
-        [0.1121, -0.6395, 1.1588, -0.2877],
-        [0.1300, -0.7649, 1.3159, -0.3080],
-        [0.1469, -0.8911, 1.4644, -0.3234],
-        [0.1627, -1.0170, 1.6051, -0.3347],
-        [0.1773, -1.1420, 1.7385, -0.3426],
-        [0.1908, -1.2652, 1.8650, -0.3476],
-        [0.2031, -1.3864, 1.9851, -0.3501],
-    ];
-    // Gamma 1.0 to 2.2 in steps of 0.1.
-    let row = RATIOS[((gamma * 10.0).round() as i32).clamp(10, 22) as usize - 10];
-    let (norm13, norm24) = (65536.0 / (255.0 * 255.0), 256.0 / 255.0);
-    [norm13 * row[0], norm24 * row[1], norm13 * row[2], norm24 * row[3]]
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn gamma_ratios_match_windows_terminal() {
-        // Its documented defaults for gamma 1.8.
-        let expected = [0.148_054_42_f32, -0.894_594_6, 1.475_908, -0.324_668_26];
-        let ratios = super::gamma_ratios(1.8);
-        assert!(ratios.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "{ratios:?}");
-        assert_eq!(super::gamma_ratios(1.0), [0.0; 4]);
-    }
 }

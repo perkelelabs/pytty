@@ -176,7 +176,7 @@ impl InlineImage {
         let (image, cells) = if fit.size.0 <= image.width && fit.size.1 <= image.height {
             // Smaller: scale here, which looks better than the GPU's filtering and keeps
             // less in memory.
-            (scale(image, fit.size)?, None)
+            (scale_to(image, fit.size)?, None)
         } else {
             // Larger: keep the pixels and let the placement stretch them over whole cells.
             let (cell_width, cell_height) = self.at.cell();
@@ -400,8 +400,25 @@ fn decode_file(bytes: &[u8], max_bytes: u64) -> Option<Rgba> {
     })
 }
 
+/// An image file (PNG, JPEG, GIF's first frame, WebP, BMP, TIFF, ICO) as straight RGBA8,
+/// scaled down to at most `max_side` pixels on its longer side: width, height and pixels.
+/// For pictures such as background images; `None` when it does not decode.
+pub fn decode_picture(bytes: &[u8], max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let image = decode_file(bytes, DEFAULT_IMAGE_MEMORY)?;
+    let longest = image.width.max(image.height);
+    let image = if longest > max_side.max(1) {
+        let scale = f64::from(max_side.max(1)) / f64::from(longest);
+        let size = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+        let target = (size(image.width), size(image.height));
+        scale_to(image, target)?
+    } else {
+        image
+    };
+    Some((image.width, image.height, image.pixels))
+}
+
 /// `image` resampled to `size` (Lanczos3, alpha-aware), or as it is when the size matches.
-fn scale(image: Rgba, (width, height): (u32, u32)) -> Option<Rgba> {
+fn scale_to(image: Rgba, (width, height): (u32, u32)) -> Option<Rgba> {
     use fast_image_resize::images::Image;
     use fast_image_resize::{PixelType, Resizer};
     if (width, height) == (image.width, image.height) {

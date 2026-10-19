@@ -159,13 +159,8 @@ pub unsafe extern "C" fn kukka_app_set_config(
     error: *mut *mut c_char,
 ) -> bool {
     let app = unsafe { self::app(app) };
-    let fail = |message: String| {
-        if !error.is_null() {
-            // SAFETY: guaranteed by the caller.
-            unsafe { *error = owned_string(&message) };
-        }
-        false
-    };
+    // SAFETY: guaranteed by the caller.
+    let fail = |message: String| unsafe { crate::fail(error, &message) };
     let (Some(key), Some(value)) = (unsafe { read_str(key) }, unsafe { read_str(value) }) else {
         return fail("key and value must be UTF-8".into());
     };

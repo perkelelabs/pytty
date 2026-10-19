@@ -1,0 +1,53 @@
+# kukka
+
+kukka is a terminal emulator with iTerm2's essential features on macOS, Windows and
+Linux: tabs and splits, a hotkey window, profiles that switch automatically, shell
+integration, search across panes, smart selection, inline images, tmux `-CC` integration
+and scripting from the command line.
+
+One shared Rust core does everything that is not platform UI (terminal emulation, PTYs,
+configuration, layout, actions, search, shell integration), so every platform behaves the
+same. Each platform gets a fully native frontend: AppKit on macOS, Win32 on Windows,
+GTK 4 and libadwaita on Linux. Text is drawn by a shared GPU renderer with the platform's
+own font rasterizer.
+
+**Status: pre-release.** It is under active development, there are no published releases
+yet, and the configuration format may still change. The build scripts can already produce a
+macOS app bundle, Linux packages and a Flatpak (see the building docs).
+
+## Highlights
+
+- Configuration is one TOML file, reloaded when saved and edited by small native settings
+  windows that keep your comments. No binary settings, no secrets in the config.
+- Shell integration loads automatically into zsh, bash, fish, nushell and PowerShell:
+  nothing to install.
+- `kukka import iterm2` brings over iTerm2 profiles, colours, triggers and the hotkey
+  window.
+- Scrollback has a memory budget: no unbounded memory growth.
+- No AI features.
+
+## Building
+
+Development happens on macOS: the macOS app builds natively, Windows is cross-compiled with
+`cargo xwin`, and Linux builds and tests in a Docker image. See
+[docs/building.md](docs/building.md) for prerequisites and commands, and the per-platform
+notes in [docs/macos.md](docs/macos.md), [docs/windows.md](docs/windows.md) and
+[docs/linux.md](docs/linux.md).
+
+## Documentation
+
+| Document | What is in it |
+|---|---|
+| [User guide](docs/user-guide.md) | Using kukka: shortcuts, profiles, shell integration, search, scripting, migrating |
+| [Configuration reference](docs/config.md) | Every option, generated from the schema |
+| [Scripting](docs/scripting.md) | The `kukka` command line and its socket protocol |
+| [Features and scope](docs/features.md) | What kukka covers of iTerm2, and what it leaves out |
+| [Architecture](docs/architecture.md) | How the core, renderer and frontends fit together |
+| [Core API](docs/core-api.md) | How a frontend drives the core |
+| [Rendering](docs/rendering.md) | The GPU renderer and text pipeline |
+| [Roadmap](docs/roadmap.md) | Milestones |
+| [Licenses](docs/licenses.md) | Third-party licences shipped with kukka |
+
+## License
+
+MIT.

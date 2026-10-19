@@ -20,6 +20,7 @@ mod app;
 mod config;
 mod event;
 mod features;
+mod import;
 mod input;
 mod search;
 mod snapshot;
@@ -31,13 +32,14 @@ pub use app::*;
 pub use config::*;
 pub use event::*;
 pub use features::*;
+pub use import::*;
 pub use input::*;
 pub use search::*;
 pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 6;
+pub const KUKKA_ABI_VERSION: u32 = 8;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]
@@ -95,6 +97,19 @@ pub(crate) unsafe fn read_bytes(s: *const c_char, len: usize) -> String {
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { std::slice::from_raw_parts(s.cast::<u8>(), len) };
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Hands `message` to the caller's `error` out-parameter (owned, `kukka_string_free`) and
+/// returns false, for functions that report why they failed.
+///
+/// # Safety
+/// `error` is NULL or valid for writing.
+pub(crate) unsafe fn fail(error: *mut *mut c_char, message: &str) -> bool {
+    if !error.is_null() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { *error = owned_string(message) };
+    }
+    false
 }
 
 /// Logs a failed core call; the C API reports failure as false / 0 / NULL.

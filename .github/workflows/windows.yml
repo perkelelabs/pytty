@@ -125,21 +125,16 @@ jobs:
           path: ~\AppData\Local\zig
           key: ${{ steps.zig-global.outputs.cache-primary-key }}
 
-      # kukka-render has no Windows goldens until someone commits the ones generated below.
+      # Render goldens get their own step (and artifact) below.
       - name: Test (workspace except render goldens)
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} -- --skip golden_images
 
       - name: Render goldens
         # Run even when tests failed: one regression must not hide app-level results.
+        # Compares against tests/golden/windows/; a mismatch or a missing golden fails the step
+        # and leaves <case>.actual.png (and .diff.png) for the golden-diffs artifact.
         if: success() || failure()
-        run: |
-          if (Test-Path crates/kukka-render/tests/golden/windows) {
-            cargo test -p kukka-render --target ${{ matrix.target }} --test golden
-          } else {
-            $env:KUKKA_UPDATE_GOLDENS = "1"
-            cargo test -p kukka-render --target ${{ matrix.target }} --test golden
-            Write-Host "::notice::No Windows goldens committed; generated ones are in the windows-goldens artifact"
-          }
+        run: cargo test -p kukka-render --target ${{ matrix.target }} --test golden
 
       - name: Build kukka.exe
         if: success() || failure()
@@ -204,8 +199,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-goldens-${{ matrix.target }}
-          path: |
-            crates/kukka-render/tests/golden/windows/
-            ${{ env.CARGO_TARGET_DIR }}/tmp/golden/windows/
+          name: golden-diffs-${{ matrix.target }}
+          path: ${{ env.CARGO_TARGET_DIR }}/tmp/golden/windows/
           if-no-files-found: ignore

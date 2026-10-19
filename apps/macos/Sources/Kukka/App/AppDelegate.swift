@@ -26,6 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // private socket and never take over the real one.
         core.startIPC(socketPath: FocusPolicy.isSmokeTest
             ? NSTemporaryDirectory() + "kukka-smoke-\(ProcessInfo.processInfo.processIdentifier).sock" : nil)
+        // Smoke runs never read the user's iTerm2 settings: smoke.sh points this at the
+        // test fixture, and without it there are none.
+        if FocusPolicy.isSmokeTest, ProcessInfo.processInfo.environment["KUKKA_ITERM2_DIR"] == nil {
+            setenv("KUKKA_ITERM2_DIR", "/nonexistent", 1)
+        }
         windows = TerminalWindows(core: core)
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
@@ -43,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
         // The last session comes back with `[restore] enabled`; otherwise a fresh window.
         if core.restoreOnLaunch() == 0 { newWindow() }
+        offerITerm2Import()
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
         #endif
@@ -120,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private lazy var shortcuts = ShortcutsWindowController(core: core)
     private(set) lazy var palette = CommandPaletteController(core: core)
+    private(set) lazy var iTerm2Import = ITerm2ImportWindowController(core: core)
 
     /// App UI the core's actions ask for.
     private func show(_ ui: KukkaUi) {
@@ -183,6 +190,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
 
     // MARK: Command line tool
+
+    @IBAction func importFromITerm2(_ sender: Any?) { iTerm2Import.show() }
+
+    /// First launch (no config file yet) with iTerm2's settings on the Mac: offer to bring
+    /// them over, as a sheet on the first window, until imported or declined with Never.
+    /// Never in smoke runs (the `import:offer` step shows it).
+    private func offerITerm2Import() {
+        let configMissing = core.configPath.map { !FileManager.default.fileExists(atPath: $0) } ?? false
+        guard !FocusPolicy.isSmokeTest, configMissing,
+              !UserDefaults.standard.bool(forKey: ITerm2ImportWindowController.declinedKey),
+              Core.iTerm2Available else { return }
+        whenWindowExists { [weak self] window in self?.iTerm2Import.offer(on: window) }
+    }
+
+    /// Runs `body` with the first terminal window once the core's first window is shown
+    /// (it appears with the next event batch).
+    private func whenWindowExists(tries: Int = 50, _ body: @escaping (NSWindow) -> Void) {
+        if let window = windows.anyPane.flatMap({ windows.view(for: $0)?.window }) { return body(window) }
+        guard tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.whenWindowExists(tries: tries - 1, body)
+        }
+    }
 
     /// Opens the third-party licences bundled as `Resources/licenses.md`.
     @IBAction func showAcknowledgements(_ sender: Any?) {

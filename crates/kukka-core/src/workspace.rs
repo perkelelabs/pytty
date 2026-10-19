@@ -267,6 +267,8 @@ pub struct Workspace {
     _watcher: Option<ConfigWatcher>,
     /// Profiles applied by `[[profiles.<name>.when]]` rules.
     auto_profiles: AutoProfiles,
+    /// Panes whose shell reported a prompt mark (OSC 133): shell integration is active.
+    prompt_panes: HashSet<PaneId>,
     /// Extra environment for new sessions (e.g. `KUKKA_SOCKET`).
     session_env: Vec<(String, String)>,
     close_requests: Vec<(CloseRequestId, CloseRequest)>,
@@ -297,6 +299,7 @@ impl Workspace {
             reloaded: Arc::new(Mutex::new(None)),
             _watcher: None,
             auto_profiles: AutoProfiles::default(),
+            prompt_panes: HashSet::new(),
             session_env: Vec::new(),
             close_requests: Vec::new(),
             next_close_request: 0,
@@ -394,6 +397,11 @@ impl Workspace {
             .or_else(|| self.panes.get(&pane)?.profile.as_deref())
     }
 
+    /// Whether the pane's shell has reported a prompt (OSC 133): shell integration works.
+    pub fn pane_reports_prompts(&self, pane: PaneId) -> bool {
+        self.prompt_panes.contains(&pane)
+    }
+
     /// The badge to draw over a pane: set by scripting, else its profile's.
     pub fn pane_badge(&self, pane: PaneId) -> Option<&str> {
         let state = self.panes.get(&pane)?;
@@ -409,8 +417,32 @@ impl Workspace {
             && state.badge != badge
         {
             state.badge = badge;
+            self.refresh_badge(pane);
             self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
         }
+    }
+
+    /// Give a pane's session its profile's background image.
+    fn refresh_background(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            let profile = self.pane_profile(pane);
+            state
+                .session
+                .set_background(self.config.background_image(profile));
+        }
+    }
+
+    /// Give a pane's session its badge ([`Workspace::pane_badge`]) with the `\(...)`
+    /// interpolations filled in, after the badge or what it shows changed.
+    fn refresh_badge(&self, pane: PaneId) {
+        let Some(state) = self.panes.get(&pane) else {
+            return;
+        };
+        let session = &state.session;
+        let text = self
+            .pane_badge(pane)
+            .map(|format| crate::badge::interpolate(format, |name| badge_value(session, name)));
+        session.set_badge(text);
     }
 
     /// Focus a pane (selecting its tab) and bring its window to the front
@@ -536,6 +568,7 @@ impl Workspace {
 
     /// Close a window and hang up all its panes.
     pub fn close_window(&mut self, window: WindowId) {
+        self.detach_tmux_in(window);
         let Some(index) = self.windows.iter().position(|w| w.id == window) else {
             return;
         };
@@ -1331,10 +1364,13 @@ impl Workspace {
                 match &event {
                     Event::ChildExited(_) => exited.push(pane),
                     // Where the pane is or what runs in it may have changed.
+                    Event::Semantic(_) => {
+                        self.prompt_panes.insert(pane);
+                        moved.push(pane);
+                    }
                     Event::CwdChanged(_)
                     | Event::RemoteHostChanged(_)
                     | Event::TitleChanged(_)
-                    | Event::Semantic(_)
                     | Event::ITerm2 { .. } => moved.push(pane),
                     Event::BadgeFormat(format) => {
                         badges.push((pane, (!format.is_empty()).then(|| format.clone())));
@@ -1345,11 +1381,15 @@ impl Workspace {
             }
         }
         moved.dedup();
-        for pane in moved {
+        for &pane in &moved {
             self.update_auto_profile(pane);
         }
         for (pane, badge) in badges {
             self.set_pane_badge(pane, badge);
+        }
+        // What badges show (host, directory, title, job, variables) may have changed.
+        for pane in moved {
+            self.refresh_badge(pane);
         }
         if self.config.terminal.close_on_exit {
             for pane in exited {
@@ -1439,6 +1479,7 @@ impl Workspace {
         }
         for pane in after.iter().filter(|p| !before.contains(p)) {
             self.with_session(*pane, |s| s.focus(true));
+            self.select_tmux_pane(*pane);
         }
     }
 
@@ -1509,12 +1550,15 @@ impl Workspace {
                 tmux: None,
             },
         );
+        self.refresh_badge(pane);
+        self.refresh_background(pane);
         Ok(pane)
     }
 
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
     fn drop_pane(&mut self, pane: PaneId) {
         self.auto_profiles.forget(pane);
+        self.prompt_panes.remove(&pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
         }
@@ -1566,6 +1610,8 @@ impl Workspace {
         self.with_session(pane, |s| {
             let _ = s.set_theme(theme);
         });
+        self.refresh_badge(pane);
+        self.refresh_background(pane);
         self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
     }
 
@@ -1588,7 +1634,18 @@ impl Workspace {
                 let clipboard_read = self.config.clipboard.osc52_read;
                 let clipboard_write = self.config.clipboard.osc52_write;
                 let image_memory = self.config.image_memory();
+                let downloads = self.config.images.downloads;
+                let visual_bell = matches!(
+                    self.config.notifications.bell,
+                    crate::config::BellStyle::Visual | crate::config::BellStyle::Both
+                );
+                for pane in self.panes.keys() {
+                    self.refresh_badge(*pane);
+                    self.refresh_background(*pane);
+                }
                 for state in self.panes.values() {
+                    state.session.set_downloads(downloads);
+                    state.session.set_visual_bell(visual_bell);
                     state.session.set_clipboard_read(clipboard_read);
                     state.session.set_clipboard_write(clipboard_write);
                     // Only fails on engine allocation errors; the old budget stays then.
@@ -1640,6 +1697,26 @@ fn half(size: GridSize, dir: Direction) -> GridSize {
             ..size
         },
     }
+}
+
+/// The value of a badge interpolation for `session` (see [`crate::badge::interpolate`]).
+fn badge_value(session: &Session, name: &str) -> Option<String> {
+    if let Some(variable) = name.strip_prefix("user.") {
+        return session.user_var(variable);
+    }
+    let remote = session.remote_host();
+    Some(match name {
+        "session.hostname" => remote.map(|r| r.host).or_else(kukka_pty::hostname)?,
+        "session.username" => remote
+            .and_then(|r| r.user)
+            .or_else(|| std::env::var("USER").ok())?,
+        "session.path" => session.working_directory()?.display().to_string(),
+        "session.name" => session.title(),
+        "session.jobName" => session.foreground_process()?.name,
+        "session.columns" => session.size().cols.to_string(),
+        "session.rows" => session.size().rows.to_string(),
+        _ => return None,
+    })
 }
 
 #[cfg(all(test, unix))]

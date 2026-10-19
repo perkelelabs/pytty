@@ -73,7 +73,7 @@ Rules:
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
 | `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
-| `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. |
+| `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
 | `session_handle(pane) -> Arc<Session>` | The same session as a shared handle for a render thread (below). |
 
@@ -209,7 +209,7 @@ the config overrides them.
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
@@ -526,6 +526,34 @@ Programs can show images with any of the three common protocols. Frames carry th
   screen. Whether image sequences from Windows console programs get through ConPTY is not
   tested yet.
 
+## tmux integration
+
+Run `tmux -CC` in a pane, locally or over ssh (`ssh host -t tmux -CC new -A -s main`), and
+tmux's windows open as the tabs of a new window, its panes as splits, each with its history
+and screen as tmux has them. The pane that ran it (the gateway) shows a note and takes no
+typing; Esc in it detaches. Frontends need nothing new: the window arrives as
+`WindowOpened` with its tabs like any other.
+
+- tmux owns the layout: tabs and splits follow its `%layout-change`, `%window-add`,
+  `%window-close` and `%window-renamed` (tab titles). The selected tab and focused pane
+  follow tmux's, and focusing a pane here makes it tmux's active pane and window.
+- Actions on a tmux pane are asked of tmux: `new_tab` (`new-window`), `split:*`
+  (`split-window`), `close_pane` (`kill-pane`), `close_tab` (`kill-window`),
+  `resize_pane:*` and `equalize_panes`; renaming a tab renames its window. `close_window`,
+  and closing the window natively (`Workspace::close_window`), detaches; tmux keeps running.
+  Divider drags and zoom are not passed on yet.
+- Typing, pastes and mouse and focus reports reach the program through `send-keys` (raw
+  bytes with `-H` on tmux 3.0a and later). tmux answers its programs' queries itself.
+- Sizes: tmux decides each pane's grid. `Session::resize` on a tmux pane records the room
+  its view has and takes the cell metrics; the workspace asks tmux to make the selected
+  tmux tab that big (`refresh-client -C`, borders counted, its status line learned from the
+  layouts it gets back), and the panes take the sizes of the layout tmux sends. A view and
+  its grid can differ by a cell.
+- tmux panes have no local process: `Session::child_pid()` is 0, `foreground_process()`
+  `None`, and they are left out of saved sessions.
+- Not yet: tmux's zoom and copy mode, per-window sizes, flow control (`%pause`), and
+  reconnecting when the gateway's connection drops.
+
 ## Rendering on another thread
 
 Frames can be built on a display-link / vsync thread so rendering never waits for the UI
@@ -574,7 +602,7 @@ off until the next one.
 
 | Call | Does |
 |---|---|
-| `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
+| `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images) (and the background image's pixels). `badge`, `flash` (the visual bell, fading over 200 ms; frames keep reporting a change and `needs_render()` stays set until it is back at 0), `background_image` and the `CursorGuide` overlay (`[terminal] cursor_guide`) are filled from the session's settings below; text under translucent fills keeps its minimum contrast against what the fill leaves (`Rgb::over`). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus and clipboard handling). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
@@ -588,6 +616,11 @@ off until the next one.
 | `select_all`, `clear_selection`, `has_selection`, `selected_text` | Selection; text is copied with soft wraps joined and trailing spaces trimmed. |
 | `answer_clipboard_read(target, Some(text) / None)` | Answer an OSC 52 clipboard read (`Event::ClipboardReadRequest { target, confirm }`): read that clipboard (with `confirm`, after asking the user) and send its text, or refuse with `None` (nothing is sent). Only requests the program made are answered, each once. The policy is `SessionConfig::clipboard_read` (config `clipboard.osc52_read`: `ask` by default, `allow`, `deny`: no request events); `set_clipboard_read` changes it on reload. |
 | `set_image_memory(bytes)` | The inline image budget per screen; 0 turns images off. See [Inline images](#inline-images). |
+| `set_downloads(DownloadPolicy)` | `Ask` (default): files programs send arrive as `Event::Download`; `Deny`: dropped (`SessionConfig::downloads`, config `[images] downloads`). |
+| `set_visual_bell(bool)` | Flash the pane on a bell through `Frame::flash` (`SessionConfig::visual_bell`, config `notifications.bell = "visual"` or `"both"`). |
+| `set_badge(Option<String>)` | The badge text, interpolations filled in (the workspace does this from `pane_badge`, again whenever the host, directory, title, job or user variables change); colour, opacity and corner come from the theme (`[colors] badge`, `[badge]`). |
+| `set_background(Option<config::BackgroundImage>)` | The picture under the text (`Config::background_image(profile)`, set by the workspace). Each file is decoded once per process off the calling thread, scaled to at most 4096 px, under one image id shared by every pane; a changed file gets a new id. |
+| `user_var(name)` | A variable the program set with OSC 1337 SetUserVar (badges read them as `\(user.name)`). |
 | `set_clipboard_write(bool)` | Whether OSC 52 writes become `ClipboardWrite` events (`SessionConfig::clipboard_write`, config `clipboard.osc52_write`); refused writes are dropped in the core. |
 | `remote_host() -> Option<RemoteHost { user, host }>` | The machine (and user) the shell reports it runs on: OSC 1337 RemoteHost (`user@host`), or the host of an OSC 7 directory on another machine; `RemoteHost::is_local()`. Changes arrive as `Event::RemoteHostChanged`. |
 | `select(start, end, block)`, `selection() -> Option<SelectionRange { start, end, block }>` | Set and read the selection in viewport cells (`selection` is cut to the viewport, `None` when out of view): accessibility selection APIs (ITextRangeProvider::Select, setSelectedTextRange, AT-SPI). |

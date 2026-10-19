@@ -12,17 +12,22 @@ use std::rc::{Rc, Weak};
 use kukka_core::PaneId;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect,
-    GetStockObject, HBRUSH, HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, RoundRect, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush,
+    DEFAULT_CHARSET, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, GetStockObject, HBRUSH,
+    HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, RoundRect, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, SetWindowTheme};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP};
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, SetWindowTheme,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -162,7 +167,9 @@ impl Palette {
                 WINDOW_EX_STYLE(0),
                 w!("LISTBOX"),
                 PCWSTR::null(),
-                WS_CHILD | WS_VISIBLE | WS_VSCROLL
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_VSCROLL
                     | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
                 0,
                 0,
@@ -216,19 +223,41 @@ impl Palette {
     }
 
     fn row_height(&self) -> i32 {
-        self.px(if self.mode.get() == Mode::FindGlobally { ROW_TWO_LINES } else { ROW })
+        self.px(if self.mode.get() == Mode::FindGlobally {
+            ROW_TWO_LINES
+        } else {
+            ROW
+        })
     }
 
     /// Open in `mode` over `owner` (the top of its terminal area), with `entries`.
-    pub fn open(&self, mode: Mode, entries: Vec<Entry>, owner: HWND, top: i32, dark: bool, dpi: u32) {
+    pub fn open(
+        &self,
+        mode: Mode,
+        entries: Vec<Entry>,
+        owner: HWND,
+        top: i32,
+        dark: bool,
+        dpi: u32,
+    ) {
         self.mode.set(mode);
         self.style(dark, dpi);
         let cue = wide(mode.cue());
         // SAFETY: our own controls and window.
         unsafe {
-            SendMessageW(self.edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+            SendMessageW(
+                self.edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
             let _ = SetWindowTextW(self.edit, PCWSTR::null());
-            SendMessageW(self.list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(self.row_height() as isize)));
+            SendMessageW(
+                self.list,
+                LB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(self.row_height() as isize)),
+            );
         }
         self.set_entries(entries);
         let mut client = RECT::default();
@@ -237,12 +266,31 @@ impl Palette {
             let _ = GetClientRect(owner, &mut client);
             let w = self.px(WIDTH).min(client.right - self.px(32.0));
             let h = self.px(FIELD_H) + self.px(PAD) * 3 + self.row_height() * MAX_ROWS as i32;
-            let mut origin = POINT { x: (client.right - w) / 2, y: top + self.px(PAD) };
+            let mut origin = POINT {
+                x: (client.right - w) / 2,
+                y: top + self.px(PAD),
+            };
             let _ = ClientToScreen(owner, &mut origin);
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), origin.x, origin.y, w, h, SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOP),
+                origin.x,
+                origin.y,
+                w,
+                h,
+                SWP_SHOWWINDOW,
+            );
             let (pad, field) = (self.px(PAD), self.px(FIELD_H));
             let _ = SetWindowPos(self.edit, None, pad, pad, w - 2 * pad, field, SWP_NOZORDER);
-            let _ = SetWindowPos(self.list, None, pad, pad * 2 + field, w - 2 * pad, h - pad * 3 - field, SWP_NOZORDER);
+            let _ = SetWindowPos(
+                self.list,
+                None,
+                pad,
+                pad * 2 + field,
+                w - 2 * pad,
+                h - pad * 3 - field,
+                SWP_NOZORDER,
+            );
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.edit));
         }
@@ -276,7 +324,10 @@ impl Palette {
             (0..self.entries.borrow().len()).collect()
         } else {
             let entries = self.entries.borrow();
-            let texts: Vec<String> = entries.iter().map(|e| format!("{} {}", e.title, e.detail)).collect();
+            let texts: Vec<String> = entries
+                .iter()
+                .map(|e| format!("{} {}", e.title, e.detail))
+                .collect();
             crate::palette_model::filter(texts.iter().map(String::as_str), &query)
         };
         // SAFETY: refilling our own list box (owner-drawn, no strings).
@@ -296,7 +347,11 @@ impl Palette {
         }
         self.dark.set(dark);
         self.dpi.set(dpi);
-        let face = if super::frame::is_windows_11() { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
+        let face = if super::frame::is_windows_11() {
+            w!("Segoe UI Variable Text")
+        } else {
+            w!("Segoe UI")
+        };
         let font = |dip: f32, weight: i32| {
             // SAFETY: creating a font owned by this popup.
             unsafe {
@@ -319,9 +374,17 @@ impl Palette {
             }
         };
         let (bg, field, selected) = if dark {
-            (rgb(0x2C, 0x2C, 0x2C), rgb(0x1F, 0x1F, 0x1F), rgb(0x3D, 0x3D, 0x3D))
+            (
+                rgb(0x2C, 0x2C, 0x2C),
+                rgb(0x1F, 0x1F, 0x1F),
+                rgb(0x3D, 0x3D, 0x3D),
+            )
         } else {
-            (rgb(0xF9, 0xF9, 0xF9), rgb(0xFF, 0xFF, 0xFF), rgb(0xE5, 0xE5, 0xE5))
+            (
+                rgb(0xF9, 0xF9, 0xF9),
+                rgb(0xFF, 0xFF, 0xFF),
+                rgb(0xE5, 0xE5, 0xE5),
+            )
         };
         // SAFETY: brushes owned by this popup; old objects deleted below.
         let gdi = unsafe {
@@ -337,7 +400,12 @@ impl Palette {
         // SAFETY: control fonts, themes and attributes of our own windows.
         unsafe {
             for h in [self.edit, self.list] {
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(gdi.font.0 as usize)), Some(LPARAM(1)));
+                SendMessageW(
+                    h,
+                    WM_SETFONT,
+                    Some(WPARAM(gdi.font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
             }
             let value = windows::core::BOOL::from(dark);
             let _ = DwmSetWindowAttribute(
@@ -346,8 +414,20 @@ impl Palette {
                 (&value as *const windows::core::BOOL).cast(),
                 size_of::<windows::core::BOOL>() as u32,
             );
-            let _ = SetWindowTheme(self.edit, if dark { w!("DarkMode_CFD") } else { w!("CFD") }, PCWSTR::null());
-            let _ = SetWindowTheme(self.list, if dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
+            let _ = SetWindowTheme(
+                self.edit,
+                if dark { w!("DarkMode_CFD") } else { w!("CFD") },
+                PCWSTR::null(),
+            );
+            let _ = SetWindowTheme(
+                self.list,
+                if dark {
+                    w!("DarkMode_Explorer")
+                } else {
+                    w!("Explorer")
+                },
+                PCWSTR::null(),
+            );
         }
         if let Some(old) = self.gdi.replace(Some(gdi)) {
             delete_gdi(&old);
@@ -355,7 +435,11 @@ impl Palette {
     }
 
     fn colors(&self) -> (COLORREF, COLORREF) {
-        if self.dark.get() { (rgb(0xFF, 0xFF, 0xFF), rgb(0xA0, 0xA0, 0xA0)) } else { (rgb(0x1A, 0x1A, 0x1A), rgb(0x60, 0x60, 0x60)) }
+        if self.dark.get() {
+            (rgb(0xFF, 0xFF, 0xFF), rgb(0xA0, 0xA0, 0xA0))
+        } else {
+            (rgb(0x1A, 0x1A, 0x1A), rgb(0x60, 0x60, 0x60))
+        }
     }
 
     fn draw_item(&self, item: &DRAWITEMSTRUCT) {
@@ -363,7 +447,12 @@ impl Palette {
         let Some(gdi) = gdi.as_ref() else { return };
         let shown = self.shown.borrow();
         let entries = self.entries.borrow();
-        let Some(entry) = shown.get(item.itemID as usize).and_then(|&i| entries.get(i)) else { return };
+        let Some(entry) = shown
+            .get(item.itemID as usize)
+            .and_then(|&i| entries.get(i))
+        else {
+            return;
+        };
         let (text, dim) = self.colors();
         let r = item.rcItem;
         let pad = self.px(10.0);
@@ -374,7 +463,15 @@ impl Palette {
                 let old_brush = SelectObject(item.hDC, gdi.selected.into());
                 let old_pen = SelectObject(item.hDC, GetStockObject(NULL_PEN));
                 let radius = self.px(6.0);
-                let _ = RoundRect(item.hDC, r.left + 2, r.top + 1, r.right - 2, r.bottom - 1, radius, radius);
+                let _ = RoundRect(
+                    item.hDC,
+                    r.left + 2,
+                    r.top + 1,
+                    r.right - 2,
+                    r.bottom - 1,
+                    radius,
+                    radius,
+                );
                 SelectObject(item.hDC, old_pen);
                 SelectObject(item.hDC, old_brush);
             }
@@ -383,20 +480,53 @@ impl Palette {
             let (title_rect, mut detail_rect) = if two_lines {
                 let mid = r.top + (r.bottom - r.top) / 2;
                 (
-                    RECT { left: r.left + pad, top: r.top + self.px(4.0), right: r.right - pad, bottom: mid },
-                    RECT { left: r.left + pad, top: mid, right: r.right - pad, bottom: r.bottom - self.px(4.0) },
+                    RECT {
+                        left: r.left + pad,
+                        top: r.top + self.px(4.0),
+                        right: r.right - pad,
+                        bottom: mid,
+                    },
+                    RECT {
+                        left: r.left + pad,
+                        top: mid,
+                        right: r.right - pad,
+                        bottom: r.bottom - self.px(4.0),
+                    },
                 )
             } else {
-                (RECT { left: r.left + pad, right: r.right - pad, ..r }, RECT { left: r.left + pad, right: r.right - pad, ..r })
+                (
+                    RECT {
+                        left: r.left + pad,
+                        right: r.right - pad,
+                        ..r
+                    },
+                    RECT {
+                        left: r.left + pad,
+                        right: r.right - pad,
+                        ..r
+                    },
+                )
             };
             let old_font = SelectObject(item.hDC, gdi.font.into());
             SetTextColor(item.hDC, text);
-            draw_title(item.hDC, &entry.title, &entry.matched, title_rect, gdi.font, gdi.bold);
+            draw_title(
+                item.hDC,
+                &entry.title,
+                &entry.matched,
+                title_rect,
+                gdi.font,
+                gdi.bold,
+            );
             SelectObject(item.hDC, gdi.small.into());
             SetTextColor(item.hDC, dim);
             let mut detail: Vec<u16> = entry.detail.encode_utf16().collect();
             let align = if two_lines { DT_LEFT } else { DT_RIGHT };
-            DrawTextW(item.hDC, &mut detail, &mut detail_rect, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(
+                item.hDC,
+                &mut detail,
+                &mut detail_rect,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
             SelectObject(item.hDC, old_font);
         }
     }
@@ -500,13 +630,20 @@ impl Palette {
                 // SAFETY: colouring the control's DC as the message asks.
                 unsafe {
                     SetTextColor(HDC(wp.0 as _), text);
-                    SetBkColor(HDC(wp.0 as _), if self.dark.get() {
-                        if field { rgb(0x1F, 0x1F, 0x1F) } else { rgb(0x2C, 0x2C, 0x2C) }
-                    } else if field {
-                        rgb(0xFF, 0xFF, 0xFF)
-                    } else {
-                        rgb(0xF9, 0xF9, 0xF9)
-                    });
+                    SetBkColor(
+                        HDC(wp.0 as _),
+                        if self.dark.get() {
+                            if field {
+                                rgb(0x1F, 0x1F, 0x1F)
+                            } else {
+                                rgb(0x2C, 0x2C, 0x2C)
+                            }
+                        } else if field {
+                            rgb(0xFF, 0xFF, 0xFF)
+                        } else {
+                            rgb(0xF9, 0xF9, 0xF9)
+                        },
+                    );
                 }
                 Some(LRESULT(if field { gdi.field.0 } else { gdi.bg.0 } as isize))
             }
@@ -550,10 +687,28 @@ fn draw_title(hdc: HDC, title: &str, matched: &[u32], rect: RECT, normal: HFONT,
         // SAFETY: drawing into the item DC the list box handed us.
         unsafe {
             SelectObject(hdc, if is_bold { bold } else { normal }.into());
-            let mut measure = RECT { left: x, right: rect.right, ..rect };
-            DrawTextW(hdc, &mut wide, &mut measure, DT_LEFT | DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
-            let mut target = RECT { left: x, right: rect.right, ..rect };
-            DrawTextW(hdc, &mut wide, &mut target, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            let mut measure = RECT {
+                left: x,
+                right: rect.right,
+                ..rect
+            };
+            DrawTextW(
+                hdc,
+                &mut wide,
+                &mut measure,
+                DT_LEFT | DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
+            );
+            let mut target = RECT {
+                left: x,
+                right: rect.right,
+                ..rect
+            };
+            DrawTextW(
+                hdc,
+                &mut wide,
+                &mut target,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
             x = measure.right;
         }
         i = j;
@@ -581,7 +736,14 @@ impl Drop for Palette {
 }
 
 /// Enter, Esc and list navigation keys typed in the search field.
-unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, popup: usize) -> LRESULT {
+unsafe extern "system" fn edit_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    popup: usize,
+) -> LRESULT {
     // SAFETY: `popup` is the palette's HWND given to SetWindowSubclass.
     unsafe {
         let popup = HWND(popup as _);
@@ -621,6 +783,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         Rc::increment_strong_count(ptr);
         let palette = Rc::from_raw(ptr);
-        palette.handle(msg, wp, lp).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+        palette
+            .handle(msg, wp, lp)
+            .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
 }

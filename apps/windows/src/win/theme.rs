@@ -20,7 +20,12 @@ impl Color {
     pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
 
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 }
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: a as f32 / 255.0,
+        }
     }
 
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
@@ -32,7 +37,12 @@ impl Color {
     }
 
     pub fn from_rgb(c: kukka_core::frame_types::Rgb, alpha: f32) -> Self {
-        Self { r: f32::from(c.r) / 255.0, g: f32::from(c.g) / 255.0, b: f32::from(c.b) / 255.0, a: alpha }
+        Self {
+            r: f32::from(c.r) / 255.0,
+            g: f32::from(c.g) / 255.0,
+            b: f32::from(c.b) / 255.0,
+            a: alpha,
+        }
     }
 
     fn luminance(self) -> f32 {
@@ -62,7 +72,11 @@ pub struct Theme {
 
 /// The OS light/dark setting (reported to the core with `set_appearance`).
 pub fn system_appearance() -> kukka_core::Appearance {
-    if read_dark_mode().unwrap_or(true) { kukka_core::Appearance::Dark } else { kukka_core::Appearance::Light }
+    if read_dark_mode().unwrap_or(true) {
+        kukka_core::Appearance::Dark
+    } else {
+        kukka_core::Appearance::Light
+    }
 }
 
 impl Theme {
@@ -76,18 +90,30 @@ impl Theme {
             AppearanceMode::Light => false,
         };
         let opacity = config.window.opacity.clamp(0.0, 1.0);
-        let backdrop = match (frame::system_backdrop_supported(), opacity < 1.0, config.window.blur) {
+        let backdrop = match (
+            frame::system_backdrop_supported(),
+            opacity < 1.0,
+            config.window.blur,
+        ) {
             (false, ..) => Backdrop::None,
             (true, true, true) => Backdrop::Acrylic,
             (true, true, false) => Backdrop::None,
             (true, false, _) if slides => Backdrop::None,
             (true, false, _) => Backdrop::MicaAlt,
         };
-        Self { dark, backdrop, opacity }
+        Self {
+            dark,
+            backdrop,
+            opacity,
+        }
     }
 
     pub fn palette(&self) -> Palette {
-        if self.dark { Palette::dark(self) } else { Palette::light(self) }
+        if self.dark {
+            Palette::dark(self)
+        } else {
+            Palette::light(self)
+        }
     }
 }
 
@@ -106,7 +132,11 @@ fn read_dark_mode() -> windows::core::Result<bool> {
 
 /// The strip shows the backdrop through; without one it is painted, at the window opacity.
 fn strip(theme: &Theme, solid: Color) -> Color {
-    if theme.backdrop == Backdrop::None { solid.with_alpha(theme.opacity) } else { Color::TRANSPARENT }
+    if theme.backdrop == Backdrop::None {
+        solid.with_alpha(theme.opacity)
+    } else {
+        Color::TRANSPARENT
+    }
 }
 
 /// Colours mirror Windows Terminal / WinUI 3 TabView and caption button resources.

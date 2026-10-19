@@ -34,6 +34,8 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("kukka-windows only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows`");
+    eprintln!(
+        "kukka-windows only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows`"
+    );
     std::process::exit(1);
 }

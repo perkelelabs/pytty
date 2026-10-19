@@ -103,7 +103,14 @@ fn golden_images() {
             continue;
         }
         let Some(golden) = support::read_png(&path) else {
-            failures.push(format!("{name}: no golden at {} (run with KUKKA_UPDATE_GOLDENS=1)", path.display()));
+            // Written out for CI's artifacts, where new Windows goldens come from.
+            let actual_path = out.join(format!("{name}.actual.png"));
+            support::write_png(&actual_path, &image);
+            failures.push(format!(
+                "{name}: no golden at {} (run with KUKKA_UPDATE_GOLDENS=1); rendered: {}",
+                path.display(),
+                actual_path.display()
+            ));
             continue;
         };
         if (golden.width, golden.height) != (image.width, image.height) {

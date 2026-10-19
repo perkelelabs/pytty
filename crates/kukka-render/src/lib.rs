@@ -6,22 +6,29 @@
 //! quads sampling a coverage atlas and a colour atlas; inline images and the badge are
 //! textured quads. Rows are cached and only rebuilt and re-uploaded when dirty.
 
+mod adapter;
 mod atlas;
 mod backend;
 mod badge;
 mod grid;
-
-#[cfg(any(target_os = "macos", windows))]
-use std::ffi::c_void;
-#[cfg(any(target_os = "macos", windows))]
-use std::ptr::NonNull;
+mod overlays;
+mod target;
 
 use atlas::GlyphAtlas;
 use backend::{Backend, DrawList, ImageDraw, Quad, Uniforms};
 use badge::BadgeCache;
 use grid::Grid;
 use kukka_frame::{Frame, ImageFit};
+pub use adapter::{AdapterInfo, adapter_info};
 pub use kukka_text::{CellMetrics, FontConfig};
+#[cfg(target_os = "linux")]
+pub use target::{DMABUF_FOURCC, DMABUF_MODIFIER, DmabufFrame};
+#[cfg(target_os = "macos")]
+pub use target::MetalLayer;
+pub use target::SurfaceTarget;
+use target::Target;
+#[cfg(windows)]
+pub use target::WindowsTarget;
 use kukka_text::Fonts;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,90 +43,15 @@ pub enum RenderError {
     Surface(String),
     #[error("operation needs a {0} target")]
     WrongTarget(&'static str),
-}
-
-/// A `CAMetalLayer` owned by the frontend's view.
-#[cfg(target_os = "macos")]
-pub struct MetalLayer(NonNull<c_void>);
-
-#[cfg(target_os = "macos")]
-impl MetalLayer {
-    /// # Safety
-    /// `layer` must point to a `CAMetalLayer` that outlives the [`Renderer`]. The frontend
-    /// keeps the layer's `contentsScale` and bounds in sync with the window.
-    pub unsafe fn new(layer: NonNull<c_void>) -> Self {
-        Self(layer)
-    }
-}
-
-/// A Win32 window or DirectComposition visual to present into.
-#[cfg(windows)]
-pub struct WindowsTarget(pub(crate) WindowsHandle);
-
-#[cfg(windows)]
-pub(crate) enum WindowsHandle {
-    Hwnd(std::num::NonZeroIsize),
-    CompositionVisual(NonNull<c_void>),
-}
-
-#[cfg(windows)]
-impl WindowsTarget {
-    /// An `IDCompositionVisual*`: supports transparency (Mica, background opacity). Call
-    /// `IDCompositionDevice::Commit` once after [`Renderer::new`].
-    ///
-    /// # Safety
-    /// `visual` must be a valid `IDCompositionVisual` that outlives the [`Renderer`].
-    pub unsafe fn composition_visual(visual: NonNull<c_void>) -> Self {
-        Self(WindowsHandle::CompositionVisual(visual))
-    }
-
-    /// An `HWND`. Swap chains on a window cannot be transparent.
-    ///
-    /// # Safety
-    /// `hwnd` must be a valid window that outlives the [`Renderer`].
-    pub unsafe fn hwnd(hwnd: std::num::NonZeroIsize) -> Self {
-        Self(WindowsHandle::Hwnd(hwnd))
-    }
-}
-
-/// Where frames go.
-pub enum SurfaceTarget {
-    #[cfg(target_os = "macos")]
-    MetalLayer(MetalLayer),
-    #[cfg(windows)]
-    Windows(WindowsTarget),
-    /// An offscreen texture, read back with [`Renderer::read_pixels`] (tests, screenshots).
-    Offscreen,
-    /// Exportable dmabufs for GTK's `GdkDmabufTextureBuilder`, see [`Renderer::dmabuf`].
-    #[cfg(target_os = "linux")]
-    Dmabuf,
-}
-
-/// DRM fourcc of exported dmabufs: `AB24` (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in
-/// memory, the layout of Vulkan R8G8B8A8), sRGB-encoded, premultiplied alpha.
-#[cfg(target_os = "linux")]
-pub const DMABUF_FOURCC: u32 = u32::from_le_bytes(*b"AB24");
-
-/// DRM format modifier of exported dmabufs: `DRM_FORMAT_MOD_LINEAR`.
-#[cfg(target_os = "linux")]
-pub const DMABUF_MODIFIER: u64 = 0;
-
-/// A frame exported as a dmabuf. The fd stays owned by the renderer; hand it to
-/// `GdkDmabufTextureBuilder` (dup it if GTK should own a copy) and call
-/// [`Renderer::release_dmabuf`] with `id` once GTK releases the texture.
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug)]
-pub struct DmabufFrame {
-    pub id: u64,
-    pub fd: std::os::fd::RawFd,
-    /// Always [`DMABUF_FOURCC`].
-    pub fourcc: u32,
-    /// Always [`DMABUF_MODIFIER`].
-    pub modifier: u64,
-    pub offset: u32,
-    pub stride: u32,
-    pub width: u32,
-    pub height: u32,
+    /// A GPU error (validation, out of memory) while drawing. The renderer starts over on
+    /// the next frame; give it a new `Frame` (`Frame::default()`) then, so the core sends
+    /// everything again, images included.
+    #[error("GPU: {0}")]
+    Gpu(String),
+    /// The GPU device is gone (driver reset, GPU removed). The renderer starts over on a new
+    /// device on the next frame; give it a new `Frame` then, as after [`RenderError::Gpu`].
+    #[error("GPU device lost")]
+    DeviceLost,
 }
 
 /// Space around the grid, in logical pixels.
@@ -170,6 +102,9 @@ const _: () = {
 
 pub struct Renderer {
     backend: Box<dyn Backend>,
+    target: Target,
+    /// The last frame hit a GPU error: start over before the next one.
+    failed: bool,
     fonts: Fonts,
     scale_factor: f32,
     size: (u32, u32),
@@ -186,10 +121,12 @@ impl Renderer {
     /// Creates a renderer drawing to `target`, which is `size_px` device pixels large.
     pub fn new(target: SurfaceTarget, size_px: (u32, u32), scale_factor: f32, font: FontConfig) -> Result<Self, RenderError> {
         let fonts = Fonts::new(&font, scale_factor)?;
-        let backend = backend::wgpu::WgpuBackend::new(target, size_px.0.max(1), size_px.1.max(1))?;
+        let backend = backend::wgpu::WgpuBackend::new(target.clone(), size_px.0.max(1), size_px.1.max(1))?;
         let atlas = GlyphAtlas::new(backend.max_texture_size());
         Ok(Self {
             backend: Box::new(backend),
+            target: Target(target),
+            failed: false,
             fonts,
             scale_factor,
             size: (size_px.0.max(1), size_px.1.max(1)),
@@ -254,23 +191,47 @@ impl Renderer {
         [p.left, p.top, p.right, p.bottom].map(|v| (v * self.scale_factor).round() as i32)
     }
 
-    /// Draws `frame` and presents it. On macOS this waits until Core Animation frees a
-    /// drawable if it holds all of them (up to a second, then the frame is skipped); a render
-    /// thread serving several panes should use [`try_render`](Self::try_render) instead.
+    /// Draws `frame` and presents it, catching GPU errors: after one the renderer starts over
+    /// on the next frame, on a new device if the old one is lost. On macOS this waits until
+    /// Core Animation frees a drawable if it holds both (fetched ahead, so rarely; at most a
+    /// second, then the frame is skipped), so use one render thread per pane. Nothing is
+    /// presented while the window is occluded.
     pub fn render(&mut self, frame: &Frame) -> Result<(), RenderError> {
-        self.draw(frame, true).map(|_| ())
+        if self.failed || self.backend.device_lost() {
+            self.start_over()?;
+        }
+        let scope = self.backend.error_scope();
+        let drawn = self.draw_frame(frame);
+        if let Some(error) = scope.finish() {
+            log::error!("GPU error drawing a frame, starting over: {error}");
+            self.failed = true;
+            return Err(RenderError::Gpu(error));
+        }
+        if self.backend.device_lost() {
+            self.failed = true;
+            return Err(RenderError::DeviceLost);
+        }
+        drawn
     }
 
-    /// Like [`render`](Self::render), but never waits for a drawable. When Core Animation
-    /// still holds every drawable (macOS), the frame is taken in (its changes uploaded) but
-    /// not presented, and this returns `Ok(false)`; call it again later, at the next
-    /// display-link tick for example, and that frame shows this one's content even if nothing
-    /// changed. Also `false` while the window is occluded. Other targets never wait.
-    pub fn try_render(&mut self, frame: &Frame) -> Result<bool, RenderError> {
-        self.draw(frame, false)
+    /// Drops all GPU state and builds it again: a new backend (on a new device if the old one
+    /// is lost), with glyphs rasterized and rows built afresh. Images are gone until sent
+    /// again. On failure the renderer tries again at the next frame.
+    fn start_over(&mut self) -> Result<(), RenderError> {
+        // The old backend goes first: a window may only have one swap chain.
+        self.backend = Box::new(backend::Unavailable);
+        self.failed = true;
+        let backend = backend::wgpu::WgpuBackend::new(self.target.0.clone(), self.size.0, self.size.1)?;
+        self.atlas = GlyphAtlas::new(backend.max_texture_size());
+        self.backend = Box::new(backend);
+        self.grid = Grid::new();
+        self.badge = BadgeCache::default();
+        self.failed = false;
+        log::info!("renderer started over on a new GPU backend");
+        Ok(())
     }
 
-    fn draw(&mut self, frame: &Frame, wait: bool) -> Result<bool, RenderError> {
+    fn draw_frame(&mut self, frame: &Frame) -> Result<(), RenderError> {
         for &id in &frame.dropped_images {
             self.backend.remove_image(id);
         }
@@ -297,10 +258,10 @@ impl Renderer {
         let metrics = *self.fonts.metrics();
         let [left, top, ..] = self.padding_px();
         let surface = [-left, -top, self.size.0 as i32, self.size.1 as i32];
-        grid::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
+        overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
         self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
-        self.over.extend(grid::flash_quad(frame, surface));
-        grid::image_draws(frame, &metrics, &mut self.images);
+        self.over.extend(overlays::flash_quad(frame, surface));
+        overlays::image_draws(frame, &metrics, &mut self.images);
         let badge = self.badge.update(frame.badge.as_ref(), &self.fonts, self.scale_factor, self.size, self.backend.as_mut());
         let background = frame
             .background_image
@@ -337,7 +298,16 @@ impl Renderer {
             background_image: background.map(|(image, (_, repeat))| (image.image_id, repeat)),
             badge: badge.map(|[x, y, w, h]| [x - left as f32, y - top as f32, w, h]),
         };
-        self.backend.draw(&list, wait)
+        self.backend.draw(&list)
+    }
+
+    /// Calls `f`, from a Core Animation thread, with the host time in seconds (the clock of
+    /// `CACurrentMediaTime` and `CLOCK_UPTIME_RAW`) at which the next frame this renderer
+    /// presents reached the display; 0 when it never did (a layer outside any window). For
+    /// latency measurements.
+    #[cfg(target_os = "macos")]
+    pub fn trace_next_present(&mut self, f: impl FnOnce(f64) + Send + 'static) {
+        self.backend.trace_next_present(Box::new(f));
     }
 
     /// GPU buffers and textures this renderer has created, counting the staging memory wgpu
@@ -350,7 +320,12 @@ impl Renderer {
 
     /// Pixels of the last rendered frame. Offscreen targets only.
     pub fn read_pixels(&mut self) -> Result<Image, RenderError> {
-        self.backend.read_pixels()
+        let scope = self.backend.error_scope();
+        let pixels = self.backend.read_pixels();
+        match scope.finish() {
+            Some(error) => Err(RenderError::Gpu(error)),
+            None => pixels,
+        }
     }
 
     /// The dmabuf holding the last rendered frame. Dmabuf targets only. The buffer is not
@@ -364,5 +339,58 @@ impl Renderer {
     #[cfg(target_os = "linux")]
     pub fn release_dmabuf(&mut self, id: u64) {
         self.backend.release_dmabuf(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kukka_frame::{Cell, CellWidth, Row, Style};
+
+    use super::*;
+
+    fn frame() -> Frame {
+        let style = Style { fg: kukka_frame::Rgb::WHITE, ..Style::default() };
+        let cells = "kukka".chars().map(|c| Cell { text: c.to_string().into(), width: CellWidth::Narrow, style }).collect();
+        Frame {
+            cols: 5,
+            rows: vec![Row { cells, dirty: true, wrapped: false }],
+            background_opacity: 1.0,
+            full_redraw: true,
+            ..Frame::default()
+        }
+    }
+
+    #[test]
+    fn reports_the_adapter_windows_use() {
+        let info = adapter_info().expect("an adapter");
+        assert!(!info.name.is_empty(), "{info:?}");
+        assert!(info.to_string().starts_with(&info.name), "{info}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(info.api, "Metal", "{info:?}");
+        }
+    }
+
+    /// GPU errors fail the frame instead of panicking, and the renderer starts over by itself:
+    /// after a validation error on the same device, after device loss on a new one. One test,
+    /// as losing the device breaks it for everything else in the process.
+    #[test]
+    fn gpu_errors_fail_the_frame_and_the_renderer_starts_over() {
+        let font = FontConfig { thicken: Some(false), ..FontConfig::default() };
+        let mut renderer = Renderer::new(SurfaceTarget::Offscreen, (96, 40), 1.0, font).unwrap();
+        let frame = frame();
+        renderer.render(&frame).unwrap();
+        let expected = renderer.read_pixels().unwrap();
+
+        renderer.backend.break_next_frame();
+        let error = renderer.render(&frame).expect_err("an invalid copy fails validation");
+        assert!(matches!(error, RenderError::Gpu(_)), "{error}");
+        renderer.render(&frame).unwrap();
+        assert!(renderer.read_pixels().unwrap() == expected, "the same frame after starting over");
+
+        renderer.backend.lose_device();
+        assert!(renderer.backend.device_lost());
+        renderer.render(&frame).unwrap();
+        assert!(!renderer.backend.device_lost(), "a new device");
+        assert!(renderer.read_pixels().unwrap() == expected, "the same frame on a new device");
     }
 }

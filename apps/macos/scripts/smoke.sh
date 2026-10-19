@@ -13,11 +13,15 @@ script=$(cat "${1:--}")
 frontmost() {
   local id
   for _ in 1 2 3 4 5; do
-    id=$(lsappinfo info -only bundleid "$(lsappinfo front)" | sed -n 's/.*="\(.*\)"/\1/p')
+    # Not fatal under `set -e`: lsappinfo fails while no app is frontmost.
+    id=$(lsappinfo info -only bundleid "$(lsappinfo front)" | sed -n 's/.*="\(.*\)"/\1/p') || id=
     [[ -n $id ]] && { echo "$id"; return; }
     sleep 0.1
   done
 }
+
+# iTerm2 import reads the test fixture, never the user's iTerm2 settings.
+export KUKKA_ITERM2_DIR=${KUKKA_ITERM2_DIR:-$repo/crates/kukka-core/tests/fixtures/iterm2}
 
 before=$(frontmost)
 status=0
