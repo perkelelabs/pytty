@@ -134,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case KUKKA_UI_PREFERENCES: settings.show()
         case KUKKA_UI_SHORTCUTS: shortcuts.show(core: core)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
+        case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
         default:
             NSSound.beep()
@@ -158,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "open_config": openConfigFile()
         case "preferences": settings.show()
         case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
+        case "import_settings": iTerm2Import.show()
         case "quit": NSApp.terminate(nil)
         default: break
         }
@@ -279,8 +281,9 @@ extension AppDelegate: NSMenuItemValidation {
             item.state = SecureInput.shared.isRequested ? .on : .off
             return true
         case #selector(performCoreAction(_:)):
-            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit"]
-                .contains(item.representedObject as? String ?? "")
+            let id = item.representedObject as? String ?? ""
+            if id == "import_settings" { return Core.iTerm2Available }
+            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit"].contains(id)
         default:
             return true
         }

@@ -165,6 +165,18 @@ enum ImportFrom {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Windows Terminal profiles, colour schemes, key bindings and quake window (settings.json is only read)
+    WindowsTerminal {
+        /// Windows Terminal's settings.json [default: the one used last, packaged or unpackaged]
+        #[arg(long)]
+        settings: Option<PathBuf>,
+        /// Print the changes as a diff and write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// The kukka config file [default: the platform location]
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -361,33 +373,53 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
 }
 
 fn import(from: ImportFrom) -> Result<(), String> {
-    use kukka_core::import::iterm2;
-    let ImportFrom::Iterm2 {
-        plist,
-        dynamic_profiles,
-        dry_run,
-        config,
-    } = from;
-    let detected = iterm2::Sources::detect();
-    let sources = iterm2::Sources {
-        plist: plist.or(detected.plist),
-        dynamic_profiles: dynamic_profiles.or(detected.dynamic_profiles),
+    use kukka_core::import::{iterm2, windows_terminal};
+    let config_path = |config: Option<PathBuf>| {
+        config
+            .or_else(kukka_core::Config::default_path)
+            .ok_or("no config file location; pass --config")
     };
-    let config = config
-        .or_else(kukka_core::Config::default_path)
-        .ok_or("no config file location; pass --config")?;
-    let plan = iterm2::plan(&sources, &config).map_err(|e| e.to_string())?;
+    let (plan, dry_run) = match from {
+        ImportFrom::Iterm2 {
+            plist,
+            dynamic_profiles,
+            dry_run,
+            config,
+        } => {
+            let detected = iterm2::Sources::detect();
+            let sources = iterm2::Sources {
+                plist: plist.or(detected.plist),
+                dynamic_profiles: dynamic_profiles.or(detected.dynamic_profiles),
+            };
+            (iterm2::plan(&sources, &config_path(config)?), dry_run)
+        }
+        ImportFrom::WindowsTerminal {
+            settings,
+            dry_run,
+            config,
+        } => {
+            let sources = windows_terminal::Sources {
+                settings: settings.or_else(|| windows_terminal::Sources::detect().settings),
+            };
+            (
+                windows_terminal::plan(&sources, &config_path(config)?),
+                dry_run,
+            )
+        }
+    };
+    let plan = plan.map_err(|e| e.to_string())?;
     if dry_run {
         print!("{}", plan.diff());
     } else {
         plan.apply().map_err(|e| e.to_string())?;
         println!(
-            "Imported {} profiles ({}), {} triggers and {} link rules into {}.",
+            "Imported {} profiles ({}), {} triggers, {} link rules and {} key bindings into {}.",
             plan.profiles.len(),
             plan.profiles.join(", "),
             plan.triggers,
             plan.link_rules,
-            config.display()
+            plan.keybindings,
+            plan.config_path.display()
         );
     }
     println!();

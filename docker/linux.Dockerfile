@@ -55,3 +55,13 @@ RUN dnf -y install --setopt=install_weak_deps=False rpm-build librsvg2-tools fla
     && dnf clean all \
     && cargo install --locked cargo-generate-rpm@0.21.1 \
     && rm -rf /usr/local/cargo/registry
+
+# X11 session checks (`COMPOSITOR=x11`): Xvfb with openbox as the window manager, xdotool for
+# real X key events, xclip for the X selections, xwd + ImageMagick for root-window captures,
+# and ibus with the Hangul engine for a real input method.
+RUN dnf -y install --setopt=install_weak_deps=False \
+        xorg-x11-server-Xvfb openbox xdotool xclip xwd ImageMagick ibus ibus-gtk4 ibus-hangul \
+    && dnf clean all
+
+# Benchmark (`scripts/linux.sh bench`): script(1) runs the PTY floor, a PTY with no terminal.
+RUN dnf -y install --setopt=install_weak_deps=False util-linux-script && dnf clean all

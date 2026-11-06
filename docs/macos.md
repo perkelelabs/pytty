@@ -139,6 +139,18 @@ config. The Swift side mirrors it and does platform work only:
 
 ## Other native pieces
 
+- **tmux tabs** (`tmux -CC`, core-api.md "tmux integration"). The core turns tmux's windows
+  into tabs and its panes into splits; the frontend lays a tmux tab out from
+  `kukka_app_tmux_cells` instead of split ratios (`TmuxTabView`, `TmuxGrid` in KukkaModel,
+  unit tested): every view's grid sits on its tmux pane's cells, dividers in the middle of
+  tmux's one-cell borders, panes on the right and bottom edges taking the rest of the
+  window. The views then have exactly tmux's sizes, so the core never resizes tmux after a
+  split (zsh would print its `%` mark). Dividers stay draggable (`set_split_ratio`, which
+  tmux turns into `resize-pane`). With padding wider than a cell the ratio layout is used.
+- **Menus for core modes.** Edit > Broadcast Input (All Panes in Window / in Tab / This
+  Pane / Off, checked from `kukka_app_action_state`; the renderer stripes receiving panes),
+  View > Copy Mode (keyboard selection) and View > Show Timestamps. Menu items for actions
+  the core does not know yet are hidden, so the menu can name an action before it lands.
 - **Find bar** (`FindBar.swift`, `TerminalView+Find.swift`). cmd+f (core `find` ->
   `SHOW_FIND`) opens a floating bar at the top right of the pane: search field, "Aa" (match
   case; off is smart case) and ".*" (regex) toggles, "3 of 17", previous / next, Done.
@@ -166,7 +178,8 @@ config. The Swift side mirrors it and does platform work only:
   diff and a table of what is not imported and why). Import (default button) writes it
   (`kukka_app_import_iterm2_apply`, the config then reloads by itself); Not Now asks again
   next launch while there is still no config file; Never stops asking (UserDefaults). The
-  app menu and Settings open the same view as a window any time. iTerm2's files are only
+  core's `import_settings` action (app menu, command palette; `SHOW_UI` with
+  `KUKKA_UI_IMPORT_SETTINGS`) and Settings open the same view as a window any time. iTerm2's files are only
   read. `KUKKA_ITERM2_DIR` replaces their location: `smoke.sh` points it at
   `crates/kukka-core/tests/fixtures/iterm2`, and a smoke run without it sees no iTerm2
   settings, so tests never read the user's. Smoke runs never offer it on their own.
@@ -287,6 +300,17 @@ config. The Swift side mirrors it and does platform work only:
 - **Licenses.** `bundle.sh` copies `docs/licenses.md` to `Kukka.app/Contents/Resources`;
   "Acknowledgements" in the Help menu opens it.
 
+## Packaging
+
+- `scripts/bundle.sh release` builds the universal app; `scripts/dmg.sh` packs it with
+  `hdiutil` into `target/macos/dmg/Kukka-<version>.dmg` (HFS+, zlib-compressed): the app,
+  a link to /Applications and `Licenses.md`. Only Apple's tools.
+- Signing is ad hoc (hardened runtime) by default. `KUKKA_SIGN_IDENTITY` (a Developer ID
+  Application identity) signs the helper, the CLI, the app and the disk image with a
+  secure timestamp. With `KUKKA_NOTARY_PROFILE` (a `xcrun notarytool store-credentials`
+  keychain profile) `dmg.sh` also submits the image to Apple's notary service, waits and
+  staples the ticket. Neither is set up yet; choosing the Developer ID is the owner's call.
+
 ## Rust bridge (kukka-ffi)
 
 - Hand-written C ABI: `extern "C"` functions, opaque handles (`KukkaApp` = the core
@@ -333,7 +357,7 @@ gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapsh
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `settings:<section>` (snapshots then capture the
+`palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
 banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `hotkey`, `quit`.

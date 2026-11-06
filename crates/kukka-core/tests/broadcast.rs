@@ -179,6 +179,64 @@ fn typing_and_pasting_reach_the_group() {
     h.type_text(c, "ij");
     h.wait_for(&[a, b], "abefghij");
     h.wait_for(&[c], "cdij");
+
+    // With `a` the source, `b`'s typing stays in `b`, and `a`'s reaches all of them.
+    assert!(h.ws.perform(Action::BroadcastSource, a).unwrap());
+    h.type_text(b, "kl");
+    h.type_text(a, "mn");
+    h.wait_for(&[a], "abefghijmn");
+    h.wait_for(&[b], "abefghijklmn");
+    h.wait_for(&[c], "cdijmn");
+
+    // All windows: typing in another window reaches this one too.
+    assert!(h.ws.perform(Action::BroadcastSource, a).unwrap());
+    let other = h.ws.open_window(None).unwrap();
+    let d = h.ws.focused_pane(other).unwrap();
+    assert!(h.ws.perform(Action::BroadcastAll, d).unwrap());
+    h.type_text(d, "op");
+    h.wait_for(&[a], "abefghijmnop");
+    h.wait_for(&[c], "cdijmnop");
+    h.wait_for(&[d], "op");
+}
+
+#[test]
+fn all_windows_and_a_source() {
+    let mut h = Harness::new();
+    let (window, [a, b, c], _) = h.two_tabs();
+    let other = h.ws.open_window(None).unwrap();
+    let d = h.ws.focused_pane(other).unwrap();
+
+    // Every pane of every window, also of windows opened later.
+    assert!(h.ws.perform(Action::BroadcastAll, d).unwrap());
+    assert!(h.ws.broadcast_all() && h.checked(Action::BroadcastAll, a));
+    assert!([a, b, c, d].iter().all(|&pane| h.ws.is_broadcasting(pane)));
+    assert_eq!([a, d].map(|pane| h.frame(pane).broadcast), [true, true]);
+    let later = h.ws.open_window(None).unwrap();
+    let e = h.ws.focused_pane(later).unwrap();
+    assert!(h.ws.is_broadcasting(e) && h.frame(e).broadcast);
+    assert!(h.ws.perform(Action::BroadcastOff, a).unwrap());
+    assert!(!h.ws.broadcast_all() && !h.frame(d).broadcast);
+
+    // A source in no group starts its window's group, which it alone sends to.
+    assert!(h.ws.perform(Action::BroadcastSource, a).unwrap());
+    assert_eq!(h.ws.broadcast(window), Some(&Broadcast::Window));
+    assert_eq!(h.ws.broadcast_source(), Some(a));
+    assert!(h.checked(Action::BroadcastSource, a) && !h.checked(Action::BroadcastSource, b));
+    assert!(h.ws.perform(Action::BroadcastSource, a).unwrap());
+    assert_eq!(h.ws.broadcast_source(), None);
+    assert_eq!(
+        h.ws.broadcast(window),
+        Some(&Broadcast::Window),
+        "the group stays"
+    );
+    // Off ends the group and its source.
+    assert!(h.ws.perform(Action::BroadcastSource, b).unwrap());
+    assert!(h.ws.perform(Action::BroadcastOff, a).unwrap());
+    assert_eq!(
+        (h.ws.broadcast(window), h.ws.broadcast_source()),
+        (None, None)
+    );
+    assert!(!h.ws.action_info(Action::BroadcastOff, a).enabled);
 }
 
 #[cfg(unix)]

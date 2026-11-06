@@ -194,6 +194,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `[window] padding`), and `Session::resize` gets cols, rows, cell size and padding. Font
   family, ligatures and line height come from `[font]`, the size from the window snapshot
   (`FontSizeChanged` re-rasterizes).
+- **Drawing 1:1.** The texture is device-sized, so each texel must land on one device
+  pixel. At fractional scales a pane's origin can fall between device pixels (a 46 px header
+  at 1.25 puts it at 57.5), so `device_aligned_rect` snaps the origin down to the device grid
+  (`compute_point` to the native plus `surface_transform`) and sizes the rect as texture /
+  scale. It is drawn with plain `append_texture`: `append_scaled_texture(.., Nearest, ..)`
+  makes GSK render the node into a logical-size offscreen at any scale but 1 and upscale
+  that, which blurs text and drops hairlines (box drawing). See Verification for the check.
 - **Mouse.** A legacy event controller forwards press, release and motion in surface
   pixels to `Workspace::mouse` (selection, click counting, reporting, focus). `Ignored`
   right clicks open the context menu, middle clicks paste the primary selection.
@@ -213,8 +220,8 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Dim inactive panes.** Panes other than the tab's focused one get a background veil of
   `window.dim_inactive_panes` opacity (0 turns it off).
 - **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
-  set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer and `ws.pane_badge(pane)`,
-  drawn large, bold and translucent in the pane's top-right corner.
+  set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer. Badges and the visual
+  bell are drawn by the renderer from the frame; the frontend only plays the bell sound.
 - **Cursor blink** runs a 600 ms timer only while the pane has focus and
   `cursor_blinking()` is true.
 - **Find** (`ShowFind`): `search_query` on every edit with the regex and case toggles;
@@ -272,9 +279,9 @@ Research (2026-10): a global hotkey on Linux has two halves, with different supp
    e.g. `CTRL+grave`); the session is re-created when it changes, and an empty shortcut
    turns it off. Preferences > Hotkey Window shows the portal status.
 2. **Fallback everywhere** (Sway, X11 WMs, or portal disabled): `kukka --toggle-quick-terminal`
-   forwards the `app.toggle-quick-terminal` action to the running instance over D-Bus
-   (GApplication), so it can be bound as a custom shortcut in any desktop. The desktop file
-   also exposes it as a jump-list action.
+   asks the running instance over the scripting socket (or starts kukka showing the quick
+   terminal), so it can be bound as a custom shortcut in any desktop. The desktop file also
+   exposes it as a jump-list action (`app.toggle-quick-terminal` over D-Bus).
 3. **Drop-down placement**: Wayland gives clients no window positioning, so a quake-style
    panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland support but
    **GNOME/Mutter does not** (Ghostty documents the same limitation). Where
@@ -283,8 +290,28 @@ Research (2026-10): a global hotkey on Linux has two halves, with different supp
    `hotkey.position` (an edge spanning the screen, centred, or full screen) and sized by
    `hotkey.size` percent of the monitor; `hotkey.screen = primary` pins it to the first
    monitor, `pointer`/`focused` leave it to the compositor. Elsewhere (GNOME, X11) it is a
-   plain window of the same size. `hide_on_focus_loss` hides it on deactivation everywhere.
+   plain window of the same size, placed by the window manager (GTK 4 cannot position
+   windows on X11 either). On X11 the layer-shell probe is skipped: gtk4-layer-shell asserts
+   on a non-Wayland display. `hide_on_focus_loss` hides it on deactivation everywhere.
    `animation_ms` and `all_workspaces` need compositor support we do not have yet.
+
+## X11
+
+GTK picks X11 when there is no Wayland display (or with `GDK_BACKEND=x11`); nothing in kukka
+is Wayland-only except the layer-shell quick terminal. Verified (2026-10-20) with
+`COMPOSITOR=x11 scripts/linux.sh screenshot x11`: Xvfb + openbox, GTK's GL renderer over
+EGL (llvmpipe), and the pane still gets the dmabuf texture path.
+
+- **Keyboard**: real X key events from `xdotool` reach the shell.
+- **Clipboard**: a selection copied in kukka reads back through `xclip` from both CLIPBOARD
+  and PRIMARY; text another X client owns pastes into the pane.
+- **Input method**: ibus (GTK 4's ibus module, sync mode) with the Hangul engine; the
+  pre-edit is drawn at the cursor, and Return commits the last syllable and then runs the
+  line. ibus commits a finished pre-edit *during* `filter_keypress` of a key it does not
+  take, so that text goes to the shell before the key (`TerminalWidget::on_key`).
+- **Hotkey fallback**: an openbox key binding (Ctrl+grave) runs `kukka
+  --toggle-quick-terminal`: the first press shows the quick terminal (plain window, 45 %
+  of the screen high, focused), the second hides it.
 
 ## Packaging and Flatpak
 
@@ -351,16 +378,32 @@ scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
+COMPOSITOR=sway KUKKA_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see below
+COMPOSITOR=x11 scripts/linux.sh screenshot x11  # Xvfb + openbox: keys, X selections, ibus, hotkey (## X11)
+scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 
+**Scaling** (2026-10-20, sway headless, `output scale` 1, 1.25, 1.5, 2): GTK uses
+`wp_fractional_scale_v1` + `wp_viewport` (at 1.25: 1650x1050 buffer for a 1320x840
+surface), so the window is rendered at the device scale, not upscaled. The `scale` preset
+prints text, CJK, emoji, box drawing and shades plus `stty size`, captures the output with
+`grim` (`build/linux/scale-<scale>.png`) and saves the pane texture
+(`build/linux/scale-texture.png`). The captured pane matches the texture pixel for pixel at
+1 and 2, within 3/255 at 1.25 and within 15/255 on glyph edges at 1.5 (lavapipe); box
+lines stay one device pixel wide and solid. Padding stays about 7 logical px at every scale
+and the grid fills the pane (`stty size`: 52x176 at 1, 40x144 at 1.25, 32x121 at 1.5,
+23x87 at 2 in a 1600x1000 output).
+
 `screenshot` starts headless weston (desktop shell, so windows can be resized; no
-layer-shell, like GNOME) or, with `COMPOSITOR=sway`, headless sway (wlroots, layer-shell;
-`grim` captures the whole output), runs the
+layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-shell;
+`grim` captures the whole output), or with `COMPOSITOR=x11` Xvfb and openbox
+(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
-`find` / `find-regex`, `resize w h`, `exec <shell command>`, `expect-windows <n>`,
+`find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
+focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
 `shot <name>`. A
 `<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
@@ -376,5 +419,5 @@ tab, and a window resize with reflow.
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
 - Session restore cannot place windows: Wayland lets clients choose only their size.
-- Fractional scaling follows `GdkSurface::scale()` but has only been verified at scale 1
-  (headless weston).
+- Scaling has been verified on headless sway with the software renderer only; real GPUs
+  and GNOME's fractional scaling remain to be checked.

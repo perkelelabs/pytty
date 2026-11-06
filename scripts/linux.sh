@@ -4,13 +4,16 @@
 #   scripts/linux.sh build [cargo args]       cargo build -p kukka-linux
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
-#                                             headless weston run -> build/linux/<name>*.png
+#                                             headless run -> build/linux/<name>*.png
+#                                             (COMPOSITOR=weston, sway or x11)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
 #   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
 #                                             into build/linux/packages, install-tested
 #   scripts/linux.sh flatpak-sources          regenerate the Flatpak's offline cargo/zig sources
+#   scripts/linux.sh bench                    release build, performance phases (docs/performance.md)
+#                                             -> build/linux/bench/<time>/results.txt
 #
 # The repo is bind-mounted at /src; cargo registry, target dir and zig cache live in named
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
@@ -40,7 +43,7 @@ run() {
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e KUKKA_SCALE -e G_MESSAGES_DEBUG \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -w /src "$IMAGE" "$@"
 }
 
@@ -118,8 +121,13 @@ case "$cmd" in
         run bash -c "cargo build -p kukka-linux && docker/screenshot.sh /src/build/linux/$name.png"
         (cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png 2>/dev/null)
         ;;
+    bench)
+        # BENCH_PHASES=AD runs a subset; the 100 MB input is generated once into the target volume.
+        out="build/linux/bench/$(date +%Y%m%d-%H%M%S)"
+        run bash -c "cargo build --release -p kukka-linux && docker/bench.sh /src/$out"
+        ;;
     *)
-        sed -n '2,16p' "$0"
+        sed -n '2,18p' "$0"
         exit 2
         ;;
 esac

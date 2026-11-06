@@ -16,10 +16,12 @@ pub(crate) enum Message {
         pane: u32,
         data: Vec<u8>,
     },
-    /// A window's panes or their sizes changed.
+    /// A window's panes or their sizes changed. `zoom`: what shows while a pane is zoomed
+    /// (`resize-pane -Z`), that pane over the whole window.
     LayoutChange {
         window: u32,
         layout: String,
+        zoom: Option<String>,
     },
     WindowAdd {
         window: u32,
@@ -45,6 +47,10 @@ pub(crate) enum Message {
     SessionWindowChanged {
         session: u32,
         window: u32,
+    },
+    /// tmux stopped sending a pane's output: kukka fell behind it by `pause-after`.
+    Pause {
+        pane: u32,
     },
     /// The client detached or tmux exited; the control stream ends after this.
     Exit {
@@ -170,13 +176,21 @@ impl Reader {
                 })
             }
             "%layout-change" => {
+                // `@window layout visible-layout flags`; the flags have Z while zoomed.
                 let mut args = rest.split(' ');
                 let window = parse_id(args.next()?.as_bytes(), '@')?;
+                let layout = args.next()?.to_owned();
+                let visible = args.next();
+                let zoomed = args.next().is_some_and(|flags| flags.contains('Z'));
                 Some(Message::LayoutChange {
                     window,
-                    layout: args.next()?.to_owned(),
+                    layout,
+                    zoom: visible.filter(|_| zoomed).map(str::to_owned),
                 })
             }
+            "%pause" => Some(Message::Pause {
+                pane: parse_id(rest.as_bytes(), '%')?,
+            }),
             "%window-add" => Some(Message::WindowAdd {
                 window: parse_id(rest.as_bytes(), '@')?,
             }),
@@ -218,7 +232,7 @@ impl Reader {
                 })
             }
             // Other notifications (sessions-changed, pane-mode-changed, unlinked windows,
-            // subscriptions, pause/continue, client messages) need nothing here.
+            // subscriptions, continue, client messages) need nothing here.
             _ => None,
         }
     }
@@ -341,7 +355,8 @@ mod tests {
             b"%sessions-changed\n%session-changed $1 main\n%output %1 ls /\\015\\015\\012\n",
             b"%begin 1 2 1\n%output in a reply\nsecond\n%end 1 2 1\n%layout-",
             b"change @1 b25d,80x24,0,0,1 b25d,80x24,0,0,1 *\n%begin 1 3 1\nbad\n%error 1 3 1\n",
-            b"%window-renamed @1 my shell\n%window-close @1\n",
+            b"%layout-change @1 58c0,80x24,0,0{40x24,0,0,1,39x24,41,0,2} c0de,80x24,0,0,2 *Z\n",
+            b"%pause %2\n%window-renamed @1 my shell\n%window-close @1\n",
         ]);
         assert_eq!(
             got,
@@ -361,12 +376,19 @@ mod tests {
                 },
                 Message::LayoutChange {
                     window: 1,
-                    layout: "b25d,80x24,0,0,1".into()
+                    layout: "b25d,80x24,0,0,1".into(),
+                    zoom: None,
                 },
                 Message::Reply {
                     lines: vec![b"bad".to_vec()],
                     error: true
                 },
+                Message::LayoutChange {
+                    window: 1,
+                    layout: "58c0,80x24,0,0{40x24,0,0,1,39x24,41,0,2}".into(),
+                    zoom: Some("c0de,80x24,0,0,2".into()),
+                },
+                Message::Pause { pane: 2 },
                 Message::WindowRenamed {
                     window: 1,
                     name: "my shell".into()

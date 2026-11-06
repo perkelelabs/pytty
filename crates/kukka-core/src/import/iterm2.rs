@@ -12,12 +12,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use plist::{Dictionary, Value};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table};
+use toml_edit::{Array, InlineTable, Item, Table};
 
-use crate::config::file::{edit, write_atomically};
-use crate::config::schema::{ConfigValue, validate};
+use super::{Editor, read_error, regex_problem, slug};
+pub use super::{ImportError, ImportPlan, Skipped};
 use crate::config::schemes::{ColorScheme, iterm2_colors};
-use crate::config::{Config, ConfigError, ConfigFile, TEMPLATE};
 
 /// Where iTerm2 keeps its settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,161 +48,15 @@ impl Sources {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ImportError {
-    #[error("cannot read {path}: {message}")]
-    Read { path: PathBuf, message: String },
-    #[error("nothing to import: no iTerm2 profiles found")]
-    Nothing,
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-}
-
-/// A setting that was not carried over, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skipped {
-    /// The iTerm2 profile it belongs to; `None` for global settings.
-    pub profile: Option<String>,
-    pub setting: String,
-    pub reason: String,
-}
-
-/// What an import would change. Nothing is written until [`ImportPlan::apply`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImportPlan {
-    pub config_path: PathBuf,
-    /// The config file now (the commented template when it does not exist yet).
-    pub old_text: String,
-    pub new_text: String,
-    /// Colour scheme files to write into the themes directory.
-    pub scheme_files: Vec<(PathBuf, String)>,
-    /// Imported profile names.
-    pub profiles: Vec<String>,
-    pub triggers: usize,
-    pub link_rules: usize,
-    pub skipped: Vec<Skipped>,
-}
-
-impl ImportPlan {
-    /// A unified diff of the config file, then the scheme files that would be written.
-    pub fn diff(&self) -> String {
-        let path = self.config_path.display().to_string();
-        let mut out = similar::TextDiff::from_lines(&self.old_text, &self.new_text)
-            .unified_diff()
-            .context_radius(2)
-            .header(&path, &path)
-            .to_string();
-        for (file, text) in &self.scheme_files {
-            out.push_str(&format!(
-                "\n+++ {} (new colour scheme, {} lines)\n",
-                file.display(),
-                text.lines().count()
-            ));
-        }
-        out
-    }
-
-    /// The skipped settings as a short table.
-    pub fn skipped_table(&self) -> String {
-        if self.skipped.is_empty() {
-            return "Everything was imported.\n".into();
-        }
-        let rows: Vec<[String; 3]> = self
-            .skipped
-            .iter()
-            .map(|s| {
-                [
-                    s.profile.clone().unwrap_or_else(|| "(global)".into()),
-                    s.setting.clone(),
-                    s.reason.clone(),
-                ]
-            })
-            .collect();
-        let header = [
-            "Profile".to_owned(),
-            "Setting".to_owned(),
-            "Not imported because".to_owned(),
-        ];
-        let widths: Vec<usize> = (0..3)
-            .map(|i| {
-                rows.iter()
-                    .chain([&header])
-                    .map(|r| r[i].chars().count())
-                    .max()
-                    .unwrap_or(0)
-            })
-            .collect();
-        let line = |r: &[String; 3]| {
-            format!(
-                "{:w0$}  {:w1$}  {}\n",
-                r[0],
-                r[1],
-                r[2],
-                w0 = widths[0],
-                w1 = widths[1]
-            )
-        };
-        let mut out = line(&header);
-        for row in &rows {
-            out.push_str(&line(row));
-        }
-        out
-    }
-
-    /// Write the scheme files and the config file (atomically; the running app reloads it).
-    pub fn apply(&self) -> Result<Config, ImportError> {
-        for (path, text) in &self.scheme_files {
-            write_atomically(path, text)?;
-        }
-        Ok(ConfigFile::new(self.config_path.clone()).write_text(&self.new_text)?)
-    }
-}
-
 /// Plan importing `sources` into the config file at `config_path`.
 pub fn plan(sources: &Sources, config_path: &Path) -> Result<ImportPlan, ImportError> {
     let loaded = load(sources)?;
     if loaded.profiles.is_empty() {
-        return Err(ImportError::Nothing);
+        return Err(ImportError::Nothing("iTerm2"));
     }
-    let old_text = match std::fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => TEMPLATE.to_owned(),
-        Err(err) => {
-            return Err(ImportError::Read {
-                path: config_path.to_owned(),
-                message: err.to_string(),
-            });
-        }
-    };
-    let doc: DocumentMut = old_text.parse().map_err(|err: toml_edit::TomlError| {
-        ConfigError::Parse(
-            crate::config::ConfigDiagnostic::new(err.to_string()).in_file(Some(config_path)),
-        )
-    })?;
-    let mut import = Import {
-        doc,
-        themes_dir: Config::themes_dir(config_path),
-        scheme_files: Vec::new(),
-        profiles: Vec::new(),
-        triggers: 0,
-        link_rules: 0,
-        skipped: Vec::new(),
-    };
+    let mut import = Import(Editor::open(config_path)?);
     import.run(&loaded);
-    place_new_tables(&mut import.doc);
-    let new_text = import.doc.to_string();
-    // The result must load; a mapping bug must never leave a broken config behind.
-    Config::parse(&new_text, Some(config_path))?;
-    Ok(ImportPlan {
-        config_path: config_path.to_owned(),
-        old_text,
-        new_text,
-        scheme_files: import.scheme_files,
-        profiles: import.profiles,
-        triggers: import.triggers,
-        link_rules: import.link_rules,
-        skipped: import.skipped,
-    })
+    import.0.finish()
 }
 
 // ---- reading -------------------------------------------------------------------------
@@ -218,13 +71,6 @@ struct Loaded {
     profiles: Vec<Profile>,
     default_guid: Option<String>,
     globals: Dictionary,
-}
-
-fn read_error(path: &Path, message: impl ToString) -> ImportError {
-    ImportError::Read {
-        path: path.to_owned(),
-        message: message.to_string(),
-    }
 }
 
 fn load(sources: &Sources) -> Result<Loaded, ImportError> {
@@ -366,45 +212,22 @@ fn boolean(dict: &Dictionary, key: &str) -> Option<bool> {
 
 // ---- mapping ---------------------------------------------------------------------------
 
-struct Import {
-    doc: DocumentMut,
-    themes_dir: PathBuf,
-    scheme_files: Vec<(PathBuf, String)>,
-    profiles: Vec<String>,
-    triggers: usize,
-    link_rules: usize,
-    skipped: Vec<Skipped>,
+struct Import(Editor);
+
+impl std::ops::Deref for Import {
+    type Target = Editor;
+    fn deref(&self) -> &Editor {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Import {
+    fn deref_mut(&mut self) -> &mut Editor {
+        &mut self.0
+    }
 }
 
 impl Import {
-    fn skip(&mut self, profile: Option<&str>, setting: &str, reason: impl Into<String>) {
-        let skipped = Skipped {
-            profile: profile.map(str::to_owned),
-            setting: setting.to_owned(),
-            reason: reason.into(),
-        };
-        if !self.skipped.contains(&skipped) {
-            self.skipped.push(skipped);
-        }
-    }
-
-    /// Set a schema option (validated) in the document.
-    fn set(&mut self, profile: Option<&str>, key: &str, value: impl Into<ConfigValue>) {
-        let Some(option) = Config::schema().into_iter().find(|o| o.key == key) else {
-            self.skip(profile, key, "kukka has no such setting");
-            return;
-        };
-        match validate(option.kind, value.into()) {
-            Ok(value) => {
-                let keys: Vec<&str> = key.split('.').collect();
-                if let Err(message) = edit(&mut self.doc, &keys, value.to_toml()) {
-                    self.skip(profile, key, message);
-                }
-            }
-            Err(message) => self.skip(profile, key, message),
-        }
-    }
-
     fn run(&mut self, loaded: &Loaded) {
         let default = loaded
             .default_guid
@@ -539,15 +362,7 @@ impl Import {
             );
         }
 
-        let profiles = self.doc.entry("profiles").or_insert_with(|| {
-            let mut t = Table::new();
-            t.set_implicit(true);
-            Item::Table(t)
-        });
-        if let Some(profiles) = profiles.as_table_like_mut() {
-            profiles.insert(name, Item::Table(table));
-            self.profiles.push(name.to_owned());
-        }
+        self.add_profile(name, table);
     }
 
     /// Settings kukka keeps for all sessions, from the default profile.
@@ -706,25 +521,9 @@ impl Import {
     /// Write `scheme` as `themes/iterm2-<name>.toml` (and `-light`); returns the dark and
     /// light scheme names.
     fn write_scheme(&mut self, profile: &str, scheme: &ColorScheme) -> (String, String) {
-        let base = format!("iterm2-{}", slug(profile));
-        let mut write = |name: &str, colors: &crate::config::ColorLayer| {
-            let text = format!(
-                "# Imported from the iTerm2 profile \"{profile}\".\n\n{}",
-                colors.to_toml()
-            );
-            let path = self.themes_dir.join(format!("{name}.toml"));
-            self.scheme_files.retain(|(p, _)| *p != path);
-            self.scheme_files.push((path, text));
-        };
-        write(&base, &scheme.colors);
-        match &scheme.light {
-            Some(light) => {
-                let light_name = format!("{base}-light");
-                write(&light_name, light);
-                (base, light_name)
-            }
-            None => (base.clone(), base),
-        }
+        let comment = format!("Imported from the iTerm2 profile \"{profile}\".");
+        self.0
+            .write_scheme(&format!("iterm2-{}", slug(profile)), &comment, scheme)
     }
 
     /// iTerm2's "Bound Hosts" (automatic profile switching) as `when` rules.
@@ -910,107 +709,6 @@ impl Import {
             }
         }
     }
-
-    fn push_unique(&mut self, key: &str, table: Table) -> bool {
-        self.push_unique_in(&[key], table)
-    }
-
-    /// Append to an array of tables unless an equal entry is there (same regex and action).
-    fn push_unique_in(&mut self, keys: &[&str], mut table: Table) -> bool {
-        let (leaf, parents) = keys.split_last().expect("a key");
-        // Right after the parent table (`[links]`); new top-level tables go at the end.
-        let position = parents
-            .first()
-            .and_then(|first| self.doc.get(first))
-            .and_then(Item::as_table)
-            .and_then(Table::position);
-        table.set_position(position);
-        let mut parent: &mut dyn toml_edit::TableLike = self.doc.as_table_mut();
-        for key in parents {
-            let Some(next) = parent.get_mut(key).and_then(Item::as_table_like_mut) else {
-                return false;
-            };
-            parent = next;
-        }
-        let entry = parent
-            .entry(leaf)
-            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-        let Some(array) = entry.as_array_of_tables_mut() else {
-            return false;
-        };
-        let same = |t: &Table| {
-            ["regex", "action", "url", "profile"]
-                .iter()
-                .all(|k| t.get(k).and_then(Item::as_str) == table.get(k).and_then(Item::as_str))
-        };
-        if array.iter().any(same) {
-            return false;
-        }
-        array.push(table);
-        true
-    }
-}
-
-/// Give new tables positions after the existing ones, in the order they were added
-/// (toml_edit would otherwise print them first), and move comments that ended the file
-/// (they belong to its last table) above the first of them.
-fn place_new_tables(doc: &mut DocumentMut) {
-    fn last_position(table: &Table) -> isize {
-        let mut last = table.position().unwrap_or(0);
-        for (_, item) in table.iter() {
-            match item {
-                Item::Table(t) => last = last.max(last_position(t)),
-                Item::ArrayOfTables(a) => {
-                    for t in a.iter() {
-                        last = last.max(last_position(t));
-                    }
-                }
-                _ => {}
-            }
-        }
-        last
-    }
-    fn assign(table: &mut Table, next: &mut isize, trailing: &mut Option<String>) {
-        let place = |t: &mut Table, next: &mut isize, trailing: &mut Option<String>| {
-            if t.position().is_none() {
-                t.set_position(Some(*next));
-                *next += 1;
-                if !t.is_implicit()
-                    && let Some(comments) = trailing.take()
-                {
-                    let prefix = t
-                        .decor()
-                        .prefix()
-                        .and_then(|p| p.as_str())
-                        .unwrap_or("\n")
-                        .to_owned();
-                    t.decor_mut().set_prefix(format!("{comments}{prefix}"));
-                }
-            }
-        };
-        for (_, item) in table.iter_mut() {
-            match item {
-                Item::Table(t) => {
-                    place(t, next, trailing);
-                    assign(t, next, trailing);
-                }
-                Item::ArrayOfTables(a) => {
-                    for t in a.iter_mut() {
-                        place(t, next, trailing);
-                        assign(t, next, trailing);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut next = last_position(doc.as_table()) + 1;
-    let comments = doc.trailing().as_str().unwrap_or_default().to_owned();
-    let mut trailing = (!comments.trim().is_empty()).then_some(comments);
-    assign(doc.as_table_mut(), &mut next, &mut trailing);
-    if trailing.is_none() {
-        doc.set_trailing("");
-    }
 }
 
 fn has_hotkey(d: &Dictionary) -> bool {
@@ -1184,17 +882,6 @@ fn parse_rule(rule: &str) -> Option<Rule> {
     })
 }
 
-/// The one-line reason of a regex error (they span several lines with a caret).
-fn regex_problem(err: &regex::Error) -> String {
-    let text = err.to_string();
-    let last = text
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or(&text);
-    last.trim().trim_start_matches("error: ").to_owned()
-}
-
 /// iTerm2 writes regex groups as `\1`; kukka as `$1`.
 fn backrefs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1220,21 +907,6 @@ fn highlight_colors(param: &str) -> (Option<String>, Option<String>) {
     let fg = colors.next().flatten();
     let bg = colors.next().flatten();
     (fg, bg)
-}
-
-fn slug(name: &str) -> String {
-    let slug: String = name
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect();
-    let slug = slug.trim_matches('-').to_owned();
-    if slug.is_empty() {
-        "profile".into()
-    } else {
-        slug
-    }
 }
 
 #[cfg(test)]

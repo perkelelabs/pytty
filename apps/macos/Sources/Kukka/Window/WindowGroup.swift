@@ -117,7 +117,7 @@ final class WindowGroup {
                 return controller
             }()
             controller.group = self
-            controller.show(tab, views: views)
+            controller.show(tab, views: views, tmux: tmuxLayout(tab, views: views, window: controller.window))
             controller.applyWindowConfig(core)
             guard let window = controller.window else { continue }
             if let previous {
@@ -153,8 +153,23 @@ final class WindowGroup {
         let controller = panelController ?? TabWindowController(tabID: active.id, window: panel)
         panelController = controller
         controller.group = self
-        controller.show(active, views: views)
+        controller.show(active, views: views, tmux: tmuxLayout(active, views: views, window: panel))
         if let view = views[active.focused] { controller.focus(view) }
+    }
+
+    /// A tmux tab's cells and its views' cell size, so the views sit exactly on tmux's
+    /// panes; nil for other tabs, or when padding is too wide for that (ratio layout then).
+    private func tmuxLayout(_ tab: TabLayout, views: [PaneID: TerminalView], window: NSWindow?) -> (TmuxGrid, CellMetrics)? {
+        guard let grid = core.tmuxCells(tab.id) else { return nil }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let drawn = tab.root.panes.lazy.compactMap { views[$0]?.metrics }.first
+        let metrics = drawn.map { CellMetrics(cellWidth: Int($0.cell_width), cellHeight: Int($0.cell_height),
+                                              padding: Int($0.padding), scale: scale) } ?? {
+            // Before the first frame: the cell size the font will have.
+            let g = core.initialGrid(pane: tab.focused, fontSize: layout?.fontSize ?? 13, scale: scale)
+            return CellMetrics(cellWidth: Int(g.cell_width), cellHeight: Int(g.cell_height), padding: Int(g.padding), scale: scale)
+        }()
+        return grid.fits(metrics) ? (grid, metrics) : nil
     }
 
     /// Sizes a new window to the configured grid and cascades it from the key window; a

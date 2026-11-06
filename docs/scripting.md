@@ -21,6 +21,7 @@ kukka toggle-hotkey-window                  # also `kukka --toggle-quick-termina
 kukka notify --title Build "finished"
 kukka status                                # version and protocol of the running app
 kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
+kukka import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
 kukka doctor                                # check config, fonts, shell integration, app, terminfo, GPU
 ```
 

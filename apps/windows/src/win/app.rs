@@ -47,6 +47,8 @@ use super::window::{self, Window, WindowKind};
 const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
 /// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
 const WM_APP_NOTIFY: u32 = WM_APP + 1;
+/// Posted once the first window is up: offer to import Windows Terminal's settings.
+const WM_APP_OFFER_IMPORT: u32 = WM_APP + 2;
 const HOTKEY_DROPDOWN: i32 = 1;
 const TIMER_SMOKE_EXIT: usize = 1;
 /// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
@@ -241,6 +243,13 @@ impl App {
     }
 
     /// The `open_config` action (writes the template if the file is missing).
+    /// "Import from Windows Terminal" over `owner`: the first-launch offer, or asked for from
+    /// Settings or the `import_settings` action.
+    pub fn import_windows_terminal(self: &Rc<Self>, owner: Option<HWND>, first_launch: bool) {
+        super::import::run(self, owner.unwrap_or_default(), first_launch);
+        self.pump();
+    }
+
     pub fn open_config(self: &Rc<Self>) {
         let pane = {
             let ws = self.ws();
@@ -454,6 +463,10 @@ impl App {
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
             AppUi::FindGlobally => Mode::FindGlobally,
+            AppUi::ImportSettings => {
+                let owner = self.window(window).map(|w| w.hwnd());
+                return self.import_windows_terminal(owner, false);
+            }
             other => return log!("{other:?} is not implemented on Windows yet"),
         };
         if let Some(window) = self.window(window) {
@@ -995,7 +1008,7 @@ impl App {
     }
 }
 
-fn open_file(path: &std::path::Path) {
+pub(super) fn open_file(path: &std::path::Path) {
     // No association for .toml is common: fall back to Notepad.
     shell_open(&path.display().to_string(), Some("notepad.exe"));
 }
@@ -1064,6 +1077,14 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
         let app = Rc::from_raw(ptr);
         match msg {
             WM_APP_NOTIFY => app.on_notify(),
+            WM_APP_OFFER_IMPORT => {
+                let owner = app
+                    .live_windows()
+                    .into_iter()
+                    .find(|w| w.kind() == WindowKind::Normal)
+                    .map(|w| w.hwnd());
+                app.import_windows_terminal(owner, true);
+            }
             WM_HOTKEY if wp.0 as i32 == HOTKEY_DROPDOWN => app.toggle_dropdown(),
             WM_TIMER if wp.0 == TIMER_SMOKE_EXIT => {
                 app.smoke_report();
@@ -1133,6 +1154,18 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
         return Ok(1);
     }
     app.pump();
+    // First launch with Windows Terminal installed: offer its settings once the window is up.
+    if !testing && super::import::should_offer(app.ws().config_path()) {
+        // SAFETY: posting to our own message window.
+        let _ = unsafe {
+            PostMessageW(
+                Some(app.message_hwnd.get()),
+                WM_APP_OFFER_IMPORT,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    }
 
     let mut msg = MSG::default();
     // SAFETY: standard message loop on the UI thread.

@@ -291,12 +291,14 @@ fn action_category(id: &str) -> &'static str {
         | "toggle_zoom" => "Pane",
         "new_tab" | "close_tab" | "next_tab" | "previous_tab" | "select_tab" | "move_tab" => "Tab",
         "new_window" | "close_window" | "toggle_fullscreen" => "Window",
-        "increase_font_size" | "decrease_font_size" | "reset_font_size" => "View",
+        "increase_font_size" | "decrease_font_size" | "reset_font_size" | "toggle_timestamps" => {
+            "View"
+        }
         "copy" | "paste" | "paste_selection" | "select_all" | "copy_mode" | "open_link" => "Edit",
         "find" | "find_next" | "find_previous" | "find_globally" => "Find",
-        "open_config" | "reload_config" | "preferences" => "Configuration",
+        "open_config" | "reload_config" | "preferences" | "import_settings" => "Configuration",
         "broadcast_window" | "broadcast_tab" | "broadcast_pane" | "broadcast_all"
-        | "broadcast_off" => "Input",
+        | "broadcast_source" | "broadcast_off" => "Input",
         "command_palette" | "shortcuts" => "View",
         "quit" => "Application",
         _ => "Terminal",

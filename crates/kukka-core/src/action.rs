@@ -86,16 +86,25 @@ pub enum Action {
     FindGlobally,
     /// Show or hide the hotkey window.
     ToggleHotkeyWindow,
+    /// Import settings from another terminal: iTerm2's on macOS, Windows Terminal's on
+    /// Windows.
+    ImportSettings,
+    /// Typing in any pane goes to every pane of every window (toggles).
+    BroadcastAll,
     /// Typing in a pane of the window goes to every pane of the window (toggles).
     BroadcastWindow,
     /// Typing in a pane of the tab goes to every pane of the tab (toggles).
     BroadcastTab,
     /// Add the pane to (or take it out of) the panes typing goes to together.
     BroadcastPane,
+    /// Only this pane's typing goes to its group; the others just receive (toggles).
+    BroadcastSource,
     /// Typing goes to one pane again.
     BroadcastOff,
     /// Select with the keyboard, vim style (toggles).
     CopyMode,
+    /// Show when each row was written (toggles).
+    ToggleTimestamps,
     Quit,
     /// Removes a default binding in the config file.
     Unbind,
@@ -161,12 +170,22 @@ impl Action {
         ("decrease_font_size", Action::DecreaseFontSize, "Smaller"),
         ("reset_font_size", Action::ResetFontSize, "Actual Size"),
         (
+            "toggle_timestamps",
+            Action::ToggleTimestamps,
+            "Show Timestamps",
+        ),
+        (
             "toggle_fullscreen",
             Action::ToggleFullscreen,
             "Toggle Full Screen",
         ),
         ("open_config", Action::OpenConfig, "Open Configuration"),
         ("preferences", Action::Preferences, "Settings"),
+        (
+            "import_settings",
+            Action::ImportSettings,
+            "Import Settings from Another Terminal...",
+        ),
         (
             "show_shortcuts",
             Action::ShowShortcuts,
@@ -185,6 +204,11 @@ impl Action {
             "Reload Configuration",
         ),
         (
+            "broadcast_all",
+            Action::BroadcastAll,
+            "Broadcast Input to All Panes in All Windows",
+        ),
+        (
             "broadcast_window",
             Action::BroadcastWindow,
             "Broadcast Input to All Panes in Window",
@@ -198,6 +222,11 @@ impl Action {
             "broadcast_pane",
             Action::BroadcastPane,
             "Broadcast Input to This Pane",
+        ),
+        (
+            "broadcast_source",
+            Action::BroadcastSource,
+            "Broadcast Input Only From This Pane",
         ),
         (
             "broadcast_off",
@@ -243,9 +272,11 @@ impl Action {
             Action::ResizePane(Down),
             Action::EqualizePanes,
             Action::ToggleZoom,
+            Action::BroadcastAll,
             Action::BroadcastWindow,
             Action::BroadcastTab,
             Action::BroadcastPane,
+            Action::BroadcastSource,
             Action::BroadcastOff,
             Action::Copy,
             Action::Paste,
@@ -270,10 +301,12 @@ impl Action {
             Action::IncreaseFontSize,
             Action::DecreaseFontSize,
             Action::ResetFontSize,
+            Action::ToggleTimestamps,
             Action::ToggleFullscreen,
             Action::OpenConfig,
             Action::ReloadConfig,
             Action::Preferences,
+            Action::ImportSettings,
             Action::ShowShortcuts,
             Action::CommandPalette,
             Action::FindGlobally,
@@ -753,6 +786,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+=", Action::IncreaseFontSize),
     ("cmd+-", Action::DecreaseFontSize),
     ("cmd+0", Action::ResetFontSize),
+    ("cmd+shift+e", Action::ToggleTimestamps),
     ("cmd+ctrl+f", Action::ToggleFullscreen),
     ("cmd+enter", Action::ToggleFullscreen),
     ("cmd+,", Action::Preferences),

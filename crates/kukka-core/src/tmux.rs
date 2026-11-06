@@ -28,8 +28,8 @@ const PANE_STATE: &str = "#{pane_id} #{cursor_x} #{cursor_y} #{alternate_on} \
 
 /// `list-windows` (and `display-message` for one window) format: `window_id
 /// window_active window_layout window_name`.
-pub(crate) const WINDOW_INFO: &str =
-    "#{window_id} #{window_active} #{window_layout} #{window_name}";
+pub(crate) const WINDOW_INFO: &str = "#{window_id} #{window_active} #{window_layout} \
+     #{window_visible_layout} #{window_zoomed_flag} #{window_name}";
 
 /// Why a command was sent, so its reply goes where it is needed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,8 +69,72 @@ enum Route {
     Opening {
         sink: OutputSink,
         state: Option<PaneState>,
+        /// Shown before (it was paused): its terminal starts over.
+        again: bool,
     },
-    Live(OutputSink),
+    Live {
+        sink: OutputSink,
+        titles: ScreenTitles,
+    },
+}
+
+/// Takes out the window names programs give tmux the way they would give screen (`ESC k`
+/// name `ESC \`, sent where TERM is screen or tmux, as zsh frameworks do before each
+/// command): tmux keeps them to itself, and a terminal shows the name as text. The place in
+/// such a sequence carries over from one `%output` to the next.
+#[derive(Debug, Default)]
+struct ScreenTitles {
+    state: TitleState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TitleState {
+    #[default]
+    Ground,
+    /// An ESC that may start a name, held back until the next byte tells.
+    Escape,
+    Name,
+    /// An ESC in a name: `\` ends it.
+    NameEscape,
+}
+
+impl ScreenTitles {
+    fn strip<'a>(&mut self, data: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        const ESC: u8 = 0x1b;
+        if self.state == TitleState::Ground && !data.contains(&ESC) {
+            return data.into();
+        }
+        let mut out = Vec::with_capacity(data.len() + 1);
+        for &byte in data {
+            self.state = match (self.state, byte) {
+                (TitleState::Ground, ESC) => TitleState::Escape,
+                (TitleState::Ground, _) => {
+                    out.push(byte);
+                    TitleState::Ground
+                }
+                // BEL ends a name as ST does; CAN and SUB cancel it.
+                (TitleState::Name, 0x07 | 0x18 | 0x1a) | (TitleState::NameEscape, b'\\') => {
+                    TitleState::Ground
+                }
+                (TitleState::Name, ESC) => TitleState::NameEscape,
+                (TitleState::Name, _) => TitleState::Name,
+                // After an ESC (any other escape also ends a name): a name, or the escape
+                // sequence it starts.
+                (TitleState::Escape | TitleState::NameEscape, b'k') => TitleState::Name,
+                (TitleState::Escape | TitleState::NameEscape, ESC) => {
+                    if self.state == TitleState::Escape {
+                        out.push(ESC);
+                    }
+                    TitleState::Escape
+                }
+                (TitleState::Escape | TitleState::NameEscape, _) => {
+                    out.extend_from_slice(&[ESC, byte]);
+                    TitleState::Ground
+                }
+            };
+        }
+        out.into()
+    }
 }
 
 /// The link to one tmux client: shared by the gateway's reader thread, the workspace, and
@@ -120,10 +184,19 @@ impl Gateway {
     /// Show tmux pane `pane` in the session behind `sink`: its state and contents are
     /// fetched, then its output is fed live.
     pub(crate) fn open_pane(&self, pane: u32, sink: OutputSink) {
-        self.state
-            .lock()
-            .panes
-            .insert(pane, Route::Opening { sink, state: None });
+        self.state.lock().panes.insert(
+            pane,
+            Route::Opening {
+                sink,
+                state: None,
+                again: false,
+            },
+        );
+        self.fetch_pane(pane);
+    }
+
+    /// Ask for a pane's state and contents ([`Route::Opening`]).
+    fn fetch_pane(&self, pane: u32) {
         self.send(
             &format!(
                 "display-message -p -t %{pane} {}",
@@ -142,8 +215,11 @@ impl Gateway {
         self.state.lock().panes.remove(&pane);
     }
 
-    pub(crate) fn set_version(&self, version: &str) {
-        self.state.lock().literal_bytes = literal_bytes_supported(version);
+    /// Take tmux's `#{version}`. Returns whether it has format subscriptions
+    /// (`refresh-client -B`, tmux 3.2).
+    pub(crate) fn set_version(&self, version: &str) -> bool {
+        self.state.lock().literal_bytes = at_least(version, (3, 0, Some('a')));
+        at_least(version, (3, 2, None))
     }
 
     /// What arrived for the workspace since it last looked.
@@ -155,13 +231,35 @@ impl Gateway {
     /// workspace has something new.
     pub(crate) fn handle(&self, message: Message) -> bool {
         match message {
+            // Behind by `pause-after`: what tmux shows of the pane now, then its output
+            // again (what came meanwhile is skipped, as iTerm2 does).
+            Message::Pause { pane } => {
+                let mut state = self.state.lock();
+                if let Some(Route::Live { sink, .. }) = state.panes.remove(&pane) {
+                    state.panes.insert(
+                        pane,
+                        Route::Opening {
+                            sink,
+                            state: None,
+                            again: true,
+                        },
+                    );
+                    drop(state);
+                    self.fetch_pane(pane);
+                    self.send(
+                        &format!("refresh-client -A '%{pane}:continue'"),
+                        Request::Ignore,
+                    );
+                }
+                false
+            }
             Message::Output { pane, data } => {
-                let sink = match self.state.lock().panes.get(&pane) {
-                    Some(Route::Live(sink)) => Some(sink.clone()),
+                let routed = match self.state.lock().panes.get_mut(&pane) {
+                    Some(Route::Live { sink, titles }) => Some((sink.clone(), titles.strip(&data))),
                     // Already in the contents on their way, or not shown.
                     _ => None,
                 };
-                if let Some(sink) = sink {
+                if let Some((sink, data)) = routed {
                     sink.feed(&data);
                 }
                 false
@@ -207,14 +305,24 @@ impl Gateway {
     /// A pane's contents arrived: draw them, put the cursor and modes where tmux has them,
     /// and show its output from now on.
     fn show_pane(&self, pane: u32, lines: Option<Vec<Vec<u8>>>) {
-        let (sink, state) = {
+        let (sink, state, again) = {
             let mut panes = self.state.lock();
-            let Some(Route::Opening { sink, state }) = panes.panes.remove(&pane) else {
+            let Some(Route::Opening { sink, state, again }) = panes.panes.remove(&pane) else {
                 return;
             };
-            panes.panes.insert(pane, Route::Live(sink.clone()));
-            (sink, state)
+            panes.panes.insert(
+                pane,
+                Route::Live {
+                    sink: sink.clone(),
+                    titles: ScreenTitles::default(),
+                },
+            );
+            (sink, state, again)
         };
+        if again {
+            // A full reset and no history: the contents come whole.
+            sink.feed(b"\x1bc\x1b[3J");
+        }
         sink.feed(&screen_bytes(
             lines.as_deref().unwrap_or_default(),
             state.as_ref(),
@@ -304,9 +412,10 @@ impl PaneState {
     }
 }
 
-/// tmux 3.0a added `send-keys -H` (bytes as they are). Versions look like `3.0a`, `2.9`,
-/// `next-3.6` or `master`.
-fn literal_bytes_supported(version: &str) -> bool {
+/// Whether tmux `version` is `wanted` (major, minor, letter) or later. Versions look like
+/// `3.0a`, `2.9`, `next-3.6` or `master`; builds from source count as the newest.
+/// (tmux 3.0a added `send-keys -H`, bytes as they are.)
+fn at_least(version: &str, wanted: (u32, u32, Option<char>)) -> bool {
     let version = version.trim().trim_start_matches("next-");
     let digits: String = version
         .chars()
@@ -314,14 +423,14 @@ fn literal_bytes_supported(version: &str) -> bool {
         .collect();
     let mut parts = digits.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-    let letter = version[digits.len()..].chars().next();
-    match (major, minor) {
-        (0, 0) => true, // `master` and other builds from source.
-        (m, _) if m > 3 => true,
-        (3, n) if n > 0 => true,
-        (3, 0) => letter.is_some_and(|c| c.is_ascii_lowercase()),
-        _ => false,
+    if (major, minor) == (0, 0) {
+        return true;
     }
+    let letter = version[digits.len()..]
+        .chars()
+        .next()
+        .filter(char::is_ascii_lowercase);
+    (major, minor, letter) >= wanted
 }
 
 /// One line of a [`Request::Windows`] reply.
@@ -330,16 +439,24 @@ pub(crate) struct WindowInfo {
     pub(crate) id: u32,
     pub(crate) active: bool,
     pub(crate) layout: String,
+    /// While a pane is zoomed: the layout that shows (that pane over the whole window).
+    pub(crate) zoom: Option<String>,
     pub(crate) name: String,
 }
 
 impl WindowInfo {
     pub(crate) fn parse(line: &str) -> Option<Self> {
-        let mut fields = line.splitn(4, ' ');
+        let mut fields = line.splitn(6, ' ');
+        let id = protocol::parse_id(fields.next()?.as_bytes(), '@')?;
+        let active = fields.next()? == "1";
+        let layout = fields.next()?.to_owned();
+        let visible = fields.next()?;
+        let zoomed = fields.next()? == "1";
         Some(Self {
-            id: protocol::parse_id(fields.next()?.as_bytes(), '@')?,
-            active: fields.next()? == "1",
-            layout: fields.next()?.to_owned(),
+            id,
+            active,
+            layout,
+            zoom: (zoomed && !visible.is_empty()).then(|| visible.to_owned()),
             name: fields.next().unwrap_or_default().to_owned(),
         })
     }
@@ -375,30 +492,61 @@ mod tests {
     }
 
     #[test]
-    fn knows_which_tmux_types_bytes() {
-        for (version, literal) in [
-            ("3.0a", true),
-            ("3.7c", true),
-            ("3.0", false),
-            ("2.9a", false),
-            ("next-3.6", true),
-            ("master", true),
-            ("4.0", true),
+    fn takes_out_screen_window_names() {
+        let mut titles = ScreenTitles::default();
+        let mut strip = |data: &[u8]| titles.strip(data).into_owned();
+        // What zsh frameworks print before running `echo`, and other escapes untouched.
+        assert_eq!(
+            strip(b"\x1b]2;echo hi\x1b\\\x1bkecho\x1b\\hi\r\n\x1b[1m"),
+            b"\x1b]2;echo hi\x1b\\hi\r\n\x1b[1m"
+        );
+        // Split anywhere across `%output` lines, also between ESC and `k`.
+        assert_eq!(strip(b"a\x1b"), b"a");
+        assert_eq!(strip(b"kna"), b"");
+        assert_eq!(strip(b"me\x1b"), b"");
+        assert_eq!(strip(b"\\b"), b"b");
+        // A held ESC that starts something else comes out with it; BEL ends a name too.
+        assert_eq!(strip(b"\x1b"), b"");
+        assert_eq!(strip(b"[Kc\x1bkx\x07d"), b"\x1b[Kcd");
+        // An escape inside a name ends it and is kept.
+        assert_eq!(strip(b"\x1bkx\x1b[0me"), b"\x1b[0me");
+        assert_eq!(strip(b"plain"), b"plain");
+    }
+
+    #[test]
+    fn compares_tmux_versions() {
+        for (version, bytes, subscriptions) in [
+            ("3.0a", true, false),
+            ("3.7c", true, true),
+            ("3.0", false, false),
+            ("2.9a", false, false),
+            ("3.2", true, true),
+            ("3.1c", true, false),
+            ("next-3.6", true, true),
+            ("master", true, true),
+            ("4.0", true, true),
         ] {
-            assert_eq!(literal_bytes_supported(version), literal, "{version}");
+            assert_eq!(at_least(version, (3, 0, Some('a'))), bytes, "{version}");
+            assert_eq!(at_least(version, (3, 2, None)), subscriptions, "{version}");
         }
     }
 
     #[test]
     fn reads_window_info() {
         assert_eq!(
-            WindowInfo::parse("@2 1 b25d,80x24,0,0,1 my shell"),
+            WindowInfo::parse("@2 1 b25d,80x24,0,0,1 b25d,80x24,0,0,1 0 my shell"),
             Some(WindowInfo {
                 id: 2,
                 active: true,
                 layout: "b25d,80x24,0,0,1".into(),
+                zoom: None,
                 name: "my shell".into()
             })
         );
+        let zoomed = WindowInfo::parse(
+            "@3 0 58c0,80x24,0,0{40x24,0,0,1,39x24,41,0,2} c0de,80x24,0,0,2 1 vim",
+        )
+        .unwrap();
+        assert_eq!(zoomed.zoom.as_deref(), Some("c0de,80x24,0,0,2"));
     }
 }

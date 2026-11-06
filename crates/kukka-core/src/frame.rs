@@ -4,11 +4,14 @@
 
 use kukka_frame::{
     Attrs, Badge, Cell, CellRect, Cursor, CursorShape, Frame, Overlay, OverlayKind, Preedit, Rgb,
-    Row, Style,
+    Row, RowTimestamp, Style, Timestamps,
 };
 use kukka_vt::{CellFlags, Dirty, RenderFrame, ScreenPoint, TermColors, Vt, VtCell, VtColor};
 
 use crate::theme::Theme;
+
+/// How much of the foreground timestamps take, over the background: dimmed, still legible.
+const TIMESTAMP_ALPHA: u8 = 0x99;
 
 /// Per-call state the frame depends on besides the terminal.
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +32,8 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) flash: f32,
     /// The pane is in its window's broadcast group.
     pub(crate) broadcast: bool,
+    /// While timestamps are shown: (viewport row, local time) for rows with a time.
+    pub(crate) timestamps: Option<&'a [(u16, String)]>,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -201,6 +206,24 @@ pub(crate) fn fill(
             bg: colors.background,
         })
     });
+    // Blank rows go without: nothing to date there, and a cleared screen shows no old times.
+    let has_text = |row: u16| {
+        frame
+            .rows
+            .get(usize::from(row))
+            .is_some_and(|row| row.cells.iter().any(|cell| !cell.text.trim().is_empty()))
+    };
+    let timestamps = inputs.timestamps.map(|rows| Timestamps {
+        color: colors.foreground.over(colors.background, TIMESTAMP_ALPHA),
+        rows: rows
+            .iter()
+            .filter(|(row, _)| has_text(*row))
+            .map(|(row, text)| RowTimestamp {
+                row: *row,
+                text: text.as_str().into(),
+            })
+            .collect(),
+    });
     let background = colors.background;
     let changed = full
         || any_row
@@ -213,7 +236,8 @@ pub(crate) fn fill(
         || theme.background_opacity != frame.background_opacity
         || badge != frame.badge
         || inputs.flash != frame.flash
-        || inputs.broadcast != frame.broadcast;
+        || inputs.broadcast != frame.broadcast
+        || timestamps != frame.timestamps;
     frame.cursor = cursor;
     frame.preedit = preedit;
     frame.overlays = overlays;
@@ -222,6 +246,7 @@ pub(crate) fn fill(
     frame.badge = badge;
     frame.flash = inputs.flash;
     frame.broadcast = inputs.broadcast;
+    frame.timestamps = timestamps;
     Ok(changed)
 }
 

@@ -1,4 +1,4 @@
-//! Scripted test hooks for headless verification (`docker/screenshot.sh`).
+//! Scripted test hooks for headless verification (`docker/screenshot.sh`, `docker/bench.sh`).
 //!
 //! `KUKKA_DEBUG_SCRIPT` holds one step per line, run against the first window once it maps:
 //!
@@ -8,6 +8,7 @@
 //! | `gaction <app.x / win.x>` | Activate a GTK action (`app.preferences`, `win.tab-overview`) |
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
+//! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
@@ -18,16 +19,18 @@
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
+//! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::{MouseAction, MouseButton};
+use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::window::KukkaWindow;
@@ -38,6 +41,22 @@ const POLL: Duration = Duration::from_millis(16);
 const SETTLE_POLLS: u32 = 6;
 /// Longer than `GtkSearchEntry:search-delay`.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
+/// A longer gap between two frames of a pane means its output paused: not a frame interval.
+const MAX_FRAME_INTERVAL: Duration = Duration::from_millis(250);
+
+thread_local! {
+    /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
+    static FRAMES: RefCell<Option<Vec<(PaneId, Instant, Duration)>>> = const { RefCell::new(None) };
+}
+
+/// Records a rendered frame of `pane` that started at `start` (only while a script runs).
+pub fn record_frame(pane: PaneId, start: Instant) {
+    FRAMES.with_borrow_mut(|frames| {
+        if let Some(frames) = frames {
+            frames.push((pane, start, start.elapsed()));
+        }
+    });
+}
 
 pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
     let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
@@ -49,6 +68,7 @@ pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
     if app.windows().len() > 1 {
         return;
     }
+    FRAMES.with_borrow_mut(|frames| *frames = Some(Vec::new()));
     let handler = std::rc::Rc::new(std::cell::Cell::new(None));
     let id = win.connect_map(glib::clone!(
         #[weak]
@@ -119,6 +139,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
             }
+            "save-texture" => {
+                if let Some(Err(err)) = win.focused_terminal().map(|t| t.save_texture(std::path::Path::new(arg))) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
+                }
+            }
             "windows" => {
                 for w in app.kukka_windows() {
                     eprintln!(
@@ -165,6 +190,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 t.commit_text(arg);
             }),
             "exec" => exec(arg).await,
+            "stats" => {
+                if let Err(err) = std::fs::write(arg, frame_stats()) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: stats {arg}: {err}");
+                }
+            }
             "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
             "resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
@@ -192,6 +222,45 @@ async fn exec(command: &str) {
         },
         Err(err) => eprintln!("KUKKA_DEBUG_SCRIPT: exec {command:?}: {err}"),
     }
+}
+
+/// Frames rendered since the last call: how many, UI-thread time per frame (fill, render,
+/// texture handoff) and the interval between a pane's consecutive frames while it keeps
+/// rendering (its frame rate as seen on screen).
+fn frame_stats() -> String {
+    let frames = FRAMES.with_borrow_mut(|frames| frames.as_mut().map(std::mem::take)).unwrap_or_default();
+    let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+        return "no frames\n".into();
+    };
+    let span = (last.1 + last.2).duration_since(first.1).as_secs_f64();
+    let times: Vec<Duration> = frames.iter().map(|f| f.2).collect();
+    let mut panes: Vec<PaneId> = frames.iter().map(|f| f.0).collect();
+    panes.sort_unstable();
+    panes.dedup();
+    let intervals: Vec<Duration> = panes
+        .iter()
+        .flat_map(|pane| {
+            let starts: Vec<Instant> = frames.iter().filter(|f| f.0 == *pane).map(|f| f.1).collect();
+            starts.windows(2).map(|w| w[1] - w[0]).filter(|d| *d < MAX_FRAME_INTERVAL).collect::<Vec<_>>()
+        })
+        .collect();
+    format!(
+        "frames {} from {} pane(s) in {span:.1} s ({:.0} per second)\nframe time {}\nframe interval {}\n",
+        frames.len(),
+        panes.len(),
+        frames.len() as f64 / span.max(1e-3),
+        percentiles(times),
+        percentiles(intervals)
+    )
+}
+
+fn percentiles(mut samples: Vec<Duration>) -> String {
+    if samples.is_empty() {
+        return "(none)".into();
+    }
+    samples.sort_unstable();
+    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1e3;
+    format!("p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", at(0.5), at(0.99), at(1.0))
 }
 
 /// `\n` (sent as Enter, i.e. CR), `\t`, `\e` and `\\`; anything else stays as written.

@@ -130,6 +130,7 @@ pub struct SpawnOptions {
 
 pub use broadcast::Broadcast;
 pub use restore::{SavedNode, SavedSession, SavedTab, SavedWindow, default_state_dir};
+pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +146,9 @@ pub enum AppUi {
     FindGlobally,
     /// Show or hide the hotkey window (`toggle_hotkey_window`).
     ToggleHotkeyWindow,
+    /// The importer of another terminal's settings (`import_settings`): iTerm2's on macOS,
+    /// Windows Terminal's on Windows. Only asked for where there is something to import.
+    ImportSettings,
     /// Ask before closing: `close_pane`, `close_tab`, `close_window` or `quit` would end
     /// programs that still run (`window.confirm_close`). [`Workspace::close_request`] says
     /// which; answer with [`Workspace::confirm_close`].
@@ -279,6 +283,10 @@ pub struct Workspace {
     next_close_request: u64,
     /// tmux clients in control mode (`tmux -CC`).
     tmux: Vec<tmux::TmuxClient>,
+    /// Every pane of every window types together ([`Workspace::set_broadcast_all`]).
+    broadcast_all: bool,
+    /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
+    broadcast_source: Option<PaneId>,
 }
 
 impl Workspace {
@@ -308,6 +316,8 @@ impl Workspace {
             close_requests: Vec::new(),
             next_close_request: 0,
             tmux: Vec::new(),
+            broadcast_all: false,
+            broadcast_source: None,
         };
         (workspace, warnings)
     }
@@ -518,6 +528,9 @@ impl Workspace {
             frame: None,
             broadcast: None,
         });
+        self.sync_broadcast(window);
+        // A new window is taken to be the key one until the frontend says otherwise.
+        self.sync_focus(&[], &[window]);
         self.push(WorkspaceEvent::WindowOpened(window));
         self.push(WorkspaceEvent::LayoutChanged(window));
         Ok(window)
@@ -736,9 +749,9 @@ impl Workspace {
         }) else {
             return false;
         };
-        // tmux lays out its windows.
+        // tmux lays out its windows: it is asked to.
         if self.is_tmux_tab(tab) {
-            return false;
+            return self.resize_tmux_split(tab, split, ratio);
         }
         self.change_layout(window, |layout| {
             let index = layout.tabs().iter().position(|t| t.has_split(split));
@@ -790,6 +803,10 @@ impl Workspace {
             return Ok(false);
         };
         if let Some(outcome) = session.copy_mode_key(event) {
+            // Its release must not reach the program either, also once copy mode is over.
+            if event.action == KeyAction::Press {
+                self.consumed_keys.insert(event.code);
+            }
             match outcome {
                 CopyModeKey::Copy(text) => self.copy_text(text),
                 CopyModeKey::Find => self.push(WorkspaceEvent::ShowFind { pane }),
@@ -1190,10 +1207,16 @@ impl Workspace {
                 )
             }
             Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
+            Action::ImportSettings => (import_available(), false),
             Action::CopyMode => (session.is_some(), session.is_some_and(Session::copy_mode)),
-            Action::BroadcastWindow
+            Action::ToggleTimestamps => {
+                (session.is_some(), session.is_some_and(Session::timestamps))
+            }
+            Action::BroadcastAll
+            | Action::BroadcastWindow
             | Action::BroadcastTab
             | Action::BroadcastPane
+            | Action::BroadcastSource
             | Action::BroadcastOff => self.broadcast_action_state(action, target),
             Action::Unbind => (false, false),
             _ => (session.is_some(), false),
@@ -1319,6 +1342,7 @@ impl Workspace {
                 });
             }
             Action::SelectAll => session.select_all()?,
+            Action::ToggleTimestamps => session.set_timestamps(!session.timestamps()),
             Action::CopyMode => {
                 if session.copy_mode() {
                     session.exit_copy_mode();
@@ -1409,9 +1433,20 @@ impl Workspace {
                 window,
                 ui: AppUi::ToggleHotkeyWindow,
             }),
-            Action::BroadcastWindow
+            Action::ImportSettings => {
+                if !import_available() {
+                    return Ok(false);
+                }
+                self.push(WorkspaceEvent::Ui {
+                    window,
+                    ui: AppUi::ImportSettings,
+                });
+            }
+            Action::BroadcastAll
+            | Action::BroadcastWindow
             | Action::BroadcastTab
             | Action::BroadcastPane
+            | Action::BroadcastSource
             | Action::BroadcastOff => return Ok(self.perform_broadcast(action, target)),
             Action::Unbind => return Ok(false),
         }
@@ -1619,6 +1654,9 @@ impl Workspace {
             Some(contents) => Session::spawn_restored(config, wakeup, contents)?,
             None => Session::spawn(config, wakeup)?,
         };
+        // Without keyboard focus until the layout gives it (sync_focus): a pane split off in
+        // a window that is not key draws the hollow cursor.
+        session.focus(false);
         let session = Arc::new(session);
         self.panes.insert(
             pane,
@@ -1807,6 +1845,18 @@ fn badge_value(session: &Session, name: &str) -> Option<String> {
     })
 }
 
+/// Whether another terminal's settings are there to import on this platform (a few file
+/// checks).
+fn import_available() -> bool {
+    if cfg!(target_os = "macos") {
+        !crate::import::iterm2::Sources::detect().is_empty()
+    } else if cfg!(windows) {
+        !crate::import::windows_terminal::Sources::detect().is_empty()
+    } else {
+        false
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1871,6 +1921,38 @@ mod tests {
                 LayoutNodeKind::Split { .. } => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn keyboard_focus_comes_with_the_layout() {
+        use kukka_frame::CursorShape::{Block, HollowBlock};
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        let shape = |ws: &Workspace, pane| {
+            let mut frame = Frame::default();
+            ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+            frame.cursor.map(|c| c.shape)
+        };
+        assert_eq!(
+            shape(&ws, first),
+            Some(Block),
+            "a new window is the key one"
+        );
+        // Split while the window is not key: neither pane has the keyboard.
+        ws.set_window_focused(window, false);
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert_eq!(
+            [shape(&ws, first), shape(&ws, second)],
+            [Some(HollowBlock); 2]
+        );
+        // Key again: the focused pane alone.
+        ws.set_window_focused(window, true);
+        assert_eq!(
+            [shape(&ws, first), shape(&ws, second)],
+            [Some(HollowBlock), Some(Block)]
+        );
     }
 
     #[test]

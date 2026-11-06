@@ -189,8 +189,9 @@ color = "#00ff00"
 "##;
     let (session, woken) = session("seq 1 200000; sleep 5", triggers);
     let (frame, _) = wait(&session, &woken, "the last line matched", |frame, _| {
+        // Highlights are placed in batches: wait for the last one.
         session.user_var("n").as_deref() == Some("200000")
-            && highlighted(frame).iter().any(|t| t == "199990")
+            && highlighted(frame).iter().any(|t| t == "199995")
     });
     let mut at_end = highlighted(&frame);
     at_end.sort();

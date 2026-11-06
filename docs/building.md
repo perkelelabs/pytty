@@ -110,6 +110,7 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 |---|---|
 | Debug app, native arch (about 2 s incremental) | `apps/macos/scripts/bundle.sh` |
 | Release app, universal arm64 + x86_64 | `apps/macos/scripts/bundle.sh release` |
+| Release disk image (`target/macos/dmg/Kukka-<version>.dmg`: the app, an /Applications link, Licenses.md; about 3 min) | `apps/macos/scripts/dmg.sh [--no-build]` |
 | Core only: `KukkaCore.xcframework` + `kukka.h` | `apps/macos/scripts/build-core.sh [release]` |
 | Model unit tests (needs the xcframework once) | `swift test --package-path apps/macos` |
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |

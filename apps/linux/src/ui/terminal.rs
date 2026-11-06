@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, pango};
+use gtk::{gdk, glib, graphene};
 use kukka_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseOutcome,
     MouseShape, PaneId, Session,
@@ -61,8 +61,6 @@ mod imp {
         pub im: RefCell<Option<gtk::IMMulticontext>>,
         /// `Some` while the input method filters a key press: collects text it commits for it.
         pub key_commit: RefCell<Option<String>>,
-        /// IME pre-edit text while composing (the renderer draws it from `Frame::preedit`).
-        pub preedit: RefCell<Option<String>>,
         /// Pointer shape last applied (OSC 22 or a hovered link).
         pub shape: Cell<Option<MouseShape>>,
         /// Keycodes currently down, to tell repeats from presses.
@@ -169,7 +167,12 @@ mod imp {
             let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
             let background = rgba(self.frame.borrow().background, 1.0);
             match self.texture.borrow().as_ref() {
-                Some(texture) => snapshot.append_texture(texture, &bounds),
+                Some(texture) => {
+                    // 1:1 texels to device pixels. Not `append_scaled_texture` with nearest
+                    // filtering: at any scale but 1 GSK draws that through a logical-size
+                    // offscreen, which then gets upscaled (blurry text, lost hairlines).
+                    snapshot.append_texture(texture, &obj.device_aligned_rect(texture));
+                }
                 None => snapshot.append_color(&background, &bounds),
             }
             if !self.active.get() && self.dim.get() > 0.0 {
@@ -308,6 +311,14 @@ impl TerminalWidget {
         imp.tick.replace(Some(id));
     }
 
+    /// Saves the renderer's last frame as rendered, before GTK draws it (debug scripts).
+    pub fn save_texture(&self, path: &std::path::Path) -> Result<(), glib::BoolError> {
+        match self.imp().texture.borrow().as_ref() {
+            Some(texture) => texture.save_to_png(path),
+            None => Err(glib::bool_error!("no frame yet")),
+        }
+    }
+
     /// The pane has drawn at least one frame.
     pub fn has_texture(&self) -> bool {
         self.imp().texture.borrow().is_some()
@@ -409,7 +420,6 @@ impl TerminalWidget {
     /// composing); the core puts it in `Frame::preedit` and the renderer draws it.
     pub fn set_preedit(&self, text: Option<&str>, caret: usize) {
         let text = text.filter(|t| !t.is_empty());
-        self.imp().preedit.replace(text.map(str::to_owned));
         if let Some(session) = self.session() {
             let byte = |t: &str| t.char_indices().nth(caret).map_or(t.len(), |(i, _)| i);
             session.set_preedit(text.map(|t| (t, byte(t))));
@@ -514,13 +524,17 @@ impl TerminalWidget {
     /// The frame tick: render, then let the rest of the UI catch up with what changed.
     fn render_frame(&self) {
         let Some(session) = self.session() else { return };
+        let start = std::time::Instant::now();
         let changed = self.render(&session);
         if changed {
             self.schedule_a11y_update();
             self.update_im_cursor();
             self.update_pointer_shape(&session);
-            if let (Some(pane), Some(win)) = (self.pane(), self.root().and_downcast::<super::window::KukkaWindow>()) {
-                win.pane_rendered(pane, &session);
+            if let Some(pane) = self.pane() {
+                if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>() {
+                    win.pane_rendered(pane, &session);
+                }
+                super::debug::record_frame(pane, start);
             }
         }
         self.update_blink(&session);
@@ -573,7 +587,9 @@ impl TerminalWidget {
     fn update_blink(&self, session: &Session) {
         let imp = self.imp();
         let blinking = self.has_focus() && session.cursor_blinking();
-        match (blinking, imp.blink.borrow().is_some()) {
+        // Not borrowed in the `match` itself: the arms replace it.
+        let running = imp.blink.borrow().is_some();
+        match (blinking, running) {
             (true, false) => {
                 imp.blink_on.set(true);
                 let source = glib::timeout_add_local(
@@ -673,13 +689,22 @@ impl TerminalWidget {
         imp.key_commit.replace(Some(String::new()));
         let filtered = self.im().filter_keypress(&event);
         let committed = imp.key_commit.take().unwrap_or_default();
-        if !committed.is_empty() {
+        if filtered {
+            // The input method took the key: still composing (dead key, CJK pre-edit), or
+            // what it committed is this key's text.
+            if committed.is_empty() {
+                return glib::Propagation::Stop;
+            }
             key.text = Some(committed);
-        } else if filtered || imp.preedit.borrow().is_some() {
-            // The input method is composing (dead key, CJK pre-edit).
-            return glib::Propagation::Stop;
-        } else if pressed {
-            key.text = keys::typed_text(keyval);
+        } else {
+            // Not taken: a commit now finished an earlier pre-edit (Return or an arrow key ends
+            // a Hangul syllable, ibus), so it goes first, then the key itself.
+            if !committed.is_empty() {
+                self.commit_text(&committed);
+            }
+            if pressed {
+                key.text = keys::typed_text(keyval);
+            }
         }
         self.send_key(pane, &key)
     }
@@ -905,6 +930,30 @@ impl TerminalWidget {
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         }
+    }
+
+    /// Where to draw `texture` (rendered at device resolution) so each texel lands on exactly
+    /// one device pixel: at fractional scales a widget's origin can fall between device pixels
+    /// (a 46 px header at 1.25 puts the pane at 57.5), which a filtered draw would blur. The
+    /// origin snaps down to the device grid and the size is the texture's, in logical units.
+    fn device_aligned_rect(&self, texture: &gdk::Texture) -> graphene::Rect {
+        let scale = self.imp().scale.get();
+        let origin = self
+            .native()
+            .and_then(|native| {
+                let (sx, sy) = native.surface_transform();
+                let p = self.compute_point(&native, &graphene::Point::new(0.0, 0.0))?;
+                Some((f64::from(p.x()) + sx, f64::from(p.y()) + sy))
+            })
+            .unwrap_or((0.0, 0.0));
+        // Offset (logical) from our origin to the device pixel at or before it.
+        let snap = |v: f64| ((v * scale).floor() / scale - v) as f32;
+        graphene::Rect::new(
+            snap(origin.0),
+            snap(origin.1),
+            (f64::from(texture.width()) / scale) as f32,
+            (f64::from(texture.height()) / scale) as f32,
+        )
     }
 
     /// Tells the input method where the cursor (or the pre-edit the renderer draws) is, for

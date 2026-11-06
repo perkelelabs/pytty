@@ -67,17 +67,16 @@ clang -O2 "${arches[@]}" -mmacosx-version-min=14.0 -o "$app/Contents/Helpers/kuk
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
-runtime=(--options runtime)
-[[ $config == bench ]] && runtime=()
+# Ad hoc unless KUKKA_SIGN_IDENTITY names a certificate (a Developer ID for distribution);
+# notarization (scripts/dmg.sh) needs the hardened runtime and a secure timestamp.
+sign=(codesign --force --sign "${KUKKA_SIGN_IDENTITY:--}")
+[[ $config == bench ]] || sign+=(--options runtime)
+if [[ -n ${KUKKA_SIGN_IDENTITY:-} ]]; then sign+=(--timestamp); else sign+=(--timestamp=none); fi
 # Nested code is signed first, then the app around it.
-codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none --identifier dev.kukka.ctty-exec \
-  --sign "${KUKKA_SIGN_IDENTITY:--}" "$app/Contents/Helpers/kukka-ctty-exec"
+"${sign[@]}" --identifier dev.kukka.ctty-exec "$app/Contents/Helpers/kukka-ctty-exec"
 if [[ -f $app/Contents/Resources/bin/kukka ]]; then
-  codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
-    --sign "${KUKKA_SIGN_IDENTITY:--}" "$app/Contents/Resources/bin/kukka"
+  "${sign[@]}" "$app/Contents/Resources/bin/kukka"
 fi
-codesign --force ${runtime[@]+"${runtime[@]}"} --timestamp=none \
-  --entitlements "$pkg/Resources/Kukka.entitlements" \
-  --sign "${KUKKA_SIGN_IDENTITY:--}" "$app"
+"${sign[@]}" --entitlements "$pkg/Resources/Kukka.entitlements" "$app"
 
 echo "$app"

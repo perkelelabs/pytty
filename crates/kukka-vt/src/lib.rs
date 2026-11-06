@@ -469,7 +469,8 @@ impl Vt {
         if self.alt_screen() {
             return Vec::new();
         }
-        self.line_times.visible(self.viewport_top(), self.size.rows)
+        self.line_times
+            .visible(&self.term, self.viewport_top(), self.size.rows)
     }
 
     fn feed_sequences(&mut self, bytes: &[u8]) -> (usize, Option<Stop>) {
@@ -1465,7 +1466,9 @@ impl Vt {
             }
             None => (Vec::new(), None),
         };
-        let copy_cursor = self.copy_mode_cursor().and_then(|at| {
+        // A copy mode whose cursor is gone (another screen, a reset) shows the program's.
+        let copy = self.copy_mode_cursor();
+        let copy_cursor = copy.and_then(|at| {
             Some(CellPoint {
                 col: at.col,
                 row: to_viewport(u32::try_from(at.row).ok()?)?,
@@ -1476,7 +1479,7 @@ impl Vt {
             prompts,
             matches,
             active_match,
-            copy_mode: self.copy_mode(),
+            copy_mode: copy.is_some(),
             copy_cursor,
             triggers: self.triggers.visible(scrollbar.offset, rows),
         }

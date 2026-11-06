@@ -17,6 +17,7 @@ pub mod session;
 pub mod shell_integration;
 pub mod status;
 pub mod theme;
+mod timestamps;
 mod tmux;
 pub mod triggers;
 pub mod workspace;
@@ -49,6 +50,6 @@ pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
     ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, Notifier, Notify, PaneMatches,
-    PaneScope, SavedSession, SpawnOptions, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
-    default_state_dir,
+    PaneScope, SavedSession, SpawnOptions, TmuxCells, WindowFrame, WindowSnapshot, Workspace,
+    WorkspaceEvent, default_state_dir,
 };

@@ -233,6 +233,7 @@ impl Workspace {
                 frame: window.frame,
                 broadcast: None,
             });
+            self.sync_broadcast(id);
             self.push(WorkspaceEvent::WindowOpened(id));
             self.push(WorkspaceEvent::LayoutChanged(id));
             opened.push(id);

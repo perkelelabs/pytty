@@ -55,9 +55,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         return window
     }
 
-    func show(_ tab: TabLayout, views: [PaneID: TerminalView]) {
+    func show(_ tab: TabLayout, views: [PaneID: TerminalView], tmux: (TmuxGrid, CellMetrics)? = nil) {
         tabID = tab.id
-        container.show(tab.visibleRoot, views: views)
+        container.show(tab.visibleRoot, views: views, tmux: tmux)
         window?.title = tab.title
     }
 

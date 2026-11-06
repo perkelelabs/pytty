@@ -391,7 +391,12 @@ enum DebugAutomation {
         return menu.items.map { item in
             if item.isSeparatorItem { return String(repeating: "  ", count: depth) + "---\n" }
             let key = item.keyEquivalent.isEmpty ? "" : " [\(item.keyEquivalentModifierMask.rawValue >> 16):\(item.keyEquivalent.debugDescription)]"
-            let state = (item.isEnabled ? "" : " (disabled)") + (item.state == .on ? " (on)" : "")
+            // No window is key in smoke runs: validate terminal items against the focused
+            // pane, as AppKit would with its window key.
+            let enabled = item.action == #selector(TerminalView.performCoreAction(_:))
+                ? focusedView?.validateMenuItem(item) ?? false : item.isEnabled
+            let state = (enabled ? "" : " (disabled)") + (item.state == .on ? " (on)" : "")
+                + (item.isHidden ? " (hidden)" : "")
             return String(repeating: "  ", count: depth) + item.title + key + state + "\n"
                 + describe(item.submenu, depth: depth + 1)
         }.joined()

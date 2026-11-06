@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use super::{Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction};
-use crate::layout::{Axis, Node, PaneId, Tab, TabId, WindowId, WindowLayout};
+use crate::layout::{Axis, Node, PaneId, SplitId, Tab, TabId, WindowId, WindowLayout};
 use crate::session::{Result, Session};
 use crate::tmux::layout::Cell;
 use crate::tmux::{Gateway, Incoming, Message, Request, WINDOW_INFO, WindowInfo};
+use kukka_frame::CellRect;
 use kukka_vt::GridSize;
 
 /// One tmux client: the gateway pane and the tabs showing tmux's windows.
@@ -82,12 +83,32 @@ impl Workspace {
         match incoming {
             Incoming::Started => {
                 gateway.send("display-message -p '#{version}'", Request::Version);
+                // tmux lays its windows out for this size before listing them, so the window
+                // that opens for them is as big as new windows here (tmux's own default is
+                // 80x24; control clients get no status line).
+                let size = (self.config.window.columns, self.config.window.rows);
+                gateway.send(
+                    &format!("refresh-client -C {},{}", size.0, size.1),
+                    Request::Ignore,
+                );
+                self.tmux[client].client_size = Some(size);
                 self.list_tmux_windows(client, None);
             }
             Incoming::Reply {
                 request: Request::Version,
                 lines: Some(lines),
-            } => gateway.set_version(lines.first().map_or("", String::as_str)),
+            } => {
+                // tmux renames windows after the program in them only as its loop runs, which
+                // with nothing else happening can take seconds (a new window stays "tmux").
+                // A subscription has it check every second, and %window-renamed follows.
+                if gateway.set_version(lines.first().map_or("", String::as_str)) {
+                    let names = crate::tmux::protocol::quote("kukka-names:@*:#{window_name}");
+                    gateway.send(&format!("refresh-client -B {names}"), Request::Ignore);
+                    // Fallen this far behind a pane's output, tmux pauses it and kukka shows
+                    // what the pane shows now instead (Message::Pause).
+                    gateway.send("refresh-client -f pause-after=10", Request::Ignore);
+                }
+            }
             Incoming::Reply {
                 request: Request::Windows,
                 lines: Some(lines),
@@ -103,9 +124,13 @@ impl Workspace {
 
     fn tmux_notification(&mut self, client: usize, message: Message) {
         match message {
-            Message::LayoutChange { window, layout } => {
+            Message::LayoutChange {
+                window,
+                layout,
+                zoom,
+            } => {
                 if self.tmux[client].tabs.contains_key(&window) {
-                    self.apply_tmux_layout(client, window, &layout);
+                    self.apply_tmux_layout(client, window, &layout, zoom.as_deref());
                 }
             }
             Message::WindowAdd { window } => self.list_tmux_windows(client, Some(window)),
@@ -142,7 +167,9 @@ impl Workspace {
                     self.list_tmux_windows(client, None);
                 }
             }
+            // The gateway's reader handles these.
             Message::Exit { .. }
+            | Message::Pause { .. }
             | Message::Output { .. }
             | Message::Reply { .. }
             | Message::End => {}
@@ -162,14 +189,17 @@ impl Workspace {
     /// Show a tmux window: a new tab, or its tab brought up to date.
     fn show_tmux_window(&mut self, client: usize, info: &WindowInfo) {
         if self.tmux[client].tabs.contains_key(&info.id) {
-            self.apply_tmux_layout(client, info.id, &info.layout);
+            self.apply_tmux_layout(client, info.id, &info.layout, info.zoom.as_deref());
         } else if let Some(cell) = Cell::parse(&info.layout) {
             let window = self.tmux_window(client);
-            let Ok(panes) = self.spawn_tmux_panes(client, window, &cell, &HashMap::new()) else {
+            let zoom = zoomed_pane(info.zoom.as_deref());
+            let Ok(panes) = self.spawn_tmux_panes(client, window, &cell, &HashMap::new(), zoom)
+            else {
                 return;
             };
             let root = cell.to_node(&mut |id| panes[&id]);
             let mut tab = Tab::from_root(root, None, false);
+            tab.set_zoom(zoom.and_then(|(id, ..)| panes.get(&id).copied()));
             tab.title = Some(info.name.clone());
             let id = tab.id();
             self.tmux[client].tabs.insert(info.id, id);
@@ -192,6 +222,7 @@ impl Workspace {
                     frame: None,
                     broadcast: None,
                 });
+                self.sync_broadcast(window);
                 self.push(WorkspaceEvent::WindowOpened(window));
                 self.push(WorkspaceEvent::LayoutChanged(window));
             }
@@ -208,15 +239,22 @@ impl Workspace {
     }
 
     /// Sessions for the panes of `cell` not in `existing`, sized as tmux has them.
+    /// Sessions for the panes of `cell`, the ones in `existing` resized. A zoomed pane
+    /// (id, cols, rows) has the size it shows at.
     fn spawn_tmux_panes(
         &mut self,
         client: usize,
         window: WindowId,
         cell: &Cell,
         existing: &HashMap<u32, PaneId>,
+        zoom: Option<(u32, u16, u16)>,
     ) -> Result<HashMap<u32, PaneId>> {
         let mut panes = existing.clone();
         for (id, cols, rows) in cell.panes() {
+            let (cols, rows) = match zoom {
+                Some((zoomed, cols, rows)) if zoomed == id => (cols, rows),
+                _ => (cols, rows),
+            };
             if let Some(&pane) = existing.get(&id) {
                 if let Some(session) = self.session(pane) {
                     session.set_tmux_size(cols, rows);
@@ -260,6 +298,8 @@ impl Workspace {
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         let session = Session::spawn_tmux_pane(config, wakeup, gateway.clone(), tmux_pane)?;
+        // Focus comes with the layout, as for other panes.
+        session.focus(false);
         gateway.open_pane(tmux_pane, session.output_sink());
         self.panes.insert(
             pane,
@@ -279,10 +319,17 @@ impl Workspace {
 
     /// A tmux window's panes or sizes changed: new panes get sessions, gone ones close,
     /// and the tab takes tmux's arrangement.
-    fn apply_tmux_layout(&mut self, client: usize, tmux_window: u32, layout: &str) {
+    fn apply_tmux_layout(
+        &mut self,
+        client: usize,
+        tmux_window: u32,
+        layout: &str,
+        zoom: Option<&str>,
+    ) {
         let Some(cell) = Cell::parse(layout) else {
             return;
         };
+        let zoom = zoomed_pane(zoom);
         let Some(&tab) = self.tmux[client].tabs.get(&tmux_window) else {
             return;
         };
@@ -300,7 +347,7 @@ impl Workspace {
             .into_iter()
             .filter_map(|pane| Some((self.panes.get(&pane)?.tmux?.pane, pane)))
             .collect();
-        let Ok(panes) = self.spawn_tmux_panes(client, window, &cell, &current) else {
+        let Ok(panes) = self.spawn_tmux_panes(client, window, &cell, &current, zoom) else {
             return;
         };
         let keep: Vec<u32> = cell.panes().iter().map(|(id, ..)| *id).collect();
@@ -311,13 +358,76 @@ impl Workspace {
             }
         }
         let root = cell.to_node(&mut |id| panes[&id]);
+        let zoomed = zoom.and_then(|(id, ..)| panes.get(&id).copied());
         self.change_layout(window, |layout| {
             let Some(t) = layout.tab_index(tab).and_then(|i| layout.tab_mut(i)) else {
                 return false;
             };
             t.set_root(root);
+            t.set_zoom(zoomed);
             true
         });
+    }
+
+    /// Move a divider of a tmux tab: tmux resizes the panes before it to match, and the
+    /// layout it sends back moves it. Returns whether tmux was asked.
+    pub(super) fn resize_tmux_split(&mut self, tab: TabId, split: SplitId, ratio: f32) -> bool {
+        let Some(Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        }) = self.find_tab(tab).and_then(|t| split_node(t.root(), split))
+        else {
+            return false;
+        };
+        let (Some(before), Some(after)) = (self.tmux_area(first), self.tmux_area(second)) else {
+            return false;
+        };
+        let (flag, size, total) = match axis {
+            Axis::Horizontal => ("-x", before.0, before.0 + 1 + after.0),
+            Axis::Vertical => ("-y", before.1, before.1 + 1 + after.1),
+        };
+        // The inverse of the ratio a layout gives a split (to_node): its divider over
+        // tmux's border.
+        let wanted = (ratio.clamp(0.0, 1.0) * f32::from(total) - 0.5).round() as u16;
+        let wanted = wanted.clamp(1, total.saturating_sub(2).max(1));
+        let Some(pane) = first_pane(first).and_then(|p| self.panes.get(&p)?.tmux) else {
+            return false;
+        };
+        if wanted == size {
+            return false;
+        }
+        let Some(client) = self.tmux_client(pane.gateway) else {
+            return false;
+        };
+        client.gateway.send(
+            &format!("resize-pane -t %{} {flag} {wanted}", pane.pane),
+            Request::Ignore,
+        );
+        true
+    }
+
+    /// The cells tmux gives the panes of `node`, with the borders between them.
+    fn tmux_area(&self, node: &Node) -> Option<(u16, u16)> {
+        match node {
+            Node::Pane(pane) => {
+                let size = self.session(*pane)?.size();
+                Some((size.cols, size.rows))
+            }
+            Node::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let (a, b) = (self.tmux_area(first)?, self.tmux_area(second)?);
+                Some(match axis {
+                    Axis::Horizontal => (a.0 + 1 + b.0, a.1.max(b.1)),
+                    Axis::Vertical => (a.0.max(b.0), a.1 + 1 + b.1),
+                })
+            }
+        }
     }
 
     fn tab_panes(&self, tab: TabId) -> Vec<PaneId> {
@@ -403,11 +513,20 @@ impl Workspace {
         }) else {
             return;
         };
-        let Some((cols, rows)) = self.view_area(tab.root()) else {
+        // A zoomed pane's view is the whole tab's.
+        let area = if tab.is_zoomed() {
+            self.session(tab.focused())
+                .and_then(Session::tmux_view_size)
+        } else {
+            self.view_area(tab.root())
+        };
+        let Some((cols, rows)) = area else {
             return;
         };
         let state = &mut self.tmux[client];
         let rows = rows.saturating_add(state.status_rows);
+        // The views decide: tmux's panes are made to fit them exactly, also when that means
+        // a resize right after a split (a view comes out a cell short of its pane).
         let close = state
             .client_size
             .is_some_and(|(c, r)| c.abs_diff(cols) <= 1 && r.abs_diff(rows) <= 1);
@@ -474,8 +593,8 @@ impl Workspace {
                 format!("resize-pane -{flag} -t %{pane} 2")
             }
             Action::EqualizePanes => format!("select-layout -E -t %{pane}"),
-            // tmux's zoom would leave the other panes' sizes behind; not shown yet.
-            Action::ToggleZoom => return true,
+            // tmux zooms; the layout it sends shows the zoom.
+            Action::ToggleZoom => format!("resize-pane -Z -t %{pane}"),
             _ => return false,
         };
         client.gateway.send(&command, Request::Ignore);
@@ -542,6 +661,59 @@ impl Workspace {
         self.tmux.iter().any(|c| c.tabs.values().any(|t| *t == tab))
     }
 
+    /// A tmux tab as tmux lays it out, in cells: each pane's place and size, one-cell
+    /// borders between them (where tmux draws its own), and the whole size. Views laid out
+    /// from it match tmux's panes exactly, so kukka never has to ask tmux for another size
+    /// after a split. `None` for other tabs. A zoomed tab is its zoomed pane alone.
+    pub fn tmux_cells(&self, tab: TabId) -> Option<TmuxCells> {
+        if !self.is_tmux_tab(tab) {
+            return None;
+        }
+        let t = self.find_tab(tab)?;
+        let mut panes = Vec::new();
+        let (cols, rows) = if t.is_zoomed() {
+            let size = self.session(t.focused())?.size();
+            panes.push((t.focused(), cell_rect(0, 0, (size.cols, size.rows))));
+            (size.cols, size.rows)
+        } else {
+            self.place_tmux_cells(t.root(), (0, 0), &mut panes)?
+        };
+        Some(TmuxCells { cols, rows, panes })
+    }
+
+    /// Place the panes of `node` from cell `at`; returns the cells it covers.
+    fn place_tmux_cells(
+        &self,
+        node: &Node,
+        at: (u16, u16),
+        out: &mut Vec<(PaneId, CellRect)>,
+    ) -> Option<(u16, u16)> {
+        match node {
+            Node::Pane(pane) => {
+                let size = self.session(*pane)?.size();
+                out.push((*pane, cell_rect(at.0, at.1, (size.cols, size.rows))));
+                Some((size.cols, size.rows))
+            }
+            Node::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let a = self.place_tmux_cells(first, at, out)?;
+                let next = match axis {
+                    Axis::Horizontal => (at.0 + a.0 + 1, at.1),
+                    Axis::Vertical => (at.0, at.1 + a.1 + 1),
+                };
+                let b = self.place_tmux_cells(second, next, out)?;
+                Some(match axis {
+                    Axis::Horizontal => (a.0 + 1 + b.0, a.1.max(b.1)),
+                    Axis::Vertical => (a.0.max(b.0), a.1 + 1 + b.1),
+                })
+            }
+        }
+    }
+
     /// A window with tmux's tabs is closing: their clients detach (tmux keeps running).
     pub(super) fn detach_tmux_in(&self, window: WindowId) {
         for client in &self.tmux {
@@ -553,5 +725,55 @@ impl Workspace {
                 client.gateway.send("detach-client", Request::Ignore);
             }
         }
+    }
+}
+
+/// A tmux tab in cells ([`Workspace::tmux_cells`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TmuxCells {
+    /// The whole tab, borders included.
+    pub cols: u16,
+    pub rows: u16,
+    /// Each pane's cells, left to right and top to bottom.
+    pub panes: Vec<(PaneId, CellRect)>,
+}
+
+fn cell_rect(col: u16, row: u16, (cols, rows): (u16, u16)) -> CellRect {
+    CellRect {
+        col,
+        row,
+        cols,
+        rows,
+    }
+}
+
+/// The pane a zoom layout shows and its size: (tmux pane, cols, rows).
+fn zoomed_pane(zoom: Option<&str>) -> Option<(u32, u16, u16)> {
+    let cell = Cell::parse(zoom?)?;
+    match cell.kind {
+        crate::tmux::layout::Kind::Pane(id) => Some((id, cell.width, cell.height)),
+        _ => None,
+    }
+}
+
+fn split_node(node: &Node, split: SplitId) -> Option<&Node> {
+    match node {
+        Node::Pane(_) => None,
+        Node::Split {
+            id, first, second, ..
+        } => {
+            if *id == split {
+                Some(node)
+            } else {
+                split_node(first, split).or_else(|| split_node(second, split))
+            }
+        }
+    }
+}
+
+fn first_pane(node: &Node) -> Option<PaneId> {
+    match node {
+        Node::Pane(pane) => Some(*pane),
+        Node::Split { first, .. } => first_pane(first),
     }
 }

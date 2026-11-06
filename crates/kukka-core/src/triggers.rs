@@ -246,7 +246,7 @@ impl Triggers {
             if !worker.placements.is_empty()
                 && (!flowing || worker.last_place.elapsed() >= PLACE_PACE)
             {
-                worker.place(self, &*host, &compiled, &mut effects);
+                worker.place(self, &*host, &compiled, 0, &mut effects);
             }
             effects.retain(|effect| match effect {
                 Effect::Send(bytes) => {
@@ -303,11 +303,22 @@ impl Worker {
             self.cols = host.vt().lock().size().cols.max(1);
         }
         let mut stream = std::mem::take(&mut self.stream);
-        stream.feed(data, |line| {
-            let skip = std::mem::take(&mut self.instant_fired);
-            self.on_line(triggers, compiled, line, &skip, false, effects);
-            self.rows += rows_taken(line, self.cols);
-        });
+        let mut rest = data;
+        loop {
+            let used = stream.feed_until(rest, |line| {
+                let skip = std::mem::take(&mut self.instant_fired);
+                self.on_line(triggers, compiled, line, &skip, false, effects);
+                self.rows += rows_taken(line, self.cols);
+                self.placements.len() < MAX_PENDING_PLACEMENTS
+            });
+            rest = &rest[used..];
+            if rest.is_empty() {
+                break;
+            }
+            // As many matches as can wait: place them now, before more scroll by. The
+            // terminal is ahead by the rest of this output too.
+            self.place(triggers, host, compiled, line_ends(rest), effects);
+        }
         self.stream = stream;
         self.instant_due = compiled.any_instant;
     }
@@ -398,6 +409,7 @@ impl Worker {
         triggers: &Triggers,
         host: &H,
         compiled: &Compiled,
+        also_ahead: u64,
         effects: &mut Vec<Effect>,
     ) {
         self.last_place = Instant::now();
@@ -416,12 +428,7 @@ impl Worker {
         };
         // The terminal is ahead by the output the worker has not taken yet (the reader
         // hands it over under the terminal lock).
-        let ahead = triggers
-            .buffer
-            .lock()
-            .iter()
-            .filter(|&&b| matches!(b, b'\n' | 0x0b | 0x0c))
-            .count() as u64;
+        let ahead = line_ends(&triggers.buffer.lock()) + also_ahead;
         let now = self.rows + ahead;
         let mut window: Option<(Range<u64>, Vec<ScreenLine>)> = None;
         let mut recent: Option<Vec<ScreenLine>> = None;
@@ -499,6 +506,14 @@ fn nearest_match(
         })
         .min_by_key(|(distance, ..)| *distance)
         .map(|(_, line, range)| (line.clone(), range))
+}
+
+/// The line feeds in `bytes` (LF, VT, FF: each moves the cursor down a row).
+fn line_ends(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .filter(|&&b| matches!(b, b'\n' | 0x0b | 0x0c))
+        .count() as u64
 }
 
 /// The screen rows a line of output takes `cols` wide (wide characters and tabs aside).

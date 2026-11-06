@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::config::Appearance;
+use crate::config::Config;
 
 /// Synthetic preferences (no real user data): a default profile and a "Prod" profile with
 /// a hotkey window, plus a dynamic profile inheriting from Prod.
@@ -211,7 +212,7 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
 fn nothing_to_import() {
     let dir = temp_dir("empty");
     let err = plan(&Sources::default(), &dir.join("config.toml")).unwrap_err();
-    assert!(matches!(err, ImportError::Nothing));
+    assert!(matches!(err, ImportError::Nothing(_)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

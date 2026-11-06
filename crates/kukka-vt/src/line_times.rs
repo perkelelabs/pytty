@@ -35,14 +35,15 @@ impl LineTimes {
     /// written.
     pub(crate) fn record(&mut self, term: &mut Terminal<'static, 'static>, to: u64, time: i64) {
         self.forget_lost(term);
-        let end = self.end.as_ref().and_then(row_of);
+        let rows = Rows::of(term);
+        let end = self.end.as_ref().and_then(|end| rows.row(end));
         let from = end.map_or(0, |end| end.min(to));
         // Nothing written earlier lies below `to`: the usual case of output going down.
         let at_end = end.is_none_or(|end| to >= end);
         let last = self
             .runs
             .back()
-            .and_then(|run| Some((row_of(&run.start)?, run.time)));
+            .and_then(|run| Some((rows.row(&run.start)?, run.time)));
         match last {
             Some((start, last)) if at_end && from >= start => {
                 if last == time {
@@ -55,7 +56,7 @@ impl LineTimes {
                     self.insert(term, self.runs.len(), from, time);
                 }
             }
-            _ => self.write(term, from, to, end, time),
+            _ => self.write(term, rows, from, to, end, time),
         }
         let new_end = end.map_or(to, |end| end.max(to));
         if end != Some(new_end) {
@@ -67,22 +68,28 @@ impl LineTimes {
     }
 
     /// The times of viewport rows `top..top + rows` that have one: (viewport row, time).
-    pub(crate) fn visible(&self, top: u64, rows: u16) -> Vec<(u16, i64)> {
-        let Some(end) = self.end.as_ref().and_then(row_of) else {
+    pub(crate) fn visible(
+        &self,
+        term: &Terminal<'static, 'static>,
+        top: u64,
+        count: u16,
+    ) -> Vec<(u16, i64)> {
+        let rows = Rows::of(term);
+        let Some(end) = self.end.as_ref().and_then(|end| rows.row(end)) else {
             return Vec::new();
         };
-        let mut next = self.first_after(top);
+        let mut next = self.first_after(rows, top);
         let mut current = next
             .checked_sub(1)
             .and_then(|i| self.runs.get(i))
             .map(|run| run.time);
-        let mut next_start = self.start_of(next);
+        let mut next_start = self.start_of(rows, next);
         let mut times = Vec::new();
-        for (row, y) in (top..=end).take(usize::from(rows)).enumerate() {
+        for (row, y) in (top..=end).take(usize::from(count)).enumerate() {
             while next_start.is_some_and(|start| start <= y) {
                 current = self.runs.get(next).map(|run| run.time);
                 next += 1;
-                next_start = self.start_of(next);
+                next_start = self.start_of(rows, next);
             }
             if let (Some(time), Ok(row)) = (current, u16::try_from(row)) {
                 times.push((row, time));
@@ -92,12 +99,17 @@ impl LineTimes {
     }
 
     /// The time screen row `y` was last written, if known.
-    pub(crate) fn at(&self, y: u64) -> Option<i64> {
-        let end = self.end.as_ref().and_then(row_of)?;
+    #[cfg(test)]
+    fn at(&self, term: &Terminal<'static, 'static>, y: u64) -> Option<i64> {
+        self.time_of(Rows::of(term), y)
+    }
+
+    fn time_of(&self, rows: Rows, y: u64) -> Option<i64> {
+        let end = self.end.as_ref().and_then(|end| rows.row(end))?;
         if y > end {
             return None;
         }
-        let index = self.first_after(y).checked_sub(1)?;
+        let index = self.first_after(rows, y).checked_sub(1)?;
         Some(self.runs.get(index)?.time)
     }
 
@@ -105,17 +117,20 @@ impl LineTimes {
     fn write(
         &mut self,
         term: &Terminal<'static, 'static>,
+        rows: Rows,
         from: u64,
         to: u64,
         end: Option<u64>,
         time: i64,
     ) {
-        let below = end.filter(|&end| to < end).and_then(|_| self.at(to + 1));
+        let below = end
+            .filter(|&end| to < end)
+            .and_then(|_| self.time_of(rows, to + 1));
         // Runs starting on the written rows go; the one before them keeps the rows above.
         let first = from
             .checked_sub(1)
-            .map_or(0, |above| self.first_after(above));
-        let last = self.first_after(to);
+            .map_or(0, |above| self.first_after(rows, above));
+        let last = self.first_after(rows, to);
         self.runs.drain(first..last);
         let mut next = first;
         let before = first.checked_sub(1).and_then(|i| self.runs.get(i));
@@ -125,7 +140,7 @@ impl LineTimes {
         }
         if let Some(below) = below
             && below != time
-            && self.start_of(next) != Some(to + 1)
+            && self.start_of(rows, next) != Some(to + 1)
         {
             self.insert(term, next, to + 1, below);
         }
@@ -148,7 +163,7 @@ impl LineTimes {
         let Some(mut run) = self.runs.drain(..lost).next_back() else {
             return;
         };
-        if self.start_of(0) != Some(0)
+        if self.start_of(Rows::of(term), 0) != Some(0)
             && let Some(top) = text::point(term, 0, 0)
             && run.start.set(term, top).is_ok()
         {
@@ -157,11 +172,11 @@ impl LineTimes {
     }
 
     /// The index of the first run starting below row `y`.
-    fn first_after(&self, y: u64) -> usize {
+    fn first_after(&self, rows: Rows, y: u64) -> usize {
         let (mut low, mut high) = (0, self.runs.len());
         while low < high {
             let mid = (low + high) / 2;
-            if self.start_of(mid).is_some_and(|start| start <= y) {
+            if self.start_of(rows, mid).is_some_and(|start| start <= y) {
                 low = mid + 1;
             } else {
                 high = mid;
@@ -170,16 +185,38 @@ impl LineTimes {
         low
     }
 
-    fn start_of(&self, index: usize) -> Option<u64> {
+    fn start_of(&self, rows: Rows, index: usize) -> Option<u64> {
         // A run whose rows are gone sorts first.
         self.runs
             .get(index)
-            .map(|run| row_of(&run.start).unwrap_or(0))
+            .map(|run| rows.row(&run.start).unwrap_or(0))
     }
 }
 
-fn row_of(at: &TrackedGridRef) -> Option<u64> {
-    Some(u64::from(at.point(PointSpace::Screen).ok()??.y))
+/// Screen rows of tracked positions. Counting from the active area, where output lands, is
+/// quicker: the engine walks pages from the start of the area asked for.
+#[derive(Clone, Copy)]
+struct Rows {
+    scrollback: u64,
+}
+
+impl Rows {
+    fn of(term: &Terminal<'static, 'static>) -> Self {
+        let scrollback = term
+            .scrollback_rows()
+            .ok()
+            .and_then(|n| u64::try_from(n).ok());
+        Self {
+            scrollback: scrollback.unwrap_or(0),
+        }
+    }
+
+    fn row(self, at: &TrackedGridRef) -> Option<u64> {
+        if let Ok(Some(point)) = at.point(PointSpace::Active) {
+            return Some(self.scrollback + u64::from(point.y));
+        }
+        Some(u64::from(at.point(PointSpace::Screen).ok()??.y))
+    }
 }
 
 #[cfg(test)]
@@ -198,8 +235,12 @@ mod tests {
         times.record(term, to, time);
     }
 
-    fn rows(times: &LineTimes, rows: std::ops::Range<u64>) -> Vec<Option<i64>> {
-        rows.map(|y| times.at(y)).collect()
+    fn rows(
+        term: &Terminal<'static, 'static>,
+        times: &LineTimes,
+        rows: std::ops::Range<u64>,
+    ) -> Vec<Option<i64>> {
+        rows.map(|y| times.at(term, y)).collect()
     }
 
     #[test]
@@ -207,24 +248,30 @@ mod tests {
         let mut term = Terminal::new(10, 4).unwrap();
         let mut times = LineTimes::default();
         write(&mut term, &mut times, "line 0\r\nline 1\r\n", 100);
-        assert_eq!(rows(&times, 0..4), [Some(100), Some(100), Some(100), None]);
+        assert_eq!(
+            rows(&term, &times, 0..4),
+            [Some(100), Some(100), Some(100), None]
+        );
 
         // Later output; the same second again adds no run.
         write(&mut term, &mut times, "line 2\r\n", 105);
         write(&mut term, &mut times, "line 3\r\n", 105);
         assert_eq!(times.runs.len(), 2);
         assert_eq!(
-            rows(&times, 0..5),
+            rows(&term, &times, 0..5),
             [Some(100), Some(100), Some(105), Some(105), Some(105)]
         );
 
         // The cursor's line rewritten (a progress bar): it takes the new time alone.
         write(&mut term, &mut times, "\r50%", 107);
-        assert_eq!(rows(&times, 2..6), [Some(105), Some(105), Some(107), None]);
+        assert_eq!(
+            rows(&term, &times, 2..6),
+            [Some(105), Some(105), Some(107), None]
+        );
 
         // Visible rows of a scrolled view: (viewport row, time).
-        assert_eq!(times.visible(3, 4), [(0, 105), (1, 107)]);
-        assert_eq!(times.visible(0, 2), [(0, 100), (1, 100)]);
+        assert_eq!(times.visible(&term, 3, 4), [(0, 105), (1, 107)]);
+        assert_eq!(times.visible(&term, 0, 2), [(0, 100), (1, 100)]);
     }
 
     #[test]
@@ -234,13 +281,22 @@ mod tests {
         for (i, time) in [10, 20, 30].into_iter().enumerate() {
             write(&mut term, &mut times, &format!("line {i}\r\n"), time);
         }
-        assert_eq!(rows(&times, 0..4), [Some(10), Some(20), Some(30), Some(30)]);
+        assert_eq!(
+            rows(&term, &times, 0..4),
+            [Some(10), Some(20), Some(30), Some(30)]
+        );
         // Up to row 1 and over it, as a program redrawing a line does.
         write(&mut term, &mut times, "\x1b[2;1Hredrawn", 40);
-        assert_eq!(rows(&times, 0..4), [Some(10), Some(40), Some(30), Some(30)]);
+        assert_eq!(
+            rows(&term, &times, 0..4),
+            [Some(10), Some(40), Some(30), Some(30)]
+        );
         // Over it again in the same second as the row above: one run.
         write(&mut term, &mut times, "\x1b[1;1Hagain\x1b[2;1Hagain", 10);
-        assert_eq!(rows(&times, 0..4), [Some(10), Some(10), Some(30), Some(30)]);
+        assert_eq!(
+            rows(&term, &times, 0..4),
+            [Some(10), Some(10), Some(30), Some(30)]
+        );
     }
 
     #[test]
@@ -254,7 +310,7 @@ mod tests {
         write(&mut term, &mut times, "\x1b[3J", 2);
         write(&mut term, &mut times, "f\r\n", 3);
         assert_eq!(
-            rows(&times, 0..6),
+            rows(&term, &times, 0..6),
             [Some(2), Some(2), Some(2), Some(3), Some(3), None],
             "c, d, e, f and the cursor's row"
         );

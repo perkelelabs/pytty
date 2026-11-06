@@ -182,14 +182,16 @@ tab for `select_tab:N`).
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
-| `broadcast_window` `broadcast_tab` `broadcast_pane` | Broadcast Input to All Panes in Window... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` / `cmd+alt+i` (window / tab) on macOS |
+| `broadcast_all` `broadcast_window` `broadcast_tab` `broadcast_pane` `broadcast_source` | Broadcast Input to All Panes in All Windows... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` / `cmd+alt+i` (window / tab) on macOS |
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Bigger... | `FontSizeChanged { window, points }` (per window, 6..72) |
+| `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
 | `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
+| `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)`; `cmd+/` / `ctrl+shift+/` |
 | `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: search `actions(pane)` by title, run with `perform_id`; `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
@@ -280,6 +282,22 @@ window; see config.md "Importing from iTerm2". Existing kukka profiles with the 
 are left alone, and the result is validated before anything is written. The CLI is
 `kukka import iterm2 [--dry-run]`.
 
+Windows Terminal has the same shape, for the Windows frontend's first-launch offer:
+
+```rust
+use kukka_core::import::windows_terminal;
+let sources = windows_terminal::Sources::detect(); // settings.json of the install used last
+if !sources.is_empty() { /* offer "Import from Windows Terminal" */ }
+let plan = windows_terminal::plan(&sources, ws.config_path().unwrap())?;
+plan.keybindings;       // also: profiles, diff(), skipped_table(), skipped, apply()
+```
+
+It maps `profiles.defaults` to the top level, each visible profile to `[profiles.<name>]`,
+the default profile's window settings, key bindings to `[keybindings]` and the quake window
+to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
+`ImportError` are shared (`kukka_core::import`). The CLI is `kukka import windows-terminal
+[--settings FILE] [--dry-run]`.
+
 ## Triggers
 
 `[[triggers]]` (config.md) run per session: `config.triggers_for(profile)` goes into
@@ -294,10 +312,10 @@ trigger.
   all triggers, then runs only the matching triggers' regexes for captures. While output
   flows it takes the buffer every 4 ms instead of being woken per read.
 - Notifications, `send_text` and user variables act from the stream. Highlights and marks
-  are placed at most every 20 ms while output flows: the worker counts the screen rows the
-  lines take, so it knows how far above the cursor a match is (`Vt::trigger_cursor_row`),
-  looks for it on that row, then 16 rows around it, then (a program moved the cursor) in
-  the last 500 rows (`Vt::trigger_screen_lines`). Highlights are tracked engine references
+  are placed at most every 20 ms while output flows, or as soon as 1000 are waiting: the
+  worker counts the screen rows the lines take, so it knows how far above the cursor a
+  match is (`Vt::trigger_cursor_row`), looks for it on that row, then 16 rows around it,
+  then (a program moved the cursor) in the last 500 rows (`Vt::trigger_screen_lines`). Highlights are tracked engine references
   (`Vt::add_trigger_highlight`), so they follow scrolling into the scrollback.
 - `session.trigger_stats()` has `lines`, `fired`, `lost_bytes` (output the worker fell more
   than the buffer behind on) and `unplaced` (highlights and marks not found on the screen).
@@ -573,24 +591,40 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
 `WindowOpened` with its tabs like any other.
 
 - tmux owns the layout: tabs and splits follow its `%layout-change`, `%window-add`,
-  `%window-close` and `%window-renamed` (tab titles). The selected tab and focused pane
-  follow tmux's, and focusing a pane here makes it tmux's active pane and window.
+  `%window-close` and `%window-renamed` (tab titles; with tmux 3.2 and later a
+  `refresh-client -B` subscription keeps tmux renaming windows after their programs within
+  a second). The selected tab and focused pane follow tmux's, and focusing a pane here makes
+  it tmux's active pane and window. A zoomed tmux window shows as a zoomed tab.
 - Actions on a tmux pane are asked of tmux: `new_tab` (`new-window`), `split:*`
   (`split-window`), `close_pane` (`kill-pane`), `close_tab` (`kill-window`),
-  `resize_pane:*` and `equalize_panes`; renaming a tab renames its window. `close_window`,
-  and closing the window natively (`Workspace::close_window`), detaches; tmux keeps running.
-  Divider drags and zoom are not passed on yet.
+  `resize_pane:*`, `equalize_panes` and `toggle_zoom` (`resize-pane -Z`); a divider drag
+  (`set_split_ratio`) resizes the panes before it (`resize-pane -x/-y`), and renaming a tab
+  renames its window. `close_window`, closing the window natively
+  (`Workspace::close_window`) and closing the gateway pane detach; tmux keeps running. (A
+  control client that is hung up instead can leave the tmux server stuck reading its
+  terminal; the gateway is hung up only if it is still there 3 s after `detach-client`.)
 - Typing, pastes and mouse and focus reports reach the program through `send-keys` (raw
-  bytes with `-H` on tmux 3.0a and later). tmux answers its programs' queries itself.
-- Sizes: tmux decides each pane's grid. `Session::resize` on a tmux pane records the room
-  its view has and takes the cell metrics; the workspace asks tmux to make the selected
-  tmux tab that big (`refresh-client -C`, borders counted, its status line learned from the
-  layouts it gets back), and the panes take the sizes of the layout tmux sends. A view and
-  its grid can differ by a cell.
+  bytes with `-H` on tmux 3.0a and later). tmux answers its programs' queries itself, and
+  takes the screen-style window names (`ESC k` name `ESC \`) programs send it, which never
+  reach the pane as text.
+- Sizes: tmux decides each pane's grid. On attaching, kukka asks for the size new windows
+  have here (`[window] columns` and `rows`), so the window opens at it. `Session::resize`
+  on a tmux pane records the room its view has and takes the cell metrics; the workspace
+  asks tmux to make the selected tmux tab that big (`refresh-client -C`, borders counted, its
+  status line learned from the layouts it gets back), and the panes take the sizes of the
+  layout tmux sends. A view and its grid can differ by a cell, unless the frontend lays a
+  tmux tab out from `Workspace::tmux_cells(tab) -> Option<TmuxCells { cols, rows, panes:
+  Vec<(PaneId, CellRect)> }>`: each pane's cells as tmux has them, with one-cell borders
+  between them (draw the dividers there; dragging them still works through
+  `set_split_ratio`). Then views and tmux's panes match exactly and no resize follows a
+  split.
+- Flow control (tmux 3.2 and later): `pause-after=10`. A pane kukka falls ten seconds
+  behind is paused by tmux (`%pause`); kukka then shows what the pane shows now and lets
+  its output go on, skipping what came meanwhile.
 - tmux panes have no local process: `Session::child_pid()` is 0, `foreground_process()`
   `None`, and they are left out of saved sessions.
-- Not yet: tmux's zoom and copy mode, per-window sizes, flow control (`%pause`), and
-  reconnecting when the gateway's connection drops.
+- Not yet: tmux's copy mode, per-window sizes, and reconnecting when the gateway's
+  connection drops.
 
 ## Broadcast input
 
@@ -604,9 +638,15 @@ go only to the pane they address, and tmux gateways get no broadcast input.
 ws.perform(Action::BroadcastTab, pane)?;     // the actions toggle
 ws.broadcast(window) -> Option<&Broadcast>   // Window | Tabs(Vec<TabId>) | Panes(Vec<PaneId>)
 ws.set_broadcast(window, Some(Broadcast::Panes(vec![a, b]))) -> bool
-ws.is_broadcasting(pane) -> bool             // in its window's group (Frame::broadcast)
+ws.set_broadcast_all(true) -> bool           // every pane of every window, over the groups
+ws.set_broadcast_source(Some(pane)) -> bool  // only `pane` sends to its group
+ws.broadcast_all() -> bool, ws.broadcast_source() -> Option<PaneId>
+ws.is_broadcasting(pane) -> bool             // in a group (Frame::broadcast)
 ```
 
+- `broadcast_all`: every pane of every window types together, also in windows, tabs and
+  splits opened later. It goes over the windows' own groups, which apply again when it is
+  turned off.
 - `broadcast_window`: every pane of the window, also tabs and splits opened later.
 - `broadcast_tab`: every pane of the pane's tab. Each tab toggled on is a group of its own:
   typing in one tab reaches only that tab's panes.
@@ -614,8 +654,12 @@ ws.is_broadcasting(pane) -> bool             // in its window's group (Frame::br
   turns into its panes first, so "all but this one" is `broadcast_tab`, then
   `broadcast_pane` on the one. Started on a pane that is not focused (a context menu), the
   focused pane joins too.
-- `broadcast_off` ends it. A window has one kind of group at a time; another kind replaces
-  it.
+- `broadcast_source`: the pane becomes its group's only sender (in a pane without a group,
+  its window's group starts too). Typing in the other panes of the group stays in each, so
+  one can be fixed up by hand while the source keeps typing into all. Again on the source
+  lets every pane send. One pane is the source at a time.
+- `broadcast_off` ends what the pane's window takes part in: its group, all windows, a
+  source in it. A window has one kind of group at a time; another kind replaces it.
 - Pastes ask (`NeedsConfirmation`) when the text could run commands in any pane of the
   group, and go nowhere until `paste_unchecked`.
 - Panes in the group have `Frame::broadcast` set, and kukka-render stripes them (as iTerm2
@@ -650,6 +694,29 @@ cursor stays on its text as output scrolls it.
 Other keys are swallowed. Pasting ends copy mode, as does the program switching between the
 normal and the alternate screen. `Session::copy_mode()` tells whether it is on (also the
 `checked` state of the action); `Vt::copy_mode_cursor()` gives its position.
+
+## Timestamps
+
+As iTerm2's View > Show Timestamps: kukka-vt notes when output went over each row of the
+normal screen (not the alternate one), always, so turning timestamps on shows them for the
+history too. Rows written in the same second share one tracked position, so this costs about
+30 ns per PTY read whatever the output (`cargo run --release -p kukka-vt --example
+feed_throughput`). Positions follow their rows as the history scrolls, is trimmed, cleared
+or reflows; a row the cursor came back to (a progress bar, a redraw) takes the newer time.
+
+```rust
+session.set_timestamps(true);                // toggle_timestamps does this per pane
+session.row_timestamps() -> Vec<(u16, String)>   // visible rows: (viewport row, local time)
+vt.row_times() -> Vec<(u16, i64)>             // the same in unix seconds
+```
+
+While a pane shows them (`SessionConfig::timestamps` from the start, or the action), its
+frames carry them in `Frame::timestamps`: a dimmed foreground and the visible rows that have
+a time. kukka-render draws each at the right end of its row over the text, on the
+background, leaving out a time that repeats the row above.
+
+Times read `14:03:59` today, `Mon 14:03:59` during the past week and `2026-10-12 14:03`
+before (local time zone, jiff).
 
 ## Rendering on another thread
 
@@ -703,6 +770,7 @@ off until the next one.
 | `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
+| `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |

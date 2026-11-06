@@ -45,6 +45,8 @@ const READ_BUFFER: usize = 64 * 1024;
 const WHEEL_LINES: isize = 3;
 /// How long the exit report waits for the child's remaining output.
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a tmux client that was asked to detach has before it is hung up.
+const DETACH_GRACE: Duration = Duration::from_secs(3);
 
 /// How long the visual bell's flash takes to fade.
 const FLASH_DURATION: Duration = Duration::from_millis(200);
@@ -87,6 +89,8 @@ pub struct SessionConfig {
     pub downloads: DownloadPolicy,
     /// Flash the pane on a bell ([`kukka_frame::Frame::flash`]).
     pub visual_bell: bool,
+    /// Show when rows were written from the start ([`Session::set_timestamps`]).
+    pub timestamps: bool,
     /// Regexes matched against output, with actions ([`crate::triggers`]).
     pub triggers: Arc<[crate::config::Trigger]>,
 }
@@ -113,6 +117,7 @@ impl Default for SessionConfig {
             image_memory: kukka_vt::DEFAULT_IMAGE_MEMORY,
             downloads: DownloadPolicy::Ask,
             visual_bell: false,
+            timestamps: false,
             triggers: Arc::from(Vec::new()),
         }
     }
@@ -383,6 +388,8 @@ struct Shared {
     copy_mode: AtomicBool,
     /// In its window's broadcast group, for the frame.
     broadcast: AtomicBool,
+    /// Timestamps are shown beside the rows.
+    timestamps: AtomicBool,
     /// When the last visual bell rang, while its flash fades.
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
@@ -444,6 +451,7 @@ impl Shared {
             visual_bell: AtomicBool::new(false),
             copy_mode: AtomicBool::new(false),
             broadcast: AtomicBool::new(false),
+            timestamps: AtomicBool::new(false),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
@@ -1003,6 +1011,24 @@ impl Session {
         if self.shared.broadcast.swap(on, Ordering::AcqRel) != on {
             self.shared.mark_dirty();
         }
+    }
+
+    /// Show when each row was written beside it (iTerm2's Show Timestamps).
+    pub fn set_timestamps(&self, on: bool) {
+        if self.shared.timestamps.swap(on, Ordering::AcqRel) != on {
+            self.shared.mark_dirty();
+        }
+    }
+
+    pub fn timestamps(&self) -> bool {
+        self.shared.timestamps.load(Ordering::Acquire)
+    }
+
+    /// When the visible rows were written, formatted in local time: (viewport row, text)
+    /// for the rows output went over. Times are kept whether or not they are shown.
+    pub fn row_timestamps(&self) -> Vec<(u16, String)> {
+        let times = self.shared.vt.lock().row_times();
+        crate::timestamps::format_rows(times)
     }
 
     /// Whether [`Session::paste`] would take `text` without asking.
@@ -1788,9 +1814,24 @@ impl Session {
     /// Hang up the child, as when its window is closed. Dropping the session does this too.
     /// A tmux pane is left to tmux.
     pub fn hangup(&self) {
-        if let Program::Pty { child, .. } = &self.program {
+        let Program::Pty { child, .. } = &self.program else {
+            return;
+        };
+        let Some(gateway) = self.tmux_gateway() else {
             let _ = child.hangup();
-        }
+            return;
+        };
+        // A tmux client in control mode leaves: hung up instead, it can leave the tmux server
+        // stuck reading the terminal it handed over. It is hung up only if it is still there
+        // a while later (tmux not answering).
+        gateway.send("detach-client", crate::tmux::Request::Ignore);
+        let (shared, child) = (self.shared.clone(), child.clone());
+        let _ = spawn_thread("kukka-tmux-detach", move || {
+            shared.wait_reader_done(DETACH_GRACE);
+            if child.exit_status().is_none() {
+                let _ = child.hangup();
+            }
+        });
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
@@ -1836,7 +1877,8 @@ impl Session {
             side.view.forget_images();
             side.background_sent = None;
         }
-        let (pending, search, hover) = {
+        let shows_times = self.timestamps();
+        let (pending, search, hover, times) = {
             let mut vt = self.shared.vt.lock();
             if vt.render_held() && self.shared.hold_active() {
                 // Try again next refresh; the hold times out.
@@ -1846,8 +1888,10 @@ impl Session {
             // Rendering brings the search up to date with new output.
             let pending = vt.begin_render(&mut side.view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
-            (pending, search_news(&mut vt), hover)
+            let times = shows_times.then(|| vt.row_times());
+            (pending, search_news(&mut vt), hover, times)
         };
+        let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
         let mut render = pending.finish()?;
         let flash = self.shared.flash();
@@ -1867,6 +1911,7 @@ impl Session {
                 badge: side.badge.as_deref(),
                 flash,
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
+                timestamps: timestamps.as_deref(),
             },
         )?;
         if flash > 0.0 {
@@ -2183,6 +2228,9 @@ fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shar
     shared
         .visual_bell
         .store(config.visual_bell, Ordering::Release);
+    shared
+        .timestamps
+        .store(config.timestamps, Ordering::Release);
     shared
 }
 

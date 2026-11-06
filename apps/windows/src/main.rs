@@ -10,6 +10,7 @@ mod a11y_model;
 mod chrome;
 mod dropdown;
 mod geometry;
+mod import_model;
 mod keymap;
 mod labels;
 mod launch;

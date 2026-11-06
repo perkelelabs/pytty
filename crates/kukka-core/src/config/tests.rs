@@ -284,6 +284,29 @@ fn badge_cursor_guide_and_background_image() {
 }
 
 #[test]
+fn timestamps_with_profile_override() {
+    let config =
+        Config::from_toml("[terminal]\ntimestamps = true\n[profiles.quiet]\ntimestamps = false\n")
+            .unwrap();
+    let size = GridSize::new(80, 24);
+    assert!(
+        config
+            .session_config(None, Appearance::Dark, size)
+            .timestamps
+    );
+    assert!(
+        !config
+            .session_config(Some("quiet"), Appearance::Dark, size)
+            .timestamps
+    );
+    assert!(
+        !Config::default()
+            .session_config(None, Appearance::Dark, size)
+            .timestamps
+    );
+}
+
+#[test]
 fn default_path_honours_overrides_and_flatpak() {
     let native = || Some(PathBuf::from("/home/me/.config"));
     let env = |vars: &'static [(&'static str, &'static str)]| {

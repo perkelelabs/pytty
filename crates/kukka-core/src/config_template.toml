@@ -39,6 +39,7 @@
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
 # cursor_guide = false       # highlight the cursor's row
+# timestamps = false          # when each line was printed (toggle_timestamps per pane)
 # option_as_alt = "none"      # macOS: none, left, right, both
 # close_on_exit = true        # close a pane when its program exits
 # grapheme_clustering = true  # emoji sequences as one character (mode 2027)
@@ -138,6 +139,7 @@
 # font_family = "Iosevka"
 # font_size = 14.0
 # badge = "WORK"
+# timestamps = true
 # when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**" }]  # switch automatically
 
 # Triggers: a regex matched against each output line, and what to do.
@@ -162,4 +164,5 @@
 #   find_previous scroll_line_up scroll_line_down scroll_page_up scroll_page_down
 #   scroll_to_top scroll_to_bottom scroll_to_prompt:-1|1 clear_scrollback reset_terminal
 #   increase_font_size decrease_font_size reset_font_size toggle_fullscreen open_config
-#   reload_config broadcast_window broadcast_tab broadcast_pane broadcast_off quit unbind
+#   reload_config broadcast_all broadcast_window broadcast_tab broadcast_pane
+#   broadcast_source broadcast_off copy_mode toggle_timestamps quit unbind

@@ -1,7 +1,10 @@
 //! Broadcast input, as in iTerm2: what is typed or pasted in a pane of a window's group goes
 //! to every pane of the group. A window has at most one kind of group ([`Broadcast`]); a
-//! pane outside it types only into itself. Shortcuts run once, on their own pane; mouse
-//! input and scripted text (`kukka send-text`) go only to the pane they address.
+//! pane outside it types only into itself. Every pane of every window can also type
+//! together ([`Workspace::set_broadcast_all`]), over the windows' groups. With a source pane
+//! ([`Workspace::set_broadcast_source`]) only it sends: typing in the other panes of its
+//! group stays in each. Shortcuts run once, on their own pane; mouse input and scripted
+//! text (`kukka send-text`) go only to the pane they address.
 
 use super::{Window, Workspace, WorkspaceEvent};
 use crate::action::Action;
@@ -95,7 +98,55 @@ impl Workspace {
         true
     }
 
-    /// Tell the window's sessions whether they are in its group, for the indicator frames
+    /// Whether every pane of every window types together.
+    pub fn broadcast_all(&self) -> bool {
+        self.broadcast_all
+    }
+
+    /// Every pane of every window types together (`true`, over the windows' own groups), or
+    /// the windows' groups apply again. Queues `LayoutChanged` for every window and returns
+    /// `true` when it changed.
+    pub fn set_broadcast_all(&mut self, on: bool) -> bool {
+        if self.broadcast_all == on {
+            return false;
+        }
+        self.broadcast_all = on;
+        for window in self.windows() {
+            self.sync_broadcast(window);
+            self.push(WorkspaceEvent::LayoutChanged(window));
+        }
+        true
+    }
+
+    /// The pane whose typing alone reaches its group, if one is set and still open.
+    pub fn broadcast_source(&self) -> Option<PaneId> {
+        self.broadcast_source
+            .filter(|pane| self.panes.contains_key(pane))
+    }
+
+    /// Make `pane` its group's only sender: typing in the other panes of the group stays in
+    /// each, which still receive what is typed in `pane`. `None` lets every pane of a group
+    /// send again. Queues `LayoutChanged` for the windows concerned; returns whether it
+    /// changed.
+    pub fn set_broadcast_source(&mut self, pane: Option<PaneId>) -> bool {
+        let before = self.broadcast_source();
+        if before == pane {
+            return false;
+        }
+        self.broadcast_source = pane;
+        let mut windows: Vec<WindowId> = [before, pane]
+            .into_iter()
+            .flatten()
+            .filter_map(|pane| self.window_of(pane))
+            .collect();
+        windows.dedup();
+        for window in windows {
+            self.push(WorkspaceEvent::LayoutChanged(window));
+        }
+        true
+    }
+
+    /// Tell the window's sessions whether they are in a group, for the indicator frames
     /// draw ([`kukka_frame::Frame::broadcast`]).
     pub(super) fn sync_broadcast(&self, window: WindowId) {
         let Some(w) = self.window(window) else {
@@ -103,24 +154,45 @@ impl Workspace {
         };
         for pane in w.layout.tabs().iter().flat_map(Tab::panes) {
             if let Some(session) = self.session(pane) {
-                session.set_broadcasting(w.in_broadcast(pane));
+                session.set_broadcasting(self.broadcast_all || w.in_broadcast(pane));
             }
         }
     }
 
-    /// Whether `pane` is in its window's broadcast group, for an indicator: what is typed
-    /// in it goes to the group, and what is typed in the group reaches it.
+    /// Whether `pane` is in a broadcast group, for an indicator: what is typed in the group
+    /// reaches it, and (unless another pane is the source) what is typed in it reaches the
+    /// group.
     pub fn is_broadcasting(&self, pane: PaneId) -> bool {
-        self.pane_window(pane).is_some_and(|w| w.in_broadcast(pane))
+        self.pane_window(pane)
+            .is_some_and(|w| self.broadcast_all || w.in_broadcast(pane))
+    }
+
+    /// The group `pane` is in, in order (itself included); empty when it is in none.
+    fn group_of(&self, pane: PaneId) -> Vec<PaneId> {
+        if self.broadcast_all {
+            return self
+                .windows
+                .iter()
+                .flat_map(|w| w.layout.tabs().iter().flat_map(Tab::panes))
+                .collect();
+        }
+        self.pane_window(pane)
+            .map(|w| w.broadcast_group(pane))
+            .unwrap_or_default()
     }
 
     /// The other sessions input to `pane` goes to. tmux gateways are left out: they take no
     /// typing, and Escape detaches them.
     pub(super) fn broadcast_peers(&self, pane: PaneId) -> Vec<&Session> {
-        let Some(w) = self.pane_window(pane) else {
+        let group = self.group_of(pane);
+        // A receiver of a source's group types only into itself.
+        if self
+            .broadcast_source
+            .is_some_and(|source| source != pane && group.contains(&source))
+        {
             return Vec::new();
-        };
-        w.broadcast_group(pane)
+        }
+        group
             .into_iter()
             .filter(|&p| p != pane && !self.is_tmux_gateway(p))
             .filter_map(|p| self.session(p))
@@ -133,23 +205,49 @@ impl Workspace {
             return (false, false);
         };
         let checked = match action {
+            Action::BroadcastAll => self.broadcast_all,
             Action::BroadcastWindow => w.broadcast == Some(Broadcast::Window),
             Action::BroadcastTab => {
                 matches!(w.broadcast, Some(Broadcast::Tabs(_))) && w.in_broadcast(pane)
             }
             Action::BroadcastPane => w.in_broadcast(pane),
-            _ => return (w.broadcast.is_some(), false),
+            Action::BroadcastSource => self.broadcast_source() == Some(pane),
+            _ => return (self.broadcast_all || w.broadcast.is_some(), false),
         };
         (true, checked)
     }
 
-    /// Run a `broadcast_*` action on `pane`. They toggle: the window's group, the pane's
-    /// tab as a group, or the pane in a group of chosen panes (which the group so far turns
-    /// into). Returns whether the group changed.
+    /// Run a `broadcast_*` action on `pane`. They toggle: all windows together, the
+    /// window's group, the pane's tab as a group, the pane in a group of chosen panes (which
+    /// the group so far turns into), or the pane as its group's only sender (starting a
+    /// window group when it is in none). `broadcast_off` ends what `pane` is part of.
+    /// Returns whether anything changed.
     pub(super) fn perform_broadcast(&mut self, action: Action, pane: PaneId) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
+        match action {
+            Action::BroadcastAll => return self.set_broadcast_all(!self.broadcast_all),
+            Action::BroadcastSource => {
+                if self.broadcast_source() == Some(pane) {
+                    return self.set_broadcast_source(None);
+                }
+                if !self.is_broadcasting(pane) {
+                    self.set_broadcast(window, Some(Broadcast::Window));
+                }
+                return self.set_broadcast_source(Some(pane));
+            }
+            Action::BroadcastOff => {
+                let source_here = self
+                    .broadcast_source()
+                    .is_some_and(|source| self.window_of(source) == Some(window));
+                let all = self.set_broadcast_all(false);
+                let group = self.set_broadcast(window, None);
+                let source = source_here && self.set_broadcast_source(None);
+                return all || group || source;
+            }
+            _ => {}
+        }
         let Some(w) = self.window(window) else {
             return false;
         };
@@ -183,7 +281,6 @@ impl Workspace {
                 }
                 Some(Broadcast::Panes(panes))
             }
-            Action::BroadcastOff => None,
             _ => return false,
         };
         self.set_broadcast(window, next)

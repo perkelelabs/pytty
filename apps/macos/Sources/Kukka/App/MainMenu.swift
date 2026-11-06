@@ -23,7 +23,7 @@ enum MainMenu {
             action("command_palette"),
             action("reload_config"),
             item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:))),
-            item("Import from iTerm2\u{2026}", #selector(AppDelegate.importFromITerm2(_:))),
+            action("import_settings", title: "Import from iTerm2\u{2026}"),
             item("Install Command Line Tool\u{2026}", #selector(AppDelegate.installCommandLineTool(_:))),
             .separator(),
             submenuItem("Services", services),

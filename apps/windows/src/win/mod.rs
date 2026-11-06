@@ -12,6 +12,7 @@ mod fonts;
 mod frame;
 mod hotkey;
 mod ime;
+mod import;
 mod input;
 mod notify;
 mod paint;

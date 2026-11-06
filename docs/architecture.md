@@ -27,8 +27,8 @@ crates/
   kukka-vt       Thin safe wrapper over libghostty-vt behind our own `Vt` API (swappable engine)
   kukka-core     Workspace (windows, tabs, splits, actions), sessions and IO threads, frame
                  building, keybindings, config with hot reload, themes, search, shell
-                 integration (OSC 133/7/1337), inline images, tmux control mode, profiles;
-                 triggers later. API: core-api.md
+                 integration (OSC 133/7/1337), inline images, tmux control mode, profiles,
+                 triggers, broadcast input, copy mode, timestamps. API: core-api.md
   kukka-text     Fonts: discovery/fallback, shaping (harfrust), rasterizer trait
                  (CoreText / DirectWrite / swash), procedural sprites (box drawing etc.)
   kukka-render   wgpu renderer: cell grid -> instanced quads + glyph atlas; surface abstraction

@@ -11,7 +11,21 @@ final class PaneContainerView: NSView {
 
     override var isFlipped: Bool { true }
 
-    func show(_ root: PaneNode, views: [PaneID: NSView]) {
+    /// Shows `root`; with `tmux`, the panes sit on tmux's cells instead (a tmux tab).
+    func show(_ root: PaneNode, views: [PaneID: NSView], tmux: (TmuxGrid, CellMetrics)? = nil) {
+        if let (grid, metrics) = tmux {
+            shown = nil
+            let content = subviews.first as? TmuxTabView ?? {
+                subviews.forEach { $0.removeFromSuperview() }
+                let view = TmuxTabView(frame: bounds)
+                view.autoresizingMask = [.width, .height]
+                view.onRatioChange = { [weak self] split, ratio in self?.onRatioChange?(split, ratio) }
+                addSubview(view)
+                return view
+            }()
+            content.show(root, views: views, grid: grid, metrics: metrics)
+            return
+        }
         if let shown, shown.sameShape(as: root), let content = subviews.first {
             Self.updateRatios(content, root)
             self.shown = root
@@ -58,6 +72,69 @@ private extension PaneNode {
             a == b && axisA == axisB && a1.sameShape(as: b1) && a2.sameShape(as: b2)
         default: false
         }
+    }
+}
+
+/// A tmux tab: every pane's view placed on its tmux cells (`TmuxGrid`), the dividers in
+/// tmux's border cells. Divider drags still go to the core as split ratios (tmux resizes).
+final class TmuxTabView: NSView {
+    var onRatioChange: ((SplitID, Double) -> Void)?
+    private var root: PaneNode?
+    private var grid: TmuxGrid?
+    private var metrics: CellMetrics?
+    private var views: [PaneID: NSView] = [:]
+    private var dividers: [DividerView] = []
+
+    override var isFlipped: Bool { true }
+
+    func show(_ root: PaneNode, views: [PaneID: NSView], grid: TmuxGrid, metrics: CellMetrics) {
+        let panes = Set(root.panes)
+        let wanted = views.filter { panes.contains($0.key) }
+        for view in subviews where !(view is DividerView) && !wanted.values.contains(view) { view.removeFromSuperview() }
+        for view in wanted.values where view.superview !== self {
+            view.removeFromSuperview()
+            addSubview(view, positioned: .below, relativeTo: dividers.first)
+        }
+        self.root = root
+        self.grid = grid
+        self.metrics = metrics
+        self.views = wanted
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let root, let grid, let metrics else { return }
+        for (pane, frame) in grid.frames(in: bounds, metrics: metrics) { views[pane]?.frame = frame }
+        let lines = grid.dividers(of: root, in: bounds, metrics: metrics)
+        while dividers.count < lines.count {
+            let divider = DividerView()
+            addSubview(divider)
+            dividers.append(divider)
+        }
+        while dividers.count > lines.count { dividers.removeLast().removeFromSuperview() }
+        let s = PaneSplitView.grabSlop
+        for (view, line) in zip(dividers, lines) {
+            view.axis = line.axis
+            view.frame = line.axis == .horizontal
+                ? CGRect(x: line.line.minX - s, y: line.line.minY, width: line.line.width + 2 * s, height: line.line.height)
+                : CGRect(x: line.line.minX, y: line.line.minY - s, width: line.line.width, height: line.line.height + 2 * s)
+            view.onDrag = { [weak self] point in
+                guard let self else { return }
+                let p = self.convert(point, from: nil)
+                let r = line.axis == .horizontal
+                    ? (p.x - line.area.minX) / max(1, line.area.width)
+                    : (p.y - line.area.minY) / max(1, line.area.height)
+                self.onRatioChange?(line.split, min(max(r, 0.05), 0.95))
+            }
+            view.onDoubleClick = { [weak self] in self?.onRatioChange?(line.split, 0.5) }
+            view.needsDisplay = true
+            view.window?.invalidateCursorRects(for: view)
+        }
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        needsLayout = true
     }
 }
 
@@ -139,7 +216,7 @@ final class PaneSplitView: NSView {
     }
 }
 
-private final class DividerView: NSView {
+final class DividerView: NSView {
     var axis: SplitAxis = .horizontal
     var onDrag: ((NSPoint) -> Void)?
     var onDoubleClick: (() -> Void)?

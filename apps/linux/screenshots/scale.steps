@@ -1,6 +1,7 @@
 # HiDPI / fractional scaling: COMPOSITOR=sway KUKKA_SCALE=1.25|1.5|2. grim captures the output
 # in device pixels (build/linux/scale-<scale>.png): text must be crisp, the grid aligned.
-type clear; printf 'ABCabc 0123 |l1I0O| 你好 \U0001F642\\n┌──┐ █▓▒░\\n└──┘\\n'\n
+type clear; printf 'ABCabc 0123 |l1I0O| 你好 \U0001F642\\n┌──┐ █▓▒░\\n└──┘\\n'; stty size\n
 expect ABCabc
 expect-windows 1
 exec grim /src/build/linux/scale-${KUKKA_SCALE:-1}.png
+save-texture /src/build/linux/scale-texture.png

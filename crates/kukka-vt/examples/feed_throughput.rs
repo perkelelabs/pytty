@@ -42,7 +42,7 @@ fn main() {
     let calls = 100_000;
     let start = Instant::now();
     for _ in 0..calls {
-        vt.feed(b"");
+        vt.feed_until(b"");
     }
     let bookkeeping = start.elapsed() / calls;
     println!(

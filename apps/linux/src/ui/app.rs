@@ -472,8 +472,9 @@ impl KukkaApplication {
 
     /// `[hotkey]` for the quick terminal. Where the compositor has wlr-layer-shell (KDE,
     /// wlroots compositors, Hyprland) it becomes a layer surface anchored to `position` on the
-    /// chosen screen; GNOME/Mutter has no layer-shell, so there it stays a normal window of
-    /// the configured size. Focus-loss hiding applies everywhere.
+    /// chosen screen; GNOME/Mutter has no layer-shell and X11 none at all, so there it stays a
+    /// normal window of the configured size, placed by the window manager. Focus-loss hiding
+    /// applies everywhere.
     fn setup_quick_window(&self, win: &KukkaWindow) {
         use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
         use kukka_core::config::{HotkeyPosition, HotkeyScreen};
@@ -492,7 +493,9 @@ impl KukkaApplication {
             HotkeyPosition::Fullscreen => (width, height),
         };
         win.set_default_size(w, h);
-        let layer_shell = gtk4_layer_shell::is_supported();
+        // Asking on X11 trips a GLib assertion inside gtk4-layer-shell.
+        let wayland = gdk::Display::default().is_some_and(|d| d.backend().is_wayland());
+        let layer_shell = wayland && gtk4_layer_shell::is_supported();
         glib::g_info!("kukka", "quick terminal: {}", if layer_shell { "layer surface" } else { "plain window (no layer-shell)" });
         if layer_shell {
             win.init_layer_shell();

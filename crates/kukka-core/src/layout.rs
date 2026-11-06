@@ -696,6 +696,20 @@ impl Tab {
         // Zooming a lone pane would change nothing.
         self.zoomed = !self.zoomed && self.is_split();
     }
+
+    /// Zoom `pane`, focusing it, or with `None` show every pane again (as tmux has its
+    /// windows). Returns whether anything changed.
+    pub fn set_zoom(&mut self, pane: Option<PaneId>) -> bool {
+        let before = (self.zoomed, self.focused);
+        match pane.filter(|&p| self.contains(p)) {
+            Some(pane) => {
+                self.focused = pane;
+                self.zoomed = self.is_split();
+            }
+            None => self.zoomed = false,
+        }
+        (self.zoomed, self.focused) != before
+    }
 }
 
 /// The tabs of one window.

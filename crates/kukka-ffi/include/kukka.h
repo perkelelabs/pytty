@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 8
+#define KUKKA_ABI_VERSION 10
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -351,6 +351,10 @@ typedef enum {
   KUKKA_UI_FIND_GLOBALLY,
   KUKKA_UI_TOGGLE_HOTKEY_WINDOW,
   /**
+   * Import settings from another terminal (iTerm2 on macOS).
+   */
+  KUKKA_UI_IMPORT_SETTINGS,
+  /**
    * Ask before closing: `count` is the request for `kukka_app_close_request` and
    * `kukka_app_confirm_close`.
    */
@@ -625,6 +629,19 @@ typedef struct {
 } KukkaCloseRequest;
 
 typedef void (*KukkaCloseRequestCallback)(void *userdata, const KukkaCloseRequest *request);
+
+/**
+ * A pane's place in a tmux tab, in cells (`pane` 0: the whole tab, borders included).
+ */
+typedef struct {
+  uint64_t pane;
+  uint16_t col;
+  uint16_t row;
+  uint16_t cols;
+  uint16_t rows;
+} KukkaPaneCells;
+
+typedef void (*KukkaPaneCellsCallback)(void *userdata, const KukkaPaneCells *cells);
 
 /**
  * A setting the import leaves out. Strings valid during the callback.
@@ -1292,6 +1309,19 @@ bool kukka_app_close_request(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread).
  */
 bool kukka_app_confirm_close(KukkaApp *app, uint64_t request, bool proceed);
+
+/**
+ * For a tab showing a tmux window: the whole tab's size (returned) and each pane's cells as
+ * tmux lays them out, one call each; between panes are tmux's one-cell borders. Views laid
+ * out from it match tmux exactly. All zero (and no calls) for other tabs.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+KukkaPaneCells kukka_app_tmux_cells(KukkaApp *app,
+                                    uint64_t tab,
+                                    KukkaPaneCellsCallback callback,
+                                    void *userdata);
 
 /**
  * Whether iTerm2's settings exist on this Mac (offer the import).

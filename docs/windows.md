@@ -216,7 +216,8 @@ Rendered entirely from the core's schema (`ws.config().options()`; `src/win/sett
 in `src/settings_model.rs`, unit-tested), so a new option shows up without frontend changes.
 Windows 11 Settings layout with classic Win32 controls: a navigation list of sections (owner-drawn
 list box with rounded selection and the accent pill; top-level options are "General") and an
-"Open config file" link (SysLink) on the left; the section title and option cards (rounded,
+"Open config file" link (SysLink, with "Import from Windows Terminal..." below it when Windows
+Terminal's settings exist) on the left; the section title and option cards (rounded,
 title, help wrapped to as many lines as it needs with the card growing to fit, control on the right) in a scrolling page on the right; a status line
 for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
 schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
@@ -266,6 +267,24 @@ reports a changed cursor or text in the focused pane, the window raises
 `Text_TextChanged` (only if `content_generation()` moved) and `Text_TextSelectionChanged`,
 and only while `UiaClientsAreListening()`. The tab strip and the other panes are not exposed
 yet.
+
+## Import from Windows Terminal
+
+The counterpart of the macOS iTerm2 offer (`src/win/import.rs`, texts in `src/import_model.rs`,
+tested). On first launch (no config file yet, `windows_terminal::Sources::detect()` finds a
+`settings.json`, not declined before, no test run) a task dialog over the first window asks
+"Import your Windows Terminal profiles, colours and key bindings?": a summary from the
+`ImportPlan` (profiles by name, key bindings, triggers, link rules), "Show details" with the
+settings left out (the first 12, one per line), and a "Show the exact changes" link that writes
+the diff plus the full skipped table to `%TEMP%\kukka-windows-terminal-import.txt` and opens
+it. Buttons: Import (the default), Not now (asked again next launch), Don't ask again.
+Import or Don't ask again sets `HKCU\Software\kukka\WindowsTerminalImportDeclined`; Import
+runs `plan.apply()` (the config watcher reloads) and confirms or shows the error. The Settings
+link and the `import_settings` action ("Import Settings from Another Terminal...", in the
+command palette; core sends `AppUi::ImportSettings`) run the same dialog over their window,
+without the "Don't ask again" button, and show a failed plan ("nothing to import: ...")
+instead of staying quiet. The CLI has the same import:
+`kukka import windows-terminal [--dry-run]`.
 
 ## Toast notifications
 
@@ -374,7 +393,7 @@ checked before must be gone. msiexec logs and the self-test go to `install-test-
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
@@ -384,6 +403,7 @@ checked before must be gone. msiexec logs and the self-test go to `install-test-
 | `src/win/paint.rs` | Tab strip (with status dots), caption buttons, dividers, pane overlays (Direct2D/DirectWrite) |
 | `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
 | `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
+| `src/win/dialogs.rs`, `import.rs` | Task dialogs (close confirmation, import offer, notices); Windows Terminal import |
 | `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes; UI Automation text provider |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
 

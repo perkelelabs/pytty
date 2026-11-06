@@ -107,6 +107,8 @@ pub enum KukkaUi {
     /// A find field over every pane.
     FindGlobally,
     ToggleHotkeyWindow,
+    /// Import settings from another terminal (iTerm2 on macOS).
+    ImportSettings,
     /// Ask before closing: `count` is the request for `kukka_app_close_request` and
     /// `kukka_app_confirm_close`.
     ConfirmClose,
@@ -349,6 +351,7 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                     AppUi::CommandPalette => KukkaUi::CommandPalette,
                     AppUi::FindGlobally => KukkaUi::FindGlobally,
                     AppUi::ToggleHotkeyWindow => KukkaUi::ToggleHotkeyWindow,
+                    AppUi::ImportSettings => KukkaUi::ImportSettings,
                     AppUi::ConfirmClose(id) => {
                         e.count = crate::features::register_close_request(
                             &mut app.close_requests,

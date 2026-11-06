@@ -48,7 +48,21 @@ impl Default for LineStream {
 
 impl LineStream {
     /// Feed output; `on_line` gets every line it completes (without its newline).
+    #[cfg(test)]
     pub(crate) fn feed(&mut self, bytes: &[u8], mut on_line: impl FnMut(&str)) {
+        self.feed_until(bytes, |line| {
+            on_line(line);
+            true
+        });
+    }
+
+    /// Feed output until `on_line` returns false for a line it completes; returns how many
+    /// bytes were used (all, unless it stopped).
+    pub(crate) fn feed_until(
+        &mut self,
+        bytes: &[u8],
+        mut on_line: impl FnMut(&str) -> bool,
+    ) -> usize {
         let mut i = 0;
         while i < bytes.len() {
             let b = bytes[i];
@@ -66,8 +80,8 @@ impl LineStream {
                                 self.line.clear();
                             }
                             self.line.extend_from_slice(&bytes[i..end]);
-                            if self.line.len() >= MAX_LINE {
-                                self.end_line(&mut on_line);
+                            if self.line.len() >= MAX_LINE && !self.end_line(&mut on_line) {
+                                return end;
                             }
                         }
                         i = end;
@@ -75,7 +89,11 @@ impl LineStream {
                     }
                     match b {
                         0x1b => self.state = State::Escape,
-                        b'\n' | 0x0b | 0x0c => self.end_line(&mut on_line),
+                        b'\n' | 0x0b | 0x0c => {
+                            if !self.end_line(&mut on_line) {
+                                return i + 1;
+                            }
+                        }
                         b'\r' => self.carriage_return = true,
                         0x08 => {
                             // Take back the last character (all of a UTF-8 sequence).
@@ -171,6 +189,7 @@ impl LineStream {
             }
             i += 1;
         }
+        bytes.len()
     }
 
     /// The line being written, if any (for instant triggers).
@@ -178,12 +197,12 @@ impl LineStream {
         (!self.alternate && !self.line.is_empty()).then(|| String::from_utf8_lossy(&self.line))
     }
 
-    fn end_line(&mut self, on_line: &mut impl FnMut(&str)) {
+    /// Hand out the line; whether to go on.
+    fn end_line(&mut self, on_line: &mut impl FnMut(&str) -> bool) -> bool {
         self.carriage_return = false;
-        if !self.alternate {
-            on_line(&String::from_utf8_lossy(&self.line));
-        }
+        let go_on = self.alternate || on_line(&String::from_utf8_lossy(&self.line));
         self.line.clear();
+        go_on
     }
 
     /// `CSI ? Pm h` / `l`: track the alternate screen modes.
@@ -241,6 +260,21 @@ mod tests {
             b"1mutf8\n",
         ]);
         assert_eq!(out, ["progress 100%", "ac", "\u{e4} split utf8"]);
+    }
+
+    #[test]
+    fn stops_after_a_line_and_goes_on() {
+        let mut stream = LineStream::default();
+        let input = b"one\r\ntwo\nthree\nfour";
+        let mut lines = Vec::new();
+        let used = stream.feed_until(input, |line| {
+            lines.push(line.to_owned());
+            line != "two"
+        });
+        assert_eq!(&input[used..], b"three\nfour");
+        stream.feed(&input[used..], |line| lines.push(line.to_owned()));
+        assert_eq!(lines, ["one", "two", "three"]);
+        assert_eq!(stream.partial().as_deref(), Some("four"));
     }
 
     #[test]

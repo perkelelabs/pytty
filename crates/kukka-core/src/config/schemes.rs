@@ -263,6 +263,54 @@ pub(crate) fn iterm2_colors(dict: &plist::Dictionary, variants: bool) -> Option<
     })
 }
 
+/// A Windows Terminal colour scheme or profile (`foreground`, `cursorColor`, `black`...
+/// `brightWhite`, as `#rgb` or `#rrggbb`): the colours it sets.
+pub(crate) fn windows_terminal_colors(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> ColorLayer {
+    const PALETTE: [&str; 16] = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite",
+    ];
+    let names = [
+        ("foreground", "foreground".to_owned()),
+        ("background", "background".to_owned()),
+        ("cursorColor", "cursor".to_owned()),
+        ("selectionBackground", "selection_background".to_owned()),
+    ]
+    .into_iter()
+    .chain(
+        PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (*name, format!("palette.{i}"))),
+    );
+    let colors = names
+        .filter_map(|(theirs, ours)| {
+            let color = kukka_vt::parse_color(object.get(theirs)?.as_str()?)?;
+            Some((
+                ours,
+                format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b),
+            ))
+        })
+        .collect();
+    layer_from(&colors)
+}
+
 fn layer_from(colors: &BTreeMap<String, String>) -> ColorLayer {
     let get = |key: &str| colors.get(key).cloned();
     let mut palette: Vec<String> = Vec::new();

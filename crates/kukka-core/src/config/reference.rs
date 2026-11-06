@@ -51,6 +51,7 @@ colors = { background = \"#101820\" } # over all other colours
 font_family = \"Iosevka\"
 font_size = 14.0                    # scaled by window zoom
 badge = \"WORK\"                      # large translucent label in the pane
+timestamps = true                   # instead of terminal.timestamps
 when = [{ host = \"*.corp.example.com\" }, { cwd = \"~/work/**\", command = \"*vim\" }]
 ```
 
@@ -100,6 +101,33 @@ and `--config` pick other files. iTerm2's files are only read.
 
 Everything else is listed at the end, with the reason. Fonts are stored by PostScript name
 in iTerm2; check the guessed family names the report mentions.
+
+## Importing from Windows Terminal
+
+`kukka import windows-terminal` reads Windows Terminal's `settings.json` (comments and
+trailing commas allowed) from the install used last: the Store package
+(`%LOCALAPPDATA%\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState`, also Preview
+and Canary) or an unpackaged install (`%LOCALAPPDATA%\\Microsoft\\Windows Terminal`).
+`--settings` picks another file, `--dry-run` prints the diff, `--config` picks the kukka
+file. `settings.json` is only read.
+
+- `profiles.defaults` becomes the top level (`[font]`, `[theme]`, `[colors]`, `[terminal]`
+  command, directory and environment); every visible profile becomes `[profiles.<name>]`
+  with what it sets itself: command line, starting directory (`%USERPROFILE%` as `~`, other
+  `%VARIABLES%` expanded), environment, font face and size, colour scheme (light and dark
+  pairs too) and colour overrides. Schemes are written to `themes/wt-<name>.toml`, the
+  built-in ones (Campbell, One Half Dark...) included. WSL and PowerShell profiles that
+  Windows Terminal generates get `wsl.exe -d <name>` and `pwsh.exe`.
+- From the default profile: cursor shape, opacity and acrylic (`window.blur`), padding,
+  closing on exit, bell, bright bold text, font weight, features and axes, background image.
+- Key bindings (`actions` and `keybindings`, also the 1.21 form with ids) whose command
+  kukka has become `[keybindings]`, unbound keys `\"unbind\"`.
+- The quake window (`quakeMode` or `globalSummon` of `_quake`) becomes `[hotkey]`: its key,
+  at the top, half the screen, its dropdown duration, monitor and desktop.
+- Window size, copy on select, confirm close and the light/dark theme carry over.
+
+Everything else is listed at the end, with the reason. Only what `settings.json` says is
+imported: a scheme or quake key you never set stays kukka's default.
 
 ## Keybindings
 

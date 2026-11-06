@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use kukka_core::workspace::WindowFrame;
 use kukka_core::{
-    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, WindowId,
+    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
 };
 
 use crate::app::{KukkaApp, app, pane};
@@ -686,4 +686,59 @@ pub unsafe extern "C" fn kukka_app_confirm_close(
     };
     app.close_requests.retain(|(n, _)| *n != request);
     app.ws.confirm_close(id, proceed)
+}
+
+// ---- tmux tabs ----------------------------------------------------------------------
+
+/// A pane's place in a tmux tab, in cells (`pane` 0: the whole tab, borders included).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KukkaPaneCells {
+    pub pane: u64,
+    pub col: u16,
+    pub row: u16,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub type KukkaPaneCellsCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, cells: *const KukkaPaneCells)>;
+
+/// For a tab showing a tmux window: the whole tab's size (returned) and each pane's cells as
+/// tmux lays them out, one call each; between panes are tmux's one-cell borders. Views laid
+/// out from it match tmux exactly. All zero (and no calls) for other tabs.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_tmux_cells(
+    app: *mut KukkaApp,
+    tab: u64,
+    callback: KukkaPaneCellsCallback,
+    userdata: *mut c_void,
+) -> KukkaPaneCells {
+    let app = unsafe { self::app(app) };
+    let Some(cells) = app.ws.tmux_cells(TabId::from_raw(tab)) else {
+        return KukkaPaneCells::default();
+    };
+    if let Some(callback) = callback {
+        for (pane, r) in &cells.panes {
+            let c = KukkaPaneCells {
+                pane: pane.get(),
+                col: r.col,
+                row: r.row,
+                cols: r.cols,
+                rows: r.rows,
+            };
+            // SAFETY: guaranteed by the caller.
+            unsafe { callback(userdata, &c) };
+        }
+    }
+    KukkaPaneCells {
+        pane: 0,
+        col: 0,
+        row: 0,
+        cols: cells.cols,
+        rows: cells.rows,
+    }
 }

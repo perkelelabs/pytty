@@ -147,6 +147,20 @@ final class Core {
         kukka_app_initial_grid(handle, pane.raw, Float(fontSize), Float(scale))
     }
 
+    /// A tmux tab as tmux lays it out, in cells; nil for other tabs.
+    func tmuxCells(_ tab: UInt64) -> TmuxGrid? {
+        var panes: [PaneID: CellRect] = [:]
+        let total = withUnsafeMutablePointer(to: &panes) { sink in
+            kukka_app_tmux_cells(handle, tab, { userdata, cells in
+                guard let userdata, let c = cells?.pointee else { return }
+                userdata.assumingMemoryBound(to: [PaneID: CellRect].self).pointee[PaneID(c.pane)] =
+                    CellRect(col: Int(c.col), row: Int(c.row), cols: Int(c.cols), rows: Int(c.rows))
+            }, sink)
+        }
+        guard total.cols > 0, !panes.isEmpty else { return nil }
+        return TmuxGrid(cols: Int(total.cols), rows: Int(total.rows), panes: panes)
+    }
+
     func snapshot(_ window: UInt64) -> WindowLayout? {
         guard let s = kukka_app_snapshot(handle, window) else { return nil }
         defer { kukka_snapshot_free(s) }

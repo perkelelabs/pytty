@@ -263,8 +263,11 @@ fn reports_title_cwd_notification_and_exit() {
     )) else {
         return;
     };
+    // An elevated cmd.exe (as on CI runners) puts "Administrator: " before its titles.
     h.wait_for("the title", |h| {
-        h.events.contains(&Event::TitleChanged("my title".into()))
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::TitleChanged(title) if title.ends_with("my title")))
     });
     h.session.write(b"\n");
     h.wait_for("the exit event", |h| {
@@ -285,7 +288,33 @@ fn reports_title_cwd_notification_and_exit() {
     };
     assert_eq!(status.code, Some(7));
     assert_eq!(h.session.exit_status(), Some(*status));
-    assert_eq!(h.session.title(), "my title");
+    assert!(
+        h.session.title().ends_with("my title"),
+        "{}",
+        h.session.title()
+    );
+}
+
+/// What Windows users run: PowerShell sets the title through the console, which ConPTY
+/// reports.
+#[cfg(windows)]
+#[test]
+fn reports_a_powershell_title() {
+    let Some(mut h) = Harness::spawn(&[
+        "powershell.exe",
+        "-NoLogo",
+        "-NoProfile",
+        "-Command",
+        "$Host.UI.RawUI.WindowTitle = 'my title'; [Console]::ReadLine() | Out-Null",
+    ]) else {
+        return;
+    };
+    h.wait_for("the title", |h| {
+        h.events
+            .iter()
+            .any(|e| matches!(e, Event::TitleChanged(title) if title.ends_with("my title")))
+    });
+    h.session.write(b"\r");
 }
 
 // cmd.exe can neither switch terminal modes nor show the raw bytes it reads, so the
@@ -616,6 +645,41 @@ fn reports_the_colours_programs_set() {
         kukka_core::frame_types::Rgb::new(0x10, 0x20, 0x30)
     );
     assert_eq!(colors.foreground, Theme::default().foreground);
+    h.session.write(b"\n");
+}
+
+#[test]
+fn remembers_when_rows_were_written() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    // Every row the output went over has a time, kept whether or not it is shown.
+    let stamps = h.session.row_timestamps();
+    let rows: Vec<u16> = stamps.iter().map(|(row, _)| *row).collect();
+    assert_eq!(rows, (0..24).collect::<Vec<u16>>());
+    for (_, text) in &stamps {
+        let digits = text.chars().filter(char::is_ascii_digit).count();
+        assert!(
+            text.len() == 8 && digits == 6,
+            "today's time of day: {text:?}"
+        );
+    }
+    assert!(!h.session.timestamps() && h.frame.timestamps.is_none());
+    // Shown, they come with the frame.
+    h.session.set_timestamps(true);
+    assert!(h.session.timestamps() && h.session.needs_render());
+    assert!(h.session.fill_frame(&mut h.frame).unwrap());
+    let shown = h.frame.timestamps.clone().expect("timestamps in the frame");
+    let shown: Vec<_> = shown
+        .rows
+        .iter()
+        .map(|t| (t.row, t.text.to_string()))
+        .collect();
+    assert_eq!(shown, stamps);
+    h.session.set_timestamps(false);
+    assert!(h.session.fill_frame(&mut h.frame).unwrap());
+    assert!(h.frame.timestamps.is_none());
     h.session.write(b"\n");
 }
 

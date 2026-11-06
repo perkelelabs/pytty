@@ -22,7 +22,8 @@ macOS app bundle, Linux packages and a Flatpak (see the building docs).
 - Shell integration loads automatically into zsh, bash, fish, nushell and PowerShell:
   nothing to install.
 - `kukka import iterm2` brings over iTerm2 profiles, colours, triggers and the hotkey
-  window.
+  window; `kukka import windows-terminal` brings over Windows Terminal profiles, schemes,
+  key bindings and the quake window.
 - Scrollback has a memory budget: no unbounded memory growth.
 - No AI features.
 

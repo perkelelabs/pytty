@@ -94,6 +94,7 @@ The command palette lists every action with its shortcut and finds them by name.
 | Bigger | `⌘=`, `⇧⌘=` | `Ctrl+=`, `Ctrl+Shift+=` |
 | Smaller | `⌘-` | `Ctrl+-` |
 | Actual Size | `⌘0` | `Ctrl+0` |
+| Show Timestamps | `⇧⌘E` | - |
 | Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` |
 | Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` |
 | Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` |
@@ -239,14 +240,21 @@ bottom, Ctrl-U and Ctrl-D by half a page, `[` and `]` between prompts, `/` to fi
 `N` for the matches. `v` selects text, `V` lines and Ctrl-V a block; `y` or Enter copies
 and leaves copy mode, Escape or `q` leaves without copying.
 
+## Timestamps
+
+Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) shows when each line was
+written, beside it: the time of day for today's lines, with the weekday or the date for
+older ones. Times are kept all along, so turning them on shows them for earlier output too.
+
 ## Broadcast input
 
 Type into many panes at once, as with iTerm2's Broadcast Input: Broadcast Input to All
-Panes in Window (`⇧⌘I`) or in Tab (`⌥⌘I`), or Broadcast Input to This Pane to choose panes
-one by one (from the command palette elsewhere). Typing and pasting in any pane of the
-group then reaches all of it; the same action again, or Stop Broadcasting Input, ends it.
-Pastes that could run commands ask once for the whole group. `kukka send-text` still types
-only into the pane it names.
+Panes in Window (`⇧⌘I`), in Tab (`⌥⌘I`) or in All Windows, or Broadcast Input to This Pane
+to choose panes one by one (from the command palette elsewhere). Typing and pasting in any
+pane of the group then reaches all of it, which red stripes mark; the same action again,
+or Stop Broadcasting Input, ends it. Broadcast Input Only From This Pane makes one pane the
+sender: typing in the others then stays in each. Pastes that could run commands ask once
+for the whole group. `kukka send-text` still types only into the pane it names.
 
 ## Scripting
 
@@ -275,6 +283,19 @@ switching rules), triggers, smart selection rules that open links, the hotkey wi
 the settings kukka has in common with iTerm2. iTerm2's own files are only read. Anything
 that could not be carried over is listed at the end with the reason. On macOS the settings
 window offers the import on first launch when it finds iTerm2's preferences.
+
+## Migrating from Windows Terminal
+
+```sh
+kukka import windows-terminal --dry-run   # show what would change
+kukka import windows-terminal             # write it
+```
+
+This brings over your Windows Terminal profiles (command line, starting directory,
+environment, font, colour schemes), the defaults all profiles share, key bindings kukka has
+an action for, the quake window as kukka's hotkey window, and opacity, acrylic, cursor,
+padding and bell. `settings.json` is only read; anything left out is listed with the
+reason.
 
 ## Session restore and privacy
 

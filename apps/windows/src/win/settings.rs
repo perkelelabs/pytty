@@ -28,9 +28,9 @@ use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLOR
 use windows::Win32::UI::Controls::{
     BST_CHECKED, DRAWITEMSTRUCT, EM_SETCUEBANNER, ICC_LINK_CLASS, ICC_STANDARD_CLASSES,
     ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CLICK,
-    NM_RETURN, NMHDR, ODS_SELECTED, SetWindowTheme, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32,
-    UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_HOTTRACK, UDS_NOTHOUSANDS, UDS_SETBUDDYINT, UPDOWN_CLASS,
-    WC_LINK,
+    NM_RETURN, NMHDR, NMLINK, ODS_SELECTED, SetWindowTheme, UDM_SETBUDDY, UDM_SETPOS32,
+    UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_HOTTRACK, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
+    UPDOWN_CLASS, WC_LINK,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -162,7 +162,10 @@ pub struct Settings {
     title: Cell<HWND>,
     page: Cell<HWND>,
     status: Cell<HWND>,
+    /// "Open config file", and "Import from Windows Terminal" below it when there is one.
     link: Cell<HWND>,
+    /// Lines in `link`.
+    link_lines: Cell<i32>,
     dpi: Cell<u32>,
     dark: Cell<bool>,
     gdi: RefCell<Gdi>,
@@ -215,6 +218,7 @@ impl Settings {
             page: Cell::default(),
             status: Cell::default(),
             link: Cell::default(),
+            link_lines: Cell::new(1),
             dpi: Cell::new(96),
             dark: Cell::new(dark),
             gdi: RefCell::default(),
@@ -314,7 +318,12 @@ impl Settings {
                 Some(hinstance),
                 None,
             )?;
-            let link_text = wide("<a>Open config file</a>");
+            let mut link_text = "<a id=\"config\">Open config file</a>".to_owned();
+            if super::import::available() {
+                link_text.push_str("\n<a id=\"import\">Import from Windows Terminal\u{2026}</a>");
+                self.link_lines.set(2);
+            }
+            let link_text = wide(&link_text);
             let link = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 WC_LINK,
@@ -474,7 +483,7 @@ impl Settings {
             let _ = GetClientRect(self.hwnd(), &mut rect);
             let (w, h) = (rect.right, rect.bottom);
             let (nav_w, pad) = (self.px(NAV_WIDTH), self.px(PAD));
-            let link_h = self.px(32.0);
+            let link_h = self.px(8.0 + 24.0 * self.link_lines.get() as f32);
             let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
                 let _ = SetWindowPos(
                     hwnd,
@@ -1120,7 +1129,18 @@ impl Settings {
                 if header.idFrom == usize::from(ID_LINK)
                     && (header.code == NM_CLICK || header.code == NM_RETURN)
                 {
-                    self.open_config_file();
+                    // SAFETY: SysLink clicks carry an NMLINK.
+                    let link = unsafe { &*(lp.0 as *const NMLINK) };
+                    let id = &link.item.szID;
+                    let id = String::from_utf16_lossy(
+                        &id[..id.iter().position(|&c| c == 0).unwrap_or(id.len())],
+                    );
+                    match (id.as_str(), self.app.upgrade()) {
+                        ("import", Some(app)) => {
+                            app.import_windows_terminal(Some(self.hwnd()), false)
+                        }
+                        _ => self.open_config_file(),
+                    }
                     return Some(LRESULT(0));
                 }
                 None

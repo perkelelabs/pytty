@@ -72,7 +72,7 @@ impl ConfigValue {
         Self::from_toml(&value).ok_or_else(|| format!("unsupported value `{text}`"))
     }
 
-    fn from_toml(value: &toml_edit::Value) -> Option<Self> {
+    pub(crate) fn from_toml(value: &toml_edit::Value) -> Option<Self> {
         use toml_edit::Value as V;
         Some(match value {
             V::Boolean(b) => Self::Bool(*b.value()),
