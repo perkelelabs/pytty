@@ -31,7 +31,7 @@ use windows_numerics::Vector2;
 use crate::Error;
 use crate::raster::{BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, TextContrast, unpremultiply};
 use contrast::system_contrast;
-pub(crate) use fallback::{DirectWriteFallback, family_for_postscript_name};
+pub(crate) use fallback::{DirectWriteFallback, family_files, family_for_postscript_name};
 
 fn platform(_: windows::core::Error) -> Error {
     Error::Platform("DirectWrite")
@@ -231,6 +231,9 @@ impl ColorTarget {
     }
 
     fn draw(&self, run: &DWRITE_GLYPH_RUN, size: f32) -> Option<GlyphBitmap> {
+        // Fonts are shared by the panes' render threads and may have been made on a thread
+        // that has ended (the warm-up): keep COM on the thread drawing.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // Room for any glyph of the em size, pen on a baseline well inside.
         let dim = (size * 2.0).ceil() as u32 + 4;
         let origin = Vector2 { X: (size * 0.25).ceil() + 2.0, Y: (size * 1.4).ceil() + 2.0 };

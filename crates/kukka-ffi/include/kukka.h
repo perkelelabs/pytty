@@ -712,6 +712,35 @@ typedef struct {
   float y;
 } KukkaMouseEvent;
 
+/**
+ * When a surface's first frames happened (`kukka_surface_debug_timeline`), in
+ * `CLOCK_UPTIME_RAW` nanoseconds; 0 for what has not happened yet.
+ */
+typedef struct {
+  /**
+   * `kukka_surface_new` returned.
+   */
+  uint64_t created;
+  /**
+   * The first `kukka_surface_draw` started.
+   */
+  uint64_t first_draw;
+  /**
+   * The renderer was created (GPU device, pipelines, fonts).
+   */
+  uint64_t renderer_ready;
+  /**
+   * The first frame was rendered, then reached the display.
+   */
+  uint64_t first_render;
+  uint64_t first_present;
+  /**
+   * The first frame with text (a new shell's prompt) was rendered, then displayed.
+   */
+  uint64_t content_render;
+  uint64_t content_present;
+} KukkaSurfaceTimeline;
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -823,6 +852,17 @@ const char *kukka_version(void);
  * `s` must come from this library and not be freed twice.
  */
 void kukka_string_free(char *s);
+
+/**
+ * Starts, on background threads, what the first window would otherwise wait for: the GPU
+ * device and its pipelines (hundreds of ms with a cold shader cache) and the configured font
+ * at `scale` (the display's backing scale factor). Call it right after `kukka_app_new`,
+ * before any window exists.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_warm_up(KukkaApp *app, float scale);
 
 /**
  * Creates the app: loads the config file (`config_path`, or the platform default when
@@ -1408,6 +1448,34 @@ void kukka_surface_debug_latency_arm(KukkaSurface *surface, uint32_t codepoint, 
 char *kukka_surface_debug_latency_take(KukkaSurface *surface);
 
 /**
+ * When `surface`'s first frames were rendered and shown (launch and new-pane timings).
+ *
+ * # Safety
+ * `surface` is live.
+ */
+KukkaSurfaceTimeline kukka_surface_debug_timeline(KukkaSurface *surface);
+
+/**
+ * Starts or stops recording when each frame of `surface` is rendered and reaches the
+ * display (frame pacing while scrolling, the first frame after a tab switch).
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void kukka_surface_debug_record_presents(KukkaSurface *surface, bool on);
+
+/**
+ * The frames recorded since the last call, one per line: when it was rendered and when it
+ * reached the display (0: not reported, as in a VM), `CLOCK_UPTIME_RAW` nanoseconds. A frame
+ * is returned once its display time came, or 100 ms after it was rendered without one.
+ * Owned (`kukka_string_free`); NULL without any.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+char *kukka_surface_debug_presents_take(KukkaSurface *surface);
+
+/**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
  * empty pattern closes the search. Call it on every edit of the find field. An invalid
  * regex returns false and, when `error` is not NULL, an owned message there
@@ -1452,13 +1520,23 @@ void kukka_snapshot_free(KukkaWindowSnapshot *snapshot);
 /**
  * The grid a new window should show: the pane's current size in cells (the config's
  * `[window] columns/rows`, or the source pane's size for `new_window`) with the cell size
- * the font has at `font_points` and `scale`. Lets the frontend size the native window
- * before any renderer exists. All zero on failure.
+ * the pane's font has at `font_points` and `scale`. Lets the frontend size the native
+ * window before any renderer exists, from the fonts the renderers share (warmed up by
+ * `kukka_app_warm_up`). All zero on failure.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).
  */
 KukkaGrid kukka_app_initial_grid(KukkaApp *app, uint64_t pane, float font_points, float scale);
+
+/**
+ * The pane's background colour as 0xRRGGBB (its theme's, or what its program set), for
+ * the view to show before its first frame. Black for an unknown pane.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint32_t kukka_app_pane_background(KukkaApp *app, uint64_t pane);
 
 /**
  * Creates the surface for `pane`, drawing into `layer` (the view's `CAMetalLayer`) at
@@ -1503,6 +1581,15 @@ void kukka_surface_resize(KukkaSurface *surface, uint32_t width, uint32_t height
  * `app` is a live `KukkaApp` (main thread); `surface` is live.
  */
 void kukka_surface_reload_font(KukkaSurface *surface, KukkaApp *app, uint64_t pane);
+
+/**
+ * Renders the pane again on the next draw even if nothing changed: its window was hidden,
+ * so the renderer skipped presenting what changed meanwhile.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void kukka_surface_redraw(KukkaSurface *surface);
 
 /**
  * Applies pending size and font changes, brings the frame up to date and renders it if

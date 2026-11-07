@@ -22,9 +22,24 @@ apps/macos/
     Hotkey/               GlobalHotKey (Carbon), HotkeyWindowController
   Tests/KukkaModelTests/  swift-testing
   Resources/              Info.plist template, entitlements, AppIcon.icns (generated once)
-  scripts/                build-core.sh, bundle.sh, smoke.sh, make-icon.swift
+  scripts/                build-core.sh, bundle.sh, make-icon.swift; GUI runs: vm.sh (the
+                          Tart VM, with vm-display.swift, vm-clear-notifications.applescript,
+                          host-gui-guard.sh), smoke.sh, checks.sh, bench.sh, latency.sh
 crates/kukka-ffi/         the C ABI (src/), cbindgen.toml, include/kukka.h + module.modulemap
 ```
+
+## Launch
+
+`main.swift` creates the `AppDelegate` before `NSApplication.shared`, which alone takes 40 to
+75 ms. Its `init` creates the core (config), the scripting socket and the shells of the first
+windows (restored session or a new window); none of that touches AppKit, the window server or
+the GPU, and the core's events wait in the core until `applicationDidFinishLaunching`
+(`TerminalWindows.start`), so no window exists before the activation policy is set. Once
+AppKit is set up, `kukka_app_warm_up` starts the GPU device, its pipelines and the configured
+font at the main screen's scale on background threads (never earlier: no Metal or
+CoreGraphics work races NSApplication's own setup). When the windows appear the renderer has
+nothing left to set up and the shell has had that time to start (docs/performance.md,
+Launch).
 
 ## The core owns behaviour
 
@@ -75,9 +90,18 @@ config. The Swift side mirrors it and does platform work only:
   that layer (physical pixels + `backingScaleFactor` + the window's font size), which also
   fits the terminal grid to the view. Size and scale changes call `kukka_surface_resize`;
   font size changes (core `FONT_SIZE_CHANGED`, config reload) call
-  `kukka_surface_set_font_size`. The view is flipped, so positions sent to the core are
+  `kukka_surface_reload_font`. The view is flipped, so positions sent to the core are
   top-left pixels (view points times `backingScaleFactor`; not `convertToBacking`, whose
-  backing coordinates are never flipped).
+  backing coordinates are never flipped). Until its first frame the layer shows the pane's
+  background colour (`kukka_app_pane_background`; the renderer keeps it the frame's
+  afterwards), so a new window or pane appears in the terminal's colour, never the window's
+  grey.
+- **Hidden windows.** The renderer presents nothing while a window is fully hidden (another
+  tab selected, covered by other windows, minimized, or not on screen yet), so what changed
+  meanwhile has never reached the screen. When the window shows again
+  (`windowDidChangeOcclusionState`) its panes draw once more (`kukka_surface_redraw`). This
+  also puts a new window's or tab's first frame on screen: it is usually rendered before the
+  window server shows the window.
 - **Live resize.** While the window is in live resize the layer switches to
   `presentsWithTransaction` and every size change draws synchronously on the main thread
   (inside the resize transaction), so the grid never lags or stretches against the window
@@ -94,7 +118,7 @@ config. The Swift side mirrors it and does platform work only:
   PTY thread (`NotifyRouter`, coalesced), and the main thread only gets one batched hop for
   events. The renderers share one GPU device; device-level work is serialized inside
   kukka-render (docs/rendering.md, threading contract). Main-thread calls
-  (`kukka_surface_resize`, `kukka_surface_set_font_size`) only record the change.
+  (`kukka_surface_resize`, `kukka_surface_reload_font`) only record the change.
   `KUKKA_WAKE_DRAW=1` (an A/B switch for `scripts/latency.sh`) makes a paused pane draw
   as soon as it wakes instead of on the next refresh; the link then runs, so output that
   follows stays vsync-paced.
@@ -338,13 +362,19 @@ config. The Swift side mirrors it and does platform work only:
 
 **Hard rule: test runs never take the keyboard.** The user works on the same Mac; a test
 window that becomes key receives their real keystrokes. With `KUKKA_DEBUG_SCRIPT` set
-(debug builds only) `FocusPolicy` makes the app an `.accessory` app before any window
-exists, never calls `activate()`, shows windows with `orderFrontRegardless()` (never
-`makeKeyAndOrderFront`), and exits with code 3 the moment the app becomes active. Input
-comes only from the script (synthesized events sent to the window), never from real
-events. `scripts/smoke.sh` also compares the frontmost app (`lsappinfo front`) before and
-after the run and fails if it changed. Every code path that shows a window or activates
-goes through `FocusPolicy`; never launch test runs with `open`.
+(debug and automation builds only) `FocusPolicy` makes the app an `.accessory` app before
+any window exists, never calls `activate()`, shows windows with `orderFrontRegardless()`
+(never `makeKeyAndOrderFront`), and exits with code 3 the moment the app becomes active.
+Its windows float above the user's apps (an inactive app's windows are otherwise ordered
+below the active app's, and a covered window presents no frames) and ignore the mouse, so a
+click on a test window that popped up over the user's work goes through to what is behind
+it instead of activating the app (`FocusPolicy.shield`). Input comes only from the script
+(synthesized events sent to the window), never from real events. `scripts/smoke.sh` also
+compares the frontmost app (`lsappinfo front`) before and after the run and fails if it
+changed, or with `KUKKA_SMOKE_USER_SWITCHES=1` (the benchmarks, which run for minutes) only
+if Kukka is frontmost, since the user switching between their own apps is not a leak. Every
+code path that shows a window or activates goes through `FocusPolicy`; never launch test
+runs with `open`.
 
 The agent environment has no Screen Recording permission, so `screencapture` fails. Debug
 builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`): `core:<id>`
@@ -357,17 +387,20 @@ gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapsh
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `settings:<section>` (snapshots then capture the
+`palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
+`launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
+`scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
 banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
-runs a script file (or stdin) against the debug app:
+runs a script file (or stdin) against the debug app, in the VM through `vm.sh`
+([GUI runs in the VM](#gui-runs-in-the-vm)):
 
 ```sh
-apps/macos/scripts/smoke.sh - <<'EOF'
+apps/macos/scripts/vm.sh smoke - <<'EOF'
 wait:1.5
 type:printf '\e[1;31mred\e[0m 你好 🙂\n'
 enter
@@ -383,3 +416,63 @@ interrupting `sleep`.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.
+
+## GUI runs in the VM
+
+Test windows never appear on the user's screen: every GUI run (`smoke.sh`, `checks.sh`,
+`bench.sh`, `latency.sh`) happens in `kukka-vm`, a headless [Tart](https://tart.run) macOS
+VM (`tart run --no-graphics --vnc`: no window on the host). The scripts refuse to run on the host (`host-gui-guard.sh`:
+`sysctl kern.hv_vmm_present` is 1 only in a VM) unless `KUKKA_ALLOW_HOST_GUI=1`, which is
+set only with the user's OK.
+
+```sh
+apps/macos/scripts/vm.sh smoke steps.txt     # or: ... | apps/macos/scripts/vm.sh smoke -
+apps/macos/scripts/vm.sh checks
+apps/macos/scripts/vm.sh bench               # BENCH_PHASES=N ..., any KUKKA_* env is passed on
+apps/macos/scripts/vm.sh latency [samples]
+apps/macos/scripts/vm.sh --no-build checks   # reuse the last bundle
+KUKKA_APP=/path/Kukka.app apps/macos/scripts/vm.sh bench   # another build, for before/after
+```
+
+`vm.sh` builds Kukka.app on the host (`bundle.sh debug` for smoke and checks, `bench` for
+bench and latency; the guest has no Rust, Zig or Xcode), boots the VM if it is not running,
+and syncs the bundle, `apps/macos/scripts` and the core's test fixtures to the same path in
+the guest, so the scripts and absolute paths in step scripts work unchanged. It runs the
+script over ssh in the Aqua session of `admin` (uid 501), the user the image logs in
+automatically: `sudo launchctl asuser 501 sudo -u admin env HOME=... <script>`, so the app
+gets that session's window server, pasteboard and System Events, as when started from the
+Dock, and its windows open on the VM's own display only. Output
+goes to `target/macos/vm/<time>-<mode>/` (`run.log`, `vm.txt`, the bench or latency result
+directory, and every file a smoke script names, such as `snapshot:` and `ax:` paths, under
+`files/`). Those smoke files are also copied to their own paths on the host, so a VM smoke
+run is a drop-in for a host one. A per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a
+wall-clock limit (`KUKKA_VM_TIMEOUT` seconds; 15 min for smoke and checks, 30 for latency,
+90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
+takes about 7 s, checks about 14 s once the VM is up), and notification banners
+(`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
+cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
+
+Display: before each run `vm-display.swift` (built on the host) sets the guest's display to
+a fixed mode, by default 1504x940 points at 2x (3008x1880 pixels), 60 Hz, close to a 14-inch
+MacBook Pro's default; `KUKKA_VM_DISPLAY=<w>x<h>` picks another 2x mode. The VM display
+offers 60 Hz only (no ProMotion), and render cost scales with the window's pixels, so the
+mode is part of every result (`vm.txt` and the run's first line name it). To look in, open
+the printed `vnc://<ip>` (the guest's own Screen Sharing, admin/admin); not during bench or
+latency runs, since screen sharing costs the guest CPU.
+
+**Numbers from the VM are relative only.** The GPU is the Apple Paravirtual device and the
+display is virtual. Metal's `presentedTime` is always 0 there: tested with
+`--no-graphics`, with Virtualization.framework's VNC server (`--vnc-experimental`) while a
+VNC client pulled frames, and with `--vnc`; the guest's display link still ticks at 60 Hz.
+So everything "on screen" (latency.sh samples, first-present milestones, scroll pacing) is
+empty in the VM and only the "rendered"/"built" timings remain. Before/after comparisons of two builds in the VM on a quiet host are valid
+(`vm.txt` records the host load and the running VMs); absolute numbers, input latency above
+all, are measured on real hardware, and only when the user agrees
+(`KUKKA_ALLOW_HOST_GUI=1`).
+
+One-time setup (about 32 GB, an APFS clone of the cached base image; the user's other VMs
+are not touched): Tart in `~/.local/bin/tart`, `brew install cirruslabs/cli/sshpass`, then
+`tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest kukka-vm && tart set kukka-vm --cpu 6
+--memory 12288 --display 1920x1200` (the guest picks its own mode; `vm-display.swift` sets
+it per run). The image (macOS 26, arm64, admin/admin, auto-login, passwordless sudo, SIP
+off, Accessibility granted to the automation tools) needs nothing else.

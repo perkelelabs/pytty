@@ -66,3 +66,10 @@ pub(super) fn texture(
         view_formats: &[],
     })
 }
+
+/// Bytes of a texture's texels, all mip levels.
+pub(super) fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+    let (w, h) = (u64::from(texture.width()), u64::from(texture.height()));
+    (0..texture.mip_level_count()).map(|level| (w >> level).max(1) * (h >> level).max(1) * texel).sum()
+}

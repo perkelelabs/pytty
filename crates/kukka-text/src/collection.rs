@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth, GenericFamily, QueryFamily,
@@ -45,11 +45,13 @@ pub(crate) struct FaceSet<R: Rasterizer> {
     /// Configured variable font axes, for the faces of the configured families.
     variations: Vec<(Tag, f32)>,
     size: f32,
-    /// Families consulted in order per style for what its primary face lacks, before the
-    /// platform fallback: the regular family when the style has a family of its own, then
-    /// the configured families (such as a symbols font for Nerd Font icons).
-    extra_families: [Vec<String>; 4],
-    /// Faces of `extra_families` per style, loaded on first use.
+    /// The configured families, consulted in order (after the regular family, for a style
+    /// with a family of its own) for what a style's primary face lacks, before the platform
+    /// fallback: for example a symbols font for Nerd Font icons.
+    configured: Vec<String>,
+    /// Family of each style's primary face.
+    primary_families: [Option<FamilyId>; 4],
+    /// Faces of the families consulted per style, loaded on first use.
     extra: [Option<Vec<FaceId>>; 4],
     /// The built-in symbols face, loaded on first use (inner `None`: failed to load).
     symbols: Option<Option<FaceId>>,
@@ -60,9 +62,12 @@ pub(crate) struct FaceSet<R: Rasterizer> {
     resolved: FxHashMap<(CompactString, FontStyle), FaceId>,
     /// ASCII coverage of each primary face, one bit per character.
     ascii: [u128; 4],
-    system: PlatformFallback,
+    /// The platform's per-codepoint fallback, set up on first use.
+    system: Option<PlatformFallback>,
     collection: Collection,
     source_cache: SourceCache,
+    /// `collection` includes every system font.
+    scanned: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -76,23 +81,46 @@ struct LoadKey {
 
 impl<R: Rasterizer> FaceSet<R> {
     pub fn new(config: &FontConfig, size: f32, rasterizer: &mut R) -> Result<Self, Error> {
-        let (mut collection, source_cache) = shared_collection(&config.font_files);
-        let families: Vec<&str> = if config.families.is_empty() {
+        let mut fonts = discovery();
+        fonts.register(&config.font_files);
+        let configured: Vec<&str> = if config.families.is_empty() {
             DEFAULT_FAMILIES.to_vec()
         } else {
             config.families.iter().map(String::as_str).collect()
         };
-        let families: Vec<&str> = families.into_iter().map(|name| installed_name(&mut collection, name)).collect();
+        let families: Vec<String> = configured.into_iter().map(|name| fonts.installed_name(name)).collect();
         let style_families = [&config.bold_family, &config.italic_family, &config.bold_italic_family];
-        for family in config.families.iter().chain(style_families.into_iter().flatten()) {
-            let name = installed_name(&mut collection, family);
-            if collection.family_id(name).is_none() {
-                log::warn!("font family {family:?} not found");
+        for family in style_families.into_iter().flatten() {
+            let name = fonts.installed_name(family);
+            if fonts.find(&name).is_none() {
+                fonts.warn_missing(family);
             }
         }
-        // Last resort when neither the configured nor a generic monospace family exists (bare
-        // containers, Wine): any installed family.
-        let any_family = collection.family_names().next().map(str::to_owned);
+        // The primary faces come from the first installed family. Without one, the generic
+        // monospace family, as the platform names it; failing that, every system font is
+        // scanned for fontique's generic family and, last resort (bare containers, Wine), any
+        // installed family.
+        let mut found = false;
+        for (i, name) in families.iter().enumerate() {
+            found = fonts.find(name).is_some();
+            if found {
+                break;
+            }
+            if let Some(configured) = config.families.get(i) {
+                fonts.warn_missing(configured);
+            }
+        }
+        let mut generic = None;
+        if !found {
+            generic = crate::platform::generic_monospace().into_iter().find(|name| fonts.find(name).is_some());
+            if generic.is_none() {
+                fonts.scan_system();
+            }
+        }
+        let scanned = fonts.scanned;
+        let any_family = if scanned { fonts.collection.family_names().next().map(str::to_owned) } else { None };
+        let (collection, source_cache) = (fonts.collection.clone(), fonts.cache.clone());
+        drop(fonts);
 
         let mut set = Self {
             faces: Vec::new(),
@@ -101,7 +129,8 @@ impl<R: Rasterizer> FaceSet<R> {
             weights: [config.weight, config.bold_weight],
             variations: config.axis_values(),
             size,
-            extra_families: Default::default(),
+            configured: config.families.clone(),
+            primary_families: [None; 4],
             extra: Default::default(),
             symbols: None,
             fallbacks: Default::default(),
@@ -109,23 +138,27 @@ impl<R: Rasterizer> FaceSet<R> {
             files: FxHashMap::default(),
             resolved: FxHashMap::default(),
             ascii: [0; 4],
-            system: PlatformFallback::new(),
+            system: None,
             collection,
             source_cache,
+            scanned,
         };
-        let mut primary_families = Vec::with_capacity(FontStyle::ALL.len());
         for style in FontStyle::ALL {
-            let style_family = config.style_family(style).map(|name| installed_name(&mut set.collection, name));
+            let style_family = config.style_family(style).map(|name| discovery().installed_name(name));
+            let generic = match &generic {
+                Some(name) => QueryFamily::Named(name),
+                None => QueryFamily::Generic(GenericFamily::Monospace),
+            };
             let query: Vec<QueryFamily<'_>> = style_family
-                .into_iter()
-                .chain(families.iter().copied())
-                .map(QueryFamily::Named)
-                .chain([QueryFamily::Generic(GenericFamily::Monospace)])
+                .iter()
+                .chain(&families)
+                .map(|name| QueryFamily::Named(name))
+                .chain([generic])
                 .chain(any_family.as_deref().map(QueryFamily::Named))
                 .collect();
             let (id, family) = set.load_family(&query, style, rasterizer)?;
             set.primary[style as usize] = id;
-            primary_families.push(family);
+            set.primary_families[style as usize] = Some(family);
             let face = &set.faces[id.index()];
             set.ascii[style as usize] = (0u8..128).filter(|&c| face.covers(c as char)).fold(0, |m, c| m | 1 << c);
             if style == FontStyle::Regular {
@@ -136,20 +169,7 @@ impl<R: Rasterizer> FaceSet<R> {
                 }
             }
         }
-        let regular = set.family.clone();
-        let mut known: Vec<(String, FamilyId)> = Vec::new();
-        for name in std::iter::once(&regular).chain(&config.families) {
-            let name = installed_name(&mut set.collection, name);
-            if let Some(id) = set.collection.family_id(name)
-                && known.iter().all(|&(_, other)| other != id)
-            {
-                known.push((name.to_owned(), id));
-            }
-        }
-        for (extra, own) in set.extra_families.iter_mut().zip(primary_families) {
-            *extra = known.iter().filter(|&&(_, id)| id != own).map(|(name, _)| name.clone()).collect();
-        }
-        log::debug!("primary font family: {}, then {:?}", set.family, set.extra_families);
+        log::debug!("primary font family: {}, then {:?}", set.family, set.configured);
         Ok(set)
     }
 
@@ -229,15 +249,28 @@ impl<R: Rasterizer> FaceSet<R> {
         id
     }
 
-    /// Faces of `extra_families` for `style`, in order.
+    /// Faces consulted in order for what `style`'s primary face lacks: the regular family
+    /// (for a style with a family of its own), then the configured families. Looked up and
+    /// loaded on first use.
     fn extra_faces(&mut self, style: FontStyle, rasterizer: &mut R) -> Vec<FaceId> {
         if let Some(ids) = &self.extra[style as usize] {
             return ids.clone();
         }
-        let names = self.extra_families[style as usize].clone();
-        let ids: Vec<FaceId> = names
+        let mut known: Vec<(String, FamilyId)> = Vec::new();
+        let names: Vec<String> = std::iter::once(&self.family).chain(&self.configured).cloned().collect();
+        for name in &names {
+            let installed = discovery().installed_name(name);
+            match self.find_family(&installed) {
+                Some(id) if known.iter().all(|&(_, other)| other != id) => known.push((installed, id)),
+                Some(_) => {}
+                None => discovery().warn_missing(name),
+            }
+        }
+        let own = self.primary_families[style as usize];
+        let ids: Vec<FaceId> = known
             .iter()
-            .filter_map(|name| match self.load_family(&[QueryFamily::Named(name)], style, rasterizer) {
+            .filter(|&&(_, id)| Some(id) != own)
+            .filter_map(|(name, _)| match self.load_family(&[QueryFamily::Named(name)], style, rasterizer) {
                 Ok((id, _)) => Some(id),
                 Err(err) => {
                     log::warn!("cannot load font family {name:?}: {err}");
@@ -247,6 +280,19 @@ impl<R: Rasterizer> FaceSet<R> {
             .collect();
         self.extra[style as usize] = Some(ids.clone());
         ids
+    }
+
+    /// The family named `name`, registering it from the platform's font database first if
+    /// need be.
+    fn find_family(&mut self, name: &str) -> Option<FamilyId> {
+        let mut fonts = discovery();
+        let id = fonts.find(name);
+        if fonts.scanned && !self.scanned {
+            // Another font set scanned the system fonts meanwhile.
+            self.collection = fonts.collection.clone();
+            self.scanned = true;
+        }
+        id
     }
 
     fn push(&mut self, face: Face<R::Face>) -> Result<FaceId, Error> {
@@ -314,7 +360,7 @@ impl<R: Rasterizer> FaceSet<R> {
         let location = {
             let face = &self.faces[primary.index()];
             let base = FallbackBase { family: &self.family, data: face.data.as_ref(), path: face.path.as_deref(), index: face.index };
-            self.system.find(cluster, style, presentation, &base)
+            self.system.get_or_insert_with(PlatformFallback::new).find(cluster, style, presentation, &base)
         };
         if let Some(location) = location
             && let Some(id) = self.load_fallback(&location, style, rasterizer)
@@ -428,28 +474,87 @@ pub(crate) struct HiddenFamily {
 pub(crate) const HIDDEN_FAMILIES: &[HiddenFamily] =
     &[HiddenFamily { name: "SF Mono", hidden: ".SF NS Mono", postscript: &[".SFNSMono-", "SFMono-"] }];
 
-/// `name`, or the hidden name the platform ships it under when it is not installed as such.
-fn installed_name<'a>(collection: &mut Collection, name: &'a str) -> &'a str {
-    match HIDDEN_FAMILIES.iter().find(|family| family.name == name) {
-        Some(family) if cfg!(target_os = "macos") && collection.family_id(name).is_none() => family.hidden,
-        _ => name,
-    }
+/// What the process knows about installed fonts. fontique's scan of every system font takes
+/// 40-110 ms (on macOS it reads every font file), so families are looked up one at a time in
+/// the platform's font database and only their files registered; the full scan runs only
+/// when none of the configured families is installed and the platform cannot name its generic
+/// monospace family either. Every [`FaceSet`] clones the collection; clones share the
+/// registered fonts.
+struct Discovery {
+    collection: Collection,
+    cache: SourceCache,
+    registered: HashSet<PathBuf>,
+    /// Families looked up in the platform's database so far, found or not.
+    asked: HashSet<String>,
+    /// Families reported missing.
+    warned: HashSet<String>,
+    /// `collection` includes every system font.
+    scanned: bool,
 }
 
-/// fontique's scan of the system fonts takes 40-110 ms, so every [`FaceSet`] in the process
-/// clones one shared collection (clones share the system fonts and registered font files).
-fn shared_collection(font_files: &[PathBuf]) -> (Collection, SourceCache) {
-    static SHARED: Mutex<Option<(Collection, SourceCache, HashSet<PathBuf>)>> = Mutex::new(None);
-    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-    let (collection, cache, registered) = shared.get_or_insert_with(|| {
-        let options = CollectionOptions { shared: true, system_fonts: true };
-        (Collection::new(options), SourceCache::new_shared(), HashSet::new())
-    });
-    let new: Vec<&PathBuf> = font_files.iter().filter(|path| registered.insert((*path).clone())).collect();
-    if !new.is_empty() {
-        collection.load_fonts_from_paths(new);
+static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| {
+    Mutex::new(Discovery {
+        collection: Collection::new(CollectionOptions { shared: true, system_fonts: false }),
+        cache: SourceCache::new_shared(),
+        registered: HashSet::new(),
+        asked: HashSet::new(),
+        warned: HashSet::new(),
+        scanned: false,
+    })
+});
+
+fn discovery() -> MutexGuard<'static, Discovery> {
+    DISCOVERY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Discovery {
+    /// Registers font files (or directories of them) not registered yet.
+    fn register(&mut self, paths: &[PathBuf]) {
+        let new: Vec<&PathBuf> = paths.iter().filter(|path| self.registered.insert((*path).clone())).collect();
+        if !new.is_empty() {
+            self.collection.load_fonts_from_paths(new);
+        }
     }
-    (collection.clone(), cache.clone())
+
+    /// The family named `name` if it is installed, registering its files from the platform's
+    /// font database the first time it is asked for.
+    fn find(&mut self, name: &str) -> Option<FamilyId> {
+        if let Some(id) = self.collection.family_id(name) {
+            return Some(id);
+        }
+        if self.scanned || !self.asked.insert(name.to_owned()) {
+            return None;
+        }
+        let files = crate::platform::family_files(name);
+        self.register(&files);
+        self.collection.family_id(name)
+    }
+
+    /// Adds every system font to the collection (slow, once per process).
+    fn scan_system(&mut self) {
+        if !self.scanned {
+            let started = std::time::Instant::now();
+            self.collection.load_system_fonts();
+            self.scanned = true;
+            log::debug!("scanned the system fonts in {:.1?}", started.elapsed());
+        }
+    }
+
+    /// `name`, or the hidden name the platform ships it under when it is not installed as
+    /// such.
+    fn installed_name(&mut self, name: &str) -> String {
+        match HIDDEN_FAMILIES.iter().find(|family| family.name == name) {
+            Some(family) if cfg!(target_os = "macos") && self.find(name).is_none() => family.hidden.to_owned(),
+            _ => name.to_owned(),
+        }
+    }
+
+    /// Logs once per process that a configured family is not installed.
+    fn warn_missing(&mut self, name: &str) {
+        if self.warned.insert(name.to_owned()) {
+            log::warn!("font family {name:?} not found");
+        }
+    }
 }
 
 /// VS15 asks for text, VS16 and emoji sequences for emoji. Otherwise Unicode's default

@@ -133,6 +133,8 @@ pub(crate) struct Triggers {
     started: AtomicBool,
     /// The worker waits to be woken (no output lately).
     idle: AtomicBool,
+    /// The session closed: the worker ends.
+    stopped: AtomicBool,
     pub(crate) stats: TriggerStats,
 }
 
@@ -145,6 +147,7 @@ impl Default for Triggers {
             active: AtomicBool::new(true),
             started: AtomicBool::new(false),
             idle: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             stats: TriggerStats::default(),
         }
     }
@@ -199,6 +202,14 @@ impl Triggers {
         self.wake.notify_one();
     }
 
+    /// The session closed: end the worker (it sleeps until output or this).
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        // Under the lock the worker checks and waits under: it cannot miss this.
+        let _buffer = self.buffer.lock();
+        self.wake.notify_one();
+    }
+
     fn run<H: Host>(&self, host: &Weak<H>, input: &Sender<Vec<u8>>) {
         let mut worker = Worker::default();
         let mut data = Vec::new();
@@ -209,17 +220,19 @@ impl Triggers {
         loop {
             {
                 let mut buffer = self.buffer.lock();
-                if buffer.is_empty() {
+                if buffer.is_empty() && !self.stopped.load(Ordering::Acquire) {
                     if flowing {
                         self.wake.wait_for(&mut buffer, POLL);
                     } else {
-                        let timeout = if worker.instant_due {
-                            INSTANT_DELAY.saturating_sub(last_output.elapsed())
-                        } else {
-                            Duration::from_secs(1)
-                        };
+                        // Asleep until output (or the session closes): no timer unless an
+                        // instant trigger waits for output to pause.
                         self.idle.store(true, Ordering::Release);
-                        self.wake.wait_for(&mut buffer, timeout);
+                        if worker.instant_due {
+                            let timeout = INSTANT_DELAY.saturating_sub(last_output.elapsed());
+                            self.wake.wait_for(&mut buffer, timeout);
+                        } else {
+                            self.wake.wait(&mut buffer);
+                        }
                         self.idle.store(false, Ordering::Release);
                     }
                 }
@@ -228,7 +241,7 @@ impl Triggers {
                 std::mem::swap(&mut *buffer, &mut data);
             }
             let Some(host) = host.upgrade() else { return };
-            if host.closed() {
+            if host.closed() || self.stopped.load(Ordering::Acquire) {
                 return;
             }
             let Some(compiled) = self.compiled.lock().clone() else {

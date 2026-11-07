@@ -4,16 +4,19 @@ import KukkaCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var shared: AppDelegate { NSApp.delegate as! AppDelegate }
 
-    private(set) var core: Core!
-    private(set) var windows: TerminalWindows!
+    let core: Core
+    let windows: TerminalWindows
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
     private lazy var settings = SettingsWindowController(model: SettingsModel(core: core))
     var settingsWindow: SettingsWindowController { settings }
     private var hotKey: GlobalHotKey?
     private var hotKeyShortcut: String?
-    private var appearanceObservation: NSKeyValueObservation?
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
+    /// Made before AppKit starts (main.swift): the core, its scripting socket and the shells of
+    /// the first windows start while NSApplication sets up (40 to 75 ms), so a shell's prompt
+    /// is ready sooner. Nothing here touches AppKit, the window server or the GPU; the
+    /// windows appear once the app has finished launching (`TerminalWindows.start`).
+    override init() {
         // Smoke runs keep the saved session (and everything else in the state directory)
         // private: `KUKKA_STATE_DIR` to test restore across runs, else a temp directory.
         if FocusPolicy.isSmokeTest {
@@ -22,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             setenv("XDG_STATE_HOME", dir, 1)
         }
         core = Core()
+        LaunchTrace.mark("core")
         // Before the first window, so every session gets KUKKA_SOCKET. Smoke runs use a
         // private socket and never take over the real one.
         core.startIPC(socketPath: FocusPolicy.isSmokeTest
@@ -32,22 +36,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             setenv("KUKKA_ITERM2_DIR", "/nonexistent", 1)
         }
         windows = TerminalWindows(core: core)
+        super.init()
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
-        NSApp.mainMenu = MainMenu.build(core)
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
+        // The colour scheme follows the system appearance from the first frame.
+        core.setAppearance(dark: systemIsDark)
+        // The last session comes back with `[restore] enabled`; otherwise a fresh window.
+        if core.restoreOnLaunch() == 0 { newWindow() }
+        LaunchTrace.mark("shell_spawned")
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        LaunchTrace.mark("will_finish_launching")
+        NSApp.mainMenu = MainMenu.build(core)
+        LaunchTrace.mark("menu")
         NSWindow.allowsAutomaticWindowTabbing = true
         // Our View menu has the core's full screen item; stop AppKit from adding another.
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LaunchTrace.mark("did_finish_launching")
         NSApp.registerServicesMenuSendTypes([.string], returnTypes: [.string])
         _ = SecureInput.shared
         followAppearance()
         registerHotKey()
-        // The last session comes back with `[restore] enabled`; otherwise a fresh window.
-        if core.restoreOnLaunch() == 0 { newWindow() }
+        // The windows of the sessions started in init.
+        LaunchTrace.mark("windows_start")
+        windows.start()
         offerITerm2Import()
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()

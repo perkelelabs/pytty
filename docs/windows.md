@@ -293,7 +293,7 @@ the AppUserModelID `Kukka.Terminal` (`SetCurrentProcessExplicitAppUserModelID`, 
 groups its taskbar buttons) and registers it per user the way the Windows App SDK does for
 unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `DisplayName` and
 `IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
-shortcut is needed (the MSI writes the same key and a shortcut carrying the same id, see
+shortcut is needed (kukka-setup writes the same key and a shortcut carrying the same id, see
 [Packaging](#packaging), so the zip works as well as an installed copy). Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
 with a `ToastGeneric` title/body, tagged per pane so a newer one replaces the older;
 `ToastNotification::Activated` posts `WM_APP+4` to the window.
@@ -311,8 +311,8 @@ committed.
 ## Packaging
 
 `apps/windows/packaging/package.ps1 -Target <triple>` turns a release build (plus
-`fetch-conpty.sh <triple> release`) into `dist/kukka-<version>-<x64|arm64>.zip` and `.msi`, with
-the same layout in both:
+`fetch-conpty.sh <triple> release`) into `dist/kukka-setup-<version>-<x64|arm64>.exe`, the
+installer, and `dist/kukka-<version>-<x64|arm64>.zip`, the same app portable:
 
 | File | What |
 |---|---|
@@ -320,61 +320,160 @@ the same layout in both:
 | `bin\kukka.exe` | The console CLI, built from `src/console.rs` (`kukka-console`): CLI subcommands run there, anything else starts `..\kukka.exe` with the same arguments and returns, like `code .`. Only `bin\` goes on PATH, so shells wait for `kukka list` and see its output, which a GUI binary gets neither of |
 | `conpty.dll`, `OpenConsole.exe` | Sideloaded ConPTY |
 | `LICENSE.txt`, `licenses.md` | kukka's license and third-party notices |
+| `kukka-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
 
 The app takes `--cwd <dir>` (first window's shell starts there; no session restore) and
 `--toggle-quick-terminal` (opens the hotkey window; the CLI forwards it when no kukka runs).
 Parsing: `src/launch.rs` (clap, tested); `kukka_cli::run` sees the arguments first.
 
-**MSI** (`kukka.wxs`, WiX v7 `wix build`): per user, no elevation, into
-`%LOCALAPPDATA%\Programs\kukka`. It adds a Start-menu shortcut `kukka.lnk` with
-`System.AppUserModel.ID = Kukka.Terminal` (what the process adopts, so taskbar pins group with
-it), the toast registration `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal`, `bin\` at
-the end of the user PATH, and "Open kukka here" on folder backgrounds, folders and drives
-(`HKCU\Software\Classes\{Directory\Background,Directory,Drive}\shell\kukka`, command
-`"<dir>\kukka.exe" --cwd "%V\."`: the `\.` stops a drive root's backslash from escaping the
-quote; `launch.rs` makes the path absolute, dropping it). `msiexec /i kukka.msi CONTEXTMENU=0`
-leaves the verbs out. Every component's key path is a value under `HKCU\Software\kukka` (the
-per-user rule), and uninstall deletes that key, the verbs, the toast key, the PATH entry, the
-shortcut and the install folder. Settings and state (`%APPDATA%\kukka`, `%LOCALAPPDATA%\kukka`)
-stay. Upgrades are major upgrades keyed by the package `Id`.
+**kukka-setup** (`apps/windows-installer`, crate `kukka-setup`) is kukka's own installer,
+written in Rust like the rest: one self-contained exe, per user and never elevated (`asInvoker`
+in its manifest, which also keeps Windows' installer detection from elevating an exe whose name
+contains "setup"). It installs into `%LOCALAPPDATA%\Programs\kukka` (or `--dir`; an upgrade
+stays where the installed copy is) and adds, all under HKCU:
 
-Why WiX and an MSI: Windows Installer gives per-user installs without elevation, transactional
-rollback, tracked removal of every file and registry value, `msiexec /qn` for silent installs,
-and the installer type winget and Intune handle best. cargo-wix's last release (0.3.9) only
-drives WiX v3, so `package.ps1` calls `wix` directly. MSIX would need a trusted signature to
-install at all, a different app identity (package family name instead of the AUMID above), and
-a COM shell extension for the folder verb. Inno Setup (what VS Code's user installer uses) would
-work too, but needs scripted code for PATH editing that the MSI declares.
+- the Start-menu shortcut `kukka.lnk` with `System.AppUserModel.ID = Kukka.Terminal` (what the
+  process adopts, so taskbar pins group with it);
+- the toast registration `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal`, with the
+  `DisplayName` and `IconUri` that `src/win/notify.rs` writes too;
+- `bin\` at the end of the user PATH (`HKCU\Environment\Path`): the value keeps its type
+  (REG_EXPAND_SZ) and the text of every other entry, and a `WM_SETTINGCHANGE` "Environment"
+  broadcast lets Explorer hand new shells the new PATH;
+- optionally (the dialog's checkbox, `--context-menu`, `--no-context-menu`; on for new
+  installs, upgrades keep the current choice) "Open kukka here" on folder backgrounds, folders
+  and drives: `HKCU\Software\Classes\{Directory\Background,Directory,Drive}\shell\kukka`, command
+  `"<dir>\kukka.exe" --cwd "%V\."` (the `\.` stops a drive root's backslash from escaping the
+  quote; `launch.rs` makes the path absolute, dropping it);
+- the Apps & features entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\kukka`:
+  `DisplayName`, `DisplayVersion`, `Publisher` (Matti Paksula), `DisplayIcon`,
+  `InstallLocation`, `InstallDate`, `UninstallString`, `QuietUninstallString`, `URLInfoAbout`,
+  `EstimatedSize`, `NoModify`, `NoRepair`, and `InstalledFiles`: the payload's paths, all an
+  upgrade or the uninstaller may delete.
 
-**WiX licence.** WiX v7 binaries come under the Open Source Maintenance Fee EULA: organisations
-using it for revenue-generating work with US$10,000 or more annual revenue must sponsor the WiX
-project; others use it free. `wix` refuses to build until the EULA is accepted: CI passes
-`-acceptEula wix7` (`WIX_EULA` in `windows.yml`). Whoever ships kukka decides whether that fits.
+| Option | |
+|---|---|
+| `--quiet`, `-q`, `/S` | No windows: the exit code and `--log` report |
+| `--dir <DIR>`, `/D=<DIR>` | Install folder. Must be new, empty, the registered install, or hold a `kukka.exe` (the swap moves whole folders); moving an install removes the old folder's files |
+| `--context-menu`, `--no-context-menu` | "Open kukka here" on or off |
+| `--close-running` | Close a running kukka first (quiet mode) |
+| `--wait <SECONDS>` | Quiet mode: how long a running kukka may take to exit (5, or 60 with `--close-running`) |
+| `--allow-downgrade` | Quiet mode: replace a newer installed version (the dialog asks instead) |
+| `--launch` | Start kukka when done |
+| `--uninstall` | Remove kukka; a build without a payload does this by default |
+| `--log <FILE>` | Append a timestamped log; setup also writes it to a redirected stderr |
+
+Exit codes (a contract: the winget manifest maps them): 0 done, 1 failed (an install rolled
+back), 2 bad command line, 3 cancelled, 4 kukka is running, 5 a newer kukka is installed,
+6 another kukka-setup is running (a `Local\kukka-setup` mutex). It is a GUI-subsystem program,
+so shells do not wait for it: use `Start-Process -Wait` or `start /wait`. `--help` prints to
+the console it was started from.
+
+The window is one task dialog (the system's own dialog, Common Controls 6 and per-monitor DPI
+aware, so it looks like the rest of Windows 11) that moves through its pages: what will happen,
+with the context-menu checkbox; "Close kukka to continue" when it runs; progress; done, with
+Launch kukka (started from the user's profile with a fresh environment block, so its shells
+have the new PATH). The work runs on a thread that the dialog's timer polls. Setup logs every
+page it shows (`page: Done`), which is what CI waits for when it drives the dialog.
+
+**Payload.** The build script packs the staged files (`KUKKA_SETUP_STAGE=<dir>`, set by
+`package.ps1`) into the exe: a file table, one zstd frame with the files in table order, and a
+SHA-256 of all of it, which setup checks before it reads anything else (layout:
+`src/payload/format.rs`). Compression is zstd at level 19 with long-distance matching over a
+window that spans the whole stream: `bin\kukka.exe` shares most of its code with `kukka.exe`,
+and the window lets one compress against the other. Measured on the x64 release (41.9 MB):
+zstd -19 alone 13.8 MB, with the long window 9.7 MB; xz -9e with the x86 BCJ filter 8.8 MB, 9 %
+smaller but four times slower to decompress. Packing uses zstd's reference encoder (the `zstd`
+crate, in the build script only, about 20 s); setup decodes with `ruzstd`, in pure Rust, so the
+shipped exe has no C in it: 0.1 s for the x64 payload on an M-series core (C zstd takes a third
+of that), and it checks the frame's checksum as well. The x64 installer is 11 MB: the 10 MB
+payload and 1.2 MB of setup. Without `KUKKA_SETUP_STAGE` the payload is empty and the binary
+only uninstalls: `package.ps1` builds that first and stages it as `kukka-setup.exe`, so the
+installed uninstaller is not a second copy of the payload.
+
+**Upgrades and rollback.** Setup extracts into `<dir>.kukka-setup-new` next to the install
+folder (the same volume, each file flushed to disk), renames the installed folder to
+`<dir>.kukka-setup-old` and the new one into its place, then writes the shortcut, the registry
+and the PATH. Every step records its undo (the renames reversed, registry keys restored from
+snapshots, the old shortcut and PATH value written back); any failure, a panic included,
+replays them, so a failed install leaves the previous version as it was. A run killed halfway
+is repaired by the next one: an `-old` folder without the install folder is renamed back.
+Files in the old folder that setup did not install (not in `InstalledFiles`) are carried over.
+
+kukka must not run from the install folder during the swap: a running exe or loaded DLL cannot
+be replaced, and a folder with open files cannot be renamed. Setup looks for processes whose
+image lies in the folder (kukka, the CLI, the ConPTY hosts). The dialog offers "Close kukka",
+which posts `WM_CLOSE` to its windows (kukka saves its session and asks about tabs where
+programs still run) and goes on once they have exited. Quiet, setup waits `--wait` and then
+fails with 4: it does not close a terminal unasked, since winget may be running inside it;
+winget shows 4 as "close the application and try again". Setup also leaves the caller's working
+directory at once, so a shell sitting in the install folder does not keep it from renaming.
+
+**Uninstall.** `kukka-setup.exe --uninstall` (what Apps & features runs; `--quiet` for the
+`QuietUninstallString` and winget) deletes the recorded files all or nothing: each is opened
+exclusively, then marked for deletion, and any failure (an open file, a running exe) unmarks the
+rest. Then the shortcut, the verbs, the toast key, `HKCU\Software\kukka` (the app's own key,
+`WindowsTerminalImportDeclined`) and the PATH entry; if one of those
+fails, the uninstall entry and the uninstaller stay, so running it again finishes the job. The
+running uninstaller then moves itself out of the folder with `self-replace` (a copy deletes it
+once this process has exited, rustup's technique), the emptied folders go
+(`%LOCALAPPDATA%\Programs` too when kukka was the last thing in it), and the uninstall entry
+last. Settings and state (`%APPDATA%\kukka`, `%LOCALAPPDATA%\kukka`) stay, and so do files in
+the folder that setup did not install.
+
+**Why our own installer.** The WiX v7 toolset the MSI was built with comes under the Open
+Source Maintenance Fee EULA (organisations with US$10,000 or more annual revenue that use it
+for revenue-generating work must sponsor the WiX project). Our installer has no EULA, is small
+(about 2,700 lines of Rust, a quarter of them the dialog, plus 700 lines of tests), is built
+by the same cargo toolchain in the same job (no dotnet tool, no WiX version to track), cross-checks from macOS
+with `cargo xwin`, and its logic is unit-tested on any host. Like rustup-init, it is one exe.
+What an MSI would add if enterprise deployment ever matters: Group Policy and Intune or SCCM
+line-of-business deployment, transforms (MST), per-machine installs, administrative installs,
+Windows Installer's own repair and patching (MSP), and Windows tracking every file and registry
+value. Intune and SCCM also deploy exe installers (as Win32 apps with the
+`QuietUninstallString` and a detection rule on the uninstall key), so an MSI is only needed for
+MSI-specific tooling; it would wrap the same files and keys (`kukka.wxs` is in git history,
+commit 824efa5). MSIX would need a trusted signature to install at all, a different app
+identity (a package family name instead of the AppUserModelID above) and a COM shell extension
+for the folder verb.
 
 **Signing hook.** Nothing is signed today. Set the repository secret `WINDOWS_SIGNTOOL_ARGS`
-and `package.ps1` runs `signtool sign <those arguments>` on both `kukka.exe` files (before
-zipping and packing) and on the MSI (`conpty.dll` and `OpenConsole.exe` keep Microsoft's
-signatures). Arguments are split on spaces, so paths in them must not contain any. Publicly
-trusted code-signing keys must now live in hardware or a cloud HSM (no exportable PFX), so the
-arguments name a provider. With Azure Artifact Signing (formerly Trusted Signing), for example:
-`/fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib <Azure.CodeSigning.Dlib.dll>
-/dmdf <metadata.json>`, after an `azure/login` step and installing the signing client.
-Microsoft's `azure/artifact-signing-action` does not run on Windows on ARM runners, hence the
-signtool route.
+and `package.ps1` runs `signtool sign <those arguments>` on both `kukka.exe` files and the
+uninstaller `kukka-setup.exe` (before they are zipped and packed) and on the installer
+(`conpty.dll` and `OpenConsole.exe` keep Microsoft's signatures). Arguments are split on spaces,
+so paths in them must not contain any. Publicly trusted code-signing keys must now live in
+hardware or a cloud HSM (no exportable PFX), so the arguments name a provider. With Azure
+Artifact Signing (formerly Trusted Signing), for example: `/fd SHA256 /tr
+http://timestamp.acs.microsoft.com /td SHA256 /dlib <Azure.CodeSigning.Dlib.dll> /dmdf
+<metadata.json>`, after an `azure/login` step and installing the signing client. Microsoft's
+`azure/artifact-signing-action` does not run on Windows on ARM runners, hence the signtool
+route.
 
 **winget.** `apps/windows/packaging/winget/` is a draft manifest set (schema 1.12.0, what
-winget-pkgs uses; validated against the schemas) for `Kukka.Kukka`: per-user MSI for x64 and
-arm64, `Commands: kukka`, minimum Windows 10 2004 (the sideloaded ConPTY's). The URLs assume
-GitHub release assets, which need a public repository, and the hashes are zeros until a release
+winget-pkgs uses; validated against the schemas) for `Kukka.Kukka`: `InstallerType: exe`, per
+user, for x64 and arm64, with `--quiet`, `--dir "<INSTALLPATH>"` and `--log "<LOGPATH>"` as
+its switches, the exit codes above mapped (`packageInUse`, `downgrade`, `cancelledByUser`,
+`installInProgress`, `invalidParameter`), `ProductCode: kukka` (the uninstall entry's key) and
+`AppsAndFeaturesEntries` (kukka, Matti Paksula) so winget recognises the installed app,
+`Commands: kukka`, minimum Windows 10 2004 (the sideloaded ConPTY's). The URLs assume GitHub
+release assets, which need a public repository, and the hashes are zeros until a release
 (`package.ps1` prints the SHA-256 lines). Not submitted: publishing is the owner's call.
 
 **CI** (`package` job in `windows.yml`, x64 and arm64, parallel to the tests): release build,
-ConPTY, `package.ps1`, the zip and MSI as the `kukka-windows-<target>` artifact, then
-`test-install.ps1`: `msiexec /i /qn`; checks the files, registry keys, shortcut target and
-AppUserModelID, verb command and user PATH; `kukka help` through PATH must reach `bin\`; the
-full self-test runs against the app the shortcut points to (badge through `kukka` on PATH); the
-verb's `--cwd "<dir>\."` must start the shell in that folder; `msiexec /x /qn`; everything
-checked before must be gone. msiexec logs and the self-test go to `install-test-<target>`.
+ConPTY, `package.ps1` (the uninstaller build, the zip, the installer build), the installer and
+the zip as the `kukka-windows-<target>` artifact, then `test-install.ps1`: sentinel entries
+(one with a `%variable%`) go into the user PATH; the dialog is driven with task dialog messages
+(the welcome and done pages are captured as `setup-welcome.png` and `setup-done.png`); the
+files, shortcut target and AppUserModelID, toast key, verb commands, uninstall entry and PATH
+(type and text) are checked; `kukka help` through PATH must reach `bin\`; the full self-test
+runs against the app the shortcut points to; the verb's `--cwd "<dir>\."` must start the shell
+in that folder; with kukka running, `--quiet` must exit 4 and change nothing, and
+`--quiet --close-running` must close it and replace the files while keeping a foreign file;
+the registered `QuietUninstallString` must remove everything, leave the PATH exactly as it was
+and delete the uninstaller; last, an install into a folder with a space and without the context
+menu, and its uninstall. Setup's logs, the captures and the self-test go to
+`install-test-<target>`. The Win32 wrappers (registry snapshots, the all-or-nothing delete
+against a running exe, the shortcut's AppUserModelID) have unit tests that the `windows` job's
+`cargo test` runs.
 
 ## Not done yet
 
@@ -389,7 +488,7 @@ checked before must be gone. msiexec logs and the self-test go to `install-test-
 |---|---|
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
 | `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start kukka with its log in a file and wait |
-| `packaging/` | `package.ps1` (zip, MSI, signing hook), `kukka.wxs`, `test-install.ps1`, `winget/` draft |
+| `packaging/` | `package.ps1` (installer, zip, signing hook), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `kukka-setup`, see [Packaging](#packaging)) |
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
@@ -475,4 +574,5 @@ The app-level steps run even when the test step failed.
 common 0.100.0 (2026-09-03, metadata generated straight from SDK headers), but the `windows`
 and `windows-sys` umbrella crates have not been published at 0.100 yet; migrate when they are
 (expect renamed modules: APIs grouped by header name, raw `HRESULT`s, fewer enum types).
-`windows-numerics` stays at 0.3 to match `windows` 0.62.
+`windows-numerics` stays at 0.3 and kukka-setup's `windows-registry` at 0.6 (windows-result 0.4,
+windows-strings 0.5) to match `windows` 0.62.

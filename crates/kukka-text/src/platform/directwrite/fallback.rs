@@ -90,6 +90,30 @@ impl SystemFallback for DirectWriteFallback {
     }
 }
 
+/// The files of installed family `name`, from the system font collection DirectWrite keeps
+/// (its font cache: no font file is read).
+pub(crate) fn family_files(name: &str) -> Vec<PathBuf> {
+    let files = || -> windows::core::Result<Vec<PathBuf>> {
+        let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
+        let mut collection = None;
+        unsafe { factory.GetSystemFontCollection(&mut collection, false) }?;
+        let collection = collection.ok_or_else(windows::core::Error::empty)?;
+        let (mut index, mut exists) = (0, BOOL(0));
+        unsafe { collection.FindFamilyName(&HSTRING::from(name), &mut index, &mut exists) }?;
+        if !exists.as_bool() {
+            return Ok(Vec::new());
+        }
+        let family = unsafe { collection.GetFontFamily(index) }?;
+        let count = unsafe { family.GetFontCount() };
+        let mut files: Vec<PathBuf> =
+            (0..count).filter_map(|i| unsafe { family.GetFont(i) }.ok()).filter_map(|font| location_of(&font)).map(|l| l.path).collect();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    };
+    files().unwrap_or_default()
+}
+
 /// The family of the installed font whose PostScript name is `name`.
 pub(crate) fn family_for_postscript_name(name: &str) -> Option<String> {
     let name = HSTRING::from(name);

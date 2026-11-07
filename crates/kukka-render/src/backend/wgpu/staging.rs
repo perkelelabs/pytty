@@ -13,6 +13,9 @@ const BUFFER_ALIGN: u64 = wgpu::MAP_ALIGNMENT;
 const FIRST_SIZE: u64 = 256 * 1024;
 /// Buffers grow by doubling up to this size; larger single writes get a buffer of their own.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
+/// A frame uploading at most this much lets the buffers larger than [`FIRST_SIZE`] go that a
+/// burst of output (full redraws) made: typing, cursor blinks and scrolling fit in small ones.
+const SMALL_FRAME: u64 = FIRST_SIZE / 2;
 
 pub(super) struct Staging {
     /// Mapped buffers ready to be written.
@@ -24,13 +27,35 @@ pub(super) struct Staging {
     returned: (Sender<wgpu::Buffer>, Receiver<wgpu::Buffer>),
     /// Size of the next buffer created; doubles each time.
     next_size: u64,
+    /// Bytes reserved since the last submission.
+    frame_bytes: u64,
     /// GPU buffers created so far.
     pub created: u64,
 }
 
 impl Staging {
     pub fn new() -> Self {
-        Self { ready: Vec::new(), active: Vec::new(), used: 0, returned: channel(), next_size: FIRST_SIZE, created: 0 }
+        Self {
+            ready: Vec::new(),
+            active: Vec::new(),
+            used: 0,
+            returned: channel(),
+            next_size: FIRST_SIZE,
+            frame_bytes: 0,
+            created: 0,
+        }
+    }
+
+    /// Lets go of every buffer not in use (an idle pane); later frames create what they need.
+    pub fn trim(&mut self) {
+        self.ready.extend(self.returned.1.try_iter());
+        self.ready.clear();
+        self.next_size = FIRST_SIZE;
+    }
+
+    /// Bytes of the buffers kept, in use or not.
+    pub fn bytes(&self) -> u64 {
+        self.ready.iter().chain(&self.active).map(wgpu::Buffer::size).sum()
     }
 
     /// Writes `parts` back to back into `target` at `offset`, copied when `encoder` runs.
@@ -60,7 +85,35 @@ impl Staging {
         encoder.copy_buffer_to_buffer(&buffer, at, target, offset, len as u64);
     }
 
-    /// Writes `data`, rows of `size[0] * bpp` bytes, into `texture` at `origin`.
+    /// Writes `parts` to `target` from `offset`, `stride` bytes apart (each at most that long),
+    /// in one copy. The bytes between the parts' ends and the next stride are left as the
+    /// staging memory had them. Sizes, strides and offsets are multiples of 4.
+    pub fn write_strided(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        offset: u64,
+        stride: u64,
+        parts: &mut dyn ExactSizeIterator<Item = &[u8]>,
+    ) {
+        let count = parts.len() as u64;
+        if count == 0 || stride == 0 {
+            return;
+        }
+        let len = stride * count;
+        let (buffer, at) = self.reserve(device, len, BUFFER_ALIGN);
+        {
+            let mut view = buffer.get_mapped_range_mut(at..at + len).expect("staging buffers stay mapped while active");
+            for (i, part) in parts.enumerate() {
+                let start = i * stride as usize;
+                view.slice(start..start + part.len().min(stride as usize)).copy_from_slice(&part[..part.len().min(stride as usize)]);
+            }
+        }
+        encoder.copy_buffer_to_buffer(&buffer, at, target, offset, len);
+    }
+
+    /// Writes `rows` of `width * bpp` bytes each into `texture` from `origin` down, in one copy.
     #[allow(clippy::too_many_arguments)]
     pub fn write_texture(
         &mut self,
@@ -68,11 +121,11 @@ impl Staging {
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         origin: [u32; 2],
-        size: [u32; 2],
+        width: u32,
         bpp: u32,
-        data: &[u8],
+        rows: &mut dyn ExactSizeIterator<Item = &[u8]>,
     ) {
-        let [width, height] = size;
+        let height = rows.len() as u32;
         if width == 0 || height == 0 {
             return;
         }
@@ -85,9 +138,10 @@ impl Staging {
         let (buffer, at) = self.reserve(device, span, TEXTURE_ALIGN);
         {
             let mut view = buffer.get_mapped_range_mut(at..at + span).expect("staging buffers stay mapped while active");
-            for (y, src) in data.chunks_exact(row as usize).take(height as usize).enumerate() {
+            for (y, src) in rows.enumerate() {
                 let start = y * stride as usize;
-                view.slice(start..start + row as usize).copy_from_slice(src);
+                let n = src.len().min(row as usize);
+                view.slice(start..start + n).copy_from_slice(&src[..n]);
             }
         }
         encoder.copy_buffer_to_texture(
@@ -129,11 +183,20 @@ impl Staging {
             });
         }
         self.used = 0;
+        if std::mem::take(&mut self.frame_bytes) <= SMALL_FRAME {
+            self.ready.extend(self.returned.1.try_iter());
+            let before = self.ready.len();
+            self.ready.retain(|buffer| buffer.size() <= FIRST_SIZE);
+            if self.ready.len() < before {
+                self.next_size = FIRST_SIZE;
+            }
+        }
     }
 
     /// Space for `len` bytes at a multiple of `align`: the current buffer if it has room,
     /// else a returned one that fits, else a new one twice the size of the last.
     fn reserve(&mut self, device: &wgpu::Device, len: u64, align: u64) -> (wgpu::Buffer, u64) {
+        self.frame_bytes += len;
         if let Some(buffer) = self.active.last() {
             let at = self.used.next_multiple_of(align);
             if at + len <= buffer.size() {
@@ -142,7 +205,9 @@ impl Staging {
             }
         }
         self.ready.extend(self.returned.1.try_iter());
-        let buffer = match self.ready.iter().position(|b| b.size() >= len) {
+        // The smallest that fits, so small frames leave large buffers to be let go.
+        let fitting = self.ready.iter().enumerate().filter(|(_, b)| b.size() >= len).min_by_key(|(_, b)| b.size());
+        let buffer = match fitting.map(|(i, _)| i) {
             Some(i) => self.ready.swap_remove(i),
             None => {
                 let size = self.next_size.max(len.next_power_of_two());

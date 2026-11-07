@@ -1,9 +1,15 @@
 //! Turns [`Frame`] rows into backgrounds and quads. Rows are cached: only rows that are
 //! dirty, gained or lost the cursor, or whose atlas positions went stale are rebuilt and
-//! re-uploaded.
+//! re-uploaded. A row whose content is already cached under another row (output scrolled,
+//! the view scrolled through history) is moved, not rebuilt: its quads are relative to the
+//! row and live in a GPU slot of their own, so scrolling uploads one new row's quads and the
+//! (small) cell backgrounds.
+
+use std::hash::{Hash, Hasher};
 
 use kukka_frame::{Attrs, Cell, CellWidth, Cursor, CursorShape, Frame, Rgb, RowTimestamp, Style, Underline};
 use kukka_text::{CellMetrics, FaceId, Fit, FontStyle, Fonts, RunCell, ShapedGlyph, Sprite, symbol_cols};
+use rustc_hash::FxHasher;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -22,6 +28,8 @@ struct BlockCursor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowKey {
     epoch: u64,
+    /// The frame's background and opacity, which cells with that background take.
+    background: (Rgb, u8),
     /// Column where runs split for the cursor, so ligatures break around it.
     split: Option<u16>,
     block: Option<BlockCursor>,
@@ -30,16 +38,28 @@ struct RowKey {
 #[derive(Default)]
 struct RowCache {
     cells: Vec<Cell>,
+    /// Relative to the row's top-left corner.
     quads: Vec<Quad>,
     backgrounds: Vec<[u8; 4]>,
     /// `None` until built.
     key: Option<RowKey>,
+    /// [`fingerprint`] of `cells`.
+    fingerprint: u64,
+    /// The GPU slot holding `quads`; rows keep theirs when they move.
+    slot: u32,
+    /// `quads` must go to the slot.
     upload: bool,
 }
 
 pub(crate) struct Grid {
     cols: u16,
     rows: Vec<RowCache>,
+    /// The previous frame's rows while the new frame takes over those it can (scratch).
+    previous: Vec<RowCache>,
+    /// Per previous row: taken by a row of the new frame (scratch).
+    taken: Vec<bool>,
+    /// Per row: the previous row it continues, or `None` to build (scratch).
+    sources: Vec<Option<u16>>,
     row_capacity: u32,
     /// Row slot capacity grew: the backend must reallocate before uploads.
     resized: bool,
@@ -48,20 +68,42 @@ pub(crate) struct Grid {
     split_at: Option<(u16, u16)>,
     background: (Rgb, u8),
     glyphs: Vec<ShapedGlyph>,
-    row_lengths: Vec<u32>,
+    /// Per row: its backgrounds must be uploaded (rebuilt or moved).
+    backgrounds_stale: Vec<bool>,
+    /// Per row: its slot and quad count, for drawing.
+    draws: Vec<(u32, u32)>,
+    /// Row owning each slot (scratch).
+    slot_rows: Vec<u16>,
+    /// Text drawn over the grid (timestamps, the IME composition) is built here (scratch).
+    over_grid: RowCache,
+    /// Rows built and moved by the last update.
+    pub built: u32,
+    pub moved: u32,
 }
+
+/// Rows of unchanged backgrounds between two stale ones that are re-uploaded with them, so
+/// one copy covers both.
+const BACKGROUND_GAP: usize = 8;
 
 impl Grid {
     pub fn new() -> Self {
         Self {
             cols: 0,
             rows: Vec::new(),
+            previous: Vec::new(),
+            taken: Vec::new(),
+            sources: Vec::new(),
             row_capacity: 0,
             resized: true,
             split_at: None,
             background: (Rgb::default(), 0),
             glyphs: Vec::new(),
-            row_lengths: Vec::new(),
+            backgrounds_stale: Vec::new(),
+            draws: Vec::new(),
+            slot_rows: Vec::new(),
+            over_grid: RowCache::default(),
+            built: 0,
+            moved: 0,
         }
     }
 
@@ -73,6 +115,9 @@ impl Grid {
         self.cols = cols;
         self.rows.clear();
         self.rows.resize_with(rows as usize, RowCache::default);
+        for (slot, row) in self.rows.iter_mut().enumerate() {
+            row.slot = slot as u32;
+        }
         self.row_capacity = self.row_capacity.max(u32::from(cols) * 2 + 8);
         self.resized = true;
     }
@@ -99,38 +144,96 @@ impl Grid {
         if let Some(cursor) = frame.cursor {
             self.split_at = Some((cursor.col, cursor.row));
         }
+        self.backgrounds_stale.resize(self.rows.len(), false);
+        self.moved = 0;
+        self.built = 0;
+        self.take_over_rows(frame, full);
         let metrics = *fonts.metrics();
-        for (r, (src, cache)) in frame.rows.iter().zip(&mut self.rows).enumerate() {
+        for (r, cache) in self.rows.iter_mut().enumerate() {
             let r = r as u16;
-            let changed = full || src.dirty || cache.key.is_none();
-            if changed {
-                cache.cells.clone_from(&src.cells);
-            }
             let key = RowKey {
                 epoch: atlas.epoch,
+                background,
                 split: self.split_at.filter(|&(_, row)| row == r).map(|(col, _)| col),
                 block: frame.cursor.filter(|c| c.row == r && c.shape == CursorShape::Block).map(block_cursor),
             };
-            if changed || cache.key != Some(key) {
-                let mut builder = RowBuilder {
-                    row: r,
-                    cols: self.cols,
-                    metrics,
-                    key,
-                    background,
-                    strict,
-                    glyphs: &mut self.glyphs,
-                };
+            if cache.key != Some(key) {
+                let mut builder = RowBuilder { y: 0, cols: self.cols, metrics, key, strict, glyphs: &mut self.glyphs };
                 builder.build(cache, fonts, atlas)?;
                 cache.key = Some(key);
                 cache.upload = true;
+                self.backgrounds_stale[r as usize] = true;
                 if cache.quads.len() as u32 > self.row_capacity {
                     self.row_capacity = (cache.quads.len() as u32).next_power_of_two();
                     self.resized = true;
                 }
+                self.built += 1;
             }
         }
         Ok(())
+    }
+
+    /// Gives every row whose content arrived (dirty rows; all of them in a full redraw) the
+    /// cached row of the previous frame with the same cells if there is one, else a cached
+    /// row to rebuild with the new cells. Content moves as a whole when output scrolls, so
+    /// candidates are the row's own index, then the shift the previous match had, then
+    /// previous rows with the same fingerprint.
+    fn take_over_rows(&mut self, frame: &Frame, full: bool) {
+        let count = self.rows.len().min(frame.rows.len());
+        // Clean rows may come without cells: the cached ones are theirs.
+        let arrived = |r: usize| full || frame.rows[r].dirty;
+        if !(0..count).any(arrived) {
+            return;
+        }
+        std::mem::swap(&mut self.rows, &mut self.previous);
+        self.rows.clear();
+        let previous = &mut self.previous;
+        self.taken.clear();
+        self.taken.resize(previous.len(), false);
+        self.sources.clear();
+        // Rows whose content did not arrive keep their cache.
+        for (r, taken) in self.taken.iter_mut().enumerate() {
+            let keep = r >= count || !arrived(r);
+            self.sources.push(keep.then_some(r as u16));
+            *taken |= keep;
+        }
+        let mut shift = 0isize;
+        for r in 0..count {
+            if self.sources[r].is_some() {
+                continue;
+            }
+            let cells = &frame.rows[r].cells;
+            let same = |j: usize| previous[j].cells == *cells;
+            let shifted = r.checked_add_signed(shift).filter(|&j| j < previous.len());
+            let mut found = [Some(r), shifted].into_iter().flatten().find(|&j| !self.taken[j] && same(j));
+            if found.is_none() {
+                let print = fingerprint(cells);
+                found = (0..previous.len()).find(|&j| !self.taken[j] && previous[j].fingerprint == print && same(j));
+            }
+            if let Some(j) = found {
+                self.taken[j] = true;
+                self.sources[r] = Some(j as u16);
+                shift = j as isize - r as isize;
+                self.moved += u32::from(j != r);
+            }
+        }
+        // Rows to rebuild get the caches nobody took, with their allocations and slots.
+        let mut spare = (0..previous.len()).filter(|&j| !self.taken[j]);
+        for r in 0..previous.len() {
+            let (j, moved) = match self.sources[r] {
+                Some(j) => (j as usize, j as usize != r),
+                None => (spare.next().expect("as many caches as rows"), true),
+            };
+            let mut cache = std::mem::take(&mut previous[j]);
+            if self.sources[r].is_none() {
+                cache.cells.clone_from(&frame.rows[r].cells);
+                cache.fingerprint = fingerprint(&cache.cells);
+                cache.key = None;
+            }
+            // The backgrounds texture is indexed by row.
+            self.backgrounds_stale[r] |= moved;
+            self.rows.push(cache);
+        }
     }
 
     /// The IME composition, drawn over everything: its graphemes laid out and shaped like a
@@ -143,14 +246,13 @@ impl Grid {
         }
         let (fg, bg) = (preedit.fg, preedit.bg);
         let style = Style { fg, bg, underline: Underline::Single, ..Style::default() };
-        let cells = text_cells(&preedit.text, style);
-        let caret = preedit.text.get(..preedit.cursor_byte).map_or(cells.len(), |before| text_cells(before, style).len());
-        let len = cells.len();
+        let len = cell_count(&preedit.text);
+        let caret = preedit.text.get(..preedit.cursor_byte).map_or(len, cell_count);
         let start = (preedit.col as usize).min((self.cols as usize).saturating_sub(len));
         let m = *fonts.metrics();
         let (cw, ch, y) = (m.cell_width as i32, m.cell_height as i32, preedit.row as i32 * m.cell_height as i32);
         out.push(solid(start as i32 * cw, y, len as i32 * cw, ch, bg, 255));
-        self.text_over_grid(preedit.row, start, cells, fonts, atlas, out);
+        self.text_over_grid(preedit.row, start, &preedit.text, style, fonts, atlas, out);
         let caret_color = frame.cursor.map_or(fg, |cursor| cursor.color);
         let caret_width = (m.box_thickness as i32).max(2);
         out.push(solid((start + caret) as i32 * cw, y, caret_width, ch, caret_color, 255));
@@ -171,58 +273,104 @@ impl Grid {
             if repeat || stamp.row as usize >= self.rows.len() {
                 continue;
             }
-            let cells = text_cells(&stamp.text, style);
-            let start = (self.cols as usize).saturating_sub(cells.len());
+            let start = (self.cols as usize).saturating_sub(cell_count(&stamp.text));
             let left = start.saturating_sub(1) as i32;
             out.push(solid(left * cw, stamp.row as i32 * ch, (self.cols as i32 - left) * cw, ch, frame.background, 255));
-            self.text_over_grid(stamp.row, start, cells, fonts, atlas, out);
+            self.text_over_grid(stamp.row, start, &stamp.text, style, fonts, atlas, out);
         }
     }
 
-    /// The glyph quads of `cells` drawn over the grid from column `start` of `row`, shaped
-    /// like a row of cells.
-    fn text_over_grid(&mut self, row: u16, start: usize, cells: Vec<Cell>, fonts: &mut Fonts, atlas: &mut GlyphAtlas, out: &mut Vec<Quad>) {
-        let mut cache = RowCache { cells: vec![Cell::default(); start], ..RowCache::default() };
-        cache.cells.extend(cells);
+    /// The glyph quads of `text` in `style`, drawn over the grid from column `start` of
+    /// `row` and shaped like a row of cells.
+    #[allow(clippy::too_many_arguments)]
+    fn text_over_grid(
+        &mut self,
+        row: u16,
+        start: usize,
+        text: &str,
+        style: Style,
+        fonts: &mut Fonts,
+        atlas: &mut GlyphAtlas,
+        out: &mut Vec<Quad>,
+    ) {
+        let mut cache = std::mem::take(&mut self.over_grid);
+        cache.cells.clear();
+        cache.cells.resize(start, Cell::default());
+        text_cells(text, style, &mut cache.cells);
+        let metrics = *fonts.metrics();
         let mut builder = RowBuilder {
-            row,
+            // Over the grid, not in a row slot: positions relative to the grid.
+            y: i32::from(row) * metrics.cell_height as i32,
             cols: self.cols,
-            metrics: *fonts.metrics(),
-            key: RowKey { epoch: atlas.epoch, split: None, block: None },
-            background: self.background,
+            metrics,
+            key: RowKey { epoch: atlas.epoch, background: self.background, split: None, block: None },
             strict: false,
             glyphs: &mut self.glyphs,
         };
         // Not strict: a full atlas skips glyphs instead of failing.
         let _ = builder.build(&mut cache, fonts, atlas);
-        out.append(&mut cache.quads);
+        out.extend_from_slice(&cache.quads);
+        self.over_grid = cache;
     }
 
-    /// Sends rebuilt rows to the GPU and returns the quad count of every row slot.
-    pub fn upload(&mut self, backend: &mut dyn Backend) -> &[u32] {
+    /// Sends rebuilt rows and the backgrounds of rebuilt and moved rows to the GPU, a run of
+    /// consecutive slots or rows per copy. Returns every row's slot and quad count.
+    pub fn upload(&mut self, backend: &mut dyn Backend) -> &[(u32, u32)] {
+        let rows = self.rows.len();
+        self.backgrounds_stale.resize(rows, false);
         if self.resized {
-            backend.resize_grid(self.cols, self.rows.len() as u16, self.row_capacity);
-            for row in &mut self.rows {
+            backend.resize_grid(self.cols, rows as u16, self.row_capacity);
+            for (row, stale) in self.rows.iter_mut().zip(&mut self.backgrounds_stale) {
                 row.upload = row.key.is_some();
+                *stale = row.upload;
             }
             self.resized = false;
         }
-        self.row_lengths.clear();
-        for (r, row) in self.rows.iter_mut().enumerate() {
-            if row.upload {
-                backend.upload_backgrounds(r as u16, &row.backgrounds);
-                backend.upload_row(r as u16, &row.quads);
-                row.upload = false;
-            }
-            self.row_lengths.push(row.quads.len() as u32);
+        // Quads, by slot.
+        self.slot_rows.clear();
+        self.slot_rows.resize(rows, 0);
+        for (r, row) in self.rows.iter().enumerate() {
+            self.slot_rows[row.slot as usize] = r as u16;
         }
-        &self.row_lengths
+        let mut slot = 0;
+        while slot < rows {
+            if !self.rows[self.slot_rows[slot] as usize].upload {
+                slot += 1;
+                continue;
+            }
+            let end = (slot..rows).find(|&s| !self.rows[self.slot_rows[s] as usize].upload).unwrap_or(rows);
+            let (cache, owners) = (&self.rows, &self.slot_rows[slot..end]);
+            backend.upload_slots(slot as u32, &mut owners.iter().map(|&r| cache[r as usize].quads.as_slice()));
+            slot = end;
+        }
+        for row in &mut self.rows {
+            row.upload = false;
+        }
+        // Backgrounds, by row; short gaps go along.
+        let mut r = 0;
+        while r < rows {
+            if !self.backgrounds_stale[r] {
+                r += 1;
+                continue;
+            }
+            let mut end = r + 1;
+            while let Some(next) = (end..rows.min(end + BACKGROUND_GAP + 1)).find(|&n| self.backgrounds_stale[n]) {
+                end = next + 1;
+            }
+            let cache = &self.rows[r..end];
+            backend.upload_backgrounds(r as u16, &mut cache.iter().map(|row| row.backgrounds.as_slice()));
+            self.backgrounds_stale[r..end].fill(false);
+            r = end;
+        }
+        self.draws.clear();
+        self.draws.extend(self.rows.iter().map(|row| (row.slot, row.quads.len() as u32)));
+        &self.draws
     }
 }
 
-/// `text` laid out in cells of `style`: a grapheme per cell, wide ones taking two.
-fn text_cells(text: &str, style: Style) -> Vec<Cell> {
-    let mut cells = Vec::new();
+/// Appends `text` laid out in cells of `style` to `cells`: a grapheme per cell, wide ones
+/// taking two.
+fn text_cells(text: &str, style: Style, cells: &mut Vec<Cell>) {
     for grapheme in text.graphemes(true) {
         let wide = grapheme.width() >= 2;
         let width = if wide { CellWidth::Wide } else { CellWidth::Narrow };
@@ -231,7 +379,11 @@ fn text_cells(text: &str, style: Style) -> Vec<Cell> {
             cells.push(Cell { text: Default::default(), width: CellWidth::Spacer, style });
         }
     }
-    cells
+}
+
+/// How many cells [`text_cells`] lays `text` out in.
+fn cell_count(text: &str) -> usize {
+    text.graphemes(true).map(|grapheme| if grapheme.width() >= 2 { 2 } else { 1 }).sum()
 }
 
 fn block_cursor(cursor: Cursor) -> BlockCursor {
@@ -239,11 +391,11 @@ fn block_cursor(cursor: Cursor) -> BlockCursor {
 }
 
 struct RowBuilder<'a> {
-    row: u16,
+    /// Top of the row in the quads' coordinates.
+    y: i32,
     cols: u16,
     metrics: CellMetrics,
     key: RowKey,
-    background: (Rgb, u8),
     strict: bool,
     glyphs: &'a mut Vec<ShapedGlyph>,
 }
@@ -252,13 +404,15 @@ impl RowBuilder<'_> {
     fn build(&mut self, cache: &mut RowCache, fonts: &mut Fonts, atlas: &mut GlyphAtlas) -> Result<(), AtlasFull> {
         let RowCache { cells, quads, backgrounds, .. } = cache;
         let cells = &cells[..cells.len().min(self.cols as usize)];
-        let (frame_bg, opacity) = self.background;
+        let (frame_bg, opacity) = self.key.background;
         backgrounds.clear();
         backgrounds.extend((0..self.cols as usize).map(|col| {
             let bg = cells.get(col).map_or(frame_bg, |cell| cell.style.bg);
             rgba(bg, if bg == frame_bg { opacity } else { 255 })
         }));
         quads.clear();
+        // Room for a glyph and a decoration per cell up front, so recycled rows rarely grow.
+        quads.reserve(2 * self.cols as usize);
         self.text(cells, quads, fonts, atlas)?;
         self.decorations(cells, quads, fonts, atlas)
     }
@@ -270,7 +424,6 @@ impl RowBuilder<'_> {
         fonts: &mut Fonts,
         atlas: &mut GlyphAtlas,
     ) -> Result<(), AtlasFull> {
-        let mut run: Vec<RunCell<'_>> = Vec::new();
         let mut col = 0;
         while col < cells.len() {
             let cell = &cells[col];
@@ -286,8 +439,6 @@ impl RowBuilder<'_> {
             }
             let face = fonts.face_for(&cell.text, style);
             let start = col;
-            run.clear();
-            run.push(RunCell { text: &cell.text, wide: cell.width == CellWidth::Wide });
             col += span(cell);
             if self.key.split != Some(start as u16) {
                 while let Some(next) = cells.get(col) {
@@ -300,29 +451,28 @@ impl RowBuilder<'_> {
                     if !joins {
                         break;
                     }
-                    run.push(RunCell { text: &next.text, wide: next.width == CellWidth::Wide });
                     col += span(next);
                 }
             }
-            self.shape_run(quads, cells, face, start, &run, fonts, atlas)?;
+            self.shape_run(quads, cells, face, start..col, fonts, atlas)?;
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Shapes the run of cells `run` (a wide cell's spacer is not part of it).
     fn shape_run(
         &mut self,
         quads: &mut Vec<Quad>,
         cells: &[Cell],
         face: FaceId,
-        start: usize,
-        run: &[RunCell<'_>],
+        run: std::ops::Range<usize>,
         fonts: &mut Fonts,
         atlas: &mut GlyphAtlas,
     ) -> Result<(), AtlasFull> {
+        let start = run.start;
         let mut glyphs = std::mem::take(self.glyphs);
         glyphs.clear();
-        glyphs.extend_from_slice(fonts.shape(face, run));
+        glyphs.extend_from_slice(fonts.shape_cells(face, RunCells { cells, col: run.start, end: run.end }));
         let result = glyphs.iter().try_for_each(|g| {
             let col = start + g.col as usize;
             let fit = g.fit.map(|fit| self.room(fit, cells, col));
@@ -378,7 +528,7 @@ impl RowBuilder<'_> {
     fn glyph_quad(&self, glyph: AtlasGlyph, col: usize, x: i32, y: i32, fg: Rgb, bg: Rgb) -> Quad {
         let m = &self.metrics;
         let pen_x = col as i32 * m.cell_width as i32 + x;
-        let baseline = self.row as i32 * m.cell_height as i32 + m.baseline as i32 - y;
+        let baseline = self.y + m.baseline as i32 - y;
         Quad {
             pos: [clamp_i16(pen_x + glyph.left), clamp_i16(baseline - glyph.top)],
             size: glyph.size,
@@ -407,9 +557,10 @@ impl RowBuilder<'_> {
         fonts: &mut Fonts,
         atlas: &mut GlyphAtlas,
     ) -> Result<(), AtlasFull> {
+        const LINES: Attrs = Attrs::STRIKETHROUGH.union(Attrs::OVERLINE).union(Attrs::HOVERED_LINK);
         for (col, cell) in cells.iter().enumerate() {
             let attrs = cell.style.attrs;
-            if attrs.contains(Attrs::INVISIBLE) {
+            if attrs.contains(Attrs::INVISIBLE) || (cell.style.underline == Underline::None && !attrs.intersects(LINES)) {
                 continue;
             }
             let (fg, bg) = self.colors(col, cell);
@@ -454,6 +605,10 @@ fn font_style(attrs: Attrs) -> FontStyle {
 }
 
 fn sprite_of(cell: &Cell, fonts: &Fonts) -> Option<Sprite> {
+    // ASCII (one byte) has no sprites.
+    if cell.text.len() < 2 {
+        return None;
+    }
     let mut chars = cell.text.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => fonts.sprite_for_char(c),
@@ -463,6 +618,25 @@ fn sprite_of(cell: &Cell, fonts: &Fonts) -> Option<Sprite> {
 
 fn span(cell: &Cell) -> usize {
     if cell.width == CellWidth::Wide { 2 } else { 1 }
+}
+
+/// The cells of a run as the shaper takes them: from `col` to `end`, a wide cell's spacer
+/// skipped.
+#[derive(Clone)]
+struct RunCells<'a> {
+    cells: &'a [Cell],
+    col: usize,
+    end: usize,
+}
+
+impl<'a> Iterator for RunCells<'a> {
+    type Item = RunCell<'a>;
+
+    fn next(&mut self) -> Option<RunCell<'a>> {
+        let cell = self.cells.get(self.col).filter(|_| self.col < self.end)?;
+        self.col += span(cell);
+        Some(RunCell { text: &cell.text, wide: cell.width == CellWidth::Wide })
+    }
 }
 
 fn rgba(c: Rgb, a: u8) -> [u8; 4] {
@@ -475,4 +649,17 @@ pub(crate) fn unit_to_u8(v: f32) -> u8 {
 
 fn clamp_i16(v: i32) -> i16 {
     v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
+/// A cheap hash of a few cells spread over the row, to find rows that may hold the same
+/// cells without comparing every row.
+fn fingerprint(cells: &[Cell]) -> u64 {
+    let mut hasher = FxHasher::default();
+    cells.len().hash(&mut hasher);
+    let step = (cells.len() / 8).max(1);
+    for cell in cells.iter().step_by(step).chain(cells.last()) {
+        cell.text.as_str().hash(&mut hasher);
+        cell.style.hash(&mut hasher);
+    }
+    hasher.finish()
 }

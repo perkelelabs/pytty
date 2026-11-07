@@ -145,13 +145,14 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         let surface = UncheckedBox(surface)
         thread.perform { [self] in
             self.surface = surface.value
-            self.link?.isPaused = false
+            self.resume()
         }
     }
 
     /// A/B for input latency (docs/performance.md): with `KUKKA_WAKE_DRAW=1` an idle pane
-    /// draws as soon as it wakes instead of on the next refresh.
-    private static let wakeDraw = ProcessInfo.processInfo.environment["KUKKA_WAKE_DRAW"] == "1"
+    /// draws as soon as it wakes instead of on the next refresh. Automation switches it at
+    /// run time (`wakedraw:` step), so both settings are measured interleaved.
+    static let wakeDraw = OSAllocatedUnfairLock(initialState: ProcessInfo.processInfo.environment["KUKKA_WAKE_DRAW"] == "1")
 
     /// New output or a resize: render on the next refresh. Any thread; coalesced.
     func wake() {
@@ -162,23 +163,28 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         guard !queued else { return }
         thread.perform { [self] in
             self.wakePending.withLock { $0 = false }
-            guard let link = self.link else { return }
-            if Self.wakeDraw, link.isPaused, self.surface != nil {
-                // Idle pane: draw now. The link runs afterwards either way, so a burst of
-                // output that follows is paced by vsync, not drawn on every wake.
-                _ = self.draw()
-            }
-            link.isPaused = false
+            self.resume()
         }
     }
 
-    /// Stops rendering; once this returns the surface may be freed.
+    /// Something changed (render thread): an idle pane draws now with wake-draw, else on the
+    /// next refresh. The link runs afterwards either way, so a burst of output that follows
+    /// is paced by vsync, not drawn on every wake.
+    private func resume() {
+        guard let link else { return }
+        if Self.wakeDraw.withLock({ $0 }), link.isPaused, surface != nil { _ = draw() }
+        link.isPaused = false
+    }
+
+    /// Stops rendering and ends the pane's render thread; once this returns the surface may
+    /// be freed.
     func detach() {
         thread.performAndWait { [self] in
             self.link?.invalidate()
             self.link = nil
             self.surface = nil
         }
+        if ownsThread { thread.stop() }
     }
 
     @objc func tick(_ link: CADisplayLink) {

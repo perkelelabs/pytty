@@ -607,6 +607,14 @@ pub fn showcase() -> Frame {
 
 /// A full screen of syntax-coloured code, for timing (`frame_png --bench`).
 pub fn busy_scene(cols: u16, rows: u16) -> Frame {
+    let mut b = FrameBuilder::new(cols, rows);
+    b.frame.rows = busy_rows(cols, rows, 0);
+    b.cursor(0, rows - 1, CursorShape::Block);
+    b.finish()
+}
+
+/// `rows` rows of syntax-coloured code; another `seed` gives other rows.
+pub fn busy_rows(cols: u16, rows: u16, seed: u16) -> Vec<Row> {
     use theme::*;
     const WORDS: [&str; 24] = [
         "fn", "let", "mut", "self", "frame", "->", "=>", "!=", "==", "Result<()>", "Vec<u8>", "match",
@@ -614,7 +622,7 @@ pub fn busy_scene(cols: u16, rows: u16) -> Frame {
     ];
     const COLORS: [Rgb; 9] = [FG, PURPLE, BLUE, YELLOW, GREEN, ORANGE, CYAN, RED, COMMENT];
     let mut b = FrameBuilder::new(cols, rows);
-    let mut seed = 0x2545_f491_u32;
+    let mut seed = 0x2545_f491_u32 ^ u32::from(seed).wrapping_mul(0x9e37_79b9);
     let mut next = |n: usize| {
         seed ^= seed << 13;
         seed ^= seed >> 17;
@@ -628,8 +636,7 @@ pub fn busy_scene(cols: u16, rows: u16) -> Frame {
             col = b.put(row, col, WORDS[next(WORDS.len())], style) + 1;
         }
     }
-    b.cursor(0, rows - 1, CursorShape::Block);
-    b.finish()
+    b.frame.rows
 }
 
 pub fn write_png(path: &Path, image: &Image) {

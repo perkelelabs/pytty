@@ -5,7 +5,7 @@
 //! does not rasterize it every frame.
 
 use kukka_frame::{Badge, BadgePosition};
-use kukka_text::{BitmapFormat, FontConfig, FontStyle, Fonts, GlyphBitmap, RunCell};
+use kukka_text::{BitmapFormat, CellMetrics, FontConfig, FontStyle, Fonts, GlyphBitmap, RunCell};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -45,18 +45,18 @@ struct Line<'a> {
 
 impl BadgeCache {
     /// Where the badge goes this frame, in surface px (x, y, width, height), after
-    /// uploading a new texture if needed. `fonts` is the terminal font.
+    /// uploading a new texture if needed. `config` is the terminal font, `m` its metrics.
     pub fn update(
         &mut self,
         badge: Option<&Badge>,
-        fonts: &Fonts,
+        config: &FontConfig,
+        m: &CellMetrics,
         scale_factor: f32,
         surface: (u32, u32),
         backend: &mut dyn Backend,
     ) -> Option<[f32; 4]> {
         let badge = badge.filter(|badge| badge.alpha > 0.0);
-        let lines = badge.map(|badge| layout(&badge.text)).unwrap_or_default();
-        let cols = lines.iter().map(|line| line.cols).max().unwrap_or(0);
+        let (cols, lines) = badge.map_or((0, 0), |badge| extent(&badge.text));
         let (Some(badge), 1..) = (badge, cols) else {
             if self.raster.take().is_some() {
                 backend.set_badge(None);
@@ -64,10 +64,8 @@ impl BadgeCache {
             return None;
         };
         // Cells scale with the font size, up to rounding.
-        let m = fonts.metrics();
-        let config = fonts.config();
         let max = [surface.0 as f32 * MAX_SHARE[0], surface.1 as f32 * MAX_SHARE[1]];
-        let fit = (max[0] / (cols * m.cell_width as usize) as f32).min(max[1] / (lines.len() * m.cell_height as usize) as f32);
+        let fit = (max[0] / (cols * m.cell_width as usize) as f32).min(max[1] / (lines * m.cell_height as usize) as f32);
         let points = (config.size * fit).clamp(POINTS.0, POINTS.1);
         let current = self.raster.as_ref().is_some_and(|r| {
             r.badge == *badge
@@ -78,6 +76,7 @@ impl BadgeCache {
         });
         if !current {
             let raster_points = (points * HEADROOM).min(POINTS.1);
+            let lines = layout(&badge.text);
             let Some((size, rgba)) = rasterize(badge, &lines, cols, config, raster_points, scale_factor) else {
                 self.raster = None;
                 backend.set_badge(None);
@@ -106,6 +105,15 @@ impl BadgeCache {
         let y = if top { margin } else { (surface.1 as f32 - margin - h).round() };
         Some([x, y, w, h])
     }
+}
+
+/// The widest line of `text` in cells, and its number of lines, as [`layout`] lays it out
+/// (without allocating, for every frame).
+fn extent(text: &str) -> (usize, usize) {
+    let width = |line: &str| -> usize {
+        line.graphemes(true).filter(|g| !g.chars().all(char::is_control)).map(|g| 1 + usize::from(g.width() >= 2)).sum()
+    };
+    text.lines().fold((0, 0), |(cols, lines), line| (cols.max(width(line)), lines + 1))
 }
 
 /// `text` split into lines of cells; control characters are dropped.

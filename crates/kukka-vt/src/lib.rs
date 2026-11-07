@@ -451,16 +451,17 @@ impl Vt {
         if self.alt_screen() {
             return;
         }
-        let Some(row) = self.term.scrollback_rows().ok().and_then(|scrollback| {
-            let scrollback = u64::try_from(scrollback).ok()?;
-            Some(scrollback + u64::from(self.term.cursor_y().ok()?))
-        }) else {
+        let scrollback = self.term.scrollback_rows().ok();
+        let (Some(scrollback), Ok(y)) = (
+            scrollback.and_then(|n| u64::try_from(n).ok()),
+            self.term.cursor_y(),
+        ) else {
             return;
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
-        self.line_times.record(&mut self.term, row, now);
+        self.line_times.record(&mut self.term, scrollback, y, now);
     }
 
     /// When the viewport's rows were last written, for timestamps (unix seconds): (viewport
@@ -708,13 +709,17 @@ impl Vt {
         self.effects.borrow().render_held
     }
 
-    /// Resize the grid; the primary screen reflows.
+    /// Resize the grid; the primary screen reflows. The size it has already changes
+    /// nothing (the engine would end synchronized output).
     pub fn resize(&mut self, size: GridSize) -> Result<()> {
         let size = GridSize {
             cols: size.cols.max(1),
             rows: size.rows.max(1),
             ..size
         };
+        if size == self.size {
+            return Ok(());
+        }
         self.term
             .resize(size.cols, size.rows, size.cell_width, size.cell_height)?;
         self.size = size;
@@ -951,6 +956,16 @@ impl Vt {
             },
         };
         self.term.scroll_viewport(viewport);
+    }
+
+    /// Scroll back to the bottom, where output goes; returns whether the view moved (it
+    /// was scrolled back into the history).
+    pub fn scroll_to_bottom(&mut self) -> bool {
+        if self.term.viewport_active().unwrap_or(false) {
+            return false;
+        }
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+        true
     }
 
     /// Screen row of the `n`th prompt above (negative) or below (positive) the viewport top.

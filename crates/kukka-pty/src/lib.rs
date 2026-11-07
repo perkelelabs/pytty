@@ -188,14 +188,23 @@ pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
 }
 
 /// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.
+///
+/// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
+/// reads and writes wait for it to be ready instead.
 pub struct PtyReader(std::fs::File);
 
 impl Read for PtyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self.0.read(buf) {
-            // Linux reports a closed PTY as EIO; normalize to end of file.
-            Err(err) if is_closed_error(&err) => Ok(0),
-            other => other,
+        loop {
+            match self.0.read(buf) {
+                #[cfg(unix)]
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    unix::wait_ready(&self.0, libc::POLLIN)?;
+                }
+                // Linux reports a closed PTY as EIO; normalize to end of file.
+                Err(err) if is_closed_error(&err) => return Ok(0),
+                other => return other,
+            }
         }
     }
 }
@@ -214,9 +223,39 @@ fn is_closed_error(err: &io::Error) -> bool {
 /// Blocking writer for the child's input.
 pub struct PtyWriter(std::fs::File);
 
+impl PtyWriter {
+    /// Write what the terminal takes right now, without waiting: `WouldBlock` when it takes
+    /// nothing (the program stopped reading its input). Always `WouldBlock` on Windows,
+    /// where only [`Write::write`] writes.
+    pub fn try_write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            self.0.write(buf)
+        }
+        #[cfg(windows)]
+        {
+            let _ = buf;
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    /// Another writer for the same terminal.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self(self.0.try_clone()?))
+    }
+}
+
 impl Write for PtyWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        loop {
+            match self.0.write(buf) {
+                #[cfg(unix)]
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    unix::wait_ready(&self.0, libc::POLLOUT)?;
+                }
+                other => return other,
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {

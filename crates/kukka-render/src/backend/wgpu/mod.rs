@@ -1,5 +1,6 @@
 //! The wgpu implementation of [`Backend`].
 
+mod atlas;
 #[cfg(target_os = "linux")]
 mod dmabuf;
 mod frame;
@@ -19,6 +20,46 @@ use std::sync::Arc;
 
 pub(crate) use gpu::window_adapter;
 use gpu::Gpu;
+
+/// GPU errors raised on this thread while the scope is open (see [`Backend::error_scope`]).
+pub(crate) struct ErrorScope(Option<[wgpu::ErrorScopeGuard; 3]>);
+
+impl ErrorScope {
+    /// A scope that never reports an error.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Closes the scope; the first error raised while it was open.
+    pub fn finish(self) -> Option<String> {
+        // Innermost first.
+        self.0?.into_iter().rev().filter_map(|scope| ready(scope.pop())).map(|error| error.to_string()).next()
+    }
+}
+
+/// The value of a future native wgpu has resolved already (it validates as it goes), without
+/// an executor's allocations; blocks on it otherwise.
+fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(value) => value,
+        std::task::Poll::Pending => pollster::block_on(future),
+    }
+}
+
+/// Creates the device windows use with every pipeline compiled (see [`crate::warm_up`]).
+pub(crate) fn warm_up() -> Result<(), RenderError> {
+    Gpu::warm_up(WINDOW_VIEW_FORMAT)?.pipelines(WINDOW_VIEW_FORMAT).compile_all();
+    Ok(())
+}
+
+/// An empty atlas store on the device windows use (waiting while another thread creates
+/// it), with the device's id and texture size limit.
+pub(crate) fn window_atlas_store() -> Option<(u64, u32, Box<dyn AtlasStore>)> {
+    let gpu = Gpu::window().inspect_err(|err| log::warn!("no GPU for the glyph atlas: {err}")).ok()?;
+    Some((gpu.id, gpu.max_texture_size, Box::new(atlas::WgpuAtlasStore::new(gpu))))
+}
 use images::ImageEntry;
 use kukka_frame::ImageData;
 use output::{Output, Present};
@@ -28,7 +69,15 @@ use rustc_hash::FxHashMap;
 use staging::Staging;
 use wgpu::util::DeviceExt;
 
-use super::{AtlasKind, Backend, DrawList, ErrorScope, Quad, Uniforms};
+/// The format window outputs render to on this platform, for the warm-up to compile
+/// pipelines for (Windows surfaces may pick another one; they compile theirs then).
+pub(crate) const WINDOW_VIEW_FORMAT: wgpu::TextureFormat = if cfg!(target_os = "linux") {
+    wgpu::TextureFormat::Rgba8UnormSrgb
+} else {
+    wgpu::TextureFormat::Bgra8UnormSrgb
+};
+
+use super::{AtlasStore, Backend, DrawList, Quad, Uniforms};
 use crate::{Image, RenderError, SurfaceTarget};
 
 const QUAD_SIZE: u64 = size_of::<Quad>() as u64;
@@ -52,26 +101,22 @@ pub(crate) struct WgpuBackend {
     /// Size to configure the output with at the next draw, so `resize` never waits for the
     /// GPU (it is often called from a UI thread).
     pending_size: Option<(u32, u32)>,
-    pipelines: Pipelines,
+    pipelines: Arc<Pipelines>,
     uniforms: wgpu::Buffer,
-    globals_layout: wgpu::BindGroupLayout,
-    image_layout: wgpu::BindGroupLayout,
     globals: wgpu::BindGroup,
     backgrounds: wgpu::Texture,
+    /// The shared glyph atlas's textures (placeholders until the first frame binds them).
     atlases: [wgpu::Texture; 2],
+    /// Atlas store and generation the bound textures are from.
+    atlas_binding: Option<(u64, u64)>,
     rows: wgpu::Buffer,
     row_capacity: u32,
     misc: GrowingBuffer,
     image_rects: GrowingBuffer,
     /// Uploaded images (shared with the other renderers through [`Gpu`]).
     images: FxHashMap<u64, ImageEntry>,
-    sampler: wgpu::Sampler,
-    /// Samplers for the background image, which has mipmaps: clamped, and repeating.
-    background_samplers: [wgpu::Sampler; 2],
     /// Bind group of the background image, for its id and whether it repeats.
     background: Option<(u64, bool, wgpu::BindGroup)>,
-    /// Bound when there is no background image: one transparent texel.
-    no_background: wgpu::BindGroup,
     badge: Option<wgpu::BindGroup>,
     max_texture_size: u32,
     /// Persistent upload memory for everything a frame writes.
@@ -98,8 +143,7 @@ impl WgpuBackend {
         let (width, height) = (width.min(max_texture_size), height.min(max_texture_size));
         let output = Output::new(&target, surface, &gpu, width, height)?;
 
-        let (globals_layout, image_layout) = pipelines::bind_group_layouts(&device);
-        let pipelines = Pipelines::new(&device, &globals_layout, &image_layout, output.view_format());
+        let pipelines = gpu.pipelines(output.view_format());
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("kukka uniforms"),
             contents: bytemuck::bytes_of(&Uniforms::default()),
@@ -109,32 +153,7 @@ impl WgpuBackend {
         let atlases = ATLAS_FORMATS.map(|format| {
             texture(&device, "kukka atlas", [1, 1], format, wgpu::TextureUsages::COPY_SRC)
         });
-        let globals = globals_bind_group(&device, &globals_layout, &uniforms, &backgrounds, &atlases);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("kukka image"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let background_samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|address_mode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("kukka background image"),
-                address_mode_u: address_mode,
-                address_mode_v: address_mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            })
-        });
-        let transparent = texture(&device, "kukka no background image", [1, 1], IMAGE_FORMAT, wgpu::TextureUsages::empty());
-        queue.write_texture(
-            transparent.as_image_copy(),
-            &[0; 4],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: None },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-        );
-        let no_background = image_bind_group(&device, &image_layout, &transparent, &background_samplers[0]);
+        let globals = globals_bind_group(&device, &gpu.resources().globals_layout, &uniforms, &backgrounds, &atlases);
         Ok(Self {
             gpu,
             pending_size: None,
@@ -148,25 +167,20 @@ impl WgpuBackend {
             height,
             pipelines,
             uniforms,
-            globals_layout,
-            image_layout,
             globals,
             backgrounds,
             atlases,
+            atlas_binding: None,
             row_capacity: 0,
             images: FxHashMap::default(),
-            sampler,
-            background_samplers,
             background: None,
-            no_background,
             badge: None,
             max_texture_size,
             staging: Staging::new(),
             encoder: None,
             in_flight: VecDeque::new(),
-            // Uniforms, backgrounds, two atlases, rows, two growing buffers and the transparent
-            // texel.
-            allocations: 8,
+            // Uniforms, backgrounds, two atlases, rows and two growing buffers.
+            allocations: 7,
             image_rects_scratch: Vec::new(),
             #[cfg(test)]
             break_next_frame: false,
@@ -201,7 +215,8 @@ impl WgpuBackend {
     }
 
     fn rebind(&mut self) {
-        self.globals = globals_bind_group(&self.device, &self.globals_layout, &self.uniforms, &self.backgrounds, &self.atlases);
+        let layout = &self.gpu.resources().globals_layout;
+        self.globals = globals_bind_group(&self.device, layout, &self.uniforms, &self.backgrounds, &self.atlases);
     }
 
 }
@@ -211,13 +226,21 @@ impl Backend for WgpuBackend {
         self.max_texture_size
     }
 
+    fn device_id(&self) -> u64 {
+        self.gpu.id
+    }
+
+    fn new_atlas_store(&self) -> Box<dyn AtlasStore> {
+        Box::new(atlas::WgpuAtlasStore::new(self.gpu.clone()))
+    }
+
+    fn use_atlas(&mut self, store: &dyn AtlasStore) {
+        self.bind_atlas(store);
+    }
+
     fn error_scope(&self) -> ErrorScope {
-        let scopes = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal]
-            .map(|filter| self.device.push_error_scope(filter));
-        ErrorScope(Box::new(move || {
-            // Innermost first. The futures are ready: native wgpu validates as it goes.
-            scopes.into_iter().rev().filter_map(|scope| pollster::block_on(scope.pop())).map(|error| error.to_string()).next()
-        }))
+        let filters = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal];
+        ErrorScope(Some(filters.map(|filter| self.device.push_error_scope(filter))))
     }
 
     fn device_lost(&self) -> bool {
@@ -245,30 +268,20 @@ impl Backend for WgpuBackend {
         self.allocations + self.staging.created
     }
 
+    fn gpu_memory(&self) -> u64 {
+        let buffers = [&self.uniforms, &self.rows, &self.misc.buffer, &self.image_rects.buffer].map(wgpu::Buffer::size);
+        let textures = [&self.backgrounds].map(resources::texture_bytes);
+        let output = self.output.bytes(self.width, self.height);
+        buffers.iter().chain(&textures).sum::<u64>() + output + self.staging.bytes()
+    }
+
+    fn trim(&mut self) {
+        self.staging.trim();
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         let size = (width.min(self.max_texture_size), height.min(self.max_texture_size));
         self.pending_size = (size != (self.width, self.height)).then_some(size);
-    }
-
-    fn resize_atlas(&mut self, kind: AtlasKind, size: u32) {
-        let old = &self.atlases[kind as usize];
-        let new = texture(&self.device, "kukka atlas", [size, size], ATLAS_FORMATS[kind as usize], wgpu::TextureUsages::COPY_SRC);
-        self.allocations += 1;
-        let copy = wgpu::Extent3d {
-            width: old.width().min(size),
-            height: old.height().min(size),
-            depth_or_array_layers: 1,
-        };
-        // In the frame's commands, after the glyphs uploaded into the old atlas so far.
-        frame_encoder(&mut self.encoder, &self.device).copy_texture_to_texture(old.as_image_copy(), new.as_image_copy(), copy);
-        self.atlases[kind as usize] = new;
-        self.rebind();
-    }
-
-    fn upload_atlas(&mut self, kind: AtlasKind, origin: [u32; 2], size: [u32; 2], data: &[u8]) {
-        let bpp = if kind == AtlasKind::Alpha { 1 } else { 4 };
-        let encoder = frame_encoder(&mut self.encoder, &self.device);
-        self.staging.write_texture(&self.device, encoder, &self.atlases[kind as usize], origin, size, bpp, data);
     }
 
     fn resize_grid(&mut self, cols: u16, rows: u16, row_capacity: u32) {
@@ -285,17 +298,19 @@ impl Backend for WgpuBackend {
         self.rebind();
     }
 
-    fn upload_backgrounds(&mut self, row: u16, colors: &[[u8; 4]]) {
+    fn upload_backgrounds(&mut self, first: u16, rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>) {
         let encoder = frame_encoder(&mut self.encoder, &self.device);
-        let size = [colors.len() as u32, 1];
-        self.staging.write_texture(&self.device, encoder, &self.backgrounds, [0, row as u32], size, 4, bytemuck::cast_slice(colors));
+        let width = self.backgrounds.width();
+        let mut rows = rows.map(bytemuck::cast_slice::<[u8; 4], u8>);
+        self.staging.write_texture(&self.device, encoder, &self.backgrounds, [0, first as u32], width, 4, &mut rows);
     }
 
-    fn upload_row(&mut self, row: u16, quads: &[Quad]) {
-        let quads = &quads[..quads.len().min(self.row_capacity as usize)];
-        let offset = row as u64 * self.row_capacity as u64 * QUAD_SIZE;
+    fn upload_slots(&mut self, first: u32, slots: &mut dyn ExactSizeIterator<Item = &[Quad]>) {
+        let capacity = self.row_capacity as usize;
+        let stride = capacity as u64 * QUAD_SIZE;
         let encoder = frame_encoder(&mut self.encoder, &self.device);
-        self.staging.write_buffer(&self.device, encoder, &self.rows, offset, &[bytemuck::cast_slice(quads)]);
+        let mut parts = slots.map(|quads| bytemuck::cast_slice::<Quad, u8>(&quads[..quads.len().min(capacity)]));
+        self.staging.write_strided(&self.device, encoder, &self.rows, first as u64 * stride, stride, &mut parts);
     }
 
     fn upload_image(&mut self, image: &ImageData, mipmapped: bool) {
@@ -316,7 +331,8 @@ impl Backend for WgpuBackend {
     fn set_badge(&mut self, badge: Option<([u32; 2], &[u8])>) {
         self.badge = badge.map(|(size, rgba)| {
             let texture = self.create_image("kukka badge", size, size[0], rgba, false);
-            image_bind_group(&self.device, &self.image_layout, &texture, &self.sampler)
+            let resources = self.gpu.resources();
+            image_bind_group(&self.device, &resources.image_layout, &texture, &resources.sampler)
         });
     }
 

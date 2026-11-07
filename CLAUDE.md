@@ -12,7 +12,8 @@
 - No AI features
 - Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)
 - Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
-- GUI test runs on the dev Mac must never activate/steal focus (user is typing): accessory activation policy, no `activate()`, scripted input only
+- GUI runs happen in the Tart VM (`apps/macos/scripts/vm.sh`); host GUI runs only with `KUKKA_ALLOW_HOST_GUI=1` and the user's OK
+- GUI test runs must never activate/steal focus: accessory activation policy, no `activate()`, scripted input only
 - Verify every platform before calling work done: macOS native, Windows via `cargo xwin`, Linux via Docker `fedora:44`
 - Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
 - Keep docs/ accurate when behaviour or commands change

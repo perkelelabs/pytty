@@ -11,7 +11,9 @@ selection, inverse and faint are already resolved by the core. Build and test co
 ```rust
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget};
 
-let mut renderer = Renderer::new(target, (width_px, height_px), scale_factor, FontConfig::default())?;
+kukka_render::warm_up(&font, scale_factor);                      // at launch, before any window
+let metrics = kukka_render::cell_metrics(&font, scale_factor)?;  // size the first window
+let mut renderer = Renderer::new(target, (width_px, height_px), scale_factor, font)?;
 renderer.set_padding(Padding::uniform(8.0));                     // logical px
 let (cols, rows) = renderer.grid_size_for(width_px, height_px); // tell the core
 renderer.render(&frame)?;                                        // on vsync, only when dirty
@@ -22,19 +24,34 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 
 | Item | Notes |
 |---|---|
-| `Renderer::new(target, size_px, scale_factor, font)` | Sizes are device pixels. The first renderer in a process pays the system font scan (about 100 ms) and GPU device creation (15-20 ms); later ones reuse both and take about 1 ms plus surface setup. |
-| `resize(w, h, scale)` | Records the size; the surface is reconfigured at the next `render()`, so `resize` never waits for the GPU (call it freely during live resize). A new `scale` reloads fonts at the new pixel size. |
-| `set_font(FontConfig)` | Rebuilds fonts, clears the glyph atlases, redraws everything. |
+| `warm_up(&font, scale_factor)` | Starts, on two background threads, what the first renderer in a window would otherwise do on the critical path to the first frame: the window GPU device with every pipeline compiled (Metal compiles one library per shader stage and pipeline: 5 ms with a warm system shader cache, 350 ms to 1.4 s after each new build of the app, when that cache is cold), and the font set for `font` at `scale_factor` with printable ASCII (regular and bold) rasterized and uploaded. Renderers created meanwhile wait for the work in progress instead of repeating it. Call it first thing at launch, again with the configured font once the config is loaded (the GPU part is then a no-op), and drop the returned `WarmUp` (`wait()` waits, for tests and benchmarks). The window device stays for the rest of the process. |
+| `cell_metrics(&font, scale_factor)` | The `CellMetrics` a renderer drawing `font` in a window will have, from the shared font set (the warm-up's, waiting for it if need be): for sizing a window before it has a renderer. |
+| `Renderer::new(target, size_px, scale_factor, font)` | Sizes are device pixels. Without warm-up the first renderer in a window pays font discovery (about 5 ms) and the device and pipelines (5 ms, or the cold shader cache above); after it, or for any later pane, about 0.2 ms plus surface setup. |
+| `resize(w, h, scale)` | Records the size; the surface is reconfigured at the next `render()`, so `resize` never waits for the GPU (call it freely during live resize). A new `scale` switches to the font set at the new pixel size. |
+| `set_font(FontConfig)` | Switches to the font set of the new font (shared with the renderers drawing it, discovered if none does) and redraws everything. |
 | `set_padding(Padding)`, `grid_size_for(w, h)` | Padding in logical px. The grid starts at the top-left padding; leftover pixels right and below take the padding colour. |
 | `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
-| `render(&Frame)` | Rebuilds and uploads only changed rows. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second). |
+| `render(&Frame)` | Rebuilds and uploads only changed rows; rows that moved (scrolling) are drawn from what they were built into. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second). |
+| `stats() -> FrameStats` | What the last frame did: rows built, rows moved, glyphs rasterized. |
+| `trim()` | Lets go of the upload buffers a burst of output grew, for a pane that went idle or is hidden. Frames uploading little (typing, cursor blinks, scrolling) do the same by themselves. |
+| `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. |
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
 | `trace_next_present(f)` (macOS) | Calls `f` with the host time (seconds, `CACurrentMediaTime`'s clock) at which the next frame this renderer presents reached the display: Metal's `presentedTime`, 0 for a layer outside any window. For input latency measurements (keypress to photon). |
 | `adapter_info() -> AdapterInfo` | The GPU a renderer in a window would use (Metal, Direct3D 12, Vulkan; else the offscreen fallback), without creating a device or surface: name, API, whether it is a software rasterizer, driver. Displays as "Apple M5 Pro (Metal)" or "llvmpipe (LLVM 22.1.8, 128 bits) (Vulkan, software)". For `kukka doctor`. |
 
-Use one `Renderer` per terminal surface (pane); they share one GPU device per process.
+Use one `Renderer` per terminal surface (pane). Renderers share what does not depend on the
+pane: the GPU device (one for windows, one for offscreen targets), its bind group layouts,
+samplers and pipelines (compiled once per output format; the image pipelines and those for
+images under cell backgrounds on first use, or by the warm-up), and, per font configuration
+and scale, one font set (faces, fallback, shaping cache) with its glyph atlas
+(`src/text.rs`). A pane split off another one starts with every glyph it shows rasterized
+and on the GPU, and any number of panes hold one atlas texture. Renderers lock the font set
+while they build rows and upload new glyphs in a submission of their own before unlocking, so
+another pane never draws a glyph that is not in the texture yet; after a device change the
+atlas starts over. The font set a window used last stays while no renderer uses it, so a
+window opened after the last one closed finds its glyphs.
 
 **GPU errors.** wgpu panics on errors nobody captures, so every `render` and `read_pixels`
 collects its GPU errors (validation, out of memory,
@@ -65,19 +82,24 @@ created, every frame fails with `DeviceLost` and the next one tries again.
 - The GPU may lag at most three frames behind a renderer; a fourth waits for the oldest. Only
   offscreen rendering, which nothing else paces, gets there.
 
-Measured on an M-series Mac (release build, 200x60 cells of syntax-coloured code at 2x,
-`frame_png --scene busy --bench 50`): full redraw 0.43 ms, one dirty row 0.05 ms, cursor move
-0.04 ms of CPU time per frame. The first frame of a new font size also rasterizes its glyphs
-(about 50 ms for a full screen).
+Frame cost (`frame_png --scene busy --bench`, 200x60 cells at 2x) and startup: see
+[performance.md](performance.md#renderer). Steady-state frames make no heap allocation on the
+CPU side (`src/alloc_tests.rs`); what remains per frame (about 72) is wgpu's and Metal's own
+(encoder, render pass, submission). The first frame of a new font size also rasterizes its
+glyphs (about 50 ms for a full screen).
 
 **Uploads.** Everything a frame writes (changed rows, cell backgrounds, new glyphs, uniforms,
 overlay quads) is copied into persistent, mapped staging buffers and from there to its target
 in the frame's command buffer; the staging buffers are mapped again once the GPU is done and
-reused, growing by doubling when a frame needs more. wgpu's `Queue::write_buffer` and
-`write_texture` create a staging buffer per call: about 120 per full redraw, which under
-sustained output kept hundreds of MB to gigabytes of graphics memory in flight until Metal
-reclaimed it seconds later. Steady-state frames allocate nothing (`tests/allocations.rs`);
-only one-off uploads (inline images) still go through wgpu's staging.
+reused, growing by doubling when a frame needs more. A frame uploading less than 128 KB lets
+the buffers larger than the first (256 KB) go, which a burst of full redraws grew (about 8 MB
+at 200x60). Consecutive row slots go up in one copy, the backgrounds of consecutive rows (and
+short gaps between them) in another: every copy costs microseconds of Metal blit encoding.
+wgpu's `Queue::write_buffer` and `write_texture` create a staging buffer per call: about 120
+per full redraw, which under sustained output kept hundreds of MB to gigabytes of graphics
+memory in flight until Metal reclaimed it seconds later. Steady-state frames create no GPU
+memory (`tests/allocations.rs`); only one-off uploads (inline images) still go through wgpu's
+staging.
 
 `FontConfig` (all fields have defaults): `families` (priority list: the first one available
 draws the text, the others supply characters it lacks before the platform fallback, for
@@ -206,9 +228,13 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
 
 ## Frame contract as the renderer reads it
 
-- Rows are cached by index and rebuilt when `Row::dirty`, `Frame::full_redraw`, the background
-  colour or opacity changed, or the cursor entered or left the row. Clean rows may arrive
-  with empty `cells`: the renderer keeps its own copy.
+- Rows are cached with their cells. A row whose content arrives (`Row::dirty`, every row
+  with `Frame::full_redraw`) takes over the previous frame's cached row with the same cells if
+  there is one (its own index, then the shift the previous match had, then rows with the same
+  fingerprint of sampled cells), so when output or the view scrolls, rows move instead of
+  being built again; otherwise it is built. A cached row is also built again when the glyph
+  atlas changed, the background colour or opacity changed, or the cursor entered or left it.
+  Clean rows may arrive with empty `cells`: the renderer keeps its own copy.
 - `Cell::text` is one grapheme cluster; `CellWidth::Spacer` cells draw no text (their
   background still draws).
 - `background_opacity` applies to cells whose background equals `Frame::background` and to the
@@ -281,17 +307,21 @@ One render pass per frame on an sRGB target (blending in linear space, premultip
 3. **Images below text**.
 4. **Under quads**: broadcast stripes, search and trigger highlights, the cursor guide, the
    block cursor.
-5. **Row quads**: glyphs, sprites and decorations; one instanced draw per row from that row's
-   slot of a single vertex buffer (slots grow on demand).
+5. **Row quads**: glyphs, sprites and decorations, relative to their row, in a slot of a
+   single vertex buffer (slots grow on demand). One instanced draw per row from its slot; its
+   vertex range (4 x row) tells the shader where the row is, so a row that moved draws from
+   the slot it was built into.
 6. **Images above text**.
 7. **Over quads**: timestamps, prompt marks, hollow, bar and underline cursors, IME preedit,
    the visual bell's flash.
 
 Quads are 24-byte instances (`pos`, `size`, atlas `uv`, sRGB `color`, sRGB `bg` under the
 glyph, `kind`). Glyphs are read with `textureLoad` (pixel-exact, no filtering) from an R8
-coverage atlas or an sRGB RGBA colour atlas. Atlases start at 1024 and 512 px, grow by
-doubling up to 4096 (or the device limit), and when full evict the least recently used half
-and rebuild all rows; if that is not enough they clear and rebuild once more.
+coverage atlas or an sRGB RGBA colour atlas, shared by the renderers of a font set. Atlases
+start at 1024 and 512 px, grow by doubling up to 4096 (or the device limit), and when full
+evict the least recently used half and rebuild all rows; if that is not enough they clear and
+rebuild once more. A direct-mapped cache of 1024 recently used glyphs sits in front of the
+atlas's hash map (its uses count for the eviction order).
 
 **Gamma.** Linear blending gives correct colours for translucency, images and overlays, but
 linearly blended coverage makes text too light on light backgrounds and too bold on dark ones.
@@ -306,7 +336,7 @@ shows exactly the configured colour at 50 %.
 
 | Concern | Implementation |
 |---|---|
-| Discovery | One `fontique` 0.12 collection per process (system fonts plus `FontConfig::font_files`), queried per style at weight 400/700 (configurable) and italic, the style's own family first when one is configured. Variable fonts get explicit values for every axis: the configured `variations`, otherwise the weight and slant asked for (fontique asks for italic as `slnt=14`, which leans left, so it is negated) or the default; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
+| Discovery | Families are looked up one at a time in the platform's font database, without reading font files: CoreText's family matching (macOS's hidden ".SF NS Mono" through a font made from a descriptor naming it, plus the files next to its file named like it), fontconfig's font list (its `monospace` through `FcFontMatch` when no family is configured), DirectWrite's system collection. Only their files, and `FontConfig::font_files`, go into the process's `fontique` 0.12 collection. fontique's scan of every system font (on macOS it reads every font file: 20-70 ms) runs only when none of the configured families is installed and the platform's generic monospace family is not found either. Queried per style at weight 400/700 (configurable) and italic, the style's own family first when one is configured. Variable fonts get explicit values for every axis: the configured `variations`, otherwise the weight and slant asked for (fontique asks for italic as `slnt=14`, which leans left, so it is negated) or the default; faces without bold or italic are synthesized. fontique reads slant from OS/2 only, so a face is also taken as italic by its `post` italic angle (macOS's SF Mono italic says so nowhere else). macOS ships SF Mono only as its hidden monospaced system font, so "SF Mono" means ".SF NS Mono" unless SF Mono is installed (Terminal.app bundles its own copy). |
 | Per-codepoint fallback | First the regular family for a style with a family of its own, then the other configured families in order (loaded on first use), then the built-in Symbols Nerd Font for the characters it has (Nerd Font icons and 14 symbols such as U+2630, U+2665, U+23FB), then the platform: macOS `CTFontCreateForString` from the style's primary face (opened from its file, not by name: SF Mono's hidden family ".SF NS Mono" would open as Times New Roman, whose list has serif CJK fonts; SF Mono's own gives PingFang), Windows `IDWriteFontFallback::MapCharacters`, Linux fontconfig `FcFontSort`. Results are cached per cluster and style. |
 | Presentation | VS16, `Emoji_Presentation` characters, and ZWJ sequences, keycaps, skin tones and tags after an emoji base ask for colour: Apple Color Emoji / Segoe UI Emoji first, fontconfig `emoji` with `color=true` first (the monochrome Noto Emoji often sorts before the colour font). VS15 and text-default emoji characters (U+263A, U+2764) ask for monochrome: fontconfig `emoji` then the primary family with `color=false`, CoreText's cascade list skipping colour fonts, Segoe UI Symbol on Windows (DirectWrite's fallback alone answers with Segoe UI Emoji). ZWJ in other scripts (Indic, Arabic) stays with the text font. |
 | Shaping | `harfrust` 0.14 per run of cells with equal style and face, never across the cursor, empty cells or sprites. Each codepoint's cluster is its cell index, so every cluster starts at its own cell: ligatures (`calt`, `liga`) work and advances never drift. Default ignorables (variation selectors, ZWJ) are removed after shaping, so they never draw on their own. Single-glyph clusters from fallback fonts are centred in their 1 or 2 cells, and scaled down to them when wider. Shaped runs are cached by content. |
@@ -351,6 +381,8 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, presentation traces, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |
+| `kukka-render` unit tests `alloc_tests` | Steady-state frames make no heap allocation on the CPU side (rows, shaping, glyph lookups, overlays, timestamps, the badge, upload bookkeeping), drawn into a backend that only takes what it is given: scrolling, new content in every row, typing with overlays, timestamps and a badge. |
+| `kukka-render` `tests/scroll.rs` | Scrolling up and down moves rows instead of building them (`stats()`), drawing exactly what a fresh renderer draws; a second pane with the same font rasterizes nothing the first one has and draws the same pixels. |
 | `kukka-render` `tests/threads.rs` | Pane A rendering on one thread while pane B resizes and renders on another, offscreen everywhere and with real `CAMetalLayer` surfaces on macOS (the case that used to panic in `Surface::configure`). |
 | `kukka-render` unit tests | Atlas growth to the limit, LRU eviction, clearing; image premultiplication; a forced validation error failing the frame with `RenderError::Gpu` (no panic) and a destroyed device, each followed by a frame identical to the one before (the renderer started over, on a new device after the loss). |
 
@@ -386,4 +418,4 @@ regional letters, as everywhere on Windows.
 - Inline images larger than the GPU's texture limit (16384 px on current hardware) are
   cropped, so the core should downscale huge images when decoding (which also bounds their
   memory).
-- The system font list is scanned once per process; fonts installed later need a restart.
+- Font families are looked up once per process; fonts installed later need a restart.

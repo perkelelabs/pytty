@@ -134,6 +134,12 @@ final class TerminalView: NSView {
             let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
             surface = kukka_surface_new(core.handle, pane.raw, layerPtr, w, h, Float(scale))
             renderer.setSurface(surface)
+            // Until the first frame the layer shows the terminal's background (the renderer
+            // keeps it the frame's afterwards), so a new pane never flashes the window's grey.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.backgroundColor = backgroundColor.withAlphaComponent(min(core.windowOpacity, 1)).cgColor
+            CATransaction.commit()
         }
         setNeedsDraw()
     }
@@ -179,6 +185,14 @@ final class TerminalView: NSView {
         updateBlinkTimer()
     }
 
+    /// Renders the current frame again even if nothing changed: the window was hidden, so
+    /// what changed meanwhile never reached the screen.
+    func redraw() {
+        guard let surface else { return }
+        kukka_surface_redraw(surface)
+        renderer.wake()
+    }
+
     /// New output (the renderer was already woken off the main thread).
     func outputDidChange() {
         // The theme may have changed (appearance switch): keep the veil the background's colour.
@@ -193,7 +207,7 @@ final class TerminalView: NSView {
         let blinking = core.cursorBlinking(pane)
         if blinking, blinkTimer == nil {
             var on = true
-            blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     on.toggle()
@@ -201,6 +215,9 @@ final class TerminalView: NSView {
                     self.setNeedsDraw()
                 }
             }
+            // Lets the system wake for every pane's blink (and other timers) at once.
+            timer.tolerance = 0.05
+            blinkTimer = timer
         } else if !blinking, let timer = blinkTimer {
             timer.invalidate()
             blinkTimer = nil
@@ -253,10 +270,9 @@ final class TerminalView: NSView {
         CATransaction.commit()
     }
 
-    /// The terminal's background as of the last frame.
+    /// The terminal's background as of the last frame, else its colour scheme's.
     private var backgroundColor: NSColor {
-        guard let m = metrics else { return .black }
-        let rgb = m.background
+        let rgb = metrics?.background ?? kukka_app_pane_background(core.handle, pane.raw)
         return NSColor(srgbRed: CGFloat(rgb >> 16 & 0xff) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255,
                        blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
     }

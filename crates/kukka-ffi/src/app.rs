@@ -41,6 +41,23 @@ impl SendPtr {
     }
 }
 
+/// Starts, on background threads, what the first window would otherwise wait for: the GPU
+/// device and its pipelines (hundreds of ms with a cold shader cache) and the configured font
+/// at `scale` (the display's backing scale factor). Call it right after `kukka_app_new`,
+/// before any window exists.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_warm_up(app: *mut KukkaApp, scale: f32) {
+    let config = unsafe { self::app(app) }.ws.config();
+    // The work goes on without the handle.
+    drop(kukka_render::warm_up(
+        &config.font_config(config.font.size),
+        scale,
+    ));
+}
+
 /// Creates the app: loads the config file (`config_path`, or the platform default when
 /// NULL) and watches it for changes. Problems arrive as `KUKKA_EVENT_KIND_CONFIG_WARNING`
 /// events. Free with `kukka_app_free`.

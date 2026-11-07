@@ -40,9 +40,15 @@ final class TerminalWindows: CoreDelegate {
 
     init(core: Core) {
         self.core = core
-        core.delegate = self
         NotificationCenter.default.addObserver(
             self, selector: #selector(nativeTabsMayHaveChanged), name: NSWindow.didBecomeKeyNotification, object: nil)
+    }
+
+    /// Starts carrying out the core's events, the ones that came in so far first (the core
+    /// and its first shells start before AppKit; their windows wait for this).
+    func start() {
+        core.delegate = self
+        core.poll()
     }
 
     /// The pane keystrokes go to, if any terminal window is key.
@@ -51,6 +57,8 @@ final class TerminalWindows: CoreDelegate {
     }
 
     func view(for pane: PaneID) -> TerminalView? { paneViews[pane] }
+
+    var allViews: [TerminalView] { Array(paneViews.values) }
 
     func group(of pane: PaneID) -> WindowGroup? {
         groups.values.first { $0.layout?.panes.contains(pane) == true }

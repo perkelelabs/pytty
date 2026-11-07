@@ -43,8 +43,8 @@ pub(crate) struct Inner {
     force: bool,
     /// Last visible cursor cell, for the IME candidate window while the cursor blinks.
     cursor: (u16, u16, bool),
-    /// Input latency measurements (benchmarks).
-    pub(crate) latency: crate::latency::LatencyProbe,
+    /// Benchmark timings: input latency, first frames, frame pacing.
+    pub(crate) probes: crate::latency::Probes,
 }
 
 // SAFETY: `layer` is a CAMetalLayer the frontend keeps alive for the surface's lifetime;
@@ -65,8 +65,9 @@ pub struct KukkaGrid {
 
 /// The grid a new window should show: the pane's current size in cells (the config's
 /// `[window] columns/rows`, or the source pane's size for `new_window`) with the cell size
-/// the font has at `font_points` and `scale`. Lets the frontend size the native window
-/// before any renderer exists. All zero on failure.
+/// the pane's font has at `font_points` and `scale`. Lets the frontend size the native
+/// window before any renderer exists, from the fonts the renderers share (warmed up by
+/// `kukka_app_warm_up`). All zero on failure.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
@@ -81,11 +82,13 @@ pub unsafe extern "C" fn kukka_app_initial_grid(
     let Some(size) = app.ws.session(self::pane(pane)).map(|s| s.size()) else {
         return KukkaGrid::default();
     };
-    let font = app.ws.config().font_config(font_points);
-    let Some(fonts) = log_err("fonts", kukka_text::Fonts::new(&font, scale)) else {
+    let font = app
+        .ws
+        .config()
+        .profile_font_config(app.ws.pane_profile(self::pane(pane)), font_points);
+    let Some(m) = log_err("fonts", kukka_render::cell_metrics(&font, scale)) else {
         return KukkaGrid::default();
     };
-    let m = fonts.metrics();
     KukkaGrid {
         cols: size.cols,
         rows: size.rows,
@@ -93,6 +96,24 @@ pub unsafe extern "C" fn kukka_app_initial_grid(
         cell_height: m.cell_height,
         padding: (f32::from(app.ws.config().window.padding) * scale).round() as u32,
     }
+}
+
+/// The pane's background colour as 0xRRGGBB (its theme's, or what its program set), for
+/// the view to show before its first frame. Black for an unknown pane.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pane_background(app: *mut KukkaApp, pane: u64) -> u32 {
+    let app = unsafe { self::app(app) };
+    app.ws
+        .session(self::pane(pane))
+        .map_or(0, |s| rgb(s.colors().background))
+}
+
+/// 0xRRGGBB.
+fn rgb(c: kukka_core::frame_types::Rgb) -> u32 {
+    u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
 }
 
 /// Creates the surface for `pane`, drawing into `layer` (the view's `CAMetalLayer`) at
@@ -133,7 +154,7 @@ pub unsafe extern "C" fn kukka_surface_new(
         cell: (0, 0),
         force: true,
         cursor: (0, 0, false),
-        latency: Default::default(),
+        probes: crate::latency::Probes::new(),
     };
     Box::into_raw(Box::new(KukkaSurface {
         session,
@@ -172,6 +193,7 @@ impl Inner {
             )?;
             renderer.set_padding(Padding::uniform(self.padding));
             self.renderer = Some(renderer);
+            self.probes.timeline.renderer_ready();
             self.stale = true;
             self.font_stale = false;
         }
@@ -251,6 +273,16 @@ pub unsafe extern "C" fn kukka_surface_reload_font(
     }
 }
 
+/// Renders the pane again on the next draw even if nothing changed: its window was hidden,
+/// so the renderer skipped presenting what changed meanwhile.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_surface_redraw(surface: *mut KukkaSurface) {
+    unsafe { &*surface }.lock().force = true;
+}
+
 /// Applies pending size and font changes, brings the frame up to date and renders it if
 /// anything changed. Call it on every display refresh while it returns true; it returns
 /// whether the pane still needs rendering (more output arrived, or the program holds output
@@ -263,6 +295,7 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
     let surface = unsafe { &*surface };
     let mut guard = surface.lock();
     let s = &mut *guard;
+    s.probes.timeline.draw_started();
     if s.stale || s.font_stale || s.renderer.is_none() {
         s.update_renderer(&surface.session);
     }
@@ -276,7 +309,7 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
             && let Some(renderer) = s.renderer.as_mut()
         {
             s.force = false;
-            s.latency.check(&s.frame, s.cursor, renderer);
+            s.probes.frame(&s.frame, s.cursor, renderer);
             log_err("render", renderer.render(&s.frame));
         }
     }
@@ -320,9 +353,6 @@ pub unsafe extern "C" fn kukka_surface_metrics(surface: *mut KukkaSurface) -> Ku
         cursor_x: padding + u32::from(col) * cw,
         cursor_y: padding + u32::from(row) * ch,
         cursor_width: if wide { 2 * cw } else { cw },
-        background: {
-            let b = s.frame.background;
-            u32::from(b.r) << 16 | u32::from(b.g) << 8 | u32::from(b.b)
-        },
+        background: rgb(s.frame.background),
     }
 }

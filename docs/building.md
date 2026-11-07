@@ -62,10 +62,12 @@ in about a second after the build.
 | Lint (macOS) | `CARGO_TARGET_DIR=target/render cargo clippy -p kukka-text -p kukka-render --all-targets` |
 | Update macOS goldens after an intended visual change | `KUKKA_UPDATE_GOLDENS=1 CARGO_TARGET_DIR=target/render cargo test -p kukka-render --test golden` |
 | Render a sample frame to PNG | `CARGO_TARGET_DIR=target/render cargo run -p kukka-render --example frame_png -- out.png [--scene NAME] [--test-font] [--font FAMILY] [--scale 2]` |
-| Frame timings (200x60 cells) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example frame_png -- /tmp/busy.png --scene busy --bench 50` |
+| Frame timings (200x60 cells: new content in every row, scrolling, one row, cursor; CPU time and heap allocations per frame) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example frame_png -- /tmp/busy.png --scene busy --bench 300` |
+| Startup: font discovery, `Renderer::new` and first frame of two panes, with and without `warm_up` (fresh process each run; macOS draws into windowless `CAMetalLayer`s, no window) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example startup [-- --warm-up]` |
+| Live resize cost, 2560x1440 to 5120x2880 px in 120 steps (no window; `--offscreen` for the GPU time per frame) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example resize_bench [-- --transaction \| --offscreen]` |
 | Regenerate the Nerd Font icon rules and the built-in Symbols Nerd Font after a Nerd Fonts release (bump `VERSION`; downloads to `target/nerd-fonts`; check [licenses.md](licenses.md)) | `uv run crates/kukka-text/scripts/nerd_fonts.py` |
 | macOS: kukka's text weight against CoreText as Terminal.app draws it | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example text_parity -- /tmp/parity.png` |
-| macOS window: render time, present latency, live-resize gaps (opens a window that never takes focus; about 15 s) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]` |
+| macOS window: render time, present latency, live-resize gaps (opens a window that never takes focus, about 15 s: a GUI run, so in the Tart VM, `apps/macos/scripts/vm.sh`) | `CARGO_TARGET_DIR=target/render cargo run --release -p kukka-render --example window_bench [render|resize|panes|latency]` |
 | Windows type check + lint | `CARGO_TARGET_DIR=target/render-win cargo xwin clippy -p kukka-text -p kukka-render --all-targets --target x86_64-pc-windows-msvc` |
 | Linux test + lint (Docker, includes dmabuf export) | `scripts/linux.sh cargo test -p kukka-text -p kukka-render --target-dir /target/render` (and `cargo clippy ... --all-targets`) |
 | Update Windows goldens (no local Windows GPU: CI renders them) | download the `golden-diffs-x86_64-pc-windows-msvc` artifact of a run, check the `.diff.png`s, then copy each `<case>.actual.png` to `crates/kukka-render/tests/golden/windows/<case>.png` |
@@ -92,8 +94,10 @@ invalidate the host build cache.
 | Platform-independent tests (any host) | `cargo test -p kukka-windows` |
 | Scripted self-test on Windows (see [windows.md](windows.md#scripted-self-test-and-ci)) | `` $env:KUKKA_DEBUG_SCRIPT = "type echo ('ku' + 'kka')\n`nexpect kukka`nshot kukka.png`nquit"; target\windows\x86_64-pc-windows-msvc\debug\kukka.exe `` (typed text must not contain the expected output) |
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
-| Zip and per-user MSI (on Windows, after a release build and `fetch-conpty.sh <triple> release`; needs `dotnet tool install --global wix --version 7.0.0`, see [windows.md](windows.md#packaging)) | `$env:WIX_EULA = 'wix7'; apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
-| Install, self-test and uninstall an MSI (on Windows) | `apps/windows/packaging/test-install.ps1 -Msi dist\kukka-<version>-x64.msi -Out install-test` |
+| Installer and zip (on Windows, after a release build and `fetch-conpty.sh <triple> release`, see [windows.md](windows.md#packaging)) | `apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
+| Install, self-test, upgrade and uninstall it (on Windows) | `apps/windows/packaging/test-install.ps1 -Setup dist\kukka-setup-<version>-x64.exe -Out install-test` |
+| Installer logic tests (any host) | `cargo test -p kukka-setup` |
+| Installer from macOS (stage the files as `package.ps1` does, the payload-less build as `kukka-setup.exe` among them) | `KUKKA_SETUP_STAGE=<stage> CARGO_TARGET_DIR=target/windows cargo xwin build --release -p kukka-setup --target x86_64-pc-windows-msvc` |
 | Wine smoke run (starts without GPU, logs the pane screen, exits 0 after 4 s) | `KUKKA_SMOKE_EXIT_MS=4000 WINEPREFIX=/tmp/kukka-wine "$HOME/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64" target/windows/x86_64-pc-windows-msvc/debug/kukka.exe` |
 
 Output: `target/windows/<target>/<profile>/kukka.exe` (and `kukka-console.exe`, the console CLI
@@ -115,10 +119,15 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
 | Model unit tests (needs the xcframework once) | `swift test --package-path apps/macos` |
 | FFI unit tests | `CARGO_TARGET_DIR=target/macos cargo test -p kukka-ffi` |
 | Run | `open target/macos/app/debug/Kukka.app` |
-| Scripted smoke test + screenshots | `apps/macos/scripts/smoke.sh steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
-| macOS input latency, keypress to presented frame, idle and busy, wake draw off and on (bench build; results in `target/macos/latency/`) | `apps/macos/scripts/latency.sh [--no-build] [samples]` |
-| macOS behaviour checks with assertions (Ctrl-C interrupts the foreground program, ...) | `apps/macos/scripts/checks.sh` |
-| Performance benchmark (bench build, no focus) | `apps/macos/scripts/bench.sh`, see [performance.md](performance.md) |
+| Scripted smoke test + screenshots, in the Tart VM (all GUI runs go there, see [macos.md](macos.md#gui-runs-in-the-vm)) | `apps/macos/scripts/vm.sh smoke steps.txt`, see [macos.md](macos.md#verifying-debug-builds) |
+| macOS input latency, keypress to presented frame, idle and busy, wake draw off and on (bench build) | `apps/macos/scripts/vm.sh latency [samples]` |
+| macOS behaviour checks with assertions (Ctrl-C interrupts the foreground program, ...) | `apps/macos/scripts/vm.sh checks` |
+| Performance benchmark (bench build, no focus; VM numbers are relative only) | `apps/macos/scripts/vm.sh bench`, see [performance.md](performance.md) |
+
+The GUI scripts (`smoke.sh`, `checks.sh`, `bench.sh`, `latency.sh`) refuse to run on the
+host: `vm.sh <name>` runs them in the headless VM and copies the results to
+`target/macos/vm/<time>-<name>/`. `KUKKA_ALLOW_HOST_GUI=1` runs them on the host, only with
+the user's OK.
 
 `bundle.sh` runs `build-core.sh` first: cargo builds `kukka-ffi` into `target/macos`, then
 cbindgen regenerates `crates/kukka-ffi/include/kukka.h`. The first release build cross-builds

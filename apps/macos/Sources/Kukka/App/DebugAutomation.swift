@@ -40,11 +40,26 @@ import KukkaCore
 ///   corefocus           tell the core every window has focus (cursor blink, focus reports)
 ///                       without making any window key
 ///   mark:<path>         create the file (lets an outside script time things)
-///   mem:<path>          append "<label> footprint_mb resident_mb" (label after a space)
+///   mem:<path>          append "<label> footprint_mb resident_mb threads windows" (label
+///                       after a space)
 ///   latency:<n>:<path> input latency on the focused pane (scripts/latency.sh): n times type
 ///                       "x" after a random 40-140 ms, wait for the frame showing its echo to
 ///                       reach the display, erase it with DEL; appends "built_ms shown_ms"
 ///                       lines (key event to frame built, to frame on screen) to the file
+///   launch:<path>       waits (3 s max) for the first pane's prompt to be on screen, then
+///                       writes the launch milestones as "name ms" lines, ms after the
+///                       process started (scripts/bench.sh)
+///   newpane:<id>:<path> performs core action <id> (new_tab, split:right, new_window) and
+///                       waits (3 s max) for the new pane's prompt on screen; appends "<id>"
+///                       and ms after the action for each milestone of the new pane ("-": not
+///                       within 3 s)
+///   switch:<id>:<path>  performs core action <id> (previous_tab) and waits for the pane
+///                       focused then to render a frame; appends "<id> rendered=ms
+///                       on_screen=ms"
+///   scroll:<pt>:<n>:<path>  n trackpad scroll events of <pt> points each, one per display
+///                       refresh, over the focused pane; appends frames per event and the
+///                       intervals between frames rendered and between frames on screen
+///   wakedraw:<0|1>      whether an idle pane draws as soon as it wakes (KUKKA_WAKE_DRAW)
 ///   stats:<path>        append and reset the render thread's per-tick draw cost
 ///   menu:<path>         the menu bar (titles, shortcuts, enabled state) as text
 ///   import:iterm2       the Import from iTerm2 window (snapshots capture it; reads
@@ -63,33 +78,67 @@ enum DebugAutomation {
         run(steps[...], after: 1.0)
     }
 
-    private static func run(_ steps: ArraySlice<String>, after delay: Double, deadline: Date? = nil) {
+    private static func run(_ steps: ArraySlice<String>, after delay: Double) {
         guard let step = steps.first else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            if step.hasPrefix("latency:") {
-                // Runs on its own timers; the script continues when it is done.
-                let parts = step.dropFirst("latency:".count).split(separator: ":", maxSplits: 1)
+            let next = { run(steps.dropFirst(), after: 0) }
+            // Steps that wait for something call `next` when they are done.
+            let (verb, arg) = split(step)
+            switch verb {
+            case "latency":
+                // Runs on its own timers.
+                let parts = arg.split(separator: ":", maxSplits: 1)
                 guard parts.count == 2, let count = Int(parts[0]), let view = focusedView else {
                     NSLog("kukka debug: bad step \(step)")
-                    run(steps.dropFirst(), after: 0)
-                    return
+                    return next()
                 }
-                measureLatency(view, remaining: count, path: String(parts[1])) { run(steps.dropFirst(), after: 0) }
-                return
-            }
-            if step.hasPrefix("waitfile:") {
-                // Re-check every 50 ms without advancing until the file exists.
-                let path = String(step.dropFirst("waitfile:".count))
-                let limit = deadline ?? Date().addingTimeInterval(300)
-                if !FileManager.default.fileExists(atPath: path), Date() < limit {
-                    run(steps, after: 0.05, deadline: limit)
-                } else {
-                    run(steps.dropFirst(), after: 0)
+                measureLatency(view, remaining: count, path: String(parts[1]), done: next)
+            case "waitfile":
+                poll(timeout: 300, until: { FileManager.default.fileExists(atPath: arg) }, then: next)
+            case "launch":
+                awaitPrompt({ windows.allViews.first }) {
+                    writeLaunchTimeline(to: arg)
+                    next()
                 }
-                return
+            case "newpane":
+                let (action, path) = splitLast(arg)
+                measureNewPane(action, path: path, done: next)
+            case "switch":
+                let (action, path) = splitLast(arg)
+                measureSwitch(action, path: path, done: next)
+            case "scroll":
+                let parts = arg.split(separator: ":", maxSplits: 2)
+                guard parts.count == 3, let points = Double(parts[0]), let count = Int(parts[1]),
+                      let view = focusedView else {
+                    NSLog("kukka debug: bad step \(step)")
+                    return next()
+                }
+                measureScroll(view, points: points, count: count, path: String(parts[2]), done: next)
+            default:
+                run(steps.dropFirst(), after: perform(step))
             }
-            run(steps.dropFirst(), after: perform(step))
         }
+    }
+
+    /// `verb:arg` (the argument may contain more colons).
+    private static func split(_ step: String) -> (String, String) {
+        step.firstIndex(of: ":").map { (String(step[..<$0]), String(step[step.index(after: $0)...])) } ?? (step, "")
+    }
+
+    /// `action:path` where the action may contain colons (`split:right`).
+    private static func splitLast(_ arg: String) -> (String, String) {
+        arg.lastIndex(of: ":").map { (String(arg[..<$0]), String(arg[arg.index(after: $0)...])) } ?? (arg, "")
+    }
+
+    /// Checks `condition` every 50 ms until it holds or `timeout` seconds passed, then runs
+    /// `then`. (Timing steps read their times from the renderer, so polling adds no error.)
+    private static func poll(timeout: Double, until condition: @escaping () -> Bool, then: @escaping () -> Void) {
+        let limit = Date().addingTimeInterval(timeout)
+        func check() {
+            if condition() || Date() >= limit { return then() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
+        }
+        check()
     }
 
     private static var windows: TerminalWindows { AppDelegate.shared.windows }
@@ -110,9 +159,7 @@ enum DebugAutomation {
 
     /// Runs one step; returns how long to wait before the next.
     private static func perform(_ step: String) -> Double {
-        let (verb, arg) = step.firstIndex(of: ":").map {
-            (String(step[..<$0]), String(step[step.index(after: $0)...]))
-        } ?? (step, "")
+        let (verb, arg) = split(step)
         switch verb {
         case "core":
             guard let view = focusedView else {
@@ -263,6 +310,8 @@ enum DebugAutomation {
             append(memoryLine(label), to: path)
         case "stats":
             append(RenderStats.shared.takeSummary(), to: arg)
+        case "wakedraw":
+            PaneRenderer.wakeDraw.withLock { $0 = arg == "1" }
         case "problem":
             let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
             try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
@@ -313,6 +362,18 @@ enum DebugAutomation {
         guard kr == KERN_SUCCESS else { return "\(label) unavailable" }
         let mb = { (b: UInt64) in String(format: "%.1f", Double(b) / 1_048_576) }
         return "\(label) footprint_mb \(mb(info.phys_footprint)) resident_mb \(mb(info.resident_size))"
+            + " threads \(threadCount) windows \(NSApp.windows.count)"
+    }
+
+    /// Threads of this process (a closed pane must not leave its render thread behind).
+    private static var threadCount: Int {
+        var list: thread_act_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return -1 }
+        for i in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[i]) }
+        vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)),
+                      vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride))
+        return Int(count)
     }
 
     private static func type(_ text: String) {
@@ -331,6 +392,131 @@ enum DebugAutomation {
                 window.sendEvent(event)
             }
         }
+    }
+
+    private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+
+    /// Waits (3 s max) for the pane's prompt to be rendered, then (0.5 s max) on screen: in a
+    /// VM Metal reports no presentation times, so only the rendered milestones come.
+    private static func awaitPrompt(_ view: @escaping () -> TerminalView?, then: @escaping () -> Void) {
+        poll(timeout: 3, until: { (view()?.timeline?.content_render ?? 0) > 0 }) {
+            poll(timeout: 0.5, until: { (view()?.timeline?.content_present ?? 0) > 0 }, then: then)
+        }
+    }
+
+    /// Milliseconds from `t0` to `t`; "-" for what never happened.
+    private static func ms(_ t: UInt64, since t0: UInt64) -> String {
+        t == 0 ? "-" : String(format: "%.1f", (Double(t) - Double(t0)) / 1e6)
+    }
+
+    /// A pane's first frames, as milestones (`launch:`, `newpane:`).
+    private static func milestones(_ t: KukkaSurfaceTimeline) -> [(String, UInt64)] {
+        [("surface_created", t.created), ("first_draw", t.first_draw), ("renderer_ready", t.renderer_ready),
+         ("first_render", t.first_render), ("first_present", t.first_present),
+         ("prompt_render", t.content_render), ("prompt_present", t.content_present)]
+    }
+
+    /// The launch milestones, ms after the process started.
+    private static func writeLaunchTimeline(to path: String) {
+        guard let start = LaunchTrace.processStart else { return }
+        let marks = [("exec", start)] + LaunchTrace.marks.map { ($0.name, $0.ns) }
+            + ((windows.allViews.first?.timeline).map(milestones) ?? [])
+        let out = marks.map { "\($0.0) \(ms($0.1, since: start))" }.joined(separator: "\n")
+        try? (out + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    /// From a core action to the new pane's first frames (new tab, split, window).
+    private static func measureNewPane(_ action: String, path: String, done: @escaping () -> Void) {
+        guard let view = focusedView else { return done() }
+        let existing = Set(windows.allViews.map(\.pane))
+        let t0 = now()
+        view.core.perform(action, pane: view.pane)
+        let performed = now()
+        let fresh = { windows.allViews.first { !existing.contains($0.pane) } }
+        awaitPrompt(fresh) {
+            let marks = [("action_returned", performed)] + ((fresh()?.timeline).map(milestones) ?? [])
+            append(([action] + marks.map { "\($0.0)=\(ms($0.1, since: t0))" }).joined(separator: " "), to: path)
+            done()
+        }
+    }
+
+    /// From a core action to the next frame on screen of the pane focused afterwards (tab
+    /// switch).
+    private static func measureSwitch(_ action: String, path: String, done: @escaping () -> Void) {
+        guard let view = focusedView else { return done() }
+        let old = view.pane, core = view.core, window = core.window(of: old)
+        let surfaces = windows.allViews.compactMap(\.surface)
+        for surface in surfaces { kukka_surface_debug_record_presents(surface, true) }
+        let t0 = now()
+        core.perform(action, pane: old)
+        var frame: Frame?
+        poll(timeout: 2, until: {
+            guard let pane = core.focusedPane(window), pane != old,
+                  let surface = windows.view(for: pane)?.surface else { return false }
+            frame = frame ?? frames(surface).first { $0.rendered > t0 }
+            return frame != nil
+        }) {
+            for surface in surfaces {
+                kukka_surface_debug_record_presents(surface, false)
+                _ = frames(surface)
+            }
+            append("\(action) rendered=\(ms(frame?.rendered ?? 0, since: t0)) on_screen=\(ms(frame?.presented ?? 0, since: t0))", to: path)
+            done()
+        }
+    }
+
+    private struct Frame {
+        var rendered: UInt64
+        /// 0: not reported (in a VM).
+        var presented: UInt64
+    }
+
+    /// The frames recorded for `surface` since the last call: when each was rendered and
+    /// reached the display (ns; a frame comes once its display time did, or 100 ms late).
+    private static func frames(_ surface: OpaquePointer) -> [Frame] {
+        guard let raw = kukka_surface_debug_presents_take(surface) else { return [] }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw).split(separator: "\n").compactMap { line in
+            let v = line.split(separator: " ").compactMap { UInt64($0) }
+            return v.count == 2 ? Frame(rendered: v[0], presented: v[1]) : nil
+        }
+    }
+
+    /// Trackpad scrolling: one scroll event per display refresh (from a display link on the
+    /// main thread, as AppKit delivers trackpad events), then the intervals between the
+    /// frames rendered and between the ones that reached the display.
+    private static func measureScroll(_ view: TerminalView, points: Double, count: Int, path: String,
+                                      done: @escaping () -> Void) {
+        guard let surface = view.surface else { return done() }
+        kukka_surface_debug_record_presents(surface, true)
+        let driver = ScrollDriver(view: view, points: points, count: count) {
+            // Let the last frames reach the display.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                kukka_surface_debug_record_presents(surface, false)
+                let recorded = frames(surface)
+                func spread(_ times: [UInt64]) -> String {
+                    let intervals = zip(times.dropFirst(), times).map { Double($0 - $1) / 1e6 }.sorted()
+                    guard let longest = intervals.last else { return "-" }
+                    func q(_ p: Double) -> String {
+                        String(format: "%.2f", intervals[min(intervals.count - 1, Int(Double(intervals.count) * p))])
+                    }
+                    return "p50 \(q(0.5)) p90 \(q(0.9)) p99 \(q(0.99)) max \(String(format: "%.2f", longest)) ms"
+                        + ", over 1.5 refreshes \(intervals.filter { $0 > 1.5 * refresh(view) }.count)"
+                }
+                let shown = recorded.map(\.presented).filter { $0 > 0 }
+                append("scroll \(points) pt x \(count): \(recorded.count) frames"
+                    + " (\(String(format: "%.2f", Double(recorded.count) / Double(count))) per event);"
+                    + " rendered every \(spread(recorded.map(\.rendered))); on screen every \(spread(shown))", to: path)
+                done()
+            }
+        }
+        driver.start()
+    }
+
+    /// The refresh interval of the view's display, ms.
+    private static func refresh(_ view: NSView) -> Double {
+        let fps = view.window?.screen?.maximumFramesPerSecond ?? 60
+        return 1000 / Double(max(fps, 1))
     }
 
     /// One latency sample per call: after a random pause (so samples do not lock to vsync)
@@ -416,6 +602,52 @@ enum DebugAutomation {
         }
         let rep = NSBitmapImageRep(cgImage: image)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: path))
+    }
+}
+
+extension TerminalView {
+    /// When this pane's first frames were rendered and shown.
+    var timeline: KukkaSurfaceTimeline? { surface.map { kukka_surface_debug_timeline($0) } }
+}
+
+/// Sends `count` precise (trackpad) scroll events of `points` each to a view, one per
+/// refresh of the view's display.
+private final class ScrollDriver: NSObject {
+    private let view: TerminalView
+    private let points: Double
+    private var remaining: Int
+    private let done: () -> Void
+    private var link: CADisplayLink?
+    /// Keeps the driver alive while its link runs.
+    private static var running: Set<ScrollDriver> = []
+
+    init(view: TerminalView, points: Double, count: Int, done: @escaping () -> Void) {
+        self.view = view
+        self.points = points
+        remaining = count
+        self.done = done
+    }
+
+    func start() {
+        Self.running.insert(self)
+        let link = view.displayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard remaining > 0, let window = view.window,
+              let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                               wheel1: Int32(points.rounded()), wheel2: 0, wheel3: 0) else {
+            link.invalidate()
+            Self.running.remove(self)
+            return done()
+        }
+        remaining -= 1
+        cg.location = window.convertPoint(toScreen: view.convert(NSPoint(x: 50, y: 50), to: nil))
+        // A gesture in progress, as a trackpad sends it.
+        cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
+        if let event = NSEvent(cgEvent: cg) { view.scrollWheel(with: event) }
     }
 }
 #endif

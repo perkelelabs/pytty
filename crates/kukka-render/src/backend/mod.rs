@@ -94,8 +94,8 @@ pub(crate) struct Uniforms {
 /// quads.
 pub(crate) struct DrawList<'a> {
     pub uniforms: Uniforms,
-    /// Quad count of each row slot.
-    pub row_lengths: &'a [u32],
+    /// Per row of the grid: the slot holding its quads and their count.
+    pub rows: &'a [(u32, u32)],
     pub under: &'a [Quad],
     pub over: &'a [Quad],
     /// Images per [`ImageLayer`], each in drawing order.
@@ -110,19 +110,45 @@ pub(crate) struct DrawList<'a> {
 #[cfg(target_os = "macos")]
 pub(crate) type PresentTrace = Box<dyn FnOnce(f64) + Send>;
 
-/// GPU errors raised on this thread while the scope is open (see [`Backend::error_scope`]).
-pub(crate) struct ErrorScope(Box<dyn FnOnce() -> Option<String>>);
+pub(crate) use self::wgpu::ErrorScope;
 
-impl ErrorScope {
-    /// Closes the scope; the first error raised while it was open.
-    pub fn finish(self) -> Option<String> {
-        (self.0)()
-    }
+/// The GPU textures of a glyph atlas the renderers on one device share
+/// ([`crate::text::SharedText`]).
+pub(crate) trait AtlasStore: Send {
+    /// The device the textures are on (see [`Backend::device_id`]).
+    fn device_id(&self) -> u64;
+
+    /// Creates or grows an atlas texture, keeping its contents.
+    fn resize(&mut self, kind: AtlasKind, size: u32);
+
+    fn upload(&mut self, kind: AtlasKind, origin: [u32; 2], size: [u32; 2], data: &[u8]);
+
+    /// Sends what was recorded since the last call to the GPU now: renderers of other panes
+    /// may draw with the new glyphs as soon as the atlas is unlocked, and everything they
+    /// submit after that runs after this.
+    fn submit(&mut self);
+
+    /// GPU buffers and textures created so far.
+    fn allocations(&self) -> u64;
+
+    /// Bytes of the textures.
+    fn bytes(&self) -> u64;
+
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 pub(crate) trait Backend: Send {
     /// Largest texture side the device supports.
     fn max_texture_size(&self) -> u32;
+
+    /// Identifies the GPU device: atlas stores work with the backends of their device only.
+    fn device_id(&self) -> u64;
+
+    /// Empty atlas textures on this backend's device.
+    fn new_atlas_store(&self) -> Box<dyn AtlasStore>;
+
+    /// Draws glyphs from `store`'s textures from now on (a store of this device).
+    fn use_atlas(&mut self, store: &dyn AtlasStore);
 
     /// Collects the GPU errors (validation, out of memory, internal) of the work that follows
     /// on this thread until the scope is finished, instead of failing elsewhere.
@@ -146,22 +172,23 @@ pub(crate) trait Backend: Send {
     /// GPU buffers and textures created so far (see [`crate::Renderer::gpu_allocations`]).
     fn gpu_allocations(&self) -> u64;
 
+    /// Bytes of GPU memory held: buffers, textures and the frames rendered into.
+    fn gpu_memory(&self) -> u64;
+
+    /// Lets go of memory kept for bursts of output (see [`crate::Renderer::trim`]).
+    fn trim(&mut self);
+
     fn resize(&mut self, width: u32, height: u32);
-
-    /// Creates or grows an atlas texture, keeping its contents.
-    fn resize_atlas(&mut self, kind: AtlasKind, size: u32);
-
-    fn upload_atlas(&mut self, kind: AtlasKind, origin: [u32; 2], size: [u32; 2], data: &[u8]);
 
     /// Reallocates per-cell backgrounds and row slots for a new grid. `row_capacity` is the
     /// number of quads each row slot holds.
     fn resize_grid(&mut self, cols: u16, rows: u16, row_capacity: u32);
 
-    /// Writes the sRGB + alpha backgrounds of one row.
-    fn upload_backgrounds(&mut self, row: u16, colors: &[[u8; 4]]);
+    /// Writes the sRGB + alpha backgrounds (a texel per cell) of the rows from `first` on.
+    fn upload_backgrounds(&mut self, first: u16, rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>);
 
-    /// Writes the quads of one row slot (at most `row_capacity`).
-    fn upload_row(&mut self, row: u16, quads: &[Quad]);
+    /// Writes the quads of the row slots from `first` on (at most `row_capacity` each).
+    fn upload_slots(&mut self, first: u32, slots: &mut dyn ExactSizeIterator<Item = &[Quad]>);
 
     /// Uploads an image; `mipmapped` prepares it for drawing much smaller than its size
     /// (background images).
@@ -198,8 +225,18 @@ impl Backend for Unavailable {
         2048
     }
 
+    fn device_id(&self) -> u64 {
+        0
+    }
+
+    fn new_atlas_store(&self) -> Box<dyn AtlasStore> {
+        Box::new(Unavailable)
+    }
+
+    fn use_atlas(&mut self, _: &dyn AtlasStore) {}
+
     fn error_scope(&self) -> ErrorScope {
-        ErrorScope(Box::new(|| None))
+        ErrorScope::none()
     }
 
     fn device_lost(&self) -> bool {
@@ -219,17 +256,19 @@ impl Backend for Unavailable {
         0
     }
 
+    fn gpu_memory(&self) -> u64 {
+        0
+    }
+
+    fn trim(&mut self) {}
+
     fn resize(&mut self, _: u32, _: u32) {}
-
-    fn resize_atlas(&mut self, _: AtlasKind, _: u32) {}
-
-    fn upload_atlas(&mut self, _: AtlasKind, _: [u32; 2], _: [u32; 2], _: &[u8]) {}
 
     fn resize_grid(&mut self, _: u16, _: u16, _: u32) {}
 
-    fn upload_backgrounds(&mut self, _: u16, _: &[[u8; 4]]) {}
+    fn upload_backgrounds(&mut self, _: u16, _: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>) {}
 
-    fn upload_row(&mut self, _: u16, _: &[Quad]) {}
+    fn upload_slots(&mut self, _: u32, _: &mut dyn ExactSizeIterator<Item = &[Quad]>) {}
 
     fn upload_image(&mut self, _: &ImageData, _: bool) {}
 
@@ -256,6 +295,30 @@ impl Backend for Unavailable {
 
     #[cfg(target_os = "linux")]
     fn release_dmabuf(&mut self, _: u64) {}
+}
+
+impl AtlasStore for Unavailable {
+    fn device_id(&self) -> u64 {
+        0
+    }
+
+    fn resize(&mut self, _: AtlasKind, _: u32) {}
+
+    fn upload(&mut self, _: AtlasKind, _: [u32; 2], _: [u32; 2], _: &[u8]) {}
+
+    fn submit(&mut self) {}
+
+    fn allocations(&self) -> u64 {
+        0
+    }
+
+    fn bytes(&self) -> u64 {
+        0
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 /// Converts straight-alpha sRGB RGBA8 to alpha premultiplied in linear light, still

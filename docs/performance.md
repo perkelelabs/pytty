@@ -4,6 +4,10 @@ Speed is the main reason people leave iTerm2, so it is measured, not assumed. Ru
 `apps/macos/scripts/bench.sh` (macOS; `--no-build` reuses the last bench build). It drives
 the release-optimized `bench` build of Kukka.app through `DebugAutomation` in no-focus smoke
 mode (it never takes the keyboard) and writes everything to `target/macos/bench/<time>/`.
+GUI runs happen in the Tart VM: `apps/macos/scripts/vm.sh bench` (results in
+`target/macos/vm/<time>-bench/`). VM numbers are relative only (paravirtualized GPU, no
+presented times): compare builds in the VM, measure absolute numbers on real hardware only
+with the user's OK ([macOS](macos.md#gui-runs-in-the-vm)).
 On Linux, `scripts/linux.sh bench` runs the same phases in Docker ([Linux](#linux)).
 
 ## What it measures
@@ -105,14 +109,12 @@ a quiet machine before drawing conclusions from p99/max.
 
 - **The render thread mostly waits for a drawable.** About half to two thirds of its samples
   are in `-[CAMetalLayer nextDrawable]` (2 drawables, FIFO): each tick waits for the
-  compositor to release the previous frame. With one pane that is just vsync pacing. All
-  panes share one render thread, so several panes with heavy output wait for each other's
-  drawables (wall time p99 22 to 26 ms, max 30 to 97 ms). Per-pane render threads would fix
-  it, but the renderers share one wgpu device and configuring a surface while another thread
-  submits fails in wgpu, so this needs a render-side answer (non-blocking acquire, or safe
-  per-surface threading).
+  compositor to release the previous frame. With one pane that is just vsync pacing. Fixed
+  since: drawables are fetched ahead on a helper thread and every pane has its own render
+  thread ([rendering.md](rendering.md#macos-surfacetargetmetallayer)).
 - **Transient GPU memory during sustained output** (+150 MB for about 5 s), consistent with
-  per-frame staging allocations; a reused staging buffer would avoid it.
+  per-frame staging allocations. Fixed since: uploads go through a persistent staging ring,
+  which small frames shrink again ([Renderer](#renderer)).
 
 ## Changes made because of these numbers
 
@@ -124,6 +126,85 @@ a quiet machine before drawing conclusions from p99/max.
   four times a second instead of on every output notification.
 - All GPU work for a pane happens inside its render-thread tick, so resizes and font changes
   on the main thread only record the change.
+
+## Renderer
+
+The renderer's own costs, from its examples (commands in [building.md](building.md#renderer)),
+on an Apple M5 Pro, macOS 26.4, release builds, 2026-11-07. The machine was shared with other
+builds (load average 13 to 60), so the previous version (before) and this one (after) ran
+interleaved: ranges over 5 runs on the quietest stretch, or medians of 8 (ranges in
+brackets); "at load 40" marks medians taken while other builds saturated the machine.
+
+### Launch and new panes
+
+`startup`: a fresh process per run, panes drawing into windowless `CAMetalLayer`s (the app's
+path, no window), warm system shader cache unless noted.
+
+| | Before | After |
+|---|---|---|
+| First font set (`Fonts::new`) | 20 to 23 ms (650 ms median at load 40): fontique scans every system font (it reads every font file on macOS) | 5.3 to 5.7 ms (27 ms at load 40): CoreText finds the configured family; no scan |
+| First `Renderer::new`, fonts already found | 4.9 to 5.3 ms; 345 ms to 1.4 s the first time a new build runs (cold Metal shader cache) | 4.7 to 5.5 ms (the same device and pipeline work) |
+| Critical path to the first frame (`warm_up` running while the window is made) | 28 to 31 ms: fonts, `Renderer::new` and the first frame all on it | `Renderer::new` 0.2 ms + first frame 1.4 to 1.7 ms (mostly Core Animation allocating the first drawable); the warm-up itself took 11 to 13 ms on its threads |
+| Second pane: `Renderer::new` + first frame | 1.7 to 2.0 + 0.8 to 1.0 ms (pipelines compiled again, its glyphs rasterized again) | 0.1 to 0.2 + 0.3 to 0.5 ms |
+
+On a busy machine (load 40 to 60, medians of 8) the difference grows: the critical path was
+fonts 233 ms + `Renderer::new` 101 ms + first frame 57 ms before, and is `Renderer::new`
+0.4 ms + first frame 3.2 ms after warm-up (which itself took 39 ms); a second pane went from
+44 + 22 ms to 0.3 + 0.9 ms.
+
+What changed: fonts are found by family in the platform's database (fontique's scan only as a
+last resort); `warm_up` creates the device, compiles every pipeline and rasterizes and uploads
+ASCII on background threads at launch, and the window device stays for the process; pipelines,
+layouts and samplers exist once per device and output format instead of once per pane (on
+Metal each pipeline stage is its own MSL compile: a pane compiled 10, now the first renderer
+compiles 4 and the rest on first use, or the warm-up all of them); one font set and glyph
+atlas per font and scale serves every pane, so a new pane rasterizes nothing that another one
+already shows.
+
+### Frames
+
+`frame_png --scene busy --bench 300`: 200x60 cells of code at 2x (3232x1892 px, offscreen),
+CPU time per `render` (building, uploading, encoding, submitting) and heap allocations per
+frame, wgpu's included.
+
+| | Before: mean, p99 | After: mean, p99 |
+|---|---|---|
+| New content in every row (heavy output) | 355 µs, 666 µs; 421 allocations | 247 µs, 553 µs; 73 allocations |
+| Scrolling by a line (every row moves, one is new) | 354 µs, 490 µs; 420 allocations | 94 µs, 142 µs (103 to 254); 72 allocations |
+| One changed row (typing) | 42 µs, 87 µs; 73 allocations | 42 µs, 84 µs; 72 allocations |
+| Cursor move | 45 µs, 108 µs; 73 allocations | 38 µs, 60 µs; 72 allocations |
+
+The renderer's own CPU side makes no heap allocation in steady-state frames
+(`src/alloc_tests.rs`); the remaining 72 per frame are wgpu's and Metal's (encoder, render
+pass, submission, buffer mapping). What changed: rows are matched by content, so scrolled
+rows move (their quads are relative to the row, in a GPU slot of their own, drawn at the row
+the vertex range names) instead of being shaped and uploaded again; consecutive slots and
+background rows go up in one copy each instead of two copies per row (each costs microseconds
+of Metal blit encoding); a direct-mapped cache of recent glyphs sits in front of the atlas's
+hash map; runs are shaped from an iterator instead of a vector per row, and timestamps, the IME
+composition, badges and GPU error scopes reuse their memory.
+
+### Memory
+
+`gpu_memory()`: a 200x60-cell pane at 2x holds 25 MB (24.5 MB of it the frame it renders into)
+after small frames and 33.5 MB right after a burst of full redraws: the upload ring grows by
+about 8 MB and the first small frames (typing, a cursor blink, scrolling) let it go again;
+before, it stayed until the pane closed. `Renderer::trim()` lets it go at once (a hidden or
+idle pane). The glyph atlas (2.1 MB for code in one font) is shared by every pane with that
+font; before, each pane had its own (2 MB to start, more with emoji or CJK). In a window the
+two drawables dominate: 8 bytes per pixel, 118 MB at 5K.
+
+### Live resize
+
+`resize_bench`: 2560x1440 to 5120x2880 px (5K) in 120 steps, a full screen of code built anew
+for each grid size. CPU per step 0.64 to 0.75 ms (before 0.80 to 0.88 ms), well inside the
+8.3 ms of a 120 Hz refresh; on the GPU a 5K frame takes about 0.9 ms (offscreen median; other
+GPU users on the machine make the tail long). Without a window Core Animation hands out new
+drawables only about 60 times a second, so the wall time per step there (16.5 ms, before and
+after) is not the app's. Whether a large window shows strips while resizing at 120 Hz needs a
+window on a large display (`window_bench resize`, macOS VM): not measured here; the renderer
+part of each step is the CPU time above, and the frontend draws it inside the resize's Core
+Animation transaction ([rendering.md](rendering.md#latency-and-live-resize-measured)).
 
 ## Linux
 

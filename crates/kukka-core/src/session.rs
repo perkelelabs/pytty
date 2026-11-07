@@ -9,7 +9,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -41,7 +41,22 @@ pub type Wakeup = Arc<dyn Fn() + Send + Sync>;
 
 /// Rendering stays paused for synchronized output (DECSET 2026) at most this long.
 const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
-const READ_BUFFER: usize = 64 * 1024;
+/// Bytes per PTY read: more than PTYs hand out at once (1 KiB on macOS, 4 KiB on Linux).
+const READ_BUFFER: usize = 16 * 1024;
+/// A read this large means output floods in (a full read on macOS): the parser thread
+/// takes over parsing ([`Pipeline`]).
+const FLOOD_READ: usize = 1024;
+/// While output floods in, the parser takes it this much at a time, or after this long.
+const BATCH: usize = 16 * 1024;
+const BATCH_WAIT: Duration = Duration::from_millis(1);
+/// Output waiting for the parser, at most; past it the reader waits too.
+const MAX_BACKLOG: usize = 1 << 20;
+/// The parser parses this much per terminal lock, so frames and input get in between.
+const PARSE_PIECE: usize = 64 * 1024;
+/// After output paused this long the reader parses again itself, and after this long
+/// without a flood the parser thread ends.
+const HANDBACK: Duration = Duration::from_millis(5);
+const PARSER_LINGER: Duration = Duration::from_secs(10);
 const WHEEL_LINES: isize = 3;
 /// How long the exit report waits for the child's remaining output.
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -365,8 +380,13 @@ struct Shared {
     wakeup_pending: AtomicBool,
     /// Something visible changed since the last `fill_frame`.
     render_dirty: AtomicBool,
+    /// The frontend was woken for `render_dirty` since the last `fill_frame`: more output
+    /// before that frame wakes nobody (one wakeup per frame, not per read).
+    dirty_notified: AtomicBool,
     /// When the current render hold began.
     hold_since: Mutex<Option<Instant>>,
+    /// `hold_since` is set: reads check this instead of taking its lock.
+    holding: AtomicBool,
     /// Set when the reader hit end of file: everything the child wrote has been parsed.
     reader_done: Mutex<bool>,
     reader_done_cv: Condvar,
@@ -378,8 +398,10 @@ struct Shared {
     status: Mutex<StatusTracker>,
     clipboard: Mutex<ClipboardReads>,
     remote: Mutex<HostTracker>,
-    /// When the program last wrote output, for compressing the scrollback of idle sessions.
-    last_output: Mutex<Instant>,
+    /// Reads of output so far, for telling idle sessions ([`Compressor`]).
+    output_count: AtomicU64,
+    /// Output arrived since the scrollback was last compressed.
+    compress_due: AtomicBool,
     /// tmux control mode runs on this session's PTY ([`crate::tmux`]).
     tmux: Mutex<Option<Arc<Gateway>>>,
     downloads_denied: AtomicBool,
@@ -428,7 +450,9 @@ impl Shared {
             wakeup: RwLock::new(wakeup),
             wakeup_pending: AtomicBool::new(false),
             render_dirty: AtomicBool::new(true),
+            dirty_notified: AtomicBool::new(false),
             hold_since: Mutex::new(None),
+            holding: AtomicBool::new(false),
             reader_done: Mutex::new(false),
             reader_done_cv: Condvar::new(),
             searching: AtomicBool::new(false),
@@ -444,7 +468,9 @@ impl Shared {
                 writes: true,
                 pending: Vec::new(),
             }),
-            last_output: Mutex::new(Instant::now()),
+            output_count: AtomicU64::new(0),
+            // A new session's first pass finds what a restored snapshot brought.
+            compress_due: AtomicBool::new(true),
             remote: Mutex::new(HostTracker::default()),
             tmux: Mutex::new(None),
             downloads_denied: AtomicBool::new(false),
@@ -475,8 +501,9 @@ impl Shared {
     }
 
     /// Compress the scrollback a bounded step at a time, handing the terminal to the reader
-    /// and renderer in between, until done or (with `only_while_idle`) output arrives.
-    fn compress_scrollback(&self, only_while_idle: bool) {
+    /// and renderer in between, until done or, with `until_output` (the output count when
+    /// it started), more output arrives.
+    fn compress_scrollback(&self, until_output: Option<u64>) {
         loop {
             let more = {
                 let mut vt = self.vt.lock();
@@ -484,20 +511,31 @@ impl Shared {
                 MutexGuard::unlock_fair(vt);
                 more
             };
-            if !more || (only_while_idle && !self.idle()) {
+            let output = until_output
+                .is_some_and(|seen| self.output_count.load(Ordering::Acquire) != seen);
+            if !more || output {
                 return;
             }
         }
     }
 
-    /// No output for [`COMPRESS_AFTER_IDLE`].
-    fn idle(&self) -> bool {
-        self.last_output.lock().elapsed() >= COMPRESS_AFTER_IDLE
+    /// Output arrived: counted, and the compressor told the first time since it last
+    /// looked. A couple of atomics: this runs for every read.
+    fn output_arrived(&self) {
+        self.output_count.fetch_add(1, Ordering::AcqRel);
+        if !self.compress_due.load(Ordering::Acquire)
+            && !self.compress_due.swap(true, Ordering::AcqRel)
+        {
+            Compressor::wake();
+        }
     }
 
     /// Turn the engine's events into session events: command timing, long-command
     /// notifications.
     fn vt_events(&self, events: Vec<VtEvent>) {
+        if events.is_empty() {
+            return;
+        }
         let mut out = Vec::new();
         let mut status_changed = false;
         let mut commands = self.commands.lock();
@@ -616,10 +654,14 @@ impl Shared {
         }
     }
 
-    /// Something visible changed: render again and tell the frontend.
+    /// Something visible changed: render again, and tell the frontend unless it was told
+    /// since its last frame. (`fill_frame` clears the flags in the same order before it
+    /// looks: a change either makes that frame or wakes the frontend again.)
     fn mark_dirty(&self) {
-        self.render_dirty.store(true, Ordering::Release);
-        self.notify();
+        self.render_dirty.store(true, Ordering::SeqCst);
+        if !self.dirty_notified.swap(true, Ordering::SeqCst) {
+            self.notify();
+        }
     }
 
     /// Queue an event that replaces one of its kind the frontend has not picked up yet
@@ -661,8 +703,11 @@ impl Shared {
 
     /// Record the render-hold state after parsing; returns whether to render now.
     fn update_hold(&self, held: bool) -> bool {
+        if !held && !self.holding.load(Ordering::Acquire) {
+            return true;
+        }
         let mut since = self.hold_since.lock();
-        match (held, *since) {
+        let render = match (held, *since) {
             (false, _) => {
                 *since = None;
                 true
@@ -672,7 +717,9 @@ impl Shared {
                 false
             }
             (true, Some(start)) => start.elapsed() >= RENDER_HOLD_TIMEOUT,
-        }
+        };
+        self.holding.store(since.is_some(), Ordering::Release);
+        render
     }
 
     fn hold_active(&self) -> bool {
@@ -758,7 +805,7 @@ impl OutputSink {
         let Some(shared) = self.0.upgrade() else {
             return;
         };
-        *shared.last_output.lock() = Instant::now();
+        shared.output_arrived();
         while !bytes.is_empty() {
             let (used, _) = process_output(&shared, bytes, None);
             bytes = &bytes[used..];
@@ -797,14 +844,8 @@ impl Session {
         let shared = configured_shared(vt, wakeup, &config);
         let (input, input_rx) = mpsc::channel::<Vec<u8>>();
         let child = Arc::new(pty.child);
-        spawn_thread("kukka-pty-reader", {
-            let shared = shared.clone();
-            let replies = input.clone();
-            move || {
-                read_loop(pty.reader, &shared, &replies);
-                shared.finish_reading();
-            }
-        })?;
+        let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone()));
+        spawn_thread("kukka-pty-reader", move || pipeline.read_loop(pty.reader))?;
         spawn_thread("kukka-pty-writer", move || {
             write_loop(pty.writer, &input_rx)
         })?;
@@ -927,8 +968,15 @@ impl Session {
     /// Send raw bytes to the child. Not while it runs tmux control mode, where input is
     /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
-        if !bytes.is_empty() && self.shared.tmux.lock().is_none() {
-            let _ = self.input.send(bytes.to_vec());
+        if !bytes.is_empty() {
+            self.send(bytes.to_vec());
+        }
+    }
+
+    /// [`Session::write`] without a copy.
+    fn send(&self, bytes: Vec<u8>) {
+        if self.shared.tmux.lock().is_none() {
+            let _ = self.input.send(bytes);
         }
     }
 
@@ -943,19 +991,20 @@ impl Session {
             return Ok(true);
         }
         let mut bytes = Vec::new();
-        {
+        let scrolled = {
             let mut vt = self.shared.vt.lock();
             vt.encode_key(event, &mut bytes)?;
-            if !bytes.is_empty() && event.action != KeyAction::Release {
-                vt.scroll(Scroll::Bottom);
-            }
-        }
+            !bytes.is_empty() && event.action != KeyAction::Release && vt.scroll_to_bottom()
+        };
         if bytes.is_empty() {
             return Ok(false);
         }
-        self.write(&bytes);
+        self.send(bytes);
         self.shared.update_status(StatusTracker::seen);
-        self.shared.mark_dirty();
+        // The echo renders when it arrives; only a view scrolled back needs a frame now.
+        if scrolled {
+            self.shared.mark_dirty();
+        }
         Ok(true)
     }
 
@@ -1245,7 +1294,8 @@ impl Session {
         self.cursor_blinking.load(Ordering::Acquire)
     }
 
-    /// Resize the grid (the primary screen reflows) and the PTY.
+    /// Resize the grid (the primary screen reflows) and the PTY. The size it has already
+    /// changes nothing.
     pub fn resize(&self, size: GridSize) -> Result<()> {
         let size = GridSize {
             cols: size.cols.max(1),
@@ -1254,7 +1304,12 @@ impl Session {
         };
         match &self.program {
             Program::Pty { master, .. } => {
-                self.shared.vt.lock().resize(size)?;
+                let mut vt = self.shared.vt.lock();
+                if vt.size() == size {
+                    return Ok(());
+                }
+                vt.resize(size)?;
+                drop(vt);
                 master.resize(pty_size(size))?;
             }
             // tmux decides the grid: the view's size is for the tmux client to make room for,
@@ -1429,7 +1484,7 @@ impl Session {
     /// Compress the scrollback now, all of it (idle sessions are compressed in the
     /// background anyway): on a low-memory warning from the system.
     pub fn compress_scrollback(&self) {
-        self.shared.compress_scrollback(false);
+        self.shared.compress_scrollback(None);
     }
 
     /// The terminal's contents (screen, scrollback) as an engine snapshot, for
@@ -1839,6 +1894,7 @@ impl Session {
     pub fn close(&self) {
         // No wakeups once this returns: the frontend may free what the callback refers to.
         *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
         self.hangup();
     }
 
@@ -1864,7 +1920,9 @@ impl Session {
     /// captured; building the frame happens without it, and input calls do not wait for it.
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
-        self.shared.render_dirty.store(false, Ordering::Release);
+        // In this order, the reverse of `mark_dirty`'s (see there).
+        self.shared.render_dirty.store(false, Ordering::SeqCst);
+        self.shared.dirty_notified.store(false, Ordering::SeqCst);
         let (focused, cursor_blink_on, hover, preedit) = {
             let input = self.pointer.lock();
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
@@ -1972,33 +2030,74 @@ fn human_duration(duration: Duration) -> String {
 /// Scrollback is compressed once a session has had no output for this long.
 const COMPRESS_AFTER_IDLE: Duration = Duration::from_secs(10);
 
-/// Sessions whose scrollback the compressor thread looks after.
-static COMPRESSOR: OnceLock<Mutex<Vec<Weak<Shared>>>> = OnceLock::new();
+/// One thread for the whole process compresses the scrollback of sessions that went idle,
+/// a bounded step at a time (the byte budget bounds memory either way; compressed history
+/// takes less of it). It sleeps until a session has new output, then until that session can
+/// have been idle for [`COMPRESS_AFTER_IDLE`]: nothing wakes it while nothing happens.
+struct Compressor {
+    sessions: Mutex<Vec<Weak<Shared>>>,
+    wake: Condvar,
+}
 
-/// Look after a session's scrollback: one thread for the whole process compresses the
-/// scrollback of sessions that are idle, a bounded step at a time (the byte budget bounds
-/// memory either way; compressed history takes less of it).
-fn compress_when_idle(shared: &Arc<Shared>) {
-    let mut started = false;
-    let sessions = COMPRESSOR.get_or_init(|| {
-        started = true;
-        Mutex::new(Vec::new())
-    });
-    sessions.lock().push(Arc::downgrade(shared));
-    if started {
-        let _ = spawn_thread("kukka-compress", || {
-            loop {
-                std::thread::sleep(COMPRESS_AFTER_IDLE);
-                let live: Vec<Arc<Shared>> = {
-                    let mut sessions = COMPRESSOR.get().expect("set").lock();
-                    sessions.retain(|session| session.strong_count() > 0);
-                    sessions.iter().filter_map(Weak::upgrade).collect()
-                };
-                for shared in live.iter().filter(|s| !s.closed() && s.idle()) {
-                    shared.compress_scrollback(true);
-                }
+static COMPRESSOR: OnceLock<Compressor> = OnceLock::new();
+
+impl Compressor {
+    /// Look after `shared`'s scrollback; the first session starts the thread.
+    fn watch(shared: &Arc<Shared>) {
+        let mut started = false;
+        let compressor = COMPRESSOR.get_or_init(|| {
+            started = true;
+            Self {
+                sessions: Mutex::new(Vec::new()),
+                wake: Condvar::new(),
             }
         });
+        compressor.sessions.lock().push(Arc::downgrade(shared));
+        if started {
+            let _ = spawn_thread("kukka-compress", || compressor.run());
+        }
+    }
+
+    /// A session has output to compress once it is idle ([`Shared::output_arrived`]).
+    fn wake() {
+        if let Some(compressor) = COMPRESSOR.get() {
+            // Under the lock the thread looks and waits under: the wakeup is not missed.
+            let _sessions = compressor.sessions.lock();
+            compressor.wake.notify_one();
+        }
+    }
+
+    fn run(&self) {
+        let mut sessions = self.sessions.lock();
+        loop {
+            sessions.retain(|session| session.strong_count() > 0);
+            // Sessions with new output, and their output count now.
+            let due: Vec<(Arc<Shared>, u64)> = sessions
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|s| s.compress_due.load(Ordering::Acquire) && !s.closed())
+                .map(|s| {
+                    let count = s.output_count.load(Ordering::Acquire);
+                    (s, count)
+                })
+                .collect();
+            if due.is_empty() {
+                self.wake.wait(&mut sessions);
+                continue;
+            }
+            // The whole idle period, whatever else wakes it meanwhile.
+            let deadline = Instant::now() + COMPRESS_AFTER_IDLE;
+            while !self.wake.wait_until(&mut sessions, deadline).timed_out() {}
+            MutexGuard::unlocked(&mut sessions, || {
+                for (shared, seen) in due {
+                    if shared.output_count.load(Ordering::Acquire) == seen {
+                        // Cleared first: output arriving meanwhile makes it due again.
+                        shared.compress_due.store(false, Ordering::Release);
+                        shared.compress_scrollback(Some(seen));
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -2085,26 +2184,54 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Resul
         .map(drop)
 }
 
-fn read_loop(mut reader: PtyReader, shared: &Shared, input: &Sender<Vec<u8>>) {
-    let mut buf = vec![0u8; READ_BUFFER];
-    // While tmux control mode runs on the PTY: its protocol, and the link to its client.
-    let mut control: Option<(tmux::protocol::Reader, Arc<Gateway>)> = None;
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        };
-        *shared.last_output.lock() = Instant::now();
-        let mut output = &buf[..n];
+/// A session's output on its way from the PTY into the terminal. The reader thread parses
+/// what it reads itself, so an echo is on screen as soon as it is read. When output floods
+/// in, a parser thread takes over and the reader only reads: PTYs buffer little (2 KiB on
+/// macOS), and a program writing faster than a reader that also parses would keep waiting
+/// for it. The parser thread starts with the first flood and ends after a while without.
+struct Pipeline {
+    shared: Arc<Shared>,
+    replies: Sender<Vec<u8>>,
+    /// Only one thread parses at a time (see [`Backlog::flooding`]); this keeps what
+    /// parsing carries from one piece of output to the next.
+    parser: Mutex<Parser>,
+    backlog: Mutex<Backlog>,
+    /// The parser waits here for output, the reader for room.
+    more: Condvar,
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct Backlog {
+    /// Read and not parsed yet.
+    data: Vec<u8>,
+    /// The parser thread parses: output goes through `data` until it hands back.
+    flooding: bool,
+    /// The last read was a full one: more is on its way.
+    flowing: bool,
+    /// The parser thread runs.
+    thread: bool,
+    /// The PTY is closed: nothing more comes.
+    closed: bool,
+}
+
+/// What parsing carries from one piece of output to the next.
+#[derive(Default)]
+struct Parser {
+    /// While tmux control mode runs on the PTY: its protocol, and the link to its client.
+    control: Option<(tmux::protocol::Reader, Arc<Gateway>)>,
+}
+
+impl Parser {
+    /// Parse output: into the terminal, or as tmux's control protocol while that runs.
+    fn feed(&mut self, shared: &Shared, replies: &Sender<Vec<u8>>, mut output: &[u8]) {
         while !output.is_empty() {
-            if let Some((protocol, gateway)) = &mut control {
+            if let Some((protocol, gateway)) = &mut self.control {
                 let mut news = false;
                 let used = protocol.feed(output, |message| news |= gateway.handle(message));
                 output = &output[used..];
                 if protocol.ended() {
-                    control = None;
+                    self.control = None;
                     *shared.tmux.lock() = None;
                 }
                 if news {
@@ -2112,16 +2239,148 @@ fn read_loop(mut reader: PtyReader, shared: &Shared, input: &Sender<Vec<u8>>) {
                 }
                 continue;
             }
-            let (used, tmux) = process_output(shared, output, Some(input));
+            let (used, tmux) = process_output(shared, output, Some(replies));
             output = &output[used..];
             if tmux {
-                let gateway = Arc::new(Gateway::new(input.clone()));
+                let gateway = Arc::new(Gateway::new(replies.clone()));
                 *shared.tmux.lock() = Some(gateway.clone());
                 // End the DCS for the terminal (tmux's own ST comes at the end, harmlessly)
                 // and say what happened in the pane.
                 shared.vt.lock().feed(TMUX_BANNER);
                 shared.mark_dirty();
-                control = Some((tmux::protocol::Reader::default(), gateway));
+                self.control = Some((tmux::protocol::Reader::default(), gateway));
+            }
+        }
+    }
+}
+
+impl Pipeline {
+    fn new(shared: Arc<Shared>, replies: Sender<Vec<u8>>) -> Self {
+        Self {
+            shared,
+            replies,
+            parser: Mutex::default(),
+            backlog: Mutex::default(),
+            more: Condvar::new(),
+            room: Condvar::new(),
+        }
+    }
+
+    /// The reader thread: read until the PTY closes.
+    fn read_loop(self: Arc<Self>, mut reader: PtyReader) {
+        let mut buf = vec![0u8; READ_BUFFER];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            self.shared.output_arrived();
+            self.take(&buf[..n]);
+        }
+        let mut backlog = self.backlog.lock();
+        backlog.closed = true;
+        // The parser finishes what it has, then the reading.
+        let parser_finishes = backlog.flooding;
+        drop(backlog);
+        self.more.notify_all();
+        if !parser_finishes {
+            self.shared.finish_reading();
+        }
+    }
+
+    /// Parse what was read, or hand it to the parser thread while output floods in.
+    fn take(self: &Arc<Self>, bytes: &[u8]) {
+        let full = bytes.len() >= FLOOD_READ;
+        let mut backlog = self.backlog.lock();
+        if !backlog.flooding && !full {
+            drop(backlog);
+            self.parse(bytes);
+            return;
+        }
+        while backlog.flooding && backlog.data.len() >= MAX_BACKLOG {
+            self.room.wait(&mut backlog);
+        }
+        if !backlog.thread {
+            let pipeline = self.clone();
+            if spawn_thread("kukka-pty-parser", move || pipeline.parse_loop()).is_err() {
+                // No thread to be had: parse here, as without floods.
+                drop(backlog);
+                self.parse(bytes);
+                return;
+            }
+            backlog.thread = true;
+        }
+        let before = backlog.data.len();
+        backlog.data.extend_from_slice(bytes);
+        let started = !std::mem::replace(&mut backlog.flooding, true);
+        backlog.flowing = full;
+        // Woken for a batch, or when the output stops coming; else it takes what came
+        // every BATCH_WAIT.
+        let wake = started || !full || (before < BATCH && backlog.data.len() >= BATCH);
+        drop(backlog);
+        if wake {
+            self.more.notify_one();
+        }
+    }
+
+    fn parse(&self, bytes: &[u8]) {
+        self.parser.lock().feed(&self.shared, &self.replies, bytes);
+    }
+
+    /// The parser thread: parse what the reader hands over, until it has been without a
+    /// flood for a while or the PTY closed.
+    fn parse_loop(&self) {
+        let mut data = Vec::new();
+        while self.next_batch(&mut data) {
+            for piece in data.chunks(PARSE_PIECE) {
+                self.parse(piece);
+            }
+            data.clear();
+        }
+    }
+
+    /// Wait for output to parse and swap it into `data`; false when the thread should end.
+    fn next_batch(&self, data: &mut Vec<u8>) -> bool {
+        let mut backlog = self.backlog.lock();
+        loop {
+            if !backlog.data.is_empty() {
+                if backlog.flowing && backlog.data.len() < BATCH {
+                    self.more.wait_for(&mut backlog, BATCH_WAIT);
+                }
+                std::mem::swap(&mut backlog.data, data);
+                drop(backlog);
+                self.room.notify_one();
+                return true;
+            }
+            if backlog.closed {
+                let finish = std::mem::take(&mut backlog.flooding);
+                backlog.thread = false;
+                drop(backlog);
+                if finish {
+                    self.shared.finish_reading();
+                }
+                return false;
+            }
+            if backlog.flooding {
+                // Output paused: once it stays paused, the reader parses again.
+                if self.more.wait_for(&mut backlog, HANDBACK).timed_out()
+                    && backlog.data.is_empty()
+                    && !backlog.closed
+                {
+                    backlog.flooding = false;
+                    backlog.data = Vec::new();
+                    *data = Vec::new();
+                }
+                continue;
+            }
+            if self.more.wait_for(&mut backlog, PARSER_LINGER).timed_out()
+                && !backlog.flooding
+                && !backlog.closed
+            {
+                backlog.thread = false;
+                return false;
             }
         }
     }
@@ -2211,7 +2470,7 @@ fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> 
 /// The shared state around `vt`, with `config`'s notification and clipboard settings.
 fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shared> {
     let shared = Arc::new(Shared::new(vt, Some(wakeup)));
-    compress_when_idle(&shared);
+    Compressor::watch(&shared);
     {
         let mut commands = shared.commands.lock();
         commands.notify_after = config.notify_long_commands;

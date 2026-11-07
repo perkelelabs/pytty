@@ -21,9 +21,22 @@ enum FocusPolicy {
     /// Shows a window; makes it key only outside smoke runs. There the app is never
     /// active, so panels must not hide on deactivation or they would never be seen.
     static func show(_ window: NSWindow) {
+        LaunchTrace.mark("window_shown")
         guard isSmokeTest else { return window.makeKeyAndOrderFront(nil) }
         (window as? NSPanel)?.hidesOnDeactivate = false
+        shield(window)
         window.orderFrontRegardless()
+    }
+
+    /// In smoke runs the window floats above the app the user is in (an inactive app's
+    /// windows are ordered below the active app's, and the renderer presents nothing while
+    /// a window is covered) and lets clicks through to it: a click on a test window that
+    /// popped up over the user's work would activate the app. (Scripted events are sent to
+    /// the window directly.)
+    static func shield(_ window: NSWindow) {
+        guard isSmokeTest else { return }
+        window.level = .floating
+        window.ignoresMouseEvents = true
     }
 
     static func activate(_ app: NSRunningApplication? = nil) {

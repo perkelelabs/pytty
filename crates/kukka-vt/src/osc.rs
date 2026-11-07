@@ -120,14 +120,27 @@ impl OscSniffer {
             // Runs of payload are taken at once; only control bytes go one by one.
             let rest = &bytes[i..];
             match self.state {
-                State::Ground => match memchr::memchr(ESC, rest) {
-                    Some(offset) => {
-                        i += offset + 1;
+                State::Ground => {
+                    let Some(offset) = memchr::memchr(ESC, rest) else {
+                        return (bytes.len(), None);
+                    };
+                    // Most escapes are colours and cursor moves, which matter here only as
+                    // `CSI ?`: step over them without going through the state machine.
+                    let at = i + offset;
+                    let plain = |byte: Option<&u8>, special: &[u8]| {
+                        byte.is_some_and(|b| !special.contains(b) && !matches!(*b, ESC | CAN | SUB))
+                    };
+                    i = match bytes.get(at + 1) {
+                        Some(b'[') if plain(bytes.get(at + 2), b"?") => at + 3,
+                        Some(b'[') => at + 1,
+                        next if plain(next, b"]cPX^_") => at + 2,
+                        _ => at + 1,
+                    };
+                    if i == at + 1 {
                         self.state = State::Escape;
-                        continue;
                     }
-                    None => return (bytes.len(), None),
-                },
+                    continue;
+                }
                 State::Osc => {
                     let run = rest.iter().position(|&b| b < 0x20).unwrap_or(rest.len());
                     self.collect(&rest[..run]);
@@ -705,5 +718,23 @@ mod tests {
         big.resize(MAX_PAYLOAD + 100, b'A');
         big.push(BEL);
         assert!(events(&[&big]).is_empty());
+    }
+
+    #[test]
+    fn whole_reads_and_single_bytes_find_the_same() {
+        // Ground skips plain escapes by looking ahead; one byte at a time cannot.
+        let stream: &[u8] = b"\x1b[0m\x1b[38;5;1mred\x1b[m \x1b(B\x1b7\x1b[?2;1S\x1b[\x18\
+            \x1b]133;A\x07$ \x1b[\x1b]133;B\x07ls\x1b\x1b]1337;SetUserVar=a=Yg==\x07\
+            \x1b[1;2S\x1b[?1;1;0S\x1bc\x1b[\x1b[?2;4S\x1b[\x1a\x1bP1000p";
+        let found = |chunks: &[&[u8]]| -> Vec<String> {
+            sniff(&mut OscSniffer::default(), chunks)
+                .iter()
+                .map(|found| format!("{found:?}"))
+                .collect()
+        };
+        let whole = found(&[stream]);
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(whole, found(&bytes));
+        assert_eq!(whole.len(), 8, "{whole:?}");
     }
 }

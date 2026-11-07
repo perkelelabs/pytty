@@ -87,6 +87,21 @@ impl Output {
         }
     }
 
+    /// Bytes of the frames rendered into at `width` x `height`: the layer's two drawables, the
+    /// swap chain's buffers, the offscreen texture or the dmabufs.
+    pub fn bytes(&self, width: u32, height: u32) -> u64 {
+        let frame = u64::from(width) * u64::from(height) * 4;
+        match self {
+            #[cfg(target_os = "macos")]
+            Output::Metal(_) => frame * super::metal::DRAWABLES as u64,
+            #[cfg(windows)]
+            Output::Surface(_) => frame * 2,
+            Output::Offscreen(_) => frame,
+            #[cfg(target_os = "linux")]
+            Output::Dmabuf(_) => frame * super::dmabuf::MAX_BUFFERS as u64,
+        }
+    }
+
     /// The format pipelines render to.
     pub fn view_format(&self) -> wgpu::TextureFormat {
         match self {

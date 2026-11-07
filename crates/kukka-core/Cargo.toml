@@ -34,6 +34,10 @@ winsplit = "0.1.0"
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
+[target."cfg(unix)".dev-dependencies]
+# examples/core_bench reads the process's memory and CPU counters.
+libc = "0.2.191"
+
 [target."cfg(windows)".dev-dependencies]
 # The session harness detects Wine (no usable ConPTY) through ntdll.
 windows = { version = "0.62.2", features = ["Win32_System_LibraryLoader"] }

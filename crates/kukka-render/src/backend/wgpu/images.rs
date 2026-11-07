@@ -75,7 +75,8 @@ impl WgpuBackend {
                 shared
             }
         };
-        let bind_group = image_bind_group(&self.device, &self.image_layout, &uploaded.texture, &self.sampler);
+        let resources = self.gpu.resources();
+        let bind_group = image_bind_group(&self.device, &resources.image_layout, &uploaded.texture, &resources.sampler);
         if self.background.as_ref().is_some_and(|&(background, ..)| background == image.id) {
             self.background = None;
         }

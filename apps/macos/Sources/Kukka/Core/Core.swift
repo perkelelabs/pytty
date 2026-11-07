@@ -89,6 +89,10 @@ final class Core {
         Self.shared = self
     }
 
+    /// Starts the GPU device and the configured font at `scale` on background threads, so the
+    /// first window does not wait for them (`kukka_app_warm_up`).
+    func warmUp(scale: Float) { kukka_app_warm_up(handle, scale) }
+
     /// Hangs up every session. Free all surfaces first.
     func shutdown() {
         Self.shared = nil
@@ -104,7 +108,10 @@ final class Core {
     /// A batch of notifications on the main thread: panes that had output (for cursor blink
     /// timers and VoiceOver), then the events (titles, exits, layout) they may carry.
     func handleNotifications(panes: Set<UInt64>) {
-        for pane in panes { delegate?.core(self, paneDidUpdate: PaneID(pane)) }
+        // Until the app has launched the events wait in the core (no windows before AppKit
+        // is set up, activation policy included); `TerminalWindows.start` polls them.
+        guard let delegate else { return }
+        for pane in panes { delegate.core(self, paneDidUpdate: PaneID(pane)) }
         poll()
     }
 

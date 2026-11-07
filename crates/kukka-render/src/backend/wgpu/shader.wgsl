@@ -139,12 +139,16 @@ struct QuadOut {
     @location(4) @interpolate(flat) contrast: vec2<f32>,
 }
 
+// Quads of a row are relative to it, and drawn with vertices 4 * row to 4 * row + 3: a row
+// that moved (scrolling) draws from the same slot, at its new row. Quads over the grid are
+// drawn as row 0.
 @vertex
 fn vs_quad(@builtin(vertex_index) i: u32, q: QuadIn) -> QuadOut {
-    let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+    let corner = vec2<f32>(f32(i & 1u), f32((i >> 1u) & 1u));
+    let row = vec2<f32>(0.0, f32(i >> 2u) * u.cell_size.y);
     let size = vec2<f32>(q.size);
     var out: QuadOut;
-    out.position = to_clip(u.grid_origin + vec2<f32>(q.pos) + corner * size);
+    out.position = to_clip(u.grid_origin + row + vec2<f32>(q.pos) + corner * size);
     out.uv = vec2<f32>(q.uv) + corner * size;
     out.color = vec4<f32>(srgb_to_linear(q.color.rgb), q.color.a);
     out.bg = srgb_to_linear(q.bg.rgb);

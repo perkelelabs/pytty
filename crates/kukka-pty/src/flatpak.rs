@@ -626,6 +626,7 @@ impl Client {
         let (reply, fd) = self.call(|id| Request::Spawn { id, spec })?;
         match (reply, fd) {
             (Reply::Spawned { id, pid }, Some(fd)) => {
+                unix::set_nonblocking(&fd)?;
                 let file = std::fs::File::from(fd);
                 Ok(Pty {
                     reader: PtyReader(file.try_clone()?),

@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use libghostty_vt::Terminal;
 use libghostty_vt::screen::TrackedGridRef;
-use libghostty_vt::terminal::PointSpace;
+use libghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
 
 use crate::text;
 
@@ -27,15 +27,28 @@ pub(crate) struct LineTimes {
     runs: VecDeque<Run>,
     /// The last row written.
     end: Option<TrackedGridRef>,
+    /// The last [`LineTimes::record`]: (rows of history, cursor row, time). Output that
+    /// left all three as they were changes nothing.
+    last: Option<(u64, u16, i64)>,
 }
 
 impl LineTimes {
-    /// Output was written at `time` and left the cursor on screen row `to`. The rows from
-    /// where the last output ended (the top of the screen the first time) to `to` count as
-    /// written.
-    pub(crate) fn record(&mut self, term: &mut Terminal<'static, 'static>, to: u64, time: i64) {
+    /// Output was written at `time` and left the cursor on row `cursor_y` of the active
+    /// area, below `scrollback` rows of history. The rows from where the last output ended
+    /// (the top of the screen the first time) to the cursor's count as written.
+    pub(crate) fn record(
+        &mut self,
+        term: &mut Terminal<'static, 'static>,
+        scrollback: u64,
+        cursor_y: u16,
+        time: i64,
+    ) {
+        if self.last.replace((scrollback, cursor_y, time)) == Some((scrollback, cursor_y, time)) {
+            return;
+        }
+        let to = scrollback + u64::from(cursor_y);
         self.forget_lost(term);
-        let rows = Rows::of(term);
+        let rows = Rows { scrollback };
         let end = self.end.as_ref().and_then(|end| rows.row(end));
         let from = end.map_or(0, |end| end.min(to));
         // Nothing written earlier lies below `to`: the usual case of output going down.
@@ -60,7 +73,15 @@ impl LineTimes {
         }
         let new_end = end.map_or(to, |end| end.max(to));
         if end != Some(new_end) {
-            self.end = text::point(term, 0, new_end).and_then(|at| term.track_grid_ref(at).ok());
+            // Moved rather than tracked anew: no allocation in the engine.
+            let at = rows.point(0, new_end);
+            let moved = match (&mut self.end, at) {
+                (Some(tracked), Some(at)) => tracked.set(term, at).is_ok(),
+                _ => false,
+            };
+            if !moved {
+                self.end = at.and_then(|at| term.track_grid_ref(at).ok());
+            }
         }
         while self.runs.len() > MAX_RUNS {
             self.runs.pop_front();
@@ -217,6 +238,20 @@ impl Rows {
         }
         Some(u64::from(at.point(PointSpace::Screen).ok()??.y))
     }
+
+    /// Column `x` of screen row `y`, as [`text::point`] without asking the engine again.
+    fn point(self, x: u16, y: u64) -> Option<Point> {
+        Some(match y.checked_sub(self.scrollback) {
+            Some(row) => Point::Active(PointCoordinate {
+                x,
+                y: u32::try_from(row).ok()?,
+            }),
+            None => Point::Screen(PointCoordinate {
+                x,
+                y: u32::try_from(y).ok()?,
+            }),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -231,8 +266,9 @@ mod tests {
     /// Write `bytes`, then record them as written at `time`.
     fn write(term: &mut Terminal<'static, 'static>, times: &mut LineTimes, bytes: &str, time: i64) {
         term.vt_write(bytes.as_bytes());
-        let to = cursor_row(term);
-        times.record(term, to, time);
+        let scrollback = u64::try_from(term.scrollback_rows().unwrap()).unwrap();
+        let y = term.cursor_y().unwrap();
+        times.record(term, scrollback, y, time);
     }
 
     fn rows(

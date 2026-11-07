@@ -1,7 +1,8 @@
 # Windows: workspace tests (including PTY/ConPTY runtime tests), the kukka.exe build, and a
 # scripted self-test of the real app (spawns the shell through the sideloaded ConPTY, types a
 # command, waits for its output, captures the window) uploaded as artifacts. In parallel, the
-# package job builds the zip and MSI and tests installing, running and uninstalling them.
+# package job builds the installer (kukka-setup) and the zip and tests installing, running,
+# upgrading and uninstalling.
 # Shared setup: .github/actions/windows-setup. Docs: docs/windows.md#ci
 name: windows
 
@@ -120,9 +121,10 @@ jobs:
           path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/tmp/golden/windows/
           if-no-files-found: ignore
 
-  # Release build, portable zip and per-user MSI (apps/windows/packaging), uploaded per arch,
-  # then installed, self-tested and uninstalled. In parallel with the tests: the release build
-  # (thin LTO, and its own libghostty-vt build) does not slow their feedback.
+  # Release build, then kukka-setup (our own installer, apps/windows-installer) and the
+  # portable zip (apps/windows/packaging), uploaded per arch, then installed, self-tested,
+  # upgraded and uninstalled. In parallel with the tests: the release build (thin LTO, and
+  # its own libghostty-vt build) does not slow their feedback.
   package:
     name: package ${{ matrix.target }}
     strategy:
@@ -140,8 +142,6 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      WIX_VERSION: 7.0.0
     steps:
       - uses: actions/checkout@v7
 
@@ -166,19 +166,11 @@ jobs:
         shell: bash
         run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
 
-      # The .NET SDK is on both images. WiX v7 binaries come under the Open Source
-      # Maintenance Fee EULA (docs/windows.md#packaging); see WIX_EULA below.
-      - name: Install WiX
-        run: |
-          dotnet tool install --global wix --version $env:WIX_VERSION
-          Join-Path $env:USERPROFILE '.dotnet\tools' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-
-      # Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today) nothing is signed.
+      # Builds kukka-setup twice (the payload-less uninstaller, then the installer with the
+      # app packed in). Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today)
+      # nothing is signed.
       - name: Package
         env:
-          # Empty until the repo owner accepts the WiX EULA by setting the repository variable
-          # WIX_EULA=wix7 (Settings > Variables); packaging fails with a clear error until then.
-          WIX_EULA: ${{ vars.WIX_EULA }}
           KUKKA_SIGNTOOL_ARGS: ${{ secrets.WINDOWS_SIGNTOOL_ARGS }}
         run: apps/windows/packaging/package.ps1 -Target ${{ matrix.target }} -OutDir dist
 
@@ -186,13 +178,13 @@ jobs:
         with:
           name: kukka-windows-${{ matrix.target }}
           path: |
+            dist/kukka-setup-*.exe
             dist/*.zip
-            dist/*.msi
           if-no-files-found: error
 
-      - name: Install, self-test and uninstall
+      - name: Install, self-test, upgrade and uninstall
         timeout-minutes: 10
-        run: apps/windows/packaging/test-install.ps1 -Msi (Get-Item dist/*.msi).FullName -Out install-test
+        run: apps/windows/packaging/test-install.ps1 -Setup (Get-Item dist/kukka-setup-*.exe).FullName -Out install-test
 
       - uses: actions/upload-artifact@v7
         if: always()

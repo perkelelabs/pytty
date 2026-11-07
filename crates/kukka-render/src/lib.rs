@@ -7,17 +7,29 @@
 //! textured quads. Rows are cached and only rebuilt and re-uploaded when dirty.
 
 mod adapter;
+#[cfg(test)]
+mod alloc_tests;
 mod atlas;
 mod backend;
 mod badge;
 mod grid;
 mod overlays;
 mod target;
+mod text;
 
-use atlas::GlyphAtlas;
+// The scenes of the integration tests, for unit tests.
+#[cfg(test)]
+extern crate self as kukka_render;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
 use backend::{Backend, DrawList, ImageDraw, Quad, Uniforms};
 use badge::BadgeCache;
 use grid::Grid;
+use text::SharedText;
+use std::sync::Arc;
+
 use kukka_frame::{Frame, ImageFit};
 pub use adapter::{AdapterInfo, adapter_info};
 pub use kukka_text::{CellMetrics, FontConfig};
@@ -29,7 +41,6 @@ pub use target::SurfaceTarget;
 use target::Target;
 #[cfg(windows)]
 pub use target::WindowsTarget;
-use kukka_text::Fonts;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -69,6 +80,12 @@ impl Padding {
     }
 }
 
+/// Whether `target` is in a window: renderers in windows share one device, offscreen ones
+/// another.
+fn is_windowed(target: &SurfaceTarget) -> bool {
+    !matches!(target, SurfaceTarget::Offscreen)
+}
+
 /// Where a background image of `image` px goes on a surface of `surface` px: its
 /// rectangle (one tile when it repeats) and whether it repeats.
 fn background_rect(fit: ImageFit, image: [u32; 2], surface: (u32, u32), scale_factor: f32) -> ([f32; 4], bool) {
@@ -84,6 +101,95 @@ fn background_rect(fit: ImageFit, image: [u32; 2], surface: (u32, u32), scale_fa
         ImageFit::Stretch => ([0.0, 0.0, sw, sh], false),
         ImageFit::Tile => ([0.0, 0.0, iw * scale_factor, ih * scale_factor], true),
     }
+}
+
+/// Starts, on background threads, the work the first renderer in a window would otherwise
+/// do on the critical path to the first frame: creating the GPU device and compiling every
+/// pipeline (on Metal hundreds of milliseconds when the system's shader cache is cold, as
+/// after each app update), and discovering the fonts of `font` at `scale_factor`. Call it at
+/// process launch, before the window exists, with the font and scale the first window will
+/// most likely use; renderers created later find the work done, or wait for what is still in
+/// progress instead of doing it again. The device then stays for the rest of the process.
+///
+/// Dropping the returned handle lets the work go on; [`WarmUp::wait`] waits for it.
+pub fn warm_up(font: &FontConfig, scale_factor: f32) -> WarmUp {
+    let font = font.clone();
+    let gpu = spawn("kukka-warm-up-gpu", || {
+        let started = std::time::Instant::now();
+        match backend::wgpu::warm_up() {
+            Ok(()) => log::debug!("GPU warm-up done in {:.1?}", started.elapsed()),
+            Err(err) => log::warn!("GPU warm-up: {err}"),
+        }
+    });
+    let fonts = spawn("kukka-warm-up-fonts", move || {
+        let started = std::time::Instant::now();
+        match SharedText::get(&font, scale_factor, true) {
+            Ok(text) => {
+                let mut state = text.lock();
+                state.prerender_ascii();
+                // Into the atlas texture on the window device, once the other thread has it.
+                if let Some((device_id, max_texture_size, store)) = backend::wgpu::window_atlas_store() {
+                    state.attach_to(device_id, max_texture_size, || store);
+                    state.flush();
+                }
+                log::debug!("font warm-up done in {:.1?}", started.elapsed());
+            }
+            Err(err) => log::warn!("font warm-up: {err}"),
+        }
+    });
+    WarmUp { threads: [gpu, fonts] }
+}
+
+/// The cell metrics a renderer drawing `font` at `scale_factor` in a window has (device px),
+/// for sizing a window before it has a renderer. Uses the fonts [`warm_up`] discovered
+/// (waiting for it if it is still at it), which renderers created later share.
+pub fn cell_metrics(font: &FontConfig, scale_factor: f32) -> Result<CellMetrics, RenderError> {
+    Ok(SharedText::get(font, scale_factor, true)?.metrics)
+}
+
+/// The work [`warm_up`] started.
+pub struct WarmUp {
+    threads: [Option<std::thread::JoinHandle<()>>; 2],
+}
+
+impl WarmUp {
+    /// Waits until the warm-up is done (benchmarks, tests).
+    pub fn wait(self) {
+        for thread in self.threads.into_iter().flatten() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .inspect_err(|err| log::warn!("cannot start {name}: {err}"))
+        .ok()
+}
+
+/// What the last [`Renderer::render`] did, for tests and diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    /// Rows shaped and built again.
+    pub rows_built: u32,
+    /// Rows drawn from what another row of the previous frame built (output or the view
+    /// scrolled).
+    pub rows_moved: u32,
+    /// Glyphs rasterized into the glyph atlas (shared with the panes that use the same font).
+    pub glyphs_rasterized: u32,
+}
+
+/// GPU memory a renderer uses (see [`Renderer::gpu_memory`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// The renderer's own: frames it renders into, row and overlay buffers, cell backgrounds,
+    /// upload buffers.
+    pub pane: u64,
+    /// The glyph atlas textures (and their upload buffers) it shares with every renderer
+    /// drawing the same font at the same scale.
+    pub shared_atlas: u64,
 }
 
 /// Pixels read back from an offscreen target: sRGB RGBA8, straight alpha, rows top down.
@@ -105,39 +211,69 @@ pub struct Renderer {
     target: Target,
     /// The last frame hit a GPU error: start over before the next one.
     failed: bool,
-    fonts: Fonts,
+    /// Fonts and glyph atlas, shared with the other renderers drawing the same font.
+    text: Arc<SharedText>,
     scale_factor: f32,
     size: (u32, u32),
     padding: Padding,
     grid: Grid,
-    atlas: GlyphAtlas,
     under: Vec<Quad>,
     over: Vec<Quad>,
     images: [Vec<ImageDraw>; 3],
     badge: BadgeCache,
+    stats: FrameStats,
 }
 
 impl Renderer {
     /// Creates a renderer drawing to `target`, which is `size_px` device pixels large.
     pub fn new(target: SurfaceTarget, size_px: (u32, u32), scale_factor: f32, font: FontConfig) -> Result<Self, RenderError> {
-        let fonts = Fonts::new(&font, scale_factor)?;
-        let backend = backend::wgpu::WgpuBackend::new(target.clone(), size_px.0.max(1), size_px.1.max(1))?;
-        let atlas = GlyphAtlas::new(backend.max_texture_size());
+        let backend = |target: SurfaceTarget| -> Result<Box<dyn Backend>, RenderError> {
+            Ok(Box::new(backend::wgpu::WgpuBackend::new(target, size_px.0.max(1), size_px.1.max(1))?))
+        };
+        Self::with(target, size_px, scale_factor, font, backend)
+    }
+
+    /// A renderer drawing with `backend` (tests).
+    #[cfg(test)]
+    fn with_backend(
+        target: SurfaceTarget,
+        size_px: (u32, u32),
+        scale_factor: f32,
+        font: FontConfig,
+        backend: Box<dyn Backend>,
+    ) -> Result<Self, RenderError> {
+        Self::with(target, size_px, scale_factor, font, |_| Ok(backend))
+    }
+
+    fn with(
+        target: SurfaceTarget,
+        size_px: (u32, u32),
+        scale_factor: f32,
+        font: FontConfig,
+        backend: impl FnOnce(SurfaceTarget) -> Result<Box<dyn Backend>, RenderError>,
+    ) -> Result<Self, RenderError> {
+        let text = SharedText::get(&font, scale_factor, is_windowed(&target))?;
+        let backend = backend(target.clone())?;
         Ok(Self {
-            backend: Box::new(backend),
+            backend,
             target: Target(target),
             failed: false,
-            fonts,
+            text,
             scale_factor,
             size: (size_px.0.max(1), size_px.1.max(1)),
             padding: Padding::default(),
             grid: Grid::new(),
-            atlas,
             under: Vec::new(),
             over: Vec::new(),
             images: Default::default(),
             badge: BadgeCache::default(),
+            stats: FrameStats::default(),
         })
+    }
+
+    /// What the last frame did.
+    pub fn stats(&self) -> FrameStats {
+        self.stats
     }
 
     /// The target changed size or moved to a display with another scale factor. A new scale
@@ -145,7 +281,7 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) -> Result<(), RenderError> {
         if scale_factor != self.scale_factor {
             self.scale_factor = scale_factor;
-            self.reload_fonts(self.fonts.config().clone())?;
+            self.reload_fonts(self.text.config.clone())?;
         }
         self.size = (width.max(1), height.max(1));
         self.backend.resize(self.size.0, self.size.1);
@@ -157,8 +293,7 @@ impl Renderer {
     }
 
     fn reload_fonts(&mut self, font: FontConfig) -> Result<(), RenderError> {
-        self.fonts = Fonts::new(&font, self.scale_factor)?;
-        self.atlas.clear();
+        self.text = SharedText::get(&font, self.scale_factor, is_windowed(&self.target.0))?;
         self.grid.invalidate();
         Ok(())
     }
@@ -169,12 +304,12 @@ impl Renderer {
 
     /// Cell size in device pixels.
     pub fn cell_size(&self) -> (u32, u32) {
-        let m = self.fonts.metrics();
+        let m = &self.text.metrics;
         (m.cell_width, m.cell_height)
     }
 
     pub fn metrics(&self) -> &CellMetrics {
-        self.fonts.metrics()
+        &self.text.metrics
     }
 
     /// Columns and rows that fit a target of `width` x `height` device pixels.
@@ -222,7 +357,6 @@ impl Renderer {
         self.backend = Box::new(backend::Unavailable);
         self.failed = true;
         let backend = backend::wgpu::WgpuBackend::new(self.target.0.clone(), self.size.0, self.size.1)?;
-        self.atlas = GlyphAtlas::new(backend.max_texture_size());
         self.backend = Box::new(backend);
         self.grid = Grid::new();
         self.badge = BadgeCache::default();
@@ -243,36 +377,52 @@ impl Renderer {
         if self.grid.size() != (cols, rows) {
             self.grid.resize(cols, rows);
         }
-        self.atlas.begin_frame();
-        // A full atlas evicts its least recently used glyphs and rebuilds every row; if that
-        // is not enough it starts over, and as a last resort skips what does not fit.
-        for attempt in 0..3 {
-            let strict = attempt < 2;
-            match self.grid.update(frame, &mut self.fonts, &mut self.atlas, strict) {
-                Ok(()) => break,
-                Err(atlas::AtlasFull) if attempt == 0 => self.atlas.evict(),
-                Err(atlas::AtlasFull) => self.atlas.clear(),
-            }
-            log::debug!("glyph atlas full, rebuilding rows");
-        }
-        let metrics = *self.fonts.metrics();
+        let metrics = self.text.metrics;
         let [left, top, ..] = self.padding_px();
         let surface = [-left, -top, self.size.0 as i32, self.size.1 as i32];
         self.under.clear();
         self.over.clear();
-        // Timestamps first: the cursor and prompt marks go over them.
-        self.grid.timestamp_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
-        overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
-        self.grid.preedit_quads(frame, &mut self.fonts, &mut self.atlas, &mut self.over);
+        {
+            let text = self.text.clone();
+            let mut state = text.lock();
+            state.attach(self.backend.as_ref());
+            let text::TextState { fonts, atlas, store } = &mut *state;
+            atlas.begin_frame();
+            let rasterized = atlas.rasterized;
+            // A full atlas evicts its least recently used glyphs and rebuilds every row; if
+            // that is not enough it starts over, and as a last resort skips what does not fit.
+            for attempt in 0..3 {
+                let strict = attempt < 2;
+                match self.grid.update(frame, fonts, atlas, strict) {
+                    Ok(()) => break,
+                    Err(atlas::AtlasFull) if attempt == 0 => atlas.evict(),
+                    Err(atlas::AtlasFull) => atlas.clear(),
+                }
+                log::debug!("glyph atlas full, rebuilding rows");
+            }
+            // Timestamps first: the cursor and prompt marks go over them.
+            self.grid.timestamp_quads(frame, fonts, atlas, &mut self.over);
+            overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
+            self.grid.preedit_quads(frame, fonts, atlas, &mut self.over);
+            self.stats = FrameStats {
+                rows_built: self.grid.built,
+                rows_moved: self.grid.moved,
+                glyphs_rasterized: (atlas.rasterized - rasterized) as u32,
+            };
+            // Before unlocking: other panes may draw with the new glyphs right after.
+            let store = store.as_deref_mut().expect("attached above");
+            atlas.flush(store);
+            self.backend.use_atlas(store);
+        }
         self.over.extend(overlays::flash_quad(frame, surface));
         overlays::image_draws(frame, &metrics, &mut self.images);
-        let badge = self.badge.update(frame.badge.as_ref(), &self.fonts, self.scale_factor, self.size, self.backend.as_mut());
+        let badge = self.badge.update(frame.badge.as_ref(), &self.text.config, &metrics, self.scale_factor, self.size, self.backend.as_mut());
         let background = frame
             .background_image
             .and_then(|image| Some((image, self.backend.image_size(image.image_id)?)))
             .map(|(image, size)| (image, background_rect(image.fit, size, self.size, self.scale_factor)));
         let bg = frame.background;
-        let contrast = self.fonts.text_contrast();
+        let contrast = self.text.contrast;
         let uniforms = Uniforms {
             viewport: [self.size.0 as f32, self.size.1 as f32],
             grid_origin: [left as f32, top as f32],
@@ -291,11 +441,10 @@ impl Renderer {
             background_image: background
                 .map_or([0.0; 4], |(image, (_, repeat))| [image.opacity.clamp(0.0, 1.0), f32::from(u8::from(repeat)), 0.0, 0.0]),
         };
-        self.atlas.flush(self.backend.as_mut());
-        let row_lengths = self.grid.upload(self.backend.as_mut());
+        let rows = self.grid.upload(self.backend.as_mut());
         let list = DrawList {
             uniforms,
-            row_lengths,
+            rows,
             under: &self.under,
             over: &self.over,
             images: [&self.images[0], &self.images[1], &self.images[2]],
@@ -319,7 +468,21 @@ impl Renderer {
     /// content: per-frame uploads go through persistent staging buffers. For tests and
     /// diagnostics.
     pub fn gpu_allocations(&self) -> u64 {
-        self.backend.gpu_allocations()
+        let atlas = self.text.lock().store.as_ref().map_or(0, |store| store.allocations());
+        self.backend.gpu_allocations() + atlas
+    }
+
+    /// Lets go of the memory a pane keeps for bursts of output (upload buffers): for a pane
+    /// that went idle or is hidden. Frames after it allocate what they need again. Small
+    /// frames (typing, cursor blinks, scrolling) also let go of what a burst grew.
+    pub fn trim(&mut self) {
+        self.backend.trim();
+    }
+
+    /// GPU memory in use, bytes, for diagnostics.
+    pub fn gpu_memory(&self) -> GpuMemory {
+        let atlas = self.text.lock().store.as_ref().map_or(0, |store| store.bytes());
+        GpuMemory { pane: self.backend.gpu_memory(), shared_atlas: atlas }
     }
 
     /// Pixels of the last rendered frame. Offscreen targets only.

@@ -11,9 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use rustc_hash::FxHashMap;
 
 use super::mipmap::Mipmapper;
+use super::pipelines::{DeviceResources, Pipelines};
 use crate::{RenderError, SurfaceTarget};
 
 pub(super) struct Gpu {
+    /// Unique in the process (devices are created again after a loss).
+    pub id: u64,
     instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -24,6 +27,8 @@ pub(super) struct Gpu {
     /// every pane shows is uploaded once.
     images: Mutex<FxHashMap<u64, Weak<GpuImage>>>,
     mipmapper: OnceLock<Mipmapper>,
+    /// Layouts, samplers and pipelines, set up by the first renderer (or the warm-up).
+    resources: OnceLock<DeviceResources>,
     /// The device was lost: its renderers start over on a new one.
     lost: Arc<AtomicBool>,
 }
@@ -40,9 +45,14 @@ pub(super) struct GpuImage {
 
 static SHARED: Mutex<Vec<(wgpu::Backends, Weak<Gpu>)>> = Mutex::new(Vec::new());
 
+/// The device for windows, kept for the rest of the process once created: closing the last
+/// window and opening another must not pay for a device and shader compilation again.
+static WINDOW_GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
+
 impl Gpu {
     /// The shared device for `target`, plus its window surface if it has one. A device that
-    /// cannot present to the surface is not reused.
+    /// cannot present to the surface is not reused. Creating one holds the registry, so
+    /// renderers asking meanwhile (or while [`Gpu::warm_up`] creates it) wait for it.
     pub fn for_target(target: &SurfaceTarget) -> Result<(Arc<Gpu>, Option<wgpu::Surface<'static>>), RenderError> {
         let backends = backends_for(target);
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -56,7 +66,39 @@ impl Gpu {
         }
         let instance = instance(backends);
         let surface = super::output::create_surface(&instance, target)?;
-        let adapter = request_adapter(&instance, surface.as_ref())?;
+        let gpu = Gpu::create(instance, surface.as_ref())?;
+        shared.push((backends, Arc::downgrade(&gpu)));
+        if backends == WINDOW_BACKENDS {
+            *WINDOW_GPU.lock().unwrap_or_else(PoisonError::into_inner) = Some(gpu.clone());
+        }
+        Ok((gpu, surface))
+    }
+
+    /// The device windows use, created now if there is none (warm-up). Callers while another
+    /// thread creates it wait for that one.
+    pub fn window() -> Result<Arc<Gpu>, RenderError> {
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.retain(|(_, gpu)| gpu.upgrade().is_some_and(|gpu| !gpu.is_lost()));
+        if let Some(gpu) = shared.iter().find(|(b, _)| *b == WINDOW_BACKENDS).and_then(|(_, gpu)| gpu.upgrade()) {
+            return Ok(gpu);
+        }
+        let gpu = Gpu::create(instance(WINDOW_BACKENDS), None)?;
+        shared.push((WINDOW_BACKENDS, Arc::downgrade(&gpu)));
+        *WINDOW_GPU.lock().unwrap_or_else(PoisonError::into_inner) = Some(gpu.clone());
+        Ok(gpu)
+    }
+
+    /// [`Gpu::window`] with the resources and the pipelines for `format` set up.
+    pub fn warm_up(format: wgpu::TextureFormat) -> Result<Arc<Gpu>, RenderError> {
+        let gpu = Self::window()?;
+        gpu.pipelines(format);
+        Ok(gpu)
+    }
+
+    /// A new device on the adapter `instance` picks for `surface`.
+    fn create(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Arc<Gpu>, RenderError> {
+        let started = std::time::Instant::now();
+        let adapter = request_adapter(&instance, surface)?;
         let info = adapter.get_info();
         log::debug!("GPU adapter: {} ({:?})", info.name, info.backend);
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -80,7 +122,10 @@ impl Gpu {
             log::error!("GPU device lost ({reason:?}): {message}");
             flag.store(true, Ordering::Release);
         });
-        let gpu = Arc::new(Gpu {
+        log::debug!("GPU device created in {:.1?}", started.elapsed());
+        static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Ok(Arc::new(Gpu {
+            id: IDS.fetch_add(1, Ordering::Relaxed),
             instance,
             adapter,
             device,
@@ -89,10 +134,19 @@ impl Gpu {
             queue_lock: Mutex::new(()),
             images: Mutex::default(),
             mipmapper: OnceLock::new(),
+            resources: OnceLock::new(),
             lost,
-        });
-        shared.push((backends, Arc::downgrade(&gpu)));
-        Ok((gpu, surface))
+        }))
+    }
+
+    /// Layouts, samplers and the transparent texel, shared by the renderers on this device.
+    pub fn resources(&self) -> &DeviceResources {
+        self.resources.get_or_init(|| DeviceResources::new(&self.device, &self.queue))
+    }
+
+    /// The pipelines rendering to `format` (see [`DeviceResources::pipelines`]).
+    pub fn pipelines(&self, format: wgpu::TextureFormat) -> Arc<Pipelines> {
+        self.resources().pipelines(&self.device, format)
     }
 }
 

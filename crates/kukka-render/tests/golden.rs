@@ -1,6 +1,7 @@
 //! Offscreen golden-image tests. Goldens live in `tests/golden/<platform>/` because each
 //! platform rasterizes with its own text stack. Update them with
-//! `KUKKA_UPDATE_GOLDENS=1 cargo test -p kukka-render --test golden`.
+//! `KUKKA_UPDATE_GOLDENS=1 cargo test -p kukka-render --test golden`; `KUKKA_GOLDEN_DUMP=DIR`
+//! also writes every rendering to DIR, to compare two builds exactly.
 
 mod support;
 
@@ -94,11 +95,16 @@ fn difference(actual: &Image, golden: &Image) -> (usize, u8, Image) {
 #[test]
 fn golden_images() {
     let update = std::env::var_os("KUKKA_UPDATE_GOLDENS").is_some();
+    // Every rendering also goes here, to compare two builds exactly (`cmp -s`).
+    let dump = std::env::var_os("KUKKA_GOLDEN_DUMP").map(PathBuf::from);
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("golden").join(PLATFORM);
     let mut renderer = renderer();
     let mut failures = Vec::new();
     for (name, frame) in cases(renderer.cell_size()) {
         let image = render(&mut renderer, &frame);
+        if let Some(dump) = &dump {
+            support::write_png(&dump.join(format!("{name}.png")), &image);
+        }
         let path = golden_path(name);
         if update {
             support::write_png(&path, &image);

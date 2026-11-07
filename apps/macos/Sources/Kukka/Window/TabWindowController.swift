@@ -52,6 +52,8 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window.contentMinSize = NSSize(width: 200, height: 100)
         // Session restore will come from the core's state file, not AppKit's.
         window.isRestorable = false
+        // Tabs that are only ever selected, never shown on their own, too.
+        FocusPolicy.shield(window)
         return window
     }
 
@@ -160,6 +162,18 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         group?.tabDidBecomeKey(self)
+    }
+
+    /// Frames are not presented while the window is hidden (another tab selected, covered
+    /// by other windows, minimized): when it shows again, its panes draw what changed.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window, window.occlusionState.contains(.visible) else { return }
+        LaunchTrace.mark("window_visible")
+        func redraw(_ view: NSView) {
+            if let view = view as? TerminalView { return view.redraw() }
+            view.subviews.forEach(redraw)
+        }
+        redraw(container)
     }
 
     func windowDidResignKey(_ notification: Notification) {

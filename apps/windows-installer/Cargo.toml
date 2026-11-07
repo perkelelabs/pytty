@@ -1,0 +1,64 @@
+[package]
+name = "kukka-setup"
+description = "kukka's Windows installer and uninstaller: one self-contained exe, per user, no elevation"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build/main.rs"
+
+[[bin]]
+name = "kukka-setup"
+path = "src/main.rs"
+
+# The logic that does not touch Win32 (payload format, PATH editing, version policy, the
+# registry layout, command line) builds and is unit-tested on every host; everything that
+# touches Win32 lives in `src/win` and only builds on Windows. See docs/windows.md#packaging.
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+ruzstd = "0.9.1"
+semver = "1.0.28"
+sha2 = "0.11.1"
+
+[target.'cfg(windows)'.dependencies]
+self-replace = "1.5.1"
+# 0.6 is the windows-registry of the `windows` 0.62 family (windows-result 0.4, windows-strings 0.5).
+windows-registry = "0.6.1"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# The build script packs the payload (zstd, the reference encoder at level 19) and renders
+# the icon with the app's own build/icon.rs.
+[build-dependencies]
+png = "0.18.1"
+sha2 = "0.11.1"
+zstd = "0.14.3"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+zstd = "0.14.3"
+
+[lints]
+workspace = true

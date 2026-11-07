@@ -15,7 +15,7 @@ pub(super) const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Un
 /// The memory layout [`DMABUF_FOURCC`] describes.
 const VK_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
 /// GTK holds one frame while we render the next; a third covers a slow compositor.
-const MAX_BUFFERS: usize = 4;
+pub(super) const MAX_BUFFERS: usize = 4;
 
 struct Buffer {
     id: u64,

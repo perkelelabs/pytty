@@ -8,14 +8,16 @@ use crate::FontStyle;
 mod coretext;
 #[cfg(target_os = "macos")]
 pub(crate) use coretext::{
-    CoreTextFallback as PlatformFallback, CoreTextRasterizer as PlatformRasterizer, family_for_postscript_name,
+    CoreTextFallback as PlatformFallback, CoreTextRasterizer as PlatformRasterizer, family_files,
+    family_for_postscript_name,
 };
 
 #[cfg(windows)]
 mod directwrite;
 #[cfg(windows)]
 pub(crate) use directwrite::{
-    DirectWriteFallback as PlatformFallback, DirectWriteRasterizer as PlatformRasterizer, family_for_postscript_name,
+    DirectWriteFallback as PlatformFallback, DirectWriteRasterizer as PlatformRasterizer, family_files,
+    family_for_postscript_name,
 };
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -24,9 +26,21 @@ mod fontconfig;
 mod swash;
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) use {
-    fontconfig::{FontconfigFallback as PlatformFallback, family_for_postscript_name},
+    fontconfig::{FontconfigFallback as PlatformFallback, family_files, family_for_postscript_name},
     swash::SwashRasterizer as PlatformRasterizer,
 };
+
+/// The families fontique's generic monospace family would list first, as the platform names
+/// them without a scan of every font: fontconfig's `monospace`, elsewhere fontique's own
+/// defaults for the platform.
+pub(crate) fn generic_monospace() -> Vec<String> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    return fontconfig::generic_monospace().into_iter().collect();
+    #[cfg(target_os = "macos")]
+    return vec!["Courier".into(), "Courier New".into()];
+    #[cfg(windows)]
+    return vec!["Consolas".into()];
+}
 
 /// A font file and the index of the face within it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

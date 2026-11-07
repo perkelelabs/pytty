@@ -1890,6 +1890,14 @@ mod tests {
         }
     }
 
+    /// Render every pane, as a frontend does when notified: new output notifies again
+    /// once its pane rendered what came before.
+    fn render_all(ws: &Workspace) {
+        for session in ws.panes.values().map(|pane| &pane.session) {
+            session.fill_frame(&mut Frame::default()).unwrap();
+        }
+    }
+
     /// Panes run a shell that waits for input, so they stay open.
     fn workspace() -> (Workspace, Arc<Signal>) {
         workspace_running("read x")
@@ -2146,6 +2154,7 @@ mod tests {
         let results = loop {
             let seen = signal.count();
             ws.poll_events();
+            render_all(&ws);
             let results = ws.search_all(&query).unwrap();
             if results.iter().filter(|r| r.match_count == 1).count() == 3 {
                 break results;
@@ -2204,9 +2213,13 @@ mod tests {
         let second = ws.focused_pane(window).unwrap();
         let url = CellPoint { col: 6, row: 0 };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while ws.hit_test(first, url).is_none() || ws.hit_test(second, url).is_none() {
+        loop {
             let seen = signal.count();
             ws.poll_events();
+            render_all(&ws);
+            if ws.hit_test(first, url).is_some() && ws.hit_test(second, url).is_some() {
+                break;
+            }
             signal.wait_past(seen, deadline);
         }
         let hit = ws.set_hover(first, Some(url)).unwrap();
@@ -2321,9 +2334,13 @@ mod tests {
                 .is_some_and(|s| s.accessibility_text().text.contains("restored-content"))
         };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while ![first, second, third].iter().all(|&p| shows(&ws, p)) {
+        loop {
             let seen = signal.count();
             ws.poll_events();
+            render_all(&ws);
+            if [first, second, third].iter().all(|&p| shows(&ws, p)) {
+                break;
+            }
             signal.wait_past(seen, deadline);
         }
         let cwd = ws.session(first).unwrap().working_directory();

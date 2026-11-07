@@ -1,12 +1,12 @@
 //! macOS: CoreText rasterization and CTFontCreateForString fallback.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
 use objc2_core_foundation::{
-    CFArray, CFData, CFNumber, CFRange, CFRetained, CFString, CFURL, CGAffineTransform, CGFloat, CGPoint,
-    CGRect,
+    CFArray, CFData, CFDictionary, CFNumber, CFRange, CFRetained, CFSet, CFString, CFURL, CGAffineTransform, CGFloat,
+    CGPoint, CGRect, kCFTypeSetCallBacks,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGGlyph, CGImageAlphaInfo, CGTextDrawingMode,
@@ -14,8 +14,8 @@ use objc2_core_graphics::{
 };
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData,
-    CTFontManagerCreateFontDescriptorsFromURL, CTFontOrientation, CTFontSymbolicTraits, kCTFontNameAttribute,
-    kCTFontURLAttribute,
+    CTFontManagerCreateFontDescriptorsFromURL, CTFontOrientation, CTFontSymbolicTraits, kCTFontFamilyNameAttribute,
+    kCTFontNameAttribute, kCTFontURLAttribute,
 };
 use rustc_hash::FxHashMap;
 use skrifa::raw::FileRef;
@@ -174,6 +174,54 @@ impl SystemFallback for CoreTextFallback {
         let font = unsafe { base.for_string(&string, CFRange::new(0, string.length())) };
         location_of(&font)
     }
+}
+
+/// The files of installed family `name`: every face CoreText matches by family name, without
+/// reading any font file. macOS's hidden system families (".SF NS Mono") match nothing, but a
+/// font made from a descriptor naming them is theirs, and their other styles are the files
+/// next to its file named like it (SFNSMono.ttf, SFNSMonoItalic.ttf). Asking CoreText for
+/// their styles would look them up by name, which hidden fonts answer with Times.
+pub(crate) fn family_files(name: &str) -> Vec<PathBuf> {
+    let key = unsafe { kCTFontFamilyNameAttribute };
+    let attributes = CFDictionary::<CFString, CFString>::from_slices(&[key], &[&CFString::from_str(name)]);
+    let descriptor = unsafe { CTFontDescriptor::with_attributes(attributes.as_opaque()) };
+    let mut values = [(key as *const CFString).cast::<c_void>()];
+    // SAFETY: one CFString, with the CFType callbacks.
+    let mandatory = unsafe { CFSet::new(None, values.as_mut_ptr(), 1, &kCFTypeSetCallBacks) };
+    let matches = unsafe { descriptor.matching_font_descriptors(mandatory.as_deref()) };
+    // SAFETY: CoreText returns an array of CTFontDescriptor.
+    let matches: Option<CFRetained<CFArray<CTFontDescriptor>>> = matches.map(|m| unsafe { CFRetained::cast_unchecked(m) });
+    let mut files: Vec<PathBuf> = matches
+        .iter()
+        .flat_map(|matches| matches.iter())
+        .filter_map(|descriptor| {
+            let url = unsafe { descriptor.attribute(kCTFontURLAttribute) }?.downcast::<CFURL>().ok()?;
+            url.to_file_path()
+        })
+        .collect();
+    if files.is_empty() && HIDDEN_FAMILIES.iter().any(|family| family.hidden == name) {
+        let font = unsafe { CTFont::with_font_descriptor(&descriptor, 12.0, ptr::null()) };
+        if unsafe { font.family_name() }.to_string() == name
+            && let Some(file) = location_of(&font).map(|location| location.path)
+        {
+            files.extend(siblings(&file));
+            files.push(file);
+        }
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// The other files in `file`'s directory whose names start with its name (without extension).
+fn siblings(file: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (file.parent(), file.file_stem().and_then(|s| s.to_str())) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(stem)))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// The family of the installed font whose PostScript name is `name`. SF Mono's fonts,

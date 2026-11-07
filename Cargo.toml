@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/windows", "apps/linux"]
+members = ["crates/*", "apps/windows", "apps/windows-installer", "apps/linux"]
 exclude = ["third_party"]
 
 [workspace.package]
@@ -27,6 +27,11 @@ debug = false
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Build scripts and their dependencies get build-override (opt-level 0), which makes
+# kukka-setup's payload compression (zstd level 19, apps/windows-installer/build) crawl.
+[profile.release.package.zstd-sys]
+opt-level = 3
 
 # Vendored libghostty-vt-sys: pinned Ghostty commit plus MSVC cross-build support.
 # See third_party/libghostty-vt-sys/README.md.

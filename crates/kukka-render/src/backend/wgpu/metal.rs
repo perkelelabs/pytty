@@ -33,7 +33,7 @@ use crate::backend::PresentTrace;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 pub(super) const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 /// One drawable on screen and one being drawn: a frame latency of one.
-const DRAWABLES: usize = 2;
+pub(super) const DRAWABLES: usize = 2;
 /// How long `render` waits for a drawable before skipping the frame (Core Animation's own
 /// `nextDrawable` timeout).
 const WAIT: Duration = Duration::from_secs(1);

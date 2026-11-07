@@ -1,12 +1,13 @@
 //! Glyph atlases: CPU-side packing (etagere), the glyph cache and pending uploads.
 //! Atlases grow by doubling up to the device limit; when full they evict the least
-//! recently used glyphs and the caller rebuilds every row, so no stale quad survives.
+//! recently used glyphs and every renderer using them rebuilds its rows, so no stale quad
+//! survives. One atlas serves every renderer with the same fonts ([`crate::text`]).
 
 use etagere::{AllocId, BucketedAtlasAllocator, size2};
 use kukka_text::{BitmapFormat, FaceId, Fit, Fonts, Sprite};
 use rustc_hash::FxHashMap;
 
-use crate::backend::{AtlasKind, Backend};
+use crate::backend::{AtlasKind, AtlasStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GlyphKey {
@@ -53,19 +54,58 @@ const INITIAL_SIZE: [u32; 2] = [1024, 512];
 /// Upper bound regardless of the device limit: 16 MiB of coverage, 64 MiB of colour.
 const MAX_SIZE: u32 = 4096;
 
+/// Slots of [`GlyphAtlas::recent`].
+const RECENT: usize = 1024;
+
+/// A glyph found recently, in a direct-mapped slot by key: a hit costs a multiply and a
+/// compare instead of a hash map probe, for the 10 000 glyphs of a full screen.
+#[derive(Clone, Copy)]
+struct Recent {
+    key: GlyphKey,
+    glyph: Option<AtlasGlyph>,
+    /// Frame of the last use through this slot; [`GlyphAtlas::evict`] merges it back.
+    last_used: u64,
+}
+
 pub(crate) struct GlyphAtlas {
     atlases: [Atlas; 2],
     entries: FxHashMap<GlyphKey, Entry>,
+    recent: Box<[Option<Recent>; RECENT]>,
     pending: Vec<Upload>,
     max_size: u32,
     frame: u64,
     /// Changes whenever previously returned positions may have become invalid.
     pub epoch: u64,
+    /// Glyphs and sprites rasterized so far.
+    pub rasterized: u64,
 }
 
 impl GlyphAtlas {
-    pub fn new(max_texture_size: u32) -> Self {
-        Self::with_sizes(INITIAL_SIZE, max_texture_size.min(MAX_SIZE))
+    /// An atlas growing up to [`MAX_SIZE`] until [`GlyphAtlas::limit`] says otherwise.
+    pub fn new() -> Self {
+        Self::with_sizes(INITIAL_SIZE, MAX_SIZE)
+    }
+
+    /// Caps the atlas at what the device supports; an atlas already larger starts over.
+    pub fn limit(&mut self, max_texture_size: u32) {
+        let max = max_texture_size.min(MAX_SIZE);
+        if max < self.max_size {
+            self.max_size = max;
+            if self.atlases.iter().any(|atlas| atlas.size > max) {
+                let (epoch, rasterized) = (self.epoch, self.rasterized);
+                *self = Self::with_sizes(INITIAL_SIZE, max);
+                (self.epoch, self.rasterized) = (epoch + 1, rasterized);
+            }
+        }
+    }
+
+    /// The textures holding the glyphs are gone (another device): forgets every glyph, and
+    /// the next [`flush`](Self::flush) creates the textures again.
+    pub fn textures_lost(&mut self) {
+        self.clear();
+        for atlas in &mut self.atlases {
+            atlas.resized = true;
+        }
     }
 
     fn with_sizes(initial: [u32; 2], max_size: u32) -> Self {
@@ -76,10 +116,12 @@ impl GlyphAtlas {
         Self {
             atlases: [atlas(initial[0]), atlas(initial[1])],
             entries: FxHashMap::default(),
+            recent: Box::new([None; RECENT]),
             pending: Vec::new(),
             max_size,
             frame: 0,
             epoch: 0,
+            rasterized: 0,
         }
     }
 
@@ -89,10 +131,20 @@ impl GlyphAtlas {
 
     /// The atlas position of `key`, rasterizing it on first use.
     pub fn get(&mut self, key: GlyphKey, fonts: &mut Fonts) -> Result<Option<AtlasGlyph>, AtlasFull> {
+        let slot = recent_slot(&key);
+        if let Some(recent) = &mut self.recent[slot]
+            && recent.key == key
+        {
+            recent.last_used = self.frame;
+            return Ok(recent.glyph);
+        }
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_used = self.frame;
-            return Ok(entry.glyph.map(|(glyph, _)| glyph));
+            let glyph = entry.glyph.map(|(glyph, _)| glyph);
+            self.remember(slot, key, glyph);
+            return Ok(glyph);
         }
+        self.rasterized += 1;
         let bitmap = match key {
             GlyphKey::Glyph { face, glyph, fit } => fonts.rasterize(face, glyph, fit),
             GlyphKey::Sprite(sprite) => fonts.sprite(sprite),
@@ -119,7 +171,27 @@ impl GlyphAtlas {
             }
         };
         self.entries.insert(key, Entry { glyph, last_used: self.frame });
-        Ok(glyph.map(|(glyph, _)| glyph))
+        let glyph = glyph.map(|(glyph, _)| glyph);
+        self.remember(slot, key, glyph);
+        Ok(glyph)
+    }
+
+    /// Puts a glyph in its recent slot, handing the use of the one it replaces to its entry.
+    fn remember(&mut self, slot: usize, key: GlyphKey, glyph: Option<AtlasGlyph>) {
+        if let Some(old) = self.recent[slot].replace(Recent { key, glyph, last_used: self.frame })
+            && let Some(entry) = self.entries.get_mut(&old.key)
+        {
+            entry.last_used = entry.last_used.max(old.last_used);
+        }
+    }
+
+    /// Hands the uses recorded in the recent slots to the entries, and forgets the slots.
+    fn forget_recent(&mut self) {
+        for recent in self.recent.iter_mut().filter_map(Option::take) {
+            if let Some(entry) = self.entries.get_mut(&recent.key) {
+                entry.last_used = entry.last_used.max(recent.last_used);
+            }
+        }
     }
 
     fn allocate(&mut self, kind: AtlasKind, w: u32, h: u32) -> Result<etagere::Allocation, AtlasFull> {
@@ -139,6 +211,7 @@ impl GlyphAtlas {
 
     /// Frees the least recently used half of the glyphs. Callers must rebuild all quads.
     pub fn evict(&mut self) {
+        self.forget_recent();
         let mut ages: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
         self.epoch += 1;
         if ages.is_empty() {
@@ -158,6 +231,7 @@ impl GlyphAtlas {
 
     /// Forgets every glyph. Callers must rebuild all quads.
     pub fn clear(&mut self) {
+        self.recent.fill(None);
         self.entries.clear();
         self.pending.clear();
         for atlas in &mut self.atlases {
@@ -166,18 +240,33 @@ impl GlyphAtlas {
         self.epoch += 1;
     }
 
-    /// Sends texture growth and new glyphs to the GPU.
-    pub fn flush(&mut self, backend: &mut dyn Backend) {
+    /// Sends texture growth and new glyphs to the GPU, at once.
+    pub fn flush(&mut self, store: &mut dyn AtlasStore) {
+        let mut sent = false;
         for (kind, atlas) in [AtlasKind::Alpha, AtlasKind::Color].into_iter().zip(&mut self.atlases) {
             if atlas.resized {
-                backend.resize_atlas(kind, atlas.size);
+                store.resize(kind, atlas.size);
                 atlas.resized = false;
+                sent = true;
             }
         }
         for upload in self.pending.drain(..) {
-            backend.upload_atlas(upload.kind, upload.origin, upload.size, &upload.data);
+            store.upload(upload.kind, upload.origin, upload.size, &upload.data);
+            sent = true;
+        }
+        if sent {
+            store.submit();
         }
     }
+}
+
+/// The recent slot of `key`.
+fn recent_slot(key: &GlyphKey) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    key.hash(&mut hasher);
+    // The high bits mix best.
+    (hasher.finish() >> 54) as usize % RECENT
 }
 
 #[cfg(test)]

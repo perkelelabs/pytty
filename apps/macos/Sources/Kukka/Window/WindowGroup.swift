@@ -112,12 +112,14 @@ final class WindowGroup {
         for tab in layout.tabs {
             let controller = windows.tabs[tab.id] ?? {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
+                LaunchTrace.mark("window_created")
                 controller.showConfigBanner(windows.configProblem)
                 windows.tabs[tab.id] = controller
                 return controller
             }()
             controller.group = self
             controller.show(tab, views: views, tmux: tmuxLayout(tab, views: views, window: controller.window))
+            LaunchTrace.mark("views_shown")
             controller.applyWindowConfig(core)
             guard let window = controller.window else { continue }
             if let previous {
@@ -182,6 +184,7 @@ final class WindowGroup {
         }
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let grid = core.initialGrid(pane: firstPane, fontSize: fontSize, scale: scale)
+        LaunchTrace.mark("initial_grid")
         if grid.cols > 0 {
             let w = (Double(grid.cols) * Double(grid.cell_width) + 2 * Double(grid.padding)) / scale
             let h = (Double(grid.rows) * Double(grid.cell_height) + 2 * Double(grid.padding)) / scale

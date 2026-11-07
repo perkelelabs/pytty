@@ -3,8 +3,11 @@
 # Sources/Kukka/App/DebugAutomation.swift). The app runs as an accessory app that never
 # activates or takes key status (FocusPolicy), so it cannot take the keyboard from whoever
 # is using the machine. Fails if the frontmost app changed or the app reported a focus leak.
+# Long runs (benchmarks) set KUKKA_SMOKE_USER_SWITCHES=1: the user switching between their
+# own apps meanwhile is then only a warning; Kukka itself frontmost still fails.
 #   apps/macos/scripts/smoke.sh steps.txt     or     ... | apps/macos/scripts/smoke.sh -
 set -euo pipefail
+source "$(dirname "$0")/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 app=${KUKKA_APP:-$repo/target/macos/app/debug/Kukka.app}
 script=$(cat "${1:--}")
@@ -32,9 +35,17 @@ if [[ $status -eq 3 ]]; then
   echo "smoke: FAIL, the app became active (focus stolen)" >&2
   exit 3
 fi
-if [[ -n $before && -n $after && $before != "$after" ]]; then
-  echo "smoke: FAIL, frontmost app changed: $before -> $after" >&2
+if [[ $after == dev.kukka.Kukka ]]; then
+  echo "smoke: FAIL, Kukka is the frontmost app" >&2
   exit 4
+fi
+if [[ -n $before && -n $after && $before != "$after" ]]; then
+  if [[ -n ${KUKKA_SMOKE_USER_SWITCHES:-} ]]; then
+    echo "smoke: warning, frontmost app changed (the user switched apps): $before -> $after" >&2
+  else
+    echo "smoke: FAIL, frontmost app changed: $before -> $after" >&2
+    exit 4
+  fi
 fi
 [[ -n $before && -n $after ]] || echo "smoke: warning, no frontmost app to compare" >&2
 exit "$status"

@@ -121,6 +121,12 @@ impl Fonts {
 
     /// Shapes a run of cells that all use `face`. Results are cached by content.
     pub fn shape(&mut self, face: FaceId, cells: &[RunCell<'_>]) -> &[ShapedGlyph] {
+        self.shape_cells(face, cells.iter().copied())
+    }
+
+    /// [`shape`](Self::shape) for cells as they come; allocates nothing when the run is
+    /// cached.
+    pub fn shape_cells<'a>(&mut self, face: FaceId, cells: impl Iterator<Item = RunCell<'a>> + Clone) -> &[ShapedGlyph] {
         let fallback = !self.faces.is_primary(face);
         let width = self.metrics.cell_width;
         self.shaper.shape(face, &mut self.faces.faces[face.index()], cells, self.size, width, fallback)

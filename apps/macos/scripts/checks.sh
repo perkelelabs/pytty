@@ -3,6 +3,7 @@
 # debug app with a private config and state directory. Exits non-zero on the first failure.
 #   apps/macos/scripts/checks.sh
 set -euo pipefail
+source "$(dirname "$0")/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

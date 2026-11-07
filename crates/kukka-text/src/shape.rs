@@ -73,7 +73,9 @@ pub(crate) struct Shaper {
     features: Vec<Feature>,
     cache: FxHashMap<u64, CachedRun>,
     key: String,
-    columns: Vec<u16>,
+    /// Per cell of the run being shaped: its column, whether it is wide, and its one
+    /// character besides ignorables if it has exactly one (scratch).
+    columns: Vec<(u16, bool, Option<char>)>,
 }
 
 impl Shaper {
@@ -99,18 +101,18 @@ impl Shaper {
 
     /// Shapes `cells` with `face`. `fallback` adapts single-glyph clusters of fonts with
     /// other proportions to the grid: narrower glyphs are centred in their cells, wider ones
-    /// marked to be scaled down to them.
-    pub fn shape<F>(
+    /// marked to be scaled down to them. Allocates nothing when the run is cached.
+    pub fn shape<'a, F>(
         &mut self,
         face_id: FaceId,
         face: &mut Face<F>,
-        cells: &[RunCell<'_>],
+        cells: impl Iterator<Item = RunCell<'a>> + Clone,
         size: f32,
         cell_width: u32,
         fallback: bool,
     ) -> &[ShapedGlyph] {
         self.key.clear();
-        for cell in cells {
+        for cell in cells.clone() {
             self.key.push(if cell.wide { '\u{2}' } else { '\u{1}' });
             self.key.push_str(cell.text);
         }
@@ -133,10 +135,10 @@ impl Shaper {
         &self.cache[&hash].glyphs
     }
 
-    fn shape_uncached<F>(
+    fn shape_uncached<'a, F>(
         &mut self,
         face: &mut Face<F>,
-        cells: &[RunCell<'_>],
+        cells: impl Iterator<Item = RunCell<'a>>,
         size: f32,
         cell_width: u32,
         fallback: bool,
@@ -148,13 +150,16 @@ impl Shaper {
         buffer.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
         self.columns.clear();
         let mut col = 0u16;
-        for (i, cell) in cells.iter().enumerate() {
-            self.columns.push(col);
+        for (i, cell) in cells.enumerate() {
+            self.columns.push((col, cell.wide, single_char(cell.text)));
             col += if cell.wide { 2 } else { 1 };
             let text = if cell.text.is_empty() { " " } else { cell.text };
             for c in text.chars() {
                 buffer.push(c as u32, i as u32);
             }
+        }
+        if self.columns.is_empty() {
+            return Box::new([]);
         }
         // The grid is laid out left to right; bidi reordering is not done here.
         buffer.set_direction(Direction::LeftToRight);
@@ -184,14 +189,14 @@ impl Shaper {
         while i < infos.len() {
             let cluster = infos[i].cluster;
             let end = infos[i..].iter().position(|g| g.cluster != cluster).map_or(infos.len(), |n| i + n);
-            let cell = (cluster as usize).min(cells.len() - 1);
-            let cols = if cells[cell].wide { 2u8 } else { 1 };
+            let (column, wide, single) = self.columns[(cluster as usize).min(self.columns.len() - 1)];
+            let cols = if wide { 2u8 } else { 1 };
             let span = (cols as u32 * cell_width) as f32;
             let advance = positions[i].x_advance as f32 * scale;
             // Icons, colour glyphs and too-wide fallback glyphs are fitted at rasterization;
             // narrower fallback glyphs are centred here.
             let single_fallback = fallback && end - i == 1;
-            let rule = if end - i == 1 { single_char(cells[cell].text).and_then(icons::rule_for) } else { None };
+            let rule = if end - i == 1 { single.and_then(icons::rule_for) } else { None };
             let (shift, fit) = if rule.is_some() || face.color || (single_fallback && advance > span + 0.5) {
                 (0.0, Some(Fit { cols, room: cols, rule }))
             } else if single_fallback {
@@ -203,7 +208,7 @@ impl Shaper {
             for (info, pos) in infos[i..end].iter().zip(&positions[i..end]) {
                 out.push(ShapedGlyph {
                     glyph: info.glyph_id,
-                    col: self.columns[cell],
+                    col: column,
                     x: (((pen - start + pos.x_offset) as f32) * scale + shift).round() as i32,
                     y: (pos.y_offset as f32 * scale).round() as i32,
                     fit,

@@ -36,6 +36,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
     let master = open_master()?;
     rustix::io::fcntl_setfd(&master, FdFlags::CLOEXEC)?;
+    set_nonblocking(&master)?;
     rustix::pty::grantpt(&master)?;
     rustix::pty::unlockpt(&master)?;
     let slave_path = rustix::pty::ptsname(&master, Vec::new())?;
@@ -74,6 +75,34 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
         master,
         child,
     })
+}
+
+/// The PTY never blocks its readers and writers ([`crate::PtyWriter::try_write`]); the
+/// blocking ones wait with [`wait_ready`]. The flag is the open file's, so the reader and
+/// writer duplicated from `fd` share it.
+pub(crate) fn set_nonblocking(fd: impl std::os::fd::AsFd) -> io::Result<()> {
+    let flags = rustix::fs::fcntl_getfl(&fd)?;
+    rustix::fs::fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
+    Ok(())
+}
+
+/// Wait until `file` can be read (`POLLIN`) or written (`POLLOUT`), or is closed.
+pub(crate) fn wait_ready(file: &File, events: libc::c_short) -> io::Result<()> {
+    let mut fd = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: one valid pollfd, which outlives the call.
+        if unsafe { libc::poll(&mut fd, 1, -1) } >= 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
 }
 
 /// A new PTY master. macOS hands out PTY numbers racily: while other processes open

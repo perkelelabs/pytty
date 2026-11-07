@@ -18,7 +18,7 @@ use super::util::log;
 use crate::import_model;
 
 /// `HKCU\Software\kukka\WindowsTerminalImportDeclined` = 1 once the first-launch offer was
-/// answered with Import or "Don't ask again" (the MSI removes the key on uninstall).
+/// answered with Import or "Don't ask again" (kukka-setup removes the key on uninstall).
 const KEY: windows::core::PCWSTR = w!("Software\\kukka");
 const DECLINED: windows::core::PCWSTR = w!("WindowsTerminalImportDeclined");
 

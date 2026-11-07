@@ -11,7 +11,7 @@ use fontconfig_sys::constants::{
 };
 use fontconfig_sys::{
     FcCharSet, FcCharSetAddChar, FcCharSetCreate, FcCharSetDestroy, FcCharSetHasChar, FcConfig, FcConfigSubstitute,
-    FcDefaultSubstitute, FcFontList, FcFontSetDestroy, FcFontSort, FcInitLoadConfigAndFonts, FcMatchPattern,
+    FcDefaultSubstitute, FcFontList, FcFontMatch, FcFontSetDestroy, FcFontSort, FcInitLoadConfigAndFonts, FcMatchPattern,
     FcObjectSetAdd, FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddBool, FcPatternAddCharSet,
     FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetBool, FcPatternGetCharSet,
     FcPatternGetInteger, FcPatternGetString, FcResultMatch,
@@ -103,11 +103,7 @@ impl FontconfigFallback {
                 {
                     return None;
                 }
-                let mut file: *mut u8 = ptr::null_mut();
-                if FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut file) != FcResultMatch || file.is_null() {
-                    return None;
-                }
-                let path = PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(file.cast()).to_bytes()));
+                let path = file_of(font)?;
                 let mut index: c_int = 0;
                 FcPatternGetInteger(font, FC_INDEX.as_ptr(), 0, &mut index);
                 // The high bits select a named instance of a variable font; the face is the rest.
@@ -117,6 +113,66 @@ impl FontconfigFallback {
             found
         }
     }
+}
+
+/// The files of installed family `name`, from fontconfig's font list (its caches: no font file
+/// is read).
+pub(crate) fn family_files(name: &str) -> Vec<PathBuf> {
+    let Ok(name) = std::ffi::CString::new(name) else { return Vec::new() };
+    unsafe {
+        let pattern = Pattern(FcPatternCreate());
+        let objects = FcObjectSetCreate();
+        if pattern.0.is_null() || objects.is_null() {
+            return Vec::new();
+        }
+        FcPatternAddString(pattern.0, FC_FAMILY.as_ptr(), name.as_ptr().cast());
+        FcObjectSetAdd(objects, FC_FILE.as_ptr());
+        // The default configuration, loaded on first use.
+        let set = FcFontList(ptr::null_mut(), pattern.0, objects);
+        FcObjectSetDestroy(objects);
+        if set.is_null() {
+            return Vec::new();
+        }
+        let mut files: Vec<PathBuf> = fonts_of(set).iter().filter_map(|&font| file_of(font)).collect();
+        FcFontSetDestroy(set);
+        files.sort();
+        files.dedup();
+        files
+    }
+}
+
+/// The family fontconfig's `monospace` resolves to: the first family of what fontique's
+/// generic monospace family would list, found without listing every font.
+pub(crate) fn generic_monospace() -> Option<String> {
+    unsafe {
+        let pattern = Pattern(FcPatternCreate());
+        if pattern.0.is_null() {
+            return None;
+        }
+        FcPatternAddString(pattern.0, FC_FAMILY.as_ptr(), c"monospace".as_ptr().cast());
+        FcConfigSubstitute(ptr::null_mut(), pattern.0, FcMatchPattern);
+        FcDefaultSubstitute(pattern.0);
+        let mut result = FcResultMatch;
+        let font = Pattern(FcFontMatch(ptr::null_mut(), pattern.0, &mut result));
+        if font.0.is_null() {
+            return None;
+        }
+        let mut family: *mut u8 = ptr::null_mut();
+        (FcPatternGetString(font.0, FC_FAMILY.as_ptr(), 0, &mut family) == FcResultMatch && !family.is_null())
+            .then(|| CStr::from_ptr(family.cast()).to_string_lossy().into_owned())
+    }
+}
+
+/// The file a font pattern names.
+///
+/// # Safety
+/// `font` is a live pattern.
+unsafe fn file_of(font: *mut FcPattern) -> Option<PathBuf> {
+    let mut file: *mut u8 = ptr::null_mut();
+    if unsafe { FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut file) } != FcResultMatch || file.is_null() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(file.cast()) }.to_bytes())))
 }
 
 /// The family of the installed font whose PostScript name is `name`.

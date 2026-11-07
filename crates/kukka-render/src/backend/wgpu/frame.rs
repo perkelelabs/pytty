@@ -38,11 +38,11 @@ impl WgpuBackend {
         if let Some((id, repeat)) = list.background_image
             && self.background.as_ref().is_none_or(|&(bound, bound_repeat, _)| (bound, bound_repeat) != (id, repeat))
         {
-            let sampler = &self.background_samplers[usize::from(repeat)];
-            self.background = self
-                .images
-                .get(&id)
-                .map(|entry| (id, repeat, image_bind_group(&self.device, &self.image_layout, &entry.image.texture, sampler)));
+            let resources = self.gpu.resources();
+            let sampler = &resources.background_samplers[usize::from(repeat)];
+            self.background = self.images.get(&id).map(|entry| {
+                (id, repeat, image_bind_group(&self.device, &resources.image_layout, &entry.image.texture, sampler))
+            });
         }
     }
 
@@ -50,7 +50,7 @@ impl WgpuBackend {
     fn background_group(&self, list: &DrawList<'_>) -> &wgpu::BindGroup {
         match (list.background_image, &self.background) {
             (Some(_), Some((.., bind_group))) => bind_group,
-            _ => &self.no_background,
+            _ => &self.gpu.resources().no_background,
         }
     }
 
@@ -73,7 +73,7 @@ impl WgpuBackend {
                 return;
             }
             pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-            pass.set_pipeline(&self.pipelines.image);
+            pass.set_pipeline(self.pipelines.image());
             pass.set_vertex_buffer(0, self.image_rects.buffer.slice(..));
             for (i, draw) in range.zip(ids) {
                 if let Some(entry) = self.images.get(&draw.id) {
@@ -91,16 +91,16 @@ impl WgpuBackend {
         } else {
             // Default background, the images under cell backgrounds, then the
             // non-default cell backgrounds over them.
-            pass.set_pipeline(&self.pipelines.default_background);
+            pass.set_pipeline(self.pipelines.default_background());
             pass.draw(0..3, 0..1);
             images(pass, 0..first, below_backgrounds);
-            pass.set_pipeline(&self.pipelines.cell_background);
+            pass.set_pipeline(self.pipelines.cell_background());
             pass.set_bind_group(1, self.background_group(list), &[]);
             pass.draw(0..3, 0..1);
         }
         // Over the backgrounds anywhere in the pane, padding included.
         if let (Some(i), Some(bind_group)) = (badge, &self.badge) {
-            pass.set_pipeline(&self.pipelines.image);
+            pass.set_pipeline(self.pipelines.image());
             pass.set_vertex_buffer(0, self.image_rects.buffer.slice(..));
             pass.set_bind_group(1, bind_group, &[]);
             pass.draw(0..4, i..i + 1);
@@ -115,11 +115,13 @@ impl WgpuBackend {
         }
         if self.row_capacity > 0 {
             pass.set_vertex_buffer(0, self.rows.slice(..));
-            for (row, &len) in list.row_lengths.iter().enumerate() {
-                let start = row as u32 * self.row_capacity;
+            // Row quads are relative to their row: the vertex range tells the shader which
+            // (vertex index / 4).
+            for (row, &(slot, len)) in (0u32..).zip(list.rows) {
+                let start = slot * self.row_capacity;
                 let len = len.min(self.row_capacity);
                 if len > 0 {
-                    pass.draw(0..4, start..start + len);
+                    pass.draw(4 * row..4 * row + 4, start..start + len);
                 }
             }
         }

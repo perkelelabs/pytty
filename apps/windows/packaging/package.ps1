@@ -1,19 +1,24 @@
 <#
 .SYNOPSIS
-Builds the Windows packages from a release build: a portable zip and a per-user MSI.
+Builds the Windows packages from a release build: the installer and a portable zip.
 
 .DESCRIPTION
 Expects `cargo build --release -p kukka-windows --target <Target>` and
-`apps/windows/scripts/fetch-conpty.sh <Target> release` to have run. Writes
-<OutDir>/kukka-<version>-<arch>.zip and .msi; both hold the same layout:
+`apps/windows/scripts/fetch-conpty.sh <Target> release` to have run. Writes, in <OutDir>:
+
+    kukka-setup-<version>-<arch>.exe   the installer (apps/windows-installer, one exe)
+    kukka-<version>-<arch>.zip         the same app, portable
+
+Both hold this layout (the installer also installs its uninstaller, kukka-setup.exe):
 
     kukka.exe, conpty.dll, OpenConsole.exe   the app and its sideloaded ConPTY
     bin\kukka.exe                            the console CLI (the kukka-console binary)
     LICENSE.txt, licenses.md
 
-The MSI needs the WiX v7 dotnet tool (`wix`) and its EULA accepted: pass the EULA id in
-WIX_EULA (wix7), see docs/windows.md#packaging. When KUKKA_SIGNTOOL_ARGS is set, the
-binaries and then the MSI are signed with `signtool sign <those arguments> <file>`.
+kukka-setup is built twice: without a payload (that build is the uninstaller), then with
+the staged files packed in (KUKKA_SETUP_STAGE). When KUKKA_SIGNTOOL_ARGS is set, the exes
+are signed with `signtool sign <those arguments> <file>` before they are packed, and then
+the installer itself. See docs/windows.md#packaging.
 #>
 param(
     [Parameter(Mandatory)]
@@ -54,22 +59,37 @@ function Sign([string[]] $Files) {
     $signArgs = $env:KUKKA_SIGNTOOL_ARGS -split ' ' | Where-Object { $_ }
     & $signtool.FullName sign @signArgs @Files
 }
+
+function Build-Setup([string] $Stage) {
+    if ($Stage) { $env:KUKKA_SETUP_STAGE = $Stage } else { Remove-Item Env:KUKKA_SETUP_STAGE -ErrorAction Ignore }
+    try {
+        # Out-Host: only the path below is the function's result.
+        cargo build --release -p kukka-setup --target $Target | Out-Host
+    } finally {
+        Remove-Item Env:KUKKA_SETUP_STAGE -ErrorAction Ignore
+    }
+    Join-Path $build 'kukka-setup.exe'
+}
+
+# The uninstaller: kukka-setup without a payload, installed next to the app.
+Copy-Item (Build-Setup '') (Join-Path $stage 'kukka-setup.exe')
 Sign @(
     (Join-Path $stage 'kukka.exe'),
-    (Join-Path $stage 'bin/kukka.exe')
+    (Join-Path $stage 'bin/kukka.exe'),
+    (Join-Path $stage 'kukka-setup.exe')
 )
 # conpty.dll and OpenConsole.exe keep Microsoft's signatures.
 
+# The portable zip has no use for the uninstaller.
 $zip = Join-Path $out "$name.zip"
 Remove-Item -Force $zip -ErrorAction Ignore
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+Compress-Archive -Path (Get-ChildItem $stage -Exclude 'kukka-setup.exe').FullName -DestinationPath $zip
 
-if (-not $env:WIX_EULA) { throw 'WIX_EULA is not set: accept the WiX EULA (docs/windows.md#packaging)' }
-$msi = Join-Path $out "$name.msi"
-wix build (Join-Path $PSScriptRoot 'kukka.wxs') -arch $arch -d "Version=$version" -d "Stage=$stage" `
-    -acceptEula $env:WIX_EULA -o $msi
-Sign @($msi)
+# The installer: the stage packed into kukka-setup (zstd level 19, SHA-256 checked).
+$setup = Join-Path $out "kukka-setup-$version-$arch.exe"
+Copy-Item (Build-Setup $stage) $setup -Force
+Sign @($setup)
 
-Get-Item $zip, $msi | ForEach-Object {
+Get-Item $setup, $zip | ForEach-Object {
     '{0}  {1:N1} MB  SHA-256 {2}' -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_ -Algorithm SHA256).Hash
 }
