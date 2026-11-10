@@ -114,7 +114,7 @@ if [[ $mode == smoke ]]; then
   if ((${#paths[@]} > 0)); then
     dirs=()
     for p in "${paths[@]}"; do dirs+=("$(dirname "$p")"); done
-    ssh_vm "rm -f $(printf '%q ' "${paths[@]}") && sudo -u admin mkdir -p $(printf '%q ' "${dirs[@]}")"
+    ssh_vm "rm -f $(printf '%q ' "${paths[@]}") && mkdir -p $(printf '%q ' "${dirs[@]}")"
   fi
   args=(/tmp/kukka-vm-steps.txt)
 else
