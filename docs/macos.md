@@ -56,10 +56,14 @@ config. The Swift side mirrors it and does platform work only:
 - **Windows and tabs.** One core window = one native tab group; one core tab = one NSWindow
   (`TabWindowController`). `WindowGroup.apply` reconciles the snapshot: creates tab windows,
   keeps the native tab order equal to the core's (`addTabbedWindow` after the predecessor,
-  `removeWindow` to move), selects the active tab, rebuilds the split view and moves focus
-  to the core's focused pane. Tab windows and pane views live in `TerminalWindows` by core
-  id, because tabs move between windows; after each event batch anything no core window
-  shows any more is freed. A new window is sized from `kukka_app_initial_grid` (configured
+  or before the next tab for a new first tab; `removeWindow` to move), selects the active
+  tab, rebuilds the split view and moves focus to the core's focused pane. A closed tab's
+  window is still in the native bar while the snapshot is applied, so the order check
+  skips windows of tabs no core window shows (otherwise the remaining tabs would be pulled
+  out of the bar and re-added: a visible flash; smoke runs log such moves as `retab`/`untab`
+  for `notifications:`). Tab windows and pane views live in `TerminalWindows` by core id,
+  because tabs move between windows; after each event batch anything no core window shows
+  any more is freed (windows first, then pane views, so a closing tab never shows empty). A new window is sized from `kukka_app_initial_grid` (configured
   columns x rows times cell size plus padding) before any renderer exists.
 - **Native gestures go back as core calls**: clicking a tab selects it, the tab close button
   and red button perform `close_tab`, the "+" button performs `new_tab`, key/resign forwards
