@@ -202,7 +202,8 @@ tab for `select_tab:N`).
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts,
-`cmd+1..9`) and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`,
+`cmd+1..9`) and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`,
+`ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`,
 `alt+1..9`, `f3`, `f11`), so plain Ctrl keys keep reaching the shell. The full tables are
 `MAC_DEFAULTS` and `PC_DEFAULTS` in `crates/kukka-core/src/action.rs`; `[keybindings]` in
 the config overrides them.
