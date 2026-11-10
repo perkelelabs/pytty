@@ -19,7 +19,8 @@ case $config in
   debug) profile=debug; flags=(); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
   release) profile=release; flags=(--release); targets=(aarch64-apple-darwin x86_64-apple-darwin) ;;
   bench) profile=release; flags=(--release); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
-  *) echo "usage: $0 [debug|release|bench]" >&2; exit 2 ;;
+  local) profile=local; flags=(--profile local); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
+  *) echo "usage: $0 [debug|release|bench|local]" >&2; exit 2 ;;
 esac
 
 libs=() clis=()

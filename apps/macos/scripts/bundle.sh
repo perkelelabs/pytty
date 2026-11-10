@@ -2,6 +2,8 @@
 # Builds Kukka.app.
 #   apps/macos/scripts/bundle.sh            debug, native arch (fast iteration)
 #   apps/macos/scripts/bundle.sh release    release, universal arm64 + x86_64
+#   apps/macos/scripts/bundle.sh local      release speed for this machine: native arch,
+#                                           incremental (cargo profile `local`); install.sh
 #   apps/macos/scripts/bundle.sh bench      release optimizations, native arch, with the
 #                                           KUKKA_DEBUG_SCRIPT automation and without the
 #                                           hardened runtime so `sample` can attach
@@ -26,7 +28,8 @@ case $config in
   release) build=(swift build --package-path "$pkg" -c release --arch arm64 --arch x86_64) ;;
   bench) build=(swift build --package-path "$pkg" -c release --scratch-path "$pkg/.build/bench"
                 -Xswiftc -DKUKKA_AUTOMATION) ;;
-  *) echo "usage: $0 [debug|release|bench]" >&2; exit 2 ;;
+  local) build=(swift build --package-path "$pkg" -c release --scratch-path "$pkg/.build/local") ;;
+  *) echo "usage: $0 [debug|release|bench|local]" >&2; exit 2 ;;
 esac
 bin=$("${build[@]}" --show-bin-path)
 # SwiftPM does not relink when only the xcframework's library changed: drop a stale binary.

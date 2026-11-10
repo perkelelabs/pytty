@@ -28,6 +28,15 @@ debug = false
 lto = "thin"
 codegen-units = 1
 
+# Release-speed build for the developer's own machine (`apps/macos/scripts/install.sh`):
+# parallel codegen, no LTO, incremental, so a rebuild after a change takes seconds, not the
+# minutes `release` (one codegen unit, thin LTO) needs.
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 # Build scripts and their dependencies get build-override (opt-level 0), which makes
 # kukka-setup's payload compression (zstd level 19, apps/windows-installer/build) crawl.
 [profile.release.package.zstd-sys]
