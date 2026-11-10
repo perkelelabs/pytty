@@ -48,8 +48,9 @@ fn copy_mode_selects_and_copies() {
     let mut wait_for = |ws: &mut Workspace, what: &str, done: &dyn Fn(&Workspace) -> bool| {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            // Taking the events lets the pane notify again.
+            // Taking the events and rendering, as a frontend does, let the pane notify again.
             events.extend(ws.poll_events());
+            ws.session(pane).unwrap().fill_frame(&mut Frame::default()).unwrap();
             if done(ws) {
                 return std::mem::take(&mut events);
             }

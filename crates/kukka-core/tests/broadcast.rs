@@ -60,8 +60,11 @@ impl Harness {
     fn wait_for(&mut self, panes: &[PaneId], text: &str) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            // Taking the events lets the panes notify again.
+            // Taking the events and rendering, as a frontend does, let the panes notify again.
             self.ws.poll_events();
+            for &pane in panes {
+                self.frame(pane);
+            }
             if panes.iter().all(|&pane| self.screen(pane).contains(text)) {
                 return;
             }
