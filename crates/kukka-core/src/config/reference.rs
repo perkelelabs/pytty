@@ -137,7 +137,7 @@ list are in [core-api.md](core-api.md#actions).
 
 ```toml
 [keybindings]
-\"cmd+shift+t\" = \"new_tab\"
+\"cmd+alt+t\" = \"new_tab\"
 \"cmd+k\" = \"unbind\"
 ```
 

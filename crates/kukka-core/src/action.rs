@@ -762,6 +762,8 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+enter", Action::ToggleZoom),
     ("cmd+shift+]", Action::NextTab),
     ("cmd+shift+[", Action::PreviousTab),
+    ("cmd+right", Action::NextTab),
+    ("cmd+left", Action::PreviousTab),
     ("cmd+1", Action::SelectTab(1)),
     ("cmd+2", Action::SelectTab(2)),
     ("cmd+3", Action::SelectTab(3)),

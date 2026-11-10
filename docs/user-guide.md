@@ -47,8 +47,8 @@ The command palette lists every action with its shortcut and finds them by name.
 | Close Pane | `⌘W` | `Ctrl+Shift+W` |
 | Close Tab | `⇧⌘W` | - |
 | Close Window | `⌥⌘W` | `Ctrl+Shift+Q` |
-| Next Tab | `⇧⌘]` | `Ctrl+Page Down`, `Ctrl+Tab` |
-| Previous Tab | `⇧⌘[` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
+| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` |
+| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
 | Move Tab Left | - | `Ctrl+Shift+Page Up` |
 | Move Tab Right | - | `Ctrl+Shift+Page Down` |
 | Select Tab 1 | `⌘1` | `Alt+1` |
