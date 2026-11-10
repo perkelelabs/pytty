@@ -1012,6 +1012,17 @@ mod tests {
     }
 
     #[test]
+    fn new_tabs_go_last_whichever_tab_is_active() {
+        let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
+        let mut window = WindowLayout::new(a);
+        window.add_tab(b);
+        assert!(window.select_tab_number(1));
+        assert_eq!(window.add_tab(c), 2);
+        assert_eq!(window.active_index(), 2);
+        assert_eq!(window.tabs().iter().map(Tab::focused).collect::<Vec<_>>(), [a, b, c]);
+    }
+
+    #[test]
     fn manages_tabs() {
         let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
         let mut window = WindowLayout::new(a);
