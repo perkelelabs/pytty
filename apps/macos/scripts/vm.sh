@@ -105,12 +105,17 @@ ssh_vm "$gui"' bash -c '"'"'defaults write com.apple.Terminal NSQuitAlwaysKeepsW
 display=$(ssh_vm "$gui $(printf %q "$display_tool") ${KUKKA_VM_DISPLAY:-1504x940}")
 
 # Absolute paths a smoke script names (snapshot:/tmp/a.png, latency:20:/x/y.txt ...): stale
-# copies are removed first, the new ones come back afterwards.
+# copies are removed first and their directories made (the app writes into them, it does not
+# create them), the new ones come back afterwards.
 paths=()
 if [[ $mode == smoke ]]; then
   while IFS= read -r p; do paths+=("$p"); done < <(tr ':' '\n' <"$out/steps.txt" | grep -E '^/[^ ;]+$' | sort -u)
   rsync_vm "$out/steps.txt" "admin@$IP:/tmp/kukka-vm-steps.txt"
-  ((${#paths[@]} == 0)) || ssh_vm "rm -f $(printf '%q ' "${paths[@]}")"
+  if ((${#paths[@]} > 0)); then
+    dirs=()
+    for p in "${paths[@]}"; do dirs+=("$(dirname "$p")"); done
+    ssh_vm "rm -f $(printf '%q ' "${paths[@]}") && sudo -u admin mkdir -p $(printf '%q ' "${dirs[@]}")"
+  fi
   args=(/tmp/kukka-vm-steps.txt)
 else
   args=("$@")
