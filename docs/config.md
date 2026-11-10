@@ -59,7 +59,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
-| `dim_inactive_panes` | number, 0 to 1 | `0.3` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
+| `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 
 ## `[terminal]` Terminal

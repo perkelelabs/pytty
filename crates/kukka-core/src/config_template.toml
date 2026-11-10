@@ -28,7 +28,7 @@
 # padding = 6                 # points around the grid
 # opacity = 1.0
 # blur = false                # blur behind a translucent background
-# dim_inactive_panes = 0.3    # dim unfocused split panes; 0.0 is off
+# dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 
 [terminal]
