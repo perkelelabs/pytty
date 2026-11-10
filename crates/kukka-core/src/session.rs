@@ -514,8 +514,8 @@ impl Shared {
                 MutexGuard::unlock_fair(vt);
                 more
             };
-            let output = until_output
-                .is_some_and(|seen| self.output_count.load(Ordering::Acquire) != seen);
+            let output =
+                until_output.is_some_and(|seen| self.output_count.load(Ordering::Acquire) != seen);
             if !more || output {
                 return;
             }
@@ -2393,11 +2393,7 @@ const TMUX_BANNER: &[u8] =
 /// Parse output into the terminal: images are decoded without the lock, then placed.
 /// Replies (query answers) go to `replies`, or nowhere without it. Returns how many bytes
 /// were used, all of them unless tmux control mode started (`true`).
-fn process_output(
-    shared: &Shared,
-    mut output: &[u8],
-    replies: Option<&Input>,
-) -> (usize, bool) {
+fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -> (usize, bool) {
     let total = output.len();
     let mut prepared = None;
     loop {

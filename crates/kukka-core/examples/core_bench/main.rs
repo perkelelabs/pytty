@@ -57,9 +57,17 @@ fn main() {
         }
     }
     if phases.is_empty() {
-        phases = ["memory", "spawn", "latency", "parse", "reflow", "throughput", "idle"]
-            .map(str::to_owned)
-            .to_vec();
+        phases = [
+            "memory",
+            "spawn",
+            "latency",
+            "parse",
+            "reflow",
+            "throughput",
+            "idle",
+        ]
+        .map(str::to_owned)
+        .to_vec();
     }
     // An interactive shell with a fixed prompt, or the login shell as the app runs it.
     let shell: &[&str] = if login {

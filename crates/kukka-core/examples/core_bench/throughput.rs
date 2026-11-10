@@ -32,10 +32,11 @@ pub fn run(runs: usize, size: GridSize, only: Option<&str>) {
     let data = data_file();
     let data = data.to_string_lossy().into_owned();
     let cat: Vec<&str> = vec!["cat", &data];
-    let commands: Vec<(&str, Vec<&str>)> = vec![("cat 100 MB", cat), ("seq 1 5000000", SEQ.to_vec())]
-        .into_iter()
-        .filter(|(name, _)| only.is_none_or(|only| name.starts_with(only)))
-        .collect();
+    let commands: Vec<(&str, Vec<&str>)> =
+        vec![("cat 100 MB", cat), ("seq 1 5000000", SEQ.to_vec())]
+            .into_iter()
+            .filter(|(name, _)| only.is_none_or(|only| name.starts_with(only)))
+            .collect();
     for (name, command) in &commands {
         let reads = floor(command, size).1;
         println!(

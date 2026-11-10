@@ -45,7 +45,9 @@ pub fn run(size: GridSize) {
         }
         let wall = start.elapsed().as_secs_f64();
         // CPU time where the platform tells it: wall time counts the machine's other load.
-        let took = Some(sys::thread_cpu() - cpu).filter(|&t| t > 0.0).unwrap_or(wall);
+        let took = Some(sys::thread_cpu() - cpu)
+            .filter(|&t| t > 0.0)
+            .unwrap_or(wall);
         let pieces = input.len().div_ceil(chunk);
         println!(
             "  {name:<28} {:>6.0} MB/s  {:>6.0} ns per read  {:.2} allocations per read",

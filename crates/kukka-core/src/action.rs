@@ -118,7 +118,11 @@ impl Action {
     const SIMPLE: &'static [(&'static str, Action, &'static str)] = &[
         ("new_window", Action::NewWindow, "New Window"),
         ("new_tab", Action::NewTab, "New Tab"),
-        ("new_tab_at_start", Action::NewTabAtStart, "New Tab at Start"),
+        (
+            "new_tab_at_start",
+            Action::NewTabAtStart,
+            "New Tab at Start",
+        ),
         ("close_pane", Action::ClosePane, "Close Pane"),
         ("close_tab", Action::CloseTab, "Close Tab"),
         ("close_window", Action::CloseWindow, "Close Window"),

@@ -46,7 +46,10 @@ pub fn run(samples: usize, size: GridSize) {
     let gap = Duration::from_millis(2);
     let floor = floor(samples, size, gap);
     let (keys, echoes) = session(samples, size, gap);
-    println!("input latency ({samples} keys, {} ms apart):", gap.as_millis());
+    println!(
+        "input latency ({samples} keys, {} ms apart):",
+        gap.as_millis()
+    );
     let show = |name: &str, v: &[f64]| {
         println!(
             "  {name:<36} p50 {:>7.1} us  p90 {:>7.1} us  p99 {:>7.1} us",

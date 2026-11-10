@@ -23,7 +23,12 @@ pub fn run(sessions: usize, seconds: u64, command: &[&str], size: GridSize) {
         all.push(util::spawn(config));
     }
     for (session, signal) in &all {
-        util::settle(session, signal, Duration::from_millis(300), Duration::from_secs(10));
+        util::settle(
+            session,
+            signal,
+            Duration::from_millis(300),
+            Duration::from_secs(10),
+        );
     }
     // Let anything that runs once after output (compression of idle scrollback) pass.
     std::thread::sleep(Duration::from_secs(12));

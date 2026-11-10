@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{script, without_pty};
 use kukka_core::{
-    Action, ClipboardTarget, Config, KeyCode, KeyEvent, Mods, Notify, PaneId, Workspace,
+    Action, ClipboardTarget, Config, Frame, KeyCode, KeyEvent, Mods, Notify, PaneId, Workspace,
     WorkspaceEvent,
 };
 
@@ -50,7 +50,10 @@ fn copy_mode_selects_and_copies() {
         loop {
             // Taking the events and rendering, as a frontend does, let the pane notify again.
             events.extend(ws.poll_events());
-            ws.session(pane).unwrap().fill_frame(&mut Frame::default()).unwrap();
+            ws.session(pane)
+                .unwrap()
+                .fill_frame(&mut Frame::default())
+                .unwrap();
             if done(ws) {
                 return std::mem::take(&mut events);
             }
