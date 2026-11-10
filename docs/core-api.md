@@ -201,7 +201,7 @@ tab for `select_tab:N`).
 | `quit` | Quit | `Quit` (the frontend exits); asks first (`AppUi::ConfirmClose`) when programs still run anywhere |
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
-`cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`) and Ctrl+Shift-based on
+`cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`) and Ctrl+Shift-based on
 Windows and Linux (`ctrl+shift+t`, `ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`,
 `alt+1..9`, `f3`, `f11`), so plain Ctrl keys keep reaching the shell. The full tables are
 `MAC_DEFAULTS` and `PC_DEFAULTS` in `crates/kukka-core/src/action.rs`; `[keybindings]` in
