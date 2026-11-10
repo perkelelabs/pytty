@@ -980,6 +980,11 @@ mod tests {
         assert_eq!(bindings.lookup(&release), None);
         let up = KeyEvent::press(KeyCode::ArrowUp, Mods::SUPER | Mods::SHIFT);
         assert_eq!(bindings.lookup(&up), Some(Action::ScrollToPrompt(-1)));
+        // cmd+arrows switch tabs, as in iTerm2.
+        let left = KeyEvent::press(KeyCode::ArrowLeft, Mods::SUPER);
+        assert_eq!(bindings.lookup(&left), Some(Action::PreviousTab));
+        let right = KeyEvent::press(KeyCode::ArrowRight, Mods::SUPER);
+        assert_eq!(bindings.lookup(&right), Some(Action::NextTab));
         // Caps Lock does not change which shortcut matches.
         let caps = KeyEvent::text(KeyCode::KeyT, Mods::SUPER | Mods::CAPS_LOCK, "T");
         assert_eq!(bindings.lookup(&caps), Some(Action::NewTab));
