@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Linux CI steps (docs/ci.md#linux), on top of scripts/linux.sh: the same Fedora 44 image,
+# volumes and commands as a local run, so `scripts/ci/linux.sh <step>` repeats a CI step.
+#   scripts/ci/linux.sh image [fedora|deb]   the build image (deb: Ubuntu, for .deb packages)
+#   scripts/ci/linux.sh test                 workspace tests (not the render goldens) + desktop file
+#   scripts/ci/linux.sh clippy               clippy for kukka-linux (the lint workflow does the rest)
+#   scripts/ci/linux.sh goldens              render goldens (crates/kukka-render/tests/golden/linux)
+#   scripts/ci/linux.sh screenshots          every preset in apps/linux/screenshots -> build/linux
+#   scripts/ci/linux.sh package rpm|deb|flatpak   install-tested package -> dist/
+#   scripts/ci/linux.sh finish               (CI) hands the cached directories back to the runner
+# On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
+# and pushed when that tag is missing), and binds scripts/linux.sh's volumes to directories
+# the workflow caches. Locally it builds the image, as scripts/linux.sh would.
+set -euo pipefail
+# shellcheck source=scripts/ci/lib.sh
+source "$(dirname "$0")/lib.sh"
+linux=$ROOT/scripts/linux.sh
+
+step_image() {
+  local name file
+  case ${1:-fedora} in
+    fedora) name=kukka-linux file=linux.Dockerfile ;;
+    deb) name=kukka-linux-deb file=linux-deb.Dockerfile ;;
+    *) usage ;;
+  esac
+  if ! on_ci; then
+    docker build -q -f "$ROOT/docker/$file" -t "$name:dev" "$ROOT/docker" >/dev/null
+    return
+  fi
+  # The tag covers the Dockerfile only: the images COPY nothing (add any file they ever do).
+  local owner ref
+  owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+  ref=ghcr.io/$owner/$name:$(sha256sum "$ROOT/docker/$file" | cut -c1-16)-$(uname -m)
+  echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+  if docker pull -q "$ref"; then
+    echo "image: pulled $ref"
+  else
+    group "image: building $ref"
+    docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+      -f "$ROOT/docker/$file" -t "$ref" "$ROOT/docker"
+    endgroup
+    docker push -q "$ref" || echo "::warning::could not push $ref; the next run builds it again"
+  fi
+  docker tag "$ref" "$name:dev"
+  export_env KUKKA_LINUX_PREBUILT 1
+  export_env KUKKA_LINUX_IMAGE_TAG "${ref##*:}" # part of the build cache's key
+  volumes
+  dmabuf
+}
+
+# scripts/linux.sh's named volumes as binds of runner directories: the cargo registry and git
+# checkouts where rust-cache looks (~/.cargo), the target dirs under target/, the Zig cache
+# (Ghostty's packages) in ~/.cache/zig.
+volumes() {
+  local volume dir
+  for volume in kukka-cargo-registry="$HOME/.cargo/registry" kukka-cargo-git="$HOME/.cargo/git" \
+    kukka-target="$ROOT/target/linux" kukka-target-deb="$ROOT/target/linux-deb" \
+    kukka-zig-cache="$HOME/.cache/zig"; do
+    dir=${volume#*=}
+    mkdir -p "$dir"
+    docker volume create --driver local --opt type=none --opt o=bind --opt "device=$dir" "${volume%%=*}" >/dev/null
+  done
+}
+
+# lavapipe exports dmabufs through /dev/udmabuf and the system dma-heap; without them the
+# tests and screenshots use the offscreen path (KUKKA_NO_DMABUF).
+dmabuf() {
+  [[ -e /dev/udmabuf ]] || sudo modprobe udmabuf 2>/dev/null || true
+  if [[ -e /dev/udmabuf && -e /dev/dma_heap/system ]]; then
+    echo "dmabuf: /dev/udmabuf and /dev/dma_heap/system present"
+  else
+    echo "dmabuf: devices missing, offscreen rendering (KUKKA_NO_DMABUF=1)"
+    export_env KUKKA_NO_DMABUF 1
+  fi
+}
+
+step_test() { "$linux" test -- --skip golden_images; }
+
+step_clippy() { "$linux" cargo clippy -p kukka-linux --all-targets -- -D warnings; }
+
+# Failures leave <case>.actual.png and .diff.png in target/linux/tmp/golden/linux.
+step_goldens() { "$linux" cargo test -p kukka-render --test golden; }
+
+# Every preset, each in the environment its header comment names; all run even when one fails.
+step_screenshots() {
+  local steps name style failed=()
+  for steps in "$ROOT"/apps/linux/screenshots/*.steps; do
+    name=$(basename "$steps" .steps)
+    local vars=(COMPOSITOR=weston)
+    style=dark
+    case $name in
+      quick | download) vars=(COMPOSITOR=sway) ;;
+      scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
+      x11) vars=(COMPOSITOR=x11) ;;
+      a11y) vars+=(GTK_A11Y=atspi) ;;
+      prefs) style=light ;;
+    esac
+    group "screenshot $name (${vars[*]}, $style)"
+    env "${vars[@]}" "$linux" screenshot "$name" "" "$style" || failed+=("$name")
+    endgroup
+  done
+  ((${#failed[@]} == 0)) || die "screenshot presets failed: ${failed[*]}"
+}
+
+# The package, install-tested by scripts/linux.sh, copied to dist/ under its release name.
+step_package() {
+  local kind=${1:-}
+  case $kind in
+    rpm | deb | flatpak) ;;
+    *) usage ;;
+  esac
+  "$linux" package "$kind"
+  local out=$ROOT/build/linux/packages
+  mkdir -p "$ROOT/dist"
+  case $kind in
+    rpm) cp "$out"/kukka-*.rpm "$ROOT/dist/" ;;
+    deb) cp "$out"/kukka_*.deb "$ROOT/dist/" ;;
+    flatpak) cp "$out/kukka.flatpak" "$ROOT/dist/kukka-$(workspace_version)-$(uname -m).flatpak" ;;
+  esac
+  ls -l "$ROOT/dist"
+}
+
+# Files the containers wrote are root's; the cache steps after the job run as the runner user.
+step_finish() {
+  on_ci || return 0
+  sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo" "$HOME/.cache/zig" "$ROOT/target" "$ROOT/build" 2>/dev/null || true
+  df -h / | tail -1
+}
+
+case ${1:-} in
+  image | test | clippy | goldens | screenshots | package | finish) step=$1; shift; "step_$step" "$@" ;;
+  *) usage ;;
+esac

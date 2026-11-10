@@ -29,7 +29,10 @@ impl Direction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     NewWindow,
+    /// Right after the active tab.
     NewTab,
+    /// First in the tab bar.
+    NewTabAtStart,
     ClosePane,
     CloseTab,
     CloseWindow,
@@ -115,6 +118,7 @@ impl Action {
     const SIMPLE: &'static [(&'static str, Action, &'static str)] = &[
         ("new_window", Action::NewWindow, "New Window"),
         ("new_tab", Action::NewTab, "New Tab"),
+        ("new_tab_at_start", Action::NewTabAtStart, "New Tab at Start"),
         ("close_pane", Action::ClosePane, "Close Pane"),
         ("close_tab", Action::CloseTab, "Close Tab"),
         ("close_window", Action::CloseWindow, "Close Window"),
@@ -245,6 +249,7 @@ impl Action {
         let mut all = vec![
             Action::NewWindow,
             Action::NewTab,
+            Action::NewTabAtStart,
             Action::Split(Right),
             Action::Split(Down),
             Action::Split(Left),
@@ -733,6 +738,7 @@ impl KeyBindings {
 const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+n", Action::NewWindow),
     ("cmd+t", Action::NewTab),
+    ("cmd+shift+t", Action::NewTabAtStart),
     ("cmd+w", Action::ClosePane),
     ("cmd+shift+w", Action::CloseTab),
     ("cmd+alt+w", Action::CloseWindow),

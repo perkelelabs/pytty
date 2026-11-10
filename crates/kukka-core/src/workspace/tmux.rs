@@ -574,6 +574,8 @@ impl Workspace {
         let pane = tmux.pane;
         let command = match action {
             Action::NewTab => "new-window".to_owned(),
+            // Before the session's lowest-numbered window.
+            Action::NewTabAtStart => "new-window -b -t :^".to_owned(),
             Action::Split(dir) => {
                 let (axis, before) = match dir {
                     Direction::Right => ("-h", ""),

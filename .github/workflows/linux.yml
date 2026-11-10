@@ -1,0 +1,128 @@
+# Linux: the workspace in the Fedora 44 image of scripts/linux.sh (GTK 4.22, libadwaita 1.9,
+# lavapipe), on x64 and arm64: tests, clippy for kukka-linux, render goldens and every headless
+# screenshot preset (weston, sway, Xvfb), uploaded as artifacts. Packages (rpm, deb, Flatpak) on
+# main, and in pull requests that change packaging (package-linux.yml). The image comes from
+# GHCR, tagged with the Dockerfile's hash. Steps: scripts/ci/linux.sh. Docs: docs/ci.md#linux
+name: linux
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: &ignored
+      - docs/**
+      - "**.md"
+      - apps/macos/**
+      - scripts/ci/macos.sh
+      - scripts/vm*
+      - scripts/vm/**
+      - .github/actions/windows-setup/**
+      - .github/workflows/lint.yml
+      - .github/workflows/macos.yml
+      - .github/workflows/package-windows.yml
+      - .github/workflows/release.yml
+      - .github/workflows/windows.yml
+  pull_request:
+    paths-ignore: *ignored
+  workflow_dispatch:
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write # the build image on GHCR
+
+jobs:
+  test:
+    name: test ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci/linux.sh image
+
+      # The container's target dir and cargo registry are binds of these runner directories.
+      # Workspace crates too: the libghostty-vt build lives in a path crate's OUT_DIR.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/linux"
+          key: ${{ env.KUKKA_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          cache-directories: ~/.cache/zig
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Tests
+        run: scripts/ci/linux.sh test
+
+      # The app-level steps run even when an earlier one failed.
+      - name: Clippy (kukka-linux)
+        if: success() || failure()
+        run: scripts/ci/linux.sh clippy
+
+      - name: Render goldens
+        if: success() || failure()
+        run: scripts/ci/linux.sh goldens
+
+      - name: Screenshots
+        if: success() || failure()
+        run: scripts/ci/linux.sh screenshots
+
+      - name: Hand the cached directories back to the runner user
+        if: always()
+        run: scripts/ci/linux.sh finish
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-linux-${{ matrix.arch }}
+          path: |
+            build/linux/*.png
+            build/linux/*.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: golden-diffs-linux-${{ matrix.arch }}
+          path: target/linux/tmp/golden/linux/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  packaging:
+    name: packaging changed?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.changes.outputs.packaging }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: changes
+        run: >-
+          scripts/ci/changes.sh packaging LICENSE docs/licenses.md docker scripts/linux.sh
+          scripts/ci/linux.sh scripts/ci/lib.sh apps/linux/Cargo.toml apps/linux/data
+          apps/linux/flatpak .github/workflows/linux.yml .github/workflows/package-linux.yml
+
+  package:
+    needs: packaging
+    if: needs.packaging.outputs.changed == 'true'
+    uses: ./.github/workflows/package-linux.yml
+    permissions:
+      contents: read
+      packages: write

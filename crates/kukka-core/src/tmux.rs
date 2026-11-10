@@ -12,7 +12,6 @@ pub(crate) mod layout;
 pub(crate) mod protocol;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::Sender;
 
 use parking_lot::Mutex;
 
@@ -141,7 +140,7 @@ impl ScreenTitles {
 /// the input of the tmux panes.
 pub(crate) struct Gateway {
     /// The gateway's PTY input.
-    input: Sender<Vec<u8>>,
+    input: crate::session::Input,
     state: Mutex<State>,
 }
 
@@ -156,7 +155,7 @@ struct State {
 }
 
 impl Gateway {
-    pub(crate) fn new(input: Sender<Vec<u8>>) -> Self {
+    pub(crate) fn new(input: crate::session::Input) -> Self {
         let gateway = Self {
             input,
             state: Mutex::new(State::default()),
@@ -170,7 +169,7 @@ impl Gateway {
         let mut state = self.state.lock();
         state.pending.push_back(request);
         // In order with the queue, so replies line up with requests.
-        let _ = self.input.send(format!("{command}\n").into_bytes());
+        self.input.send(format!("{command}\n").into_bytes());
     }
 
     /// Type `bytes` into tmux pane `pane`.

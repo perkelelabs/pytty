@@ -35,6 +35,7 @@ import KukkaCore
 ///                       Screen Recording permission is needed)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
 ///   notifications:<path> notifications posted so far (smoke runs log instead of posting)
+///   windows:<path>      every window AppKit still has: address, class, visible, controller
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
 ///   corefocus           tell the core every window has focus (cursor blink, focus reports)
@@ -284,6 +285,13 @@ enum DebugAutomation {
             } else {
                 try? out.write(toFile: arg, atomically: true, encoding: .utf8)
             }
+        case "windows":
+            // Every window AppKit still has, for leak hunting (`leaks --traceTree=<address>`).
+            let out = NSApp.windows.map { w in
+                "\(Unmanaged.passUnretained(w).toOpaque()) \(Swift.type(of: w)) visible \(w.isVisible)"
+                    + " controller \(w.windowController.map { "\(Swift.type(of: $0))" } ?? "-") title \(w.title.debugDescription)"
+            }.joined(separator: "\n")
+            try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "notifications":
             try? windows.attention.smokeLog.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "ax":
@@ -363,6 +371,8 @@ enum DebugAutomation {
         let mb = { (b: UInt64) in String(format: "%.1f", Double(b) / 1_048_576) }
         return "\(label) footprint_mb \(mb(info.phys_footprint)) resident_mb \(mb(info.resident_size))"
             + " threads \(threadCount) windows \(NSApp.windows.count)"
+            + " tab_controllers \(NSApp.windows.filter { $0.windowController is TabWindowController }.count)"
+            + " views \(TerminalView.live.allObjects.count)"
     }
 
     /// Threads of this process (a closed pane must not leave its render thread behind).
@@ -488,6 +498,7 @@ enum DebugAutomation {
     private static func measureScroll(_ view: TerminalView, points: Double, count: Int, path: String,
                                       done: @escaping () -> Void) {
         guard let surface = view.surface else { return done() }
+        let refresh = refresh(view)
         kukka_surface_debug_record_presents(surface, true)
         let driver = ScrollDriver(view: view, points: points, count: count) {
             // Let the last frames reach the display.
@@ -501,7 +512,7 @@ enum DebugAutomation {
                         String(format: "%.2f", intervals[min(intervals.count - 1, Int(Double(intervals.count) * p))])
                     }
                     return "p50 \(q(0.5)) p90 \(q(0.9)) p99 \(q(0.99)) max \(String(format: "%.2f", longest)) ms"
-                        + ", over 1.5 refreshes \(intervals.filter { $0 > 1.5 * refresh(view) }.count)"
+                        + ", over 1.5 refreshes \(intervals.filter { $0 > 1.5 * refresh }.count)"
                 }
                 let shown = recorded.map(\.presented).filter { $0 > 0 }
                 append("scroll \(points) pt x \(count): \(recorded.count) frames"

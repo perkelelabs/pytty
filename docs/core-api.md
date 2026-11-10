@@ -165,7 +165,8 @@ tab for `select_tab:N`).
 | Id | Title | What happens |
 |---|---|---|
 | `new_window` | New Window | `WindowOpened`, new session |
-| `new_tab` | New Tab | `LayoutChanged`; starts in the source pane's directory (OSC 7) |
+| `new_tab` | New Tab | `LayoutChanged`; right after the active tab; starts in the source pane's directory (OSC 7) |
+| `new_tab_at_start` | New Tab at Start | Like `new_tab`, but the tab goes first (macOS `cmd+shift+t`; tmux: `new-window -b -t :^`) |
 | `split:right` `split:down` `split:left` `split:up` | Split Right... | `LayoutChanged`; new pane gets focus |
 | `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed`; asks first (`Ui { ui: AppUi::ConfirmClose(id) }`) when programs would end |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |

@@ -1,8 +1,9 @@
-# Rust, Zig and the build caches for a Windows job (windows.yml's test and package jobs).
-# The Zig global cache is only restored here; the job saves it after its first build with
-# actions/cache/save and this action's outputs (see windows.yml for why).
+# Environment, Rust, Zig and the build cache for a Windows job (windows.yml's tests,
+# package-windows.yml). The same caching as the Linux and macOS jobs (docs/ci.md#caching):
+# rust-cache with the workspace crates and Zig's global cache, saved on main, also after a
+# failed run.
 name: Windows build setup
-description: Rust toolchain, Zig 0.16 (native, or the x86_64 build under emulation) and caches
+description: Job environment, Rust toolchain, Zig (native, or the x86_64 build under emulation) and the build cache
 
 inputs:
   target:
@@ -14,18 +15,24 @@ inputs:
   cache-key:
     description: Swatinem/rust-cache key (one per target and profile)
     required: true
-
-outputs:
-  zig-cache-key:
-    description: Key to save the Zig global cache under (x64-emulated only)
-    value: ${{ steps.zig-global.outputs.cache-primary-key }}
-  zig-cache-hit:
-    description: Whether the Zig global cache was restored exactly (x64-emulated only)
-    value: ${{ steps.zig-global.outputs.cache-hit }}
+  zig-version:
+    description: Zig version for libghostty-vt
+    default: 0.16.0
 
 runs:
   using: composite
   steps:
+    # One target dir per platform, as on the dev machine (docs/building.md).
+    - name: Environment
+      shell: pwsh
+      run: |
+        @(
+          'CARGO_TERM_COLOR=always'
+          'CARGO_INCREMENTAL=0'
+          'RUST_BACKTRACE=1'
+          "CARGO_TARGET_DIR=$env:GITHUB_WORKSPACE\target\windows"
+        ) | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
     - uses: dtolnay/rust-toolchain@stable
       with:
         targets: ${{ inputs.target }}
@@ -33,8 +40,8 @@ runs:
     - uses: mlugg/setup-zig@v2
       if: inputs.zig == 'native'
       with:
-        version: ${{ env.ZIG_VERSION }}
-        cache-key: ${{ inputs.target }}
+        version: ${{ inputs.zig-version }}
+        use-cache: false
 
     # The native aarch64-windows Zig 0.16.0 crashes (0xc0000005) on windows-11-arm, and
     # there is no 0.16.x fix release. Its x86_64 build runs under Windows on ARM's x64
@@ -45,13 +52,14 @@ runs:
       id: zig-x64
       uses: actions/cache@v6
       with:
-        path: ${{ runner.temp }}/zig-x86_64-windows-${{ env.ZIG_VERSION }}
-        key: zig-x86_64-windows-${{ env.ZIG_VERSION }}
+        path: ${{ runner.temp }}/zig-x86_64-windows-${{ inputs.zig-version }}
+        key: zig-x86_64-windows-${{ inputs.zig-version }}
 
     - name: Install Zig (x86_64 build)
       if: inputs.zig == 'x64-emulated'
       shell: pwsh
       env:
+        ZIG_VERSION: ${{ inputs.zig-version }}
         ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
         CACHE_HIT: ${{ steps.zig-x64.outputs.cache-hit }}
       run: |
@@ -65,24 +73,16 @@ runs:
         $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         & (Join-Path $dir "zig.exe") version
 
-    # Zig's global cache (package downloads, compiled build runner); setup-zig does this for
-    # the native job.
-    - name: Restore Zig global cache
-      if: inputs.zig == 'x64-emulated'
-      id: zig-global
-      uses: actions/cache/restore@v6
-      with:
-        path: ~\AppData\Local\zig
-        key: zig-global-${{ inputs.target }}-${{ env.ZIG_VERSION }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
-        restore-keys: zig-global-${{ inputs.target }}-${{ env.ZIG_VERSION }}-
-
     # The libghostty-vt build (git fetch of the pinned Ghostty commit, Zig's local .zig-cache
     # passed as --cache-dir) lives in the vendored path crate's OUT_DIR, so workspace crates
-    # must be cached too: that is what makes later runs skip the 6-10 minute engine build.
-    # Saved on failure too: a red run should still spare the next one that build.
+    # must be cached too: that is what makes later runs skip the 6-10 minute engine build. The
+    # build script reruns all the same (a fresh checkout's mtimes) and resolves Ghostty's Zig
+    # packages from the global cache, kept here too so they are not fetched again (their
+    # servers have hiccups). Saved on failure too: a red run should still spare the next one.
     - uses: Swatinem/rust-cache@v2
       with:
-        key: ${{ inputs.cache-key }}
+        key: ${{ inputs.cache-key }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+        cache-directories: ~/AppData/Local/zig
         cache-workspace-crates: "true"
         cache-on-failure: "true"
         save-if: ${{ github.ref == 'refs/heads/main' }}

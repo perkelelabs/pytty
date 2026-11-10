@@ -155,9 +155,9 @@
 
 [keybindings]
 # Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).
-# "cmd+shift+t" = "new_tab"
+# "cmd+alt+t" = "new_tab"
 # "cmd+k" = "unbind"
-# Actions: new_window new_tab close_pane close_tab close_window split:right split:down
+# Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
 #   resize_pane:left|right|up|down equalize_panes toggle_zoom next_tab previous_tab
 #   select_tab:N (0 = last) move_tab:N copy paste paste_selection select_all find find_next

@@ -2,15 +2,16 @@
 //! connect them.
 //!
 //! Threads per session: a reader (blocking `read` on the PTY, then a short lock to parse),
-//! a writer (drains a channel so the UI never blocks on a full PTY), and a waiter (reports
-//! the child's exit); while a search still has history to go through, a search worker. The
-//! UI thread only takes the terminal lock briefly: to encode input and to capture render
-//! state in [`Session::fill_frame`].
+//! a writer (for input the PTY does not take at once, so the UI never blocks on a full
+//! PTY), and a waiter (reports the child's exit); while output floods in, a parser (the
+//! reader then only reads, see [`Pipeline`]); while a search still has history to go
+//! through, a search worker. The UI thread only takes the terminal lock briefly: to encode
+//! input and to capture render state in [`Session::fill_frame`].
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -33,10 +34,12 @@ use crate::links::{self, Hit, LinkRules, LinkTarget};
 use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
 
-/// Called from a session thread when there is something new to render or poll. Fired at
-/// most once until the frontend calls [`Session::fill_frame`] or [`Session::poll_events`],
-/// and never after the session is dropped. Must not block; typically it schedules a
-/// redraw on the UI thread.
+/// Called from a session thread when there is something new to render or poll: for new
+/// content at most once until the frontend renders it ([`Session::fill_frame`]), for new
+/// events at most once until it polls them ([`Session::poll_events`] or `fill_frame`), and
+/// never after the session is dropped. So a pane wakes its frontend at most once per frame
+/// however much output arrives, and a pane that is not drawn only for events. Must not
+/// block; typically it schedules a redraw on the UI thread.
 pub type Wakeup = Arc<dyn Fn() + Send + Sync>;
 
 /// Rendering stays paused for synchronized output (DECSET 2026) at most this long.
@@ -774,7 +777,7 @@ pub struct Session {
     render: Mutex<RenderSide>,
     pointer: Mutex<InputSide>,
     cursor_blinking: AtomicBool,
-    input: Sender<Vec<u8>>,
+    input: Input,
     program: Program,
     /// A tmux pane's view size: what its tmux client should make room for.
     tmux_view: Mutex<Option<(u16, u16)>>,
@@ -842,13 +845,10 @@ impl Session {
         let pty = kukka_pty::spawn(&command, pty_size(size))?;
 
         let shared = configured_shared(vt, wakeup, &config);
-        let (input, input_rx) = mpsc::channel::<Vec<u8>>();
+        let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
         let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone()));
         spawn_thread("kukka-pty-reader", move || pipeline.read_loop(pty.reader))?;
-        spawn_thread("kukka-pty-writer", move || {
-            write_loop(pty.writer, &input_rx)
-        })?;
         spawn_thread("kukka-child-wait", {
             let shared = shared.clone();
             let child = child.clone();
@@ -883,9 +883,9 @@ impl Session {
         let shared = configured_shared(vt, wakeup, &config);
         // Nothing to wait for: output comes from the gateway.
         shared.finish_reading();
-        let (input, input_rx) = mpsc::channel::<Vec<u8>>();
+        let (input, keys) = Input::queued();
         spawn_thread("kukka-tmux-keys", move || {
-            for bytes in input_rx {
+            for bytes in keys {
                 gateway.send_keys(pane, &bytes);
             }
         })?;
@@ -895,7 +895,7 @@ impl Session {
     fn assemble(
         config: SessionConfig,
         shared: Arc<Shared>,
-        input: Sender<Vec<u8>>,
+        input: Input,
         program: Program,
     ) -> Result<Self> {
         shared
@@ -976,7 +976,7 @@ impl Session {
     /// [`Session::write`] without a copy.
     fn send(&self, bytes: Vec<u8>) {
         if self.shared.tmux.lock().is_none() {
-            let _ = self.input.send(bytes);
+            self.input.send(bytes);
         }
     }
 
@@ -2191,7 +2191,7 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> std::io::Resul
 /// for it. The parser thread starts with the first flood and ends after a while without.
 struct Pipeline {
     shared: Arc<Shared>,
-    replies: Sender<Vec<u8>>,
+    replies: Input,
     /// Only one thread parses at a time (see [`Backlog::flooding`]); this keeps what
     /// parsing carries from one piece of output to the next.
     parser: Mutex<Parser>,
@@ -2224,7 +2224,7 @@ struct Parser {
 
 impl Parser {
     /// Parse output: into the terminal, or as tmux's control protocol while that runs.
-    fn feed(&mut self, shared: &Shared, replies: &Sender<Vec<u8>>, mut output: &[u8]) {
+    fn feed(&mut self, shared: &Shared, replies: &Input, mut output: &[u8]) {
         while !output.is_empty() {
             if let Some((protocol, gateway)) = &mut self.control {
                 let mut news = false;
@@ -2255,7 +2255,7 @@ impl Parser {
 }
 
 impl Pipeline {
-    fn new(shared: Arc<Shared>, replies: Sender<Vec<u8>>) -> Self {
+    fn new(shared: Arc<Shared>, replies: Input) -> Self {
         Self {
             shared,
             replies,
@@ -2396,7 +2396,7 @@ const TMUX_BANNER: &[u8] =
 fn process_output(
     shared: &Shared,
     mut output: &[u8],
-    replies: Option<&Sender<Vec<u8>>>,
+    replies: Option<&Input>,
 ) -> (usize, bool) {
     let total = output.len();
     let mut prepared = None;
@@ -2421,7 +2421,7 @@ fn process_output(
         if let Some(replies) = replies
             && !reply.is_empty()
         {
-            let _ = replies.send(reply);
+            replies.send(reply);
         }
         shared.vt_events(events);
         if shared.update_hold(held) {
@@ -2506,11 +2506,86 @@ fn decode_user_var(value: &str) -> Option<(String, String)> {
     ))
 }
 
-fn write_loop(mut writer: PtyWriter, input: &mpsc::Receiver<Vec<u8>>) {
+/// Bytes on their way to the child: keys and pastes from the UI thread, answers to
+/// queries from the reader, trigger texts, tmux commands. Written from the calling thread
+/// at once when nothing is queued before them and the terminal takes them (it does unless
+/// the program stopped reading its input): no hop to another thread, and the calling thread
+/// never waits. What the terminal does not take goes to the writer thread, in order.
+#[derive(Clone)]
+pub(crate) struct Input {
+    queue: Arc<Mutex<Queue>>,
+    tx: Sender<Vec<u8>>,
+}
+
+struct Queue {
+    /// Writes queued for the writer thread and not written yet, the one it is writing
+    /// included. While there are any, new writes queue behind them.
+    pending: usize,
+    /// Writes straight to the terminal (Unix PTYs); `None` sends everything through the
+    /// queue.
+    direct: Option<PtyWriter>,
+}
+
+impl Input {
+    /// Input for a PTY, with a writer thread for what the terminal does not take at once.
+    fn pty(writer: PtyWriter) -> std::io::Result<Self> {
+        // ConPTY has no write that cannot block.
+        let direct = cfg!(unix).then(|| writer.try_clone()).transpose()?;
+        let (input, rx) = Self::new(direct);
+        let queue = input.queue.clone();
+        spawn_thread("kukka-pty-writer", move || write_loop(writer, &rx, &queue))?;
+        Ok(input)
+    }
+
+    /// Input that only queues, for a thread of the caller's to take from.
+    fn queued() -> (Self, Receiver<Vec<u8>>) {
+        Self::new(None)
+    }
+
+    fn new(direct: Option<PtyWriter>) -> (Self, Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        let queue = Arc::new(Mutex::new(Queue { pending: 0, direct }));
+        (Self { queue, tx }, rx)
+    }
+
+    /// Write `bytes`: at once where it can, else after what is queued.
+    pub(crate) fn send(&self, bytes: Vec<u8>) {
+        let mut queue = self.queue.lock();
+        let mut written = 0;
+        if queue.pending == 0
+            && let Some(direct) = &mut queue.direct
+        {
+            while written < bytes.len() {
+                match direct.try_write(&bytes[written..]) {
+                    Ok(0) => break,
+                    Ok(n) => written += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    // Full (or gone): the writer thread waits for it.
+                    Err(_) => break,
+                }
+            }
+            if written == bytes.len() {
+                return;
+            }
+        }
+        // Queued under the lock, so whatever is sent after this goes after it.
+        let rest = if written == 0 {
+            bytes
+        } else {
+            bytes[written..].to_vec()
+        };
+        if self.tx.send(rest).is_ok() {
+            queue.pending += 1;
+        }
+    }
+}
+
+fn write_loop(mut writer: PtyWriter, input: &Receiver<Vec<u8>>, queue: &Mutex<Queue>) {
     for bytes in input {
         if writer.write_all(&bytes).is_err() {
             break;
         }
+        queue.lock().pending -= 1;
     }
 }
 

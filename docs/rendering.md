@@ -91,9 +91,9 @@ glyphs (about 50 ms for a full screen).
 **Uploads.** Everything a frame writes (changed rows, cell backgrounds, new glyphs, uniforms,
 overlay quads) is copied into persistent, mapped staging buffers and from there to its target
 in the frame's command buffer; the staging buffers are mapped again once the GPU is done and
-reused, growing by doubling when a frame needs more. A frame uploading less than 128 KB lets
-the buffers larger than the first (256 KB) go, which a burst of full redraws grew (about 8 MB
-at 200x60). Consecutive row slots go up in one copy, the backgrounds of consecutive rows (and
+reused. New ones hold what their frame uploads (256 KB at least, 4 MB at most), and a frame
+uploading less than 128 KB lets the larger ones go that a burst of full redraws made (about
+2 MB at 200x60). Consecutive row slots go up in one copy, the backgrounds of consecutive rows (and
 short gaps between them) in another: every copy costs microseconds of Metal blit encoding.
 wgpu's `Queue::write_buffer` and `write_texture` create a staging buffer per call: about 120
 per full redraw, which under sustained output kept hundreds of MB to gigabytes of graphics

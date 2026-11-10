@@ -187,10 +187,11 @@ composition, badges and GPU error scopes reuse their memory.
 ### Memory
 
 `gpu_memory()`: a 200x60-cell pane at 2x holds 25 MB (24.5 MB of it the frame it renders into)
-after small frames and 33.5 MB right after a burst of full redraws: the upload ring grows by
-about 8 MB and the first small frames (typing, a cursor blink, scrolling) let it go again;
-before, it stayed until the pane closed. `Renderer::trim()` lets it go at once (a hidden or
-idle pane). The glyph atlas (2.1 MB for code in one font) is shared by every pane with that
+after small frames and 26 to 27 MB right after a burst of full redraws: the upload buffers a
+burst makes are sized to its frames (1 MB each), and the first small frame (typing, a cursor
+blink, scrolling) lets them go. Before, the ring doubled its buffers up to 4 MB (about 8 MB in
+all) and kept them until the pane closed. `Renderer::trim()` lets them go at once (a hidden
+or idle pane). The glyph atlas (2.1 MB for code in one font) is shared by every pane with that
 font; before, each pane had its own (2 MB to start, more with emoji or CJK). In a window the
 two drawables dominate: 8 bytes per pixel, 118 MB at 5K.
 

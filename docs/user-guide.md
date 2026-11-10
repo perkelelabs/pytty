@@ -30,8 +30,8 @@ tab numbers), so plain Ctrl keys keep reaching the shell. Change any of them in
 
 ```toml
 [keybindings]
-"cmd+shift+t" = "new_tab"   # bind
-"cmd+k" = "unbind"          # remove a default
+"cmd+alt+t" = "new_tab"   # bind
+"cmd+k" = "unbind"        # remove a default
 ```
 
 The command palette lists every action with its shortcut and finds them by name.
@@ -41,6 +41,7 @@ The command palette lists every action with its shortcut and finds them by name.
 |---|---|---|
 | New Window | `⌘N` | `Ctrl+Shift+N` |
 | New Tab | `⌘T` | `Ctrl+Shift+T` |
+| New Tab at Start | `⇧⌘T` | - |
 | Split Right | `⌘D` | `Ctrl+Shift+O` |
 | Split Down | `⇧⌘D` | `Ctrl+Shift+E` |
 | Close Pane | `⌘W` | `Ctrl+Shift+W` |

@@ -21,7 +21,6 @@ mod stream;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -178,7 +177,7 @@ impl Triggers {
         self: &Arc<Self>,
         triggers: Arc<[Trigger]>,
         host: Weak<H>,
-        input: &Sender<Vec<u8>>,
+        input: &crate::session::Input,
     ) {
         let compiled = Compiled::new(triggers).map(Arc::new);
         let active = compiled.is_some();
@@ -210,7 +209,7 @@ impl Triggers {
         self.wake.notify_one();
     }
 
-    fn run<H: Host>(&self, host: &Weak<H>, input: &Sender<Vec<u8>>) {
+    fn run<H: Host>(&self, host: &Weak<H>, input: &crate::session::Input) {
         let mut worker = Worker::default();
         let mut data = Vec::new();
         // While output flows the worker looks for more every POLL instead of being woken
@@ -263,7 +262,7 @@ impl Triggers {
             }
             effects.retain(|effect| match effect {
                 Effect::Send(bytes) => {
-                    let _ = input.send(bytes.clone());
+                    input.send(bytes.clone());
                     false
                 }
                 _ => true,

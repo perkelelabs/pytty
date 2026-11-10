@@ -22,27 +22,32 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE=kukka-linux:dev
 
-image() {
-    docker build -q -f "$ROOT/docker/linux.Dockerfile" -t "$IMAGE" "$ROOT/docker" >/dev/null
+# Builds docker/<Dockerfile> as <tag> (cached when unchanged). KUKKA_LINUX_PREBUILT=1 uses the
+# images as they are: CI pulls them from GHCR instead (scripts/ci/linux.sh image).
+build_image() {
+    [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] || docker build -q -f "$ROOT/docker/$1" -t "$2" "$ROOT/docker" >/dev/null
 }
+image() { build_image linux.Dockerfile "$IMAGE"; }
 
 # Image and target volume for `run`; the deb packaging run switches both.
 TARGET_VOLUME=kukka-target
 
+# udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
+# colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
+DEVICES=()
+[[ -n "${KUKKA_NO_DMABUF:-}" ]] || DEVICES=(--device /dev/udmabuf --device /dev/dma_heap/system)
+
 run() {
-    local tty=() devices=()
+    local tty=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
-    # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
-    # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
-    [[ -z "${KUKKA_NO_DMABUF:-}" ]] && devices=(--device /dev/udmabuf --device /dev/dma_heap/system)
     # No core dumps: a crash would write a multi-hundred-MB `core` into the bind-mounted repo.
-    docker run --rm --ulimit core=0 ${tty[@]+"${tty[@]}"} ${devices[@]+"${devices[@]}"} \
+    docker run --rm --ulimit core=0 ${tty[@]+"${tty[@]}"} ${DEVICES[@]+"${DEVICES[@]}"} \
         -v "$ROOT":/src \
         -v kukka-cargo-registry:/usr/local/cargo/registry \
         -v kukka-cargo-git:/usr/local/cargo/git \
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
-        -e CARGO_TERM_COLOR=always \
+        -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
         -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -w /src "$IMAGE" "$@"
 }
@@ -67,7 +72,7 @@ case "$cmd" in
             case "$kind" in
                 rpm) run docker/package.sh rpm ;;
                 deb)
-                    docker build -q -f "$ROOT/docker/linux-deb.Dockerfile" -t kukka-linux-deb:dev "$ROOT/docker" >/dev/null
+                    build_image linux-deb.Dockerfile kukka-linux-deb:dev
                     IMAGE=kukka-linux-deb:dev TARGET_VOLUME=kukka-target-deb run docker/package.sh deb
                     ;;
                 flatpak)
@@ -77,8 +82,8 @@ case "$cmd" in
                         -v kukka-flatpak-system:/var/lib/flatpak \
                         -w /src "$IMAGE" docker/flatpak-build.sh
                     if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
-                        docker run --rm --ulimit core=0 --privileged --device /dev/udmabuf \
-                            --device /dev/dma_heap/system -v "$ROOT":/src -v kukka-flatpak-system:/var/lib/flatpak \
+                        docker run --rm --ulimit core=0 --privileged ${DEVICES[@]+"${DEVICES[@]}"} \
+                            -v "$ROOT":/src -v kukka-flatpak-system:/var/lib/flatpak \
                             -w /src "$IMAGE" docker/flatpak-test.sh
                     fi
                     continue
@@ -88,7 +93,7 @@ case "$cmd" in
             if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
                 local base=fedora:44
                 [[ "$kind" == deb ]] && base=ubuntu:26.04
-                docker run --rm --ulimit core=0 --device /dev/udmabuf --device /dev/dma_heap/system \
+                docker run --rm --ulimit core=0 ${DEVICES[@]+"${DEVICES[@]}"} \
                     -v "$ROOT":/src -w /src "$base" bash docker/package-test.sh "$kind"
             fi
         done

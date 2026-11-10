@@ -11,7 +11,8 @@ const TEXTURE_ALIGN: u64 = 512;
 /// Offset alignment of mapped ranges.
 const BUFFER_ALIGN: u64 = wgpu::MAP_ALIGNMENT;
 const FIRST_SIZE: u64 = 256 * 1024;
-/// Buffers grow by doubling up to this size; larger single writes get a buffer of their own.
+/// New buffers hold what the frame uploads so far, up to this size; larger single writes get
+/// a buffer of their own.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
 /// A frame uploading at most this much lets the buffers larger than [`FIRST_SIZE`] go that a
 /// burst of output (full redraws) made: typing, cursor blinks and scrolling fit in small ones.
@@ -25,8 +26,6 @@ pub(super) struct Staging {
     used: u64,
     /// Mapped again after the GPU used them: the map callbacks send them back.
     returned: (Sender<wgpu::Buffer>, Receiver<wgpu::Buffer>),
-    /// Size of the next buffer created; doubles each time.
-    next_size: u64,
     /// Bytes reserved since the last submission.
     frame_bytes: u64,
     /// GPU buffers created so far.
@@ -40,7 +39,6 @@ impl Staging {
             active: Vec::new(),
             used: 0,
             returned: channel(),
-            next_size: FIRST_SIZE,
             frame_bytes: 0,
             created: 0,
         }
@@ -50,7 +48,6 @@ impl Staging {
     pub fn trim(&mut self) {
         self.ready.extend(self.returned.1.try_iter());
         self.ready.clear();
-        self.next_size = FIRST_SIZE;
     }
 
     /// Bytes of the buffers kept, in use or not.
@@ -185,16 +182,12 @@ impl Staging {
         self.used = 0;
         if std::mem::take(&mut self.frame_bytes) <= SMALL_FRAME {
             self.ready.extend(self.returned.1.try_iter());
-            let before = self.ready.len();
             self.ready.retain(|buffer| buffer.size() <= FIRST_SIZE);
-            if self.ready.len() < before {
-                self.next_size = FIRST_SIZE;
-            }
         }
     }
 
     /// Space for `len` bytes at a multiple of `align`: the current buffer if it has room,
-    /// else a returned one that fits, else a new one twice the size of the last.
+    /// else the smallest returned one that fits, else a new one (see below).
     fn reserve(&mut self, device: &wgpu::Device, len: u64, align: u64) -> (wgpu::Buffer, u64) {
         self.frame_bytes += len;
         if let Some(buffer) = self.active.last() {
@@ -210,8 +203,9 @@ impl Staging {
         let buffer = match fitting.map(|(i, _)| i) {
             Some(i) => self.ready.swap_remove(i),
             None => {
-                let size = self.next_size.max(len.next_power_of_two());
-                self.next_size = (size * 2).min(MAX_SIZE);
+                // Small frames make first-size buffers, which they keep; a burst makes buffers
+                // as large as its frames upload, which the next small frame lets go.
+                let size = self.frame_bytes.next_power_of_two().clamp(FIRST_SIZE, MAX_SIZE).max(len.next_power_of_two());
                 self.created += 1;
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("kukka staging"),

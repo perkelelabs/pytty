@@ -1,0 +1,107 @@
+# Release: on a v* tag, and by hand as a dry run, builds every package: the universal macOS disk
+# image (Developer ID signed and notarized once the secrets exist), kukka-setup and the zip for
+# Windows x64 and arm64, the rpm, deb and Flatpak for Linux x64 and arm64 (install-tested by the
+# reusable package workflows), then SHA256SUMS and a DRAFT GitHub release with all of them.
+# Nothing is published here: the owner publishes the draft. The tag must be v<workspace version>.
+# Steps: scripts/ci/release.sh, scripts/ci/macos.sh dmg. Docs: docs/ci.md#release
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # First and cheap: a tag that does not match Cargo.toml stops the run before any build.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      dry-run: ${{ steps.version.outputs.dry-run }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: scripts/ci/release.sh version
+
+  macos:
+    needs: version
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+
+      # Without MACOS_CERTIFICATE_P12 (today) the image is signed ad hoc and not notarized.
+      - name: Universal disk image
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: scripts/ci/macos.sh dmg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kukka-macos
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    uses: ./.github/workflows/package-linux.yml
+    permissions:
+      contents: read
+      packages: write
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/package-windows.yml
+    secrets: inherit
+
+  draft:
+    needs: [version, macos, linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kukka-*
+          path: dist
+          merge-multiple: true
+
+      # rpm lists the .rpm's files for the notices check.
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_DRY_RUN: ${{ needs.version.outputs.dry-run }}
+        run: |
+          sudo apt-get install -y --no-install-recommends rpm >/dev/null
+          scripts/ci/release.sh draft dist

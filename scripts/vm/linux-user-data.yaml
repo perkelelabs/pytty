@@ -1,0 +1,16 @@
+#cloud-config
+# kukka-linux-vm (docs/building.md, Local VMs): a test VM, admin/admin like the Tart images.
+users:
+  - name: admin
+    gecos: Admin
+    groups: [wheel]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    shell: /bin/bash
+chpasswd:
+  expire: false
+  users:
+    - {name: admin, password: admin, type: text}
+ssh_pwauth: true
+growpart: {mode: auto, devices: ["/"]}
+resize_rootfs: true

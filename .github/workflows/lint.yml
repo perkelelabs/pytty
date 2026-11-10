@@ -1,0 +1,73 @@
+# Lint: the checks that need no particular platform, on every push and pull request: actionlint
+# and shellcheck, rustfmt, generated files are current (docs/config.md, the user guide's
+# shortcut table, kukka.h), clippy for the Linux host. The cheap workflow that also runs for
+# docs-only changes. Steps: scripts/ci/lint.sh (runs the same locally). Docs: docs/ci.md#lint
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # The quick checks first; every check runs even when an earlier one failed.
+      - name: Workflows and CI scripts (actionlint, shellcheck)
+        run: scripts/ci/lint.sh workflows
+
+      - name: rustfmt
+        if: ${{ !cancelled() }}
+        run: scripts/ci/lint.sh fmt
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() }}
+        with:
+          components: clippy
+
+      # libghostty-vt (kukka-vt) builds with Zig; its packages are cached with the target dir.
+      - uses: mlugg/setup-zig@v2
+        if: ${{ !cancelled() }}
+        with:
+          version: 0.16.0
+          use-cache: false
+
+      # kukka-text links fontconfig on Linux.
+      - name: System libraries
+        if: ${{ !cancelled() }}
+        run: sudo apt-get install -y --no-install-recommends libfontconfig-dev
+
+      # Workspace crates too: the libghostty-vt build lives in a path crate's OUT_DIR.
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() }}
+        with:
+          workspaces: ". -> target/lint"
+          key: ${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          cache-directories: ~/.cache/zig
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Generated files are current
+        if: ${{ !cancelled() }}
+        run: scripts/ci/lint.sh generated
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: scripts/ci/lint.sh clippy

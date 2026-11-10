@@ -47,6 +47,9 @@ final class TerminalView: NSView {
         self.fontSize = fontSize
         renderer = PaneRenderer(name: "kukka-render-\(pane.raw)")
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        #if DEBUG || KUKKA_AUTOMATION
+        Self.live.add(self)
+        #endif
         wantsLayer = true
         // The renderer owns the pixels; AppKit must never redraw or stretch the layer.
         layerContentsRedrawPolicy = .never
@@ -55,6 +58,11 @@ final class TerminalView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
+
+    #if DEBUG || KUKKA_AUTOMATION
+    /// Views alive (the `mem:` step: a closed pane's view must go away with its window).
+    static let live = NSHashTable<TerminalView>.weakObjects()
+    #endif
 
     /// Frees the renderer; the view is going away for good (its pane closed).
     func teardown() {

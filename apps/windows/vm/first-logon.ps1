@@ -30,6 +30,9 @@ if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
     Invoke-WebRequest $msi -OutFile C:\kukka-vm\openssh.msi -UserAgent 'kukka-dev (https://github.com/matti/kukka)'
     Start-Process msiexec -Wait -ArgumentList '/i', 'C:\kukka-vm\openssh.msi', '/qn'
 }
+# PowerShell as the SSH shell (provision.ps1 switches it to pwsh 7).
+New-Item -Force HKLM:\SOFTWARE\OpenSSH | Out-Null
+New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -PropertyType String -Force | Out-Null
 Set-Service sshd -StartupType Automatic
 Start-Service sshd
 if (-not (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue)) {
@@ -49,7 +52,7 @@ reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' /
 reg add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' /v DisableWindowsConsumerFeatures /t REG_DWORD /d 1 /f
 
 # Defender: real-time scanning of the tree, the toolchains and the build output costs minutes.
-foreach ($path in 'C:\kukka', 'C:\tools', "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\zig") {
+foreach ($path in 'C:\kukka', 'C:\kukka-target', 'C:\kukka-vm', 'C:\tools', "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\zig") {
     Add-MpPreference -ExclusionPath $path
 }
 foreach ($process in 'cargo.exe', 'rustc.exe', 'link.exe', 'cl.exe', 'zig.exe') { Add-MpPreference -ExclusionProcess $process }

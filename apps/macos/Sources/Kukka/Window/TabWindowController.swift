@@ -140,6 +140,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// The core closed this tab: close the window without asking the core again.
     func closeFromCore() {
         closingFromCore = true
+        if ProcessInfo.processInfo.environment["KUKKA_TEST_UNTAB"] != nil, let window, window.tabbedWindows != nil {
+            window.tabGroup?.removeWindow(window)
+        }
         window?.close()
     }
 

@@ -1,0 +1,68 @@
+# Linux packages for x64 and arm64: the .rpm (Fedora 44 image), the .deb (Ubuntu 26.04 image)
+# and the Flatpak bundle, each installed into a clean container and run headless by
+# scripts/linux.sh package (docs/building.md#linux-packages). Called by linux.yml (main, and pull
+# requests that change packaging) and release.yml. Steps: scripts/ci/linux.sh. Docs: docs/ci.md
+name: linux packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: write # the build images on GHCR
+
+jobs:
+  package:
+    name: ${{ matrix.kind }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [rpm, deb, flatpak]
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci/linux.sh image ${{ matrix.kind == 'deb' && 'deb' || 'fedora' }}
+
+      # The release build's dependencies; the Flatpak builds offline in its own sandbox.
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.kind != 'flatpak'
+        with:
+          workspaces: ${{ matrix.kind == 'deb' && '. -> target/linux-deb' || '. -> target/linux' }}
+          key: ${{ matrix.kind }}-${{ env.KUKKA_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          cache-directories: ~/.cache/zig
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Package and install test
+        run: scripts/ci/linux.sh package ${{ matrix.kind }}
+
+      - name: Hand the cached directories back to the runner user
+        if: always()
+        run: scripts/ci/linux.sh finish
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kukka-linux-${{ matrix.kind }}-${{ matrix.arch }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: package-test-${{ matrix.kind }}-${{ matrix.arch }}
+          path: build/linux/package-*.png
+          retention-days: 14
+          if-no-files-found: ignore

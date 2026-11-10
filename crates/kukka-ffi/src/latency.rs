@@ -153,13 +153,16 @@ fn store_first_presented(slot: &Arc<AtomicU64>) -> PresentHook {
     })
 }
 
+/// A recorded frame: when it was rendered and (written later) when it reached the display,
+/// `CLOCK_UPTIME_RAW` nanoseconds. Presented stays 0 until the display reports it (never in a
+/// VM: Metal reports no times there).
+type RecordedFrame = (u64, Arc<AtomicU64>);
+
 /// When each frame was rendered and when it reached the display, while recording.
 #[derive(Default)]
 pub(crate) struct PresentLog {
     recording: bool,
-    /// Per frame: rendered and presented, `CLOCK_UPTIME_RAW` nanoseconds. Presented stays 0
-    /// until the display reports it (never in a VM: Metal reports no times there).
-    frames: Arc<Mutex<Vec<(u64, Arc<AtomicU64>)>>>,
+    frames: Arc<Mutex<Vec<RecordedFrame>>>,
 }
 
 impl PresentLog {

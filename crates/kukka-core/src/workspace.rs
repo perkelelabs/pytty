@@ -1259,10 +1259,14 @@ impl Workspace {
             Action::NewWindow => {
                 self.open_window_with(Some(size), spawn)?;
             }
-            Action::NewTab => {
+            Action::NewTab | Action::NewTabAtStart => {
                 let pane = self.spawn_pane(window, size, Some(target), spawn)?;
                 self.change_layout(window, |layout| {
-                    layout.add_tab(pane);
+                    if action == Action::NewTabAtStart {
+                        layout.insert_tab(0, Tab::new(pane));
+                    } else {
+                        layout.add_tab(pane);
+                    }
                     true
                 });
             }

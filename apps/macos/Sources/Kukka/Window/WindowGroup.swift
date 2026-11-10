@@ -34,7 +34,10 @@ final class WindowGroup {
         return (layout?.tabs ?? []).compactMap { windows.tabs[$0.id]?.window }
     }
 
-    var hasKeyWindow: Bool { tabWindows.contains(where: \.isKeyWindow) }
+    /// A tab of this window is key, or a closing tab still in its native tab bar is.
+    var hasKeyWindow: Bool {
+        tabWindows.contains { $0.isKeyWindow || $0.tabbedWindows?.contains(where: \.isKeyWindow) == true }
+    }
 
     var activeTab: TabLayout? {
         guard let layout, layout.tabs.indices.contains(layout.activeTab) else { return nil }
@@ -108,6 +111,12 @@ final class WindowGroup {
 
     private func syncTabs(_ layout: WindowLayout, views: [PaneID: TerminalView], isFirst: Bool) {
         let members = Set(layout.tabs.map(\.id))
+        // A closed tab's window stays in the native tab bar until the batch ends
+        // (`TerminalWindows.collectGarbage`); it must not count as out of order.
+        let live = windows.liveTabs
+        func nativeTabs(_ window: NSWindow) -> [NSWindow]? {
+            window.tabbedWindows?.filter { windows.tabID(of: $0).map(live.contains) ?? true }
+        }
         var previous: NSWindow?
         for tab in layout.tabs {
             let controller = windows.tabs[tab.id] ?? {
@@ -124,17 +133,23 @@ final class WindowGroup {
             guard let window = controller.window else { continue }
             if let previous {
                 // Keep the native tab order equal to the core's.
-                let native = previous.tabbedWindows ?? [previous]
+                let native = nativeTabs(previous) ?? [previous]
                 let next = native.firstIndex(of: previous).map { $0 + 1 }
                 if next.map({ native.indices.contains($0) && native[$0] === window }) != true {
                     if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
                     previous.addTabbedWindow(window, ordered: .above)
+                    windows.smokeLog("retab \(tab.id)")
                 }
-            } else if let native = window.tabbedWindows,
+            } else if let native = nativeTabs(window),
                       native.contains(where: { windows.tabID(of: $0).map { !members.contains($0) } ?? false }) {
                 // The core moved this tab out of another window's tab bar.
                 window.tabGroup?.removeWindow(window)
+                windows.smokeLog("untab \(tab.id)")
                 FocusPolicy.show(window)
+            } else if !window.isVisible, let next = layout.tabs.dropFirst().lazy
+                        .compactMap({ self.windows.tabs[$0.id]?.window }).first(where: \.isVisible) {
+                // A new first tab (`new_tab_at_start`): in front of the tabs already shown.
+                next.addTabbedWindow(window, ordered: .below)
             } else if !window.isVisible {
                 placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
             }

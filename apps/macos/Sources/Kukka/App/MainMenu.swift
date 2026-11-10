@@ -38,6 +38,7 @@ enum MainMenu {
         main.addItem(submenu("Shell", [
             action("new_window"),
             action("new_tab"),
+            action("new_tab_at_start"),
             .separator(),
             action("split:right"),
             action("split:down"),

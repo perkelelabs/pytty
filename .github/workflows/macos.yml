@@ -1,0 +1,109 @@
+# macOS: KukkaCore.xcframework and the debug app (bundle.sh), the macOS crates' tests, swift
+# test, render goldens, then a GUI smoke run with snapshots and checks.sh on the runner's own
+# screen (a disposable VM: docs/ci.md#macos). The most expensive runner, so it runs only for
+# changes to the macOS app or the crates it is built from, and `[skip macos]` in the head
+# commit message (or a pull request's title) skips it. Steps: scripts/ci/macos.sh.
+name: macos
+
+on:
+  push:
+    branches: [main]
+    paths: &macos
+      - apps/macos/**
+      - crates/**
+      - "!crates/kukka-host-agent/**"
+      - third_party/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/ci/lib.sh
+      - scripts/ci/macos.sh
+      - .github/workflows/macos.yml
+  pull_request:
+    paths: *macos
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    if: >-
+      !contains(github.event.head_commit.message, '[skip macos]') &&
+      !contains(github.event.pull_request.title, '[skip macos]')
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # libghostty-vt (kukka-vt) builds with Zig; its packages are cached with the target dir.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+
+      # Workspace crates too: the libghostty-vt build lives in a path crate's OUT_DIR. The
+      # pinned cbindgen is installed into ~/.cargo/bin once and kept here as well.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/macos"
+          key: ${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          cache-directories: ~/.cache/zig
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # SwiftPM's build directory: unchanged sources are not compiled again. Saved on main.
+      - name: Restore SwiftPM build
+        uses: actions/cache/restore@v6
+        with:
+          path: apps/macos/.build
+          key: swiftpm-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.swift') }}-${{ github.run_id }}
+          restore-keys: swiftpm-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.swift') }}-
+
+      - name: Build the core and the app
+        run: scripts/ci/macos.sh build
+
+      - name: Tests (cargo, not the render goldens; swift test)
+        run: scripts/ci/macos.sh test
+
+      # The app-level steps run even when an earlier one failed.
+      - name: Render goldens
+        if: success() || failure()
+        run: scripts/ci/macos.sh goldens
+
+      - name: GUI smoke and checks
+        if: success() || failure()
+        timeout-minutes: 10
+        run: scripts/ci/macos.sh gui build/macos
+
+      - name: Save SwiftPM build
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: apps/macos/.build
+          key: swiftpm-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.swift') }}-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-macos
+          path: build/macos/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: golden-diffs-macos
+          path: target/macos/aarch64-apple-darwin/tmp/golden/macos/
+          retention-days: 14
+          if-no-files-found: ignore

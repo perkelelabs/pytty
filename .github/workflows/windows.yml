@@ -1,15 +1,31 @@
-# Windows: workspace tests (including PTY/ConPTY runtime tests), the kukka.exe build, and a
-# scripted self-test of the real app (spawns the shell through the sideloaded ConPTY, types a
-# command, waits for its output, captures the window) uploaded as artifacts. In parallel, the
-# package job builds the installer (kukka-setup) and the zip and tests installing, running,
-# upgrading and uninstalling.
-# Shared setup: .github/actions/windows-setup. Docs: docs/windows.md#ci
+# Windows: workspace tests (including PTY/ConPTY runtime tests), render goldens, the kukka.exe
+# build, and a scripted self-test of the real app (spawns the shell through the sideloaded
+# ConPTY, types a command, waits for its output, captures the window) uploaded as artifacts, on
+# x64 and arm64. Packages (kukka-setup and the zip, install-tested) on main, and in pull requests
+# that change packaging (package-windows.yml).
+# Shared setup: .github/actions/windows-setup. Docs: docs/windows.md#scripted-self-test-and-ci
 name: windows
 
 on:
   push:
     branches: [main]
+    paths-ignore: &ignored
+      - docs/**
+      - "**.md"
+      - apps/macos/**
+      - docker/**
+      - scripts/linux.sh
+      - scripts/ci/linux.sh
+      - scripts/ci/macos.sh
+      - scripts/vm*
+      - scripts/vm/**
+      - .github/workflows/lint.yml
+      - .github/workflows/linux.yml
+      - .github/workflows/macos.yml
+      - .github/workflows/package-linux.yml
+      - .github/workflows/release.yml
   pull_request:
+    paths-ignore: *ignored
   workflow_dispatch:
 
 concurrency:
@@ -19,25 +35,19 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  RUST_BACKTRACE: "1"
-  # One target dir per platform, as on the dev machine (docs/building.md).
-  CARGO_TARGET_DIR: ${{ github.workspace }}/target/windows
-  ZIG_VERSION: 0.16.0
-
 jobs:
-  windows:
-    name: ${{ matrix.target }}
+  test:
+    name: test ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-latest
+          - arch: x64
+            runner: windows-latest
             target: x86_64-pc-windows-msvc
             zig: native
-          - runner: windows-11-arm
+          - arch: arm64
+            runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             zig: x64-emulated
     runs-on: ${{ matrix.runner }}
@@ -49,7 +59,6 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/windows-setup
-        id: setup
         with:
           target: ${{ matrix.target }}
           zig: ${{ matrix.zig }}
@@ -66,16 +75,6 @@ jobs:
       - name: Build tests
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --no-run
 
-      # Saved right after the first build: actions/cache only saves when the whole job passes,
-      # so a failing test would make every run re-fetch Ghostty's dependencies (and hit their
-      # servers' hiccups).
-      - name: Save Zig global cache
-        if: always() && matrix.zig == 'x64-emulated' && steps.setup.outputs.zig-cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~\AppData\Local\zig
-          key: ${{ steps.setup.outputs.zig-cache-key }}
-
       # Render goldens get their own step (and artifact) below.
       - name: Test (workspace except render goldens)
         run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} -- --skip golden_images
@@ -83,9 +82,10 @@ jobs:
       - name: Render goldens
         # Run even when tests failed: one regression must not hide app-level results.
         # Compares against tests/golden/windows/; a mismatch or a missing golden fails the step
-        # and leaves <case>.actual.png (and .diff.png) for the golden-diffs artifact.
+        # and leaves <case>.actual.png (and .diff.png) for the golden-diffs artifact. The same
+        # package selection as the tests, so no dependency is built again with other features.
         if: success() || failure()
-        run: cargo test -p kukka-render --target ${{ matrix.target }} --test golden
+        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --test golden
 
       - name: Build kukka.exe
         if: success() || failure()
@@ -111,6 +111,7 @@ jobs:
         with:
           name: self-test-${{ matrix.target }}
           path: artifacts/
+          retention-days: 14
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
@@ -119,76 +120,30 @@ jobs:
           name: golden-diffs-${{ matrix.target }}
           # CARGO_TARGET_TMPDIR is per target triple when building with --target.
           path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/tmp/golden/windows/
+          retention-days: 14
           if-no-files-found: ignore
 
-  # Release build, then kukka-setup (our own installer, apps/windows-installer) and the
-  # portable zip (apps/windows/packaging), uploaded per arch, then installed, self-tested,
-  # upgraded and uninstalled. In parallel with the tests: the release build (thin LTO, and
-  # its own libghostty-vt build) does not slow their feedback.
-  package:
-    name: package ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            zig: native
-          - runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            zig: x64-emulated
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
+  packaging:
+    name: packaging changed?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.changes.outputs.packaging }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/windows-setup
-        id: setup
         with:
-          target: ${{ matrix.target }}
-          zig: ${{ matrix.zig }}
-          cache-key: ${{ matrix.target }}-release
+          fetch-depth: 2
+      - id: changes
+        run: >-
+          scripts/ci/changes.sh packaging LICENSE docs/licenses.md apps/windows/packaging
+          apps/windows/scripts apps/windows/build apps/windows/resources apps/windows/Cargo.toml
+          apps/windows-installer .github/actions/windows-setup .github/workflows/windows.yml
+          .github/workflows/package-windows.yml
 
-      - name: Build release
-        run: cargo build --release -p kukka-windows --target ${{ matrix.target }}
-
-      - name: Save Zig global cache
-        if: always() && matrix.zig == 'x64-emulated' && steps.setup.outputs.zig-cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~\AppData\Local\zig
-          key: ${{ steps.setup.outputs.zig-cache-key }}
-
-      - name: Fetch ConPTY
-        shell: bash
-        run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
-
-      # Builds kukka-setup twice (the payload-less uninstaller, then the installer with the
-      # app packed in). Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today)
-      # nothing is signed.
-      - name: Package
-        env:
-          KUKKA_SIGNTOOL_ARGS: ${{ secrets.WINDOWS_SIGNTOOL_ARGS }}
-        run: apps/windows/packaging/package.ps1 -Target ${{ matrix.target }} -OutDir dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: kukka-windows-${{ matrix.target }}
-          path: |
-            dist/kukka-setup-*.exe
-            dist/*.zip
-          if-no-files-found: error
-
-      - name: Install, self-test, upgrade and uninstall
-        timeout-minutes: 10
-        run: apps/windows/packaging/test-install.ps1 -Setup (Get-Item dist/kukka-setup-*.exe).FullName -Out install-test
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: install-test-${{ matrix.target }}
-          path: install-test/
-          if-no-files-found: ignore
+  # Release build, kukka-setup and the zip, install-tested; parallel to the tests (the release
+  # build, thin LTO and its own libghostty-vt build, does not slow their feedback).
+  package:
+    needs: packaging
+    if: needs.packaging.outputs.changed == 'true'
+    uses: ./.github/workflows/package-windows.yml
+    secrets: inherit

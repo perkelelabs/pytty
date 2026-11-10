@@ -188,8 +188,9 @@ mod tests {
         }
         let files: Vec<String> = ["a.txt", "bin/b.txt", "gone.txt"].map(String::from).to_vec();
         let open = fs::File::open(dir.path().join("bin").join("b.txt")).unwrap();
-        let err = delete_all_or_nothing(dir.path(), &files).unwrap_err();
-        assert!(err.to_string().contains("in use"), "{err:#}");
+        // Without the retries: an open file is a sharing violation, which they would wait out.
+        let busy = try_delete(dir.path(), &files).expect_err("an open file stops the delete");
+        assert!(busy.sharing && busy.path.ends_with("b.txt"), "{}: {}", busy.path, busy.why);
         assert!(dir.path().join("a.txt").exists() && dir.path().join("bin").join("b.txt").exists());
         drop(open);
         delete_all_or_nothing(dir.path(), &files).unwrap();
@@ -218,12 +219,13 @@ mod tests {
             .spawn()
             .unwrap();
         let files: Vec<String> = ["data.txt", "running.exe"].map(String::from).to_vec();
-        let result = delete_all_or_nothing(dir.path(), &files);
+        let result = try_delete(dir.path(), &files);
         child.kill().unwrap();
         child.wait().unwrap();
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("running.exe"), "{err:#}");
+        let busy = result.expect_err("a running exe stops the delete");
+        assert!(busy.path.ends_with("running.exe"), "{}: {}", busy.path, busy.why);
         assert!(dir.path().join("data.txt").exists(), "data.txt was deleted although running.exe was not");
+        // With the retries: a scanner may still be looking at the fresh exe.
         delete_all_or_nothing(dir.path(), &files).unwrap();
         assert!(!exe.exists());
     }

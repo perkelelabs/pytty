@@ -1,0 +1,76 @@
+# Windows packages for x64 and arm64: the release build, kukka-setup (our own installer,
+# apps/windows-installer) and the portable zip (apps/windows/packaging), uploaded per arch, then
+# installed, self-tested, upgraded and uninstalled (docs/windows.md#packaging). Called by
+# windows.yml (main, and pull requests that change packaging) and release.yml.
+name: windows packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            zig: native
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            zig: x64-emulated
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/windows-setup
+        with:
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.zig }}
+          cache-key: ${{ matrix.target }}-release
+
+      - name: Build release
+        run: cargo build --release -p kukka-windows --target ${{ matrix.target }}
+
+      - name: Fetch ConPTY
+        shell: bash
+        run: apps/windows/scripts/fetch-conpty.sh ${{ matrix.target }} release
+
+      # Builds kukka-setup twice (the payload-less uninstaller, then the installer with the
+      # app packed in). Signing hook: without the WINDOWS_SIGNTOOL_ARGS secret (today)
+      # nothing is signed.
+      - name: Package
+        env:
+          KUKKA_SIGNTOOL_ARGS: ${{ secrets.WINDOWS_SIGNTOOL_ARGS }}
+        run: apps/windows/packaging/package.ps1 -Target ${{ matrix.target }} -OutDir dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kukka-windows-${{ matrix.target }}
+          path: |
+            dist/kukka-setup-*.exe
+            dist/*.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Install, self-test, upgrade and uninstall
+        timeout-minutes: 10
+        run: apps/windows/packaging/test-install.ps1 -Setup (Get-Item dist/kukka-setup-*.exe).FullName -Out install-test
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: install-test-${{ matrix.target }}
+          path: install-test/
+          retention-days: 14
+          if-no-files-found: ignore

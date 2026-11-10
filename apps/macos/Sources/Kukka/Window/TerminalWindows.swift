@@ -86,6 +86,16 @@ final class TerminalWindows: CoreDelegate {
         FocusPolicy.activate()
     }
 
+    /// Tabs some core window still shows.
+    var liveTabs: Set<UInt64> {
+        Set(groups.values.compactMap(\.layout).flatMap { $0.tabs.map(\.id) })
+    }
+
+    /// What a smoke run should see happen (`notifications:` writes it out).
+    func smokeLog(_ line: @autoclosure () -> String) {
+        if FocusPolicy.isSmokeTest { attention.smokeLog.append(line()) }
+    }
+
     func tabID(of window: NSWindow) -> UInt64? {
         (window.windowController as? TabWindowController)?.tabID
     }
@@ -268,19 +278,19 @@ final class TerminalWindows: CoreDelegate {
     /// Frees pane views and closes tab windows that no core window shows any more. Runs after
     /// a whole event batch, so a tab moving between windows is adopted, not closed.
     private func collectGarbage() {
-        let layouts = groups.values.compactMap(\.layout)
-        let livePanes = Set(layouts.flatMap(\.panes))
-        let liveTabs = Set(layouts.flatMap { $0.tabs.map(\.id) })
+        let livePanes = Set(groups.values.compactMap(\.layout).flatMap(\.panes))
+        let liveTabs = liveTabs
+        // Windows first, so a closing tab never shows its panes being removed.
+        for (tab, controller) in tabs where !liveTabs.contains(tab) {
+            controller.closeFromCore()
+            tabs[tab] = nil
+        }
         for (pane, view) in paneViews where !livePanes.contains(pane) {
             progress[pane] = nil
             status[pane] = nil
             view.teardown()
             view.removeFromSuperview()
             paneViews[pane] = nil
-        }
-        for (tab, controller) in tabs where !liveTabs.contains(tab) {
-            controller.closeFromCore()
-            tabs[tab] = nil
         }
     }
 
@@ -290,6 +300,7 @@ final class TerminalWindows: CoreDelegate {
     /// into another window), "Move Tab to New Window", "Merge All Windows". Watch every tab
     /// group our windows are in.
     private func observeTabGroups() {
+        if ProcessInfo.processInfo.environment["KUKKA_TEST_NO_KVO"] != nil { return }
         let tabGroups = tabs.values.compactMap { $0.window?.tabGroup }
         var seen = Set<ObjectIdentifier>()
         tabGroupObservations = tabGroups.compactMap { group in

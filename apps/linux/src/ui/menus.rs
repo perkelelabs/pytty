@@ -16,7 +16,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
         "General",
         &["new_window", "close_window", "toggle_fullscreen", "preferences", "show_shortcuts", "command_palette", "toggle_hotkey_window", "open_config", "reload_config", "quit"],
     ),
-    ("Tabs", &["new_tab", "close_tab", "next_tab", "previous_tab", "move_tab:", "select_tab:"]),
+    ("Tabs", &["new_tab", "new_tab_at_start", "close_tab", "next_tab", "previous_tab", "move_tab:", "select_tab:"]),
     (
         "Split Panes",
         &["split:", "close_pane", "focus_pane:", "focus_next_pane", "focus_previous_pane", "resize_pane:", "equalize_panes", "toggle_zoom"],
