@@ -118,10 +118,14 @@ else
   [[ $mode == checks ]] || ssh_vm "mkdir -p '$repo/target/macos/$mode' && find '$repo/target/macos/$mode' -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +"
 fi
 
-# Environment the scripts read is passed through (BENCH_PHASES, KUKKA_SHARED_RENDER_THREAD ...).
+# Environment the scripts read is passed through (BENCH_PHASES, KUKKA_SHARED_RENDER_THREAD ...),
+# but not what a Kukka pane on the host sets for its shell (KUKKA_SOCKET, KUKKA_PANE ...).
 envs=()
 while IFS='=' read -r name _; do
-  [[ $name == BENCH_* || ($name == KUKKA_* && $name != KUKKA_APP && $name != KUKKA_VM*) ]] && envs+=("$name=${!name}")
+  case $name in
+    KUKKA_APP | KUKKA_VM* | KUKKA_SOCKET | KUKKA_PANE | KUKKA_SHELL_INTEGRATION*) ;;
+    BENCH_* | KUKKA_*) envs+=("$name=${!name}") ;;
+  esac
 done < <(env)
 envs+=("KUKKA_APP=$guest_app")
 
