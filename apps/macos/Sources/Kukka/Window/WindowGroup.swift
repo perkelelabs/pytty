@@ -136,9 +136,10 @@ final class WindowGroup {
                 let native = nativeTabs(previous) ?? [previous]
                 let next = native.firstIndex(of: previous).map { $0 + 1 }
                 if next.map({ native.indices.contains($0) && native[$0] === window }) != true {
+                    // A tab already on screen being moved: what closing a tab must never cause.
+                    if window.isVisible { windows.smokeLog("retab \(tab.id)") }
                     if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
                     previous.addTabbedWindow(window, ordered: .above)
-                    windows.smokeLog("retab \(tab.id)")
                 }
             } else if let native = nativeTabs(window),
                       native.contains(where: { windows.tabID(of: $0).map { !members.contains($0) } ?? false }) {
