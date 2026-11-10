@@ -770,16 +770,9 @@ impl WindowLayout {
         self.tabs.get_mut(index)
     }
 
-    /// Open a tab with one pane right after the active tab and select it.
+    /// Open a tab with one pane at the end of the tab bar and select it.
     pub fn add_tab(&mut self, pane: PaneId) -> usize {
-        let index = if self.tabs.is_empty() {
-            0
-        } else {
-            self.active + 1
-        };
-        self.tabs.insert(index, Tab::new(pane));
-        self.active = index;
-        index
+        self.insert_tab(self.tabs.len(), Tab::new(pane))
     }
 
     /// Close tab `index`; returns its panes so their sessions can be closed. `None` if the

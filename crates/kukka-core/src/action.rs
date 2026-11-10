@@ -29,7 +29,7 @@ impl Direction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     NewWindow,
-    /// Right after the active tab.
+    /// Last in the tab bar.
     NewTab,
     /// First in the tab bar.
     NewTabAtStart,
