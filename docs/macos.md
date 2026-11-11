@@ -239,10 +239,9 @@ config. The Swift side mirrors it and does platform work only:
   the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
   the window front. Long-command notifications come from the core as ordinary notifications.
 - **Progress** (OSC 9;4): each native tab shows its panes' progress (a pinned pane's in the
-  active tab only) as the tab's
-  `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
-  symbol on error); the Dock tile draws the app icon with a progress bar (average of the
-  determinate panes, red on error).
+  active tab only) as the tab's `accessoryView` (a small pie when determinate, a spinner
+  when indeterminate, a red warning symbol on error); the Dock tile draws the app icon with
+  a progress bar (average of the determinate panes, red on error).
 - **Accessibility** (`TerminalView+Accessibility.swift`). Each pane is an `AXTextArea`
   ("terminal") whose value is the visible screen, one line per row (built from the rendered
   core by `kukka_app_accessibility_text`: text, UTF-16 line starts, cursor and the exact
