@@ -269,7 +269,6 @@ fn unset_note(color: SchemeColor) -> &'static str {
     match color {
         SchemeColor::Cursor => "Not set: the color of the text under it",
         SchemeColor::CursorText => "Not set: the background",
-        SchemeColor::Selection => "Not set: inverted colors",
         SchemeColor::SelectionText => "Not set: the text color",
         _ => "Default",
     }
