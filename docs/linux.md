@@ -110,10 +110,9 @@ AdwWindow "Preferences"                       one at a time; the action presents
   files are read only; their page shows swatches, and a refresh that finds other colours
   in the file builds the page again in place. The config watcher does not see `themes/`,
   so after a change to a scheme in use the window calls `ws.reload_config()`. An open
-  scheme page closes when its
-  scheme is gone, or when the name now belongs to another file (for example a built-in
-  scheme after the delete of a user file of the same name). A scheme picker whose scheme
-  is gone shows it as "(Missing)" and writes nothing for it.
+  scheme page closes when its scheme is gone, or when the name now belongs to another file
+  (for example a built-in scheme after the delete of a user file of the same name). A
+  scheme picker whose scheme is gone shows it as "(Missing)" and writes nothing for it.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
