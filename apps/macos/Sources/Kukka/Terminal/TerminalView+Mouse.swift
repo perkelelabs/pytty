@@ -98,7 +98,8 @@ extension TerminalView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
         for (title, id) in [("Copy", "copy"), ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
-                            ("Split Down", "split:down"), ("", ""), ("Clear Scrollback", "clear_scrollback"),
+                            ("Split Down", "split:down"),
+                            ("Show Pane in All Tabs", "pin_pane"), ("", ""), ("Clear Scrollback", "clear_scrollback"),
                             ("Close Pane", "close_pane")] {
             guard !id.isEmpty else {
                 menu.addItem(.separator())

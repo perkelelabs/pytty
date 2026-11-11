@@ -67,12 +67,9 @@ final class TerminalWindows: CoreDelegate {
     /// Some pane, for actions that need a target but no particular one (open_config).
     var anyPane: PaneID? { groups.values.lazy.compactMap(\.focusedPane).first }
 
-    /// The layout of the tab holding `pane`.
+    /// The layout of the tab `pane` is seen in (the active one for a pinned pane).
     func tab(of pane: PaneID) -> TabLayout? {
-        for group in groups.values {
-            if let tab = group.layout?.tabs.first(where: { $0.root.panes.contains(pane) }) { return tab }
-        }
-        return nil
+        group(of: pane)?.layout?.tab(of: pane)
     }
 
     func title(of pane: PaneID) -> String { tab(of: pane)?.title ?? "kukka" }
@@ -80,7 +77,7 @@ final class TerminalWindows: CoreDelegate {
     /// Shows a pane (a notification was clicked): selects its tab and window, focuses it.
     func reveal(_ pane: PaneID) {
         core.focus(pane)
-        guard let group = groups.values.first(where: { $0.layout?.panes.contains(pane) == true }) else { return }
+        guard let group = group(of: pane) else { return }
         core.poll()
         if let window = group.activeWindow { FocusPolicy.show(window) }
         FocusPolicy.activate()
@@ -226,16 +223,14 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
-    /// Veils panes that are not their tab's focused pane (`window.dim_inactive_panes`); a tab
-    /// with one pane or a zoomed tab never dims. Independent of window focus.
+    /// Veils panes that are not their tab's focused pane (`window.dim_inactive_panes`); a
+    /// pane alone on screen (a tab with one pane, a zoomed tab) never dims. Independent of
+    /// window focus.
     func updateDimming() {
         let amount = core.configNumber("window.dim_inactive_panes") ?? 0
-        for group in groups.values {
-            for tab in group.layout?.tabs ?? [] {
-                let panes = tab.root.panes
-                let dims = panes.count > 1 && !tab.zoomed
-                for pane in panes { paneViews[pane]?.setDimmed(dims && pane != tab.focused ? amount : 0) }
-            }
+        for layout in groups.values.compactMap(\.layout) {
+            let unfocused = layout.unfocusedPanes
+            for pane in layout.panes { paneViews[pane]?.setDimmed(unfocused.contains(pane) ? amount : 0) }
         }
     }
 
@@ -259,9 +254,10 @@ final class TerminalWindows: CoreDelegate {
 
     /// Each tab's indicator (most urgent program status, else progress) and the Dock tile.
     private func showProgress() {
-        for group in groups.values {
-            for tab in group.layout?.tabs ?? [] {
-                let panes = tab.root.panes
+        for layout in groups.values.compactMap(\.layout) {
+            for tab in layout.tabs {
+                // A pinned pane counts for the tab it is seen in, not for every tab.
+                let panes = layout.panes(of: tab)
                 tabs[tab.id]?.showIndicator(TabIndicator.pick(
                     statuses: panes.compactMap { status[$0] }, progress: panes.compactMap { progress[$0] }))
             }

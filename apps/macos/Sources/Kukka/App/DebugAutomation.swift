@@ -154,6 +154,26 @@ enum DebugAutomation {
         return group?.focusedPane.flatMap(windows.view(for:))
     }
 
+    /// Where a window's pinned pane is: the tab window holding its view (it must be the one
+    /// on screen), the view's frame in that window (top-left origin), the pane with the
+    /// core's focus, the first responder and the zoomed panes. One `layout:` line.
+    private static func describePinned(_ pinned: PaneID, in group: WindowGroup, _ layout: WindowLayout) -> String {
+        let view = windows.view(for: pinned)
+        let window = view?.window
+        let shown = window.flatMap(windows.tabID(of:)).map { "\($0)" } ?? "-"
+        let selected = (group.activeWindow?.tabGroup?.selectedWindow ?? group.activeWindow).flatMap(windows.tabID(of:))
+        var frame = "-"
+        if let view, let content = window?.contentView {
+            let r = view.convert(view.bounds, to: content)
+            let y = content.isFlipped ? r.minY : content.bounds.height - r.maxY
+            frame = "\(Int(r.minX)),\(Int(y)) \(Int(r.width))x\(Int(r.height)) of \(Int(content.bounds.width))x\(Int(content.bounds.height))"
+        }
+        let responder = (group.activeWindow?.firstResponder as? TerminalView).map { "\($0.pane)" } ?? "-"
+        let zoomed = layout.tabs.map { $0.zoomedPane.map { "\($0)" } ?? "-" }
+        return "  pinned \(pinned) in tab \(shown) selected \(selected.map { "\($0)" } ?? "-") frame \(frame) "
+            + "focus \(layout.active.map { "\($0.focused)" } ?? "-") responder \(responder) zoomed \(zoomed)\n"
+    }
+
     private static var targetWindow: NSWindow? {
         focusedView?.window ?? NSApp.keyWindow ?? NSApp.orderedWindows.first(where: \.isVisible)
     }
@@ -218,6 +238,14 @@ enum DebugAutomation {
             switch arg {
             case "tabout": window.moveTabToNewWindow(nil)
             case "merge": window.mergeAllWindows(nil)
+            case "nexttab":
+                // A click on the next native tab: AppKit shows it, then tells its delegate.
+                guard let tabs = window.tabbedWindows, let at = tabs.firstIndex(of: window) else { break }
+                let next = tabs[(at + 1) % tabs.count]
+                window.tabGroup?.selectedWindow = next
+                (next.windowController as? TabWindowController)?.windowDidBecomeKey(
+                    Notification(name: NSWindow.didBecomeKeyNotification, object: next))
+                windows.smokeLog("nexttab: \(windows.groups.values.compactMap { g in g.layout?.pinned.map { describePinned($0, in: g, g.layout!) } }.joined())")
             case "tofront":
                 if let first = window.tabbedWindows?.first, first !== window {
                     window.tabGroup?.removeWindow(window)
@@ -271,12 +299,14 @@ enum DebugAutomation {
         case "layout":
             var out = "---\n"
             for group in windows.groups.values.sorted(by: { $0.id < $1.id }) {
+                // A pinned pane is listed on its own line, not in every tab.
                 let titles = group.layout?.tabs.map { tab in
-                    tab.root.panes.map { "\($0)" }.joined(separator: "+")
+                    tab.root.panes.filter { $0 != group.layout?.pinned }.map { "\($0)" }.joined(separator: "+")
                 } ?? []
                 let native = group.tabWindows.first?.tabbedWindows?.compactMap(windows.tabID(of:)) ?? []
                 out += "window \(group.id): core tabs \(group.layout?.tabs.map(\.id) ?? []) panes \(titles) "
                     + "active \(group.layout?.activeTab ?? -1) native \(native)\n"
+                if let layout = group.layout, let pinned = layout.pinned { out += describePinned(pinned, in: group, layout) }
             }
             if let handle = FileHandle(forWritingAtPath: arg) {
                 handle.seekToEndOfFile()

@@ -87,6 +87,7 @@ enum MainMenu {
             action("toggle_timestamps", title: "Show Timestamps"),
             .separator(),
             action("toggle_zoom"),
+            action("pin_pane"),
             action("equalize_panes"),
             submenuItem("Move Divider", menu("Move Divider", [
                 action("resize_pane:left"), action("resize_pane:right"),

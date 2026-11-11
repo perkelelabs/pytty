@@ -39,10 +39,7 @@ final class WindowGroup {
         tabWindows.contains { $0.isKeyWindow || $0.tabbedWindows?.contains(where: \.isKeyWindow) == true }
     }
 
-    var activeTab: TabLayout? {
-        guard let layout, layout.tabs.indices.contains(layout.activeTab) else { return nil }
-        return layout.tabs[layout.activeTab]
-    }
+    var activeTab: TabLayout? { layout?.active }
 
     /// The window showing the active tab.
     var activeWindow: NSWindow? {
@@ -55,10 +52,6 @@ final class WindowGroup {
     func perform(_ action: String) {
         guard let pane = focusedPane else { return }
         core.perform(action, pane: pane)
-    }
-
-    func tab(of pane: PaneID) -> TabLayout? {
-        layout?.tabs.first { $0.root.panes.contains(pane) }
     }
 
     /// The tab's close button (the core asks first when programs run in it).
@@ -76,7 +69,9 @@ final class WindowGroup {
         core.setWindowFocused(id, true)
         if let active = activeTab, active.id != controller.tabID,
            layout?.tabs.contains(where: { $0.id == controller.tabID }) == true {
-            // A click on a native tab.
+            // A click on a native tab. AppKit shows it before the core hears of it, so the
+            // pinned pane moves there now: its place is never empty on screen.
+            showPinned(in: controller, by: "native tab")
             core.selectTab(window: id, tab: controller.tabID)
         }
     }
@@ -127,7 +122,8 @@ final class WindowGroup {
                 return controller
             }()
             controller.group = self
-            controller.show(tab, views: views, tmux: tmuxLayout(tab, views: views, window: controller.window))
+            controller.show(tab, pinned: layout.pinned, views: views,
+                            tmux: tmuxLayout(tab, views: views, window: controller.window))
             LaunchTrace.mark("views_shown")
             controller.applyWindowConfig(core)
             guard let window = controller.window else { continue }
@@ -158,6 +154,7 @@ final class WindowGroup {
         }
         guard let active = activeTab, let controller = windows.tabs[active.id],
               let window = controller.window else { return }
+        showPinned(in: controller, by: "core")
         if isFirst || hasKeyWindow || !window.isVisible {
             FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
@@ -171,8 +168,16 @@ final class WindowGroup {
         let controller = panelController ?? TabWindowController(tabID: active.id, window: panel)
         panelController = controller
         controller.group = self
-        controller.show(active, views: views, tmux: tmuxLayout(active, views: views, window: panel))
+        controller.show(active, pinned: layout.pinned, views: views, tmux: tmuxLayout(active, views: views, window: panel))
+        showPinned(in: controller, by: "core")
         if let view = views[active.focused] { controller.focus(view) }
+    }
+
+    /// The pinned pane is in every tab's tree but has one view: the tab on screen (the
+    /// active one) holds it, other tabs keep its place empty.
+    private func showPinned(in controller: TabWindowController, by cause: String) {
+        guard let pinned = layout?.pinned, let view = windows.view(for: pinned) else { return }
+        if controller.hostPinned(view) { windows.smokeLog("pinned \(pinned) to tab \(controller.tabID) (\(cause))") }
     }
 
     /// A tmux tab's cells and its views' cell size, so the views sit exactly on tmux's
