@@ -1,16 +1,19 @@
 //! `KukkaWindow`: the native window of one core window. `AdwTabView` pages mirror the core's
 //! tabs (order, titles, selection); user gestures on the tab bar (select, close, reorder,
 //! drag between windows or out, overview "new tab") go to the core, and the next
-//! `LayoutChanged` brings the view in line.
+//! `LayoutChanged` brings the view in line. The window's pinned pane sits next to the tab
+//! view (`PinnedSplit`), outside every page.
 
 use std::cell::{Cell, OnceCell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
+use kukka_core::{Action, KeyAction, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
+use super::pinned::PinnedSplit;
+use super::split::PaneView;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
 use super::{keys, menus};
@@ -22,6 +25,8 @@ mod imp {
     pub struct KukkaWindow {
         pub id: Cell<Option<WindowId>>,
         pub tab_view: OnceCell<adw::TabView>,
+        /// The tab view and, next to it, the pinned pane.
+        pub pinned: OnceCell<PinnedSplit>,
         pub overview: OnceCell<adw::TabOverview>,
         pub toasts: OnceCell<adw::ToastOverlay>,
         pub title: OnceCell<adw::WindowTitle>,
@@ -146,14 +151,34 @@ impl KukkaWindow {
         self.imp().toasts.get().expect("built").add_toast(adw::Toast::new(message));
     }
 
+    /// Every pane view of the window: the tabs' and the pinned pane's.
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.tab_contents().iter().flat_map(TabContent::terminals).collect()
+        self.tab_contents().iter().flat_map(TabContent::terminals).chain(self.pinned_split().terminal()).collect()
     }
 
     /// The terminal of the core's focused pane.
     pub fn focused_terminal(&self) -> Option<TerminalWidget> {
         let pane = self.focused_pane()?;
-        self.tab_contents().iter().find_map(|t| t.terminal(pane))
+        let pinned = self.pinned_split();
+        if pinned.pane() == Some(pane) { pinned.terminal() } else { self.tab_contents().iter().find_map(|t| t.terminal(pane)) }
+    }
+
+    /// Moves keyboard focus to the core's focused pane.
+    fn focus_terminal(&self) {
+        if let Some(term) = self.focused_terminal()
+            && !term.has_focus()
+        {
+            term.grab_focus();
+        }
+    }
+
+    fn pinned_split(&self) -> &PinnedSplit {
+        self.imp().pinned.get().expect("built")
+    }
+
+    /// The window's pinned pane, as shown.
+    pub fn pinned_pane(&self) -> Option<PaneId> {
+        self.pinned_split().pane()
     }
 
     pub fn tab_view(&self) -> &adw::TabView {
@@ -183,14 +208,29 @@ impl KukkaWindow {
         let imp = self.imp();
         let view = self.tab_view();
         imp.syncing.set(true);
+        // The pinned pane is the outermost split of every tab's nodes. Its view moves between
+        // its tab and the pinned place as it is pinned and unpinned.
+        let pinned = snapshot.pinned.zip(snapshot.tabs.first().and_then(|t| t.nodes.first())).and_then(|(pane, root)| match root.kind {
+            LayoutNodeKind::Split { id, axis, .. } => Some((pane, id, axis)),
+            LayoutNodeKind::Pane(_) => None,
+        });
+        let dock = self.pinned_split();
+        let unpinned = dock.sync(pinned, |pane| self.tab_contents().iter().find_map(|t| t.take_pane(pane)));
+        let mut spare: Vec<PaneView> = unpinned.into_iter().collect();
+        if let Some(term) = dock.terminal() {
+            term.set_active(snapshot.tabs.get(snapshot.active_tab).is_some_and(|t| Some(t.focused) == snapshot.pinned));
+        }
         for (index, tab) in snapshot.tabs.iter().enumerate() {
             let page = self.page_of(tab.id).unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
             if view.page_position(&page) != index as i32 {
                 view.reorder_page(&page, index as i32);
             }
             page.set_title(&tab.title);
-            if let Ok(content) = page.child().downcast::<TabContent>() {
-                content.sync(tab);
+            // A tab that gained or lost panes shows the status of the ones it has now.
+            if let Ok(content) = page.child().downcast::<TabContent>()
+                && content.sync(tab, snapshot.pinned, &mut spare)
+            {
+                self.refresh_page_status(&page);
             }
         }
         for page in self.pages() {
@@ -204,18 +244,39 @@ impl KukkaWindow {
         }
         imp.syncing.set(false);
         self.sync_titles();
+        self.sync_toggles();
         // Focus once new pane views are mapped; keep it in the find bar while searching.
         glib::idle_add_local_once(glib::clone!(
             #[weak(rename_to = win)]
             self,
             move || {
-                if !win.imp().find_bar.get().is_some_and(gtk::SearchBar::is_search_mode)
-                    && let Some(tab) = win.current_tab()
-                {
-                    tab.focus_terminal();
+                if !win.imp().find_bar.get().is_some_and(gtk::SearchBar::is_search_mode) {
+                    win.focus_terminal();
                 }
             }
         ));
+    }
+
+    /// Check marks and sensitivity of the toggle menu items (`menus::TOGGLES`), from the
+    /// core's state for the focused pane.
+    fn sync_toggles(&self) {
+        let Some(pane) = self.focused_pane() else { return };
+        let states: Vec<(bool, bool)> = with_ws(|ws| {
+            menus::TOGGLES
+                .iter()
+                .map(|id| {
+                    let action: Action = id.parse().expect("toggles are core action ids");
+                    let info = ws.action_info(action, pane);
+                    (info.enabled, info.checked)
+                })
+                .collect()
+        });
+        for (id, (enabled, checked)) in menus::TOGGLES.iter().zip(states) {
+            if let Some(action) = self.lookup_action(&menus::toggle_action(id)).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+                action.set_state(&checked.to_variant());
+            }
+        }
     }
 
     /// Tab titles follow the focused pane's terminal title (or a user-set title).
@@ -232,16 +293,20 @@ impl KukkaWindow {
         }
     }
 
-    /// The tab indicator for the tab holding `pane`, from its panes' status (OSC 7501 /
-    /// 21337 records and OSC 9;4 progress): the most urgent wins. Blocked and done tabs also
-    /// ask for attention while not selected.
+    /// `pane`'s status changed: its tab shows it. The pinned pane is in no tab (and always
+    /// in view), so it marks none.
     pub fn refresh_pane_status(&self, pane: PaneId) {
+        let page = self.pages().into_iter().find(|p| p.child().downcast::<TabContent>().ok().is_some_and(|c| c.terminal(pane).is_some()));
+        if let Some(page) = page {
+            self.refresh_page_status(&page);
+        }
+    }
+
+    /// A tab's indicator, from its panes' status (OSC 7501 / 21337 records and OSC 9;4
+    /// progress): the most urgent wins. Blocked and done tabs also ask for attention while
+    /// not selected.
+    fn refresh_page_status(&self, page: &adw::TabPage) {
         use kukka_core::{ProgramState, Progress};
-        let Some(page) = self.pages().into_iter().find(|p| {
-            p.child().downcast::<TabContent>().ok().is_some_and(|c| c.terminal(pane).is_some())
-        }) else {
-            return;
-        };
         let Ok(content) = page.child().downcast::<TabContent>() else { return };
         let panes: Vec<PaneId> = content.terminals().iter().filter_map(TerminalWidget::pane).collect();
         let statuses: Vec<kukka_core::PaneStatus> =
@@ -405,7 +470,8 @@ impl KukkaWindow {
         banner.set_action_target_value(Some(&"open_config".to_variant()));
         let find_bar = self.build_find_bar();
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&tab_view));
+        let pinned = PinnedSplit::new(&tab_view);
+        toasts.set_child(Some(&pinned));
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
@@ -520,6 +586,7 @@ impl KukkaWindow {
         self.add_controller(keys);
 
         imp.tab_view.set(tab_view).expect("once");
+        imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
         imp.title.set(title).expect("once");
@@ -583,9 +650,7 @@ impl KukkaWindow {
                 if !bar.is_search_mode() {
                     win.search();
                     win.imp().find_pane.set(None);
-                    if let Some(tab) = win.current_tab() {
-                        tab.focus_terminal();
-                    }
+                    win.focus_terminal();
                 }
             }
         ));
@@ -648,6 +713,10 @@ impl KukkaWindow {
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaWindow>;
         let string = Some(glib::VariantTy::STRING);
+        // Stateful twins of `win.do` for toggles, so their menu items show a check mark.
+        self.add_action_entries(menus::TOGGLES.iter().map(|id| {
+            Entry::builder(&menus::toggle_action(id)).state(false.to_variant()).activate(move |win: &Self, _, _| win.perform(id, None)).build()
+        }));
         self.add_action_entries([
             Entry::builder("do")
                 .parameter_type(string)

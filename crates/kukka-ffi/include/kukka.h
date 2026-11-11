@@ -784,9 +784,14 @@ typedef struct {
   const char *title;
   uint64_t focused_pane;
   /**
-   * Only the focused pane is shown.
+   * One pane fills the tab: `zoomed_pane`. The window's pinned pane stays next to it.
    */
   bool zoomed;
+  /**
+   * The pane that fills the tab while `zoomed`, else 0. Not always `focused_pane`: the
+   * focus can be in the pinned pane.
+   */
+  uint64_t zoomed_pane;
   const KukkaLayoutNode *nodes;
   size_t node_count;
 } KukkaTabSnapshot;
@@ -795,6 +800,11 @@ typedef struct {
   uint64_t id;
   size_t active_tab;
   float font_size;
+  /**
+   * The pane shown in every tab (`pin_pane`), or 0. It is the outermost split of every
+   * tab's `nodes`: show its view in whichever tab is on screen.
+   */
+  uint64_t pinned_pane;
   const KukkaTabSnapshot *tabs;
   size_t tab_count;
 } KukkaWindowSnapshot;
