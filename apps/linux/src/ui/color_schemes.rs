@@ -18,13 +18,11 @@ use kukka_core::config::{
 use kukka_core::{Appearance, Config, Theme};
 
 use super::app::{KukkaApplication, with_ws};
-use super::preferences::{Prefs, SchemeList, rgb_of, rgba_of};
+use super::preferences::{PerAppearance, Prefs, SchemeList, rgb_of, rgba_of, scheme_key};
 use super::scheme_preview::{Css, Sample, swatches, unique_class};
 
 /// What "Add New" starts from: kukka's default colours.
 const NEW_SCHEME_SOURCE: &str = "kukka-dark";
-
-const KEYS: [&str; 2] = ["theme.dark", "theme.light"];
 
 const ANSI_NAMES: [&str; 8] = [
     "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
@@ -189,14 +187,26 @@ impl SchemesPage {
     }
 }
 
-/// "Dark Mode" / "Light Mode" for a scheme that `theme.dark` / `theme.light` names.
-fn in_use_tags(list: &SchemeList, name: &str) -> Vec<&'static str> {
+/// "Dark Mode" or "Light Mode".
+fn mode_name(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => "Dark Mode",
+        Appearance::Light => "Light Mode",
+    }
+}
+
+/// The appearances in which `theme.dark` / `theme.light` names scheme `name`.
+fn used_in(list: &SchemeList, name: &str) -> Vec<Appearance> {
     list.in_use
         .iter()
-        .zip(["Dark Mode", "Light Mode"])
-        .filter(|(used, _)| *used == name)
-        .map(|(_, tag)| tag)
+        .filter(|(_, used)| *used == name)
+        .map(|(appearance, _)| appearance)
         .collect()
+}
+
+/// "Dark Mode" / "Light Mode" for a scheme that `theme.dark` / `theme.light` names.
+fn in_use_tags(list: &SchemeList, name: &str) -> Vec<&'static str> {
+    used_in(list, name).into_iter().map(mode_name).collect()
 }
 
 /// A scheme's card: its background with the 16 ANSI colours, its name in its text colour.
@@ -278,7 +288,7 @@ struct Detail {
     page: adw::NavigationPage,
     sample: Sample,
     css: Css,
-    use_rows: [adw::ButtonRow; 2],
+    use_rows: PerAppearance<adw::ButtonRow>,
     rows: Vec<ColorRow>,
 }
 
@@ -337,18 +347,18 @@ impl Detail {
         let family = with_ws(|ws| ws.config().font.family.clone());
         self.css
             .load(&self.sample.show(None, theme, family.as_deref()));
-        for (i, row) in self.use_rows.iter().enumerate() {
-            let mode = ["Dark", "Light"][i];
-            let used = list.in_use[i] == self.name;
+        for (appearance, row) in self.use_rows.iter() {
+            let mode = mode_name(appearance);
+            let used = *list.in_use.get(appearance) == self.name;
             row.set_title(&if used {
-                format!("In Use in {mode} Mode")
+                format!("In Use in {mode}")
             } else {
-                format!("Use in {mode} Mode")
+                format!("Use in {mode}")
             });
-            row.set_start_icon_name(Some(if used {
-                "object-select-symbolic"
-            } else {
-                ["weather-clear-night-symbolic", "weather-clear-symbolic"][i]
+            row.set_start_icon_name(Some(match (used, appearance) {
+                (true, _) => "object-select-symbolic",
+                (false, Appearance::Dark) => "weather-clear-night-symbolic",
+                (false, Appearance::Light) => "weather-clear-symbolic",
             }));
             row.set_sensitive(!used);
         }
@@ -369,10 +379,10 @@ impl Detail {
 fn actions_group(
     info: &SchemeInfo,
     prefs: &Weak<Prefs>,
-) -> (adw::PreferencesGroup, [adw::ButtonRow; 2]) {
+) -> (adw::PreferencesGroup, PerAppearance<adw::ButtonRow>) {
     let group = adw::PreferencesGroup::new();
     let name = info.name.clone();
-    let use_rows = [0, 1].map(|i| {
+    let use_rows = PerAppearance::new(|appearance| {
         let row = adw::ButtonRow::new();
         row.connect_activated(glib::clone!(
             #[strong]
@@ -381,7 +391,7 @@ fn actions_group(
             name,
             move |_| {
                 if let Some(prefs) = prefs.upgrade() {
-                    prefs.set(KEYS[i], ConfigValue::Text(name.clone()));
+                    prefs.set(scheme_key(appearance), ConfigValue::Text(name.clone()));
                 }
             }
         ));
@@ -636,12 +646,7 @@ fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let in_use: Vec<&'static str> = KEYS
-        .iter()
-        .zip(&list.in_use)
-        .filter(|(_, used)| *used == name)
-        .map(|(key, _)| *key)
-        .collect();
+    let in_use: Vec<&'static str> = used_in(&list, name).into_iter().map(scheme_key).collect();
     let mut body = format!("The file “{file}” is deleted. This cannot be undone.");
     if !in_use.is_empty() {
         body.push_str(" The scheme is in use: kukka goes back to its default scheme.");

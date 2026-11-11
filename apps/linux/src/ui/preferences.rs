@@ -96,15 +96,54 @@ pub fn config_changed() {
     }
 }
 
+/// One value for the dark and one for the light appearance.
+#[derive(Clone, Default, PartialEq)]
+pub struct PerAppearance<T> {
+    pub dark: T,
+    pub light: T,
+}
+
+impl<T> PerAppearance<T> {
+    pub fn new(mut value: impl FnMut(Appearance) -> T) -> Self {
+        Self {
+            dark: value(Appearance::Dark),
+            light: value(Appearance::Light),
+        }
+    }
+
+    pub fn get(&self, appearance: Appearance) -> &T {
+        match appearance {
+            Appearance::Dark => &self.dark,
+            Appearance::Light => &self.light,
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Appearance, &T)> {
+        [
+            (Appearance::Dark, &self.dark),
+            (Appearance::Light, &self.light),
+        ]
+        .into_iter()
+    }
+}
+
+/// The config key that names the scheme in use in `appearance`.
+pub fn scheme_key(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Dark => "theme.dark",
+        Appearance::Light => "theme.light",
+    }
+}
+
 /// The colour schemes and the ones in use, read once per refresh.
 #[derive(Clone, PartialEq)]
 pub struct SchemeList {
     pub dir: Option<PathBuf>,
     pub schemes: Vec<SchemeInfo>,
     /// Each scheme in the dark and in the light appearance (a scheme file can hold both).
-    pub themes: [Vec<Theme>; 2],
+    pub themes: PerAppearance<Vec<Theme>>,
     /// `theme.dark` and `theme.light`.
-    pub in_use: [String; 2],
+    pub in_use: PerAppearance<String>,
 }
 
 impl SchemeList {
@@ -113,32 +152,34 @@ impl SchemeList {
             let dir = ws.config_path().map(Config::themes_dir);
             // A scheme that cannot be read (changed since it was listed) is left out.
             let mut schemes = Vec::new();
-            let mut themes: [Vec<Theme>; 2] = Default::default();
+            let mut themes = PerAppearance::<Vec<Theme>>::default();
             for info in color_schemes(dir.as_deref()) {
-                let [Ok(dark), Ok(light)] = [Appearance::Dark, Appearance::Light]
-                    .map(|appearance| scheme_theme(&info.name, dir.as_deref(), appearance))
-                else {
+                let (Ok(dark), Ok(light)) = (
+                    scheme_theme(&info.name, dir.as_deref(), Appearance::Dark),
+                    scheme_theme(&info.name, dir.as_deref(), Appearance::Light),
+                ) else {
                     continue;
                 };
                 schemes.push(info);
-                themes[0].push(dark);
-                themes[1].push(light);
+                themes.dark.push(dark);
+                themes.light.push(light);
             }
             let theme = &ws.config().theme;
-            let in_use = [theme.dark.clone(), theme.light.clone()];
             Self {
                 dir,
                 schemes,
                 themes,
-                in_use,
+                in_use: PerAppearance {
+                    dark: theme.dark.clone(),
+                    light: theme.light.clone(),
+                },
             }
         })
     }
 
     /// A scheme's colours in its own appearance.
     pub fn theme(&self, index: usize) -> &Theme {
-        let light = self.schemes[index].appearance == Appearance::Light;
-        &self.themes[usize::from(light)][index]
+        &self.themes.get(self.schemes[index].appearance)[index]
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
@@ -618,7 +659,7 @@ struct SchemePicker {
     help: String,
     /// The scheme in use when it is not in the list.
     missing: RefCell<Option<String>>,
-    light: bool,
+    appearance: Appearance,
     names: Rc<RefCell<Vec<String>>>,
     updating: Rc<Cell<bool>>,
 }
@@ -649,7 +690,11 @@ impl SchemePicker {
         Self {
             help: option.help.clone(),
             missing: RefCell::new(None),
-            light: option.key.ends_with("light"),
+            appearance: if option.key == scheme_key(Appearance::Light) {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            },
             row,
             names,
             updating,
@@ -659,7 +704,7 @@ impl SchemePicker {
     /// Selects the scheme in use; with `rebuild` also lists the schemes again.
     fn update(&self, list: &SchemeList, rebuild: bool) {
         self.updating.set(true);
-        let name = &list.in_use[usize::from(self.light)];
+        let name = list.in_use.get(self.appearance);
         let selected = list.find(name);
         // A scheme that is gone (or never was) gets an entry of its own, last.
         let missing = selected.is_none().then(|| name.clone());
@@ -685,7 +730,7 @@ impl SchemePicker {
         labels.extend(missing.map(|name| format!("{name} (Missing)")));
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.row.set_model(Some(&gtk::StringList::new(&labels)));
-        let themes = list.themes[usize::from(self.light)].clone();
+        let themes = list.themes.get(self.appearance).clone();
         self.row.set_list_factory(Some(&swatch_factory(themes)));
         self.names
             .replace(list.schemes.iter().map(|s| s.name.clone()).collect());
