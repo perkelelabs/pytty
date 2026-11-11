@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
-use crate::layout::{Axis, Node, PaneId, SplitId, Tab, WindowId, WindowLayout};
+use crate::action::Action;
+use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use kukka_vt::GridSize;
 
@@ -33,7 +34,26 @@ pub struct SavedWindow {
     pub font_size: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<WindowFrame>,
+    /// The pane shown in every tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<SavedPinned>,
     pub tabs: Vec<SavedTab>,
+}
+
+/// A window's pinned pane (`pin_pane`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedPinned {
+    /// The window edge it is docked at: `left`, `right`, `up` or `down`.
+    pub edge: String,
+    /// Its share of the window towards that edge.
+    pub share: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The snapshot file with the terminal's contents, next to `session.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +153,17 @@ impl Workspace {
                     .count(),
                 font_size: window.font_size,
                 frame: window.frame,
+                pinned: window.layout.pinned().map(|pinned| {
+                    let (cwd, profile, contents) =
+                        self.save_pane_state(pinned.pane, contents, &mut snapshots);
+                    SavedPinned {
+                        edge: crate::action::direction_name(pinned.edge).to_owned(),
+                        share: pinned.share,
+                        cwd,
+                        profile,
+                        contents,
+                    }
+                }),
                 tabs: window
                     .layout
                     .tabs()
@@ -175,6 +206,23 @@ impl Workspace {
         contents: bool,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> SavedNode {
+        let (cwd, profile, contents) = self.save_pane_state(pane, contents, snapshots);
+        SavedNode::Pane {
+            focused,
+            cwd,
+            profile,
+            contents,
+        }
+    }
+
+    /// A pane's directory, profile and (with `contents`) the name of its snapshot, which is
+    /// added to `snapshots`.
+    fn save_pane_state(
+        &self,
+        pane: PaneId,
+        contents: bool,
+        snapshots: &mut Vec<(String, Vec<u8>)>,
+    ) -> (Option<PathBuf>, Option<String>, Option<String>) {
         let state = self.panes.get(&pane);
         let session = state.map(|p| &p.session);
         let contents = contents
@@ -185,12 +233,30 @@ impl Workspace {
                 snapshots.push((name.clone(), bytes));
                 name
             });
-        SavedNode::Pane {
-            focused,
-            cwd: session.and_then(|s| s.working_directory()),
-            profile: state.and_then(|p| p.profile.clone()),
+        (
+            session.and_then(|s| s.working_directory()),
+            state.and_then(|p| p.profile.clone()),
             contents,
-        }
+        )
+    }
+
+    /// Start a saved pane: its profile's shell in its directory, below its contents.
+    fn restore_pane(
+        &mut self,
+        window: WindowId,
+        size: GridSize,
+        dir: &Path,
+        (cwd, profile, contents): (Option<PathBuf>, Option<String>, Option<String>),
+    ) -> Result<PaneId> {
+        let spawn = SpawnOptions {
+            cwd: cwd.filter(|cwd| cwd.is_dir()),
+            command: None,
+            profile,
+        };
+        let snapshot = contents
+            .filter(|name| is_snapshot_name(name))
+            .and_then(|name| std::fs::read(dir.join(name)).ok());
+        self.spawn_pane_with_contents(window, size, None, &spawn, snapshot.as_deref())
     }
 
     /// Open the windows saved in `dir` and return them; none when nothing was saved or the
@@ -222,9 +288,16 @@ impl Workspace {
                 tab.title = saved_tab.title;
                 tabs.push(tab);
             }
-            let Some(layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
+            let Some(mut layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
                 continue;
             };
+            if let Some(saved) = window.pinned
+                && let Ok(Action::FocusPane(edge)) = format!("focus_pane:{}", saved.edge).parse()
+            {
+                let state = (saved.cwd, saved.profile, saved.contents);
+                let pane = self.restore_pane(id, size, dir, state)?;
+                layout.set_pinned(Pinned::new(pane, edge, saved.share));
+            }
             self.windows.push(Window {
                 id,
                 layout,
@@ -258,16 +331,7 @@ impl Workspace {
                 profile,
                 contents,
             }) => {
-                let spawn = SpawnOptions {
-                    cwd: cwd.filter(|cwd| cwd.is_dir()),
-                    command: None,
-                    profile,
-                };
-                let snapshot = contents
-                    .filter(|name| is_snapshot_name(name))
-                    .and_then(|name| std::fs::read(dir.join(name)).ok());
-                let pane =
-                    self.spawn_pane_with_contents(window, size, None, &spawn, snapshot.as_deref())?;
+                let pane = self.restore_pane(window, size, dir, (cwd, profile, contents))?;
                 if is_focused {
                     *focused = Some(pane);
                 }
@@ -361,6 +425,13 @@ mod tests {
                     y: 20.0,
                     width: 800.0,
                     height: 600.0,
+                }),
+                pinned: Some(SavedPinned {
+                    edge: "down".into(),
+                    share: 0.25,
+                    cwd: Some("/var".into()),
+                    profile: None,
+                    contents: None,
                 }),
                 tabs: vec![SavedTab {
                     title: None,

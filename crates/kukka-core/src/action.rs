@@ -361,7 +361,7 @@ impl Action {
     }
 }
 
-fn direction_name(dir: Direction) -> &'static str {
+pub(crate) fn direction_name(dir: Direction) -> &'static str {
     Direction::NAMES
         .iter()
         .find(|(_, d)| *d == dir)

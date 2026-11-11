@@ -1079,16 +1079,19 @@ impl Workspace {
             PaneScope::Tab(id) => tab.id() == id,
         };
         // A pinned pane closes with its window, not with a tab.
-        let pinned = |w: &Window| match scope {
-            PaneScope::All => w.layout.pinned(),
-            PaneScope::Window(id) => w.layout.pinned().filter(|_| w.id == id),
-            PaneScope::Tab(_) => None,
+        let pinned = |w: &Window| {
+            let in_scope = match scope {
+                PaneScope::All => true,
+                PaneScope::Window(id) => w.id == id,
+                PaneScope::Tab(_) => false,
+            };
+            w.layout.pinned().filter(|_| in_scope).map(|p| p.pane)
         };
         self.windows
             .iter()
             .flat_map(|w| {
                 let tabs = w.layout.tabs().iter().filter(move |t| in_scope(w, t));
-                tabs.flat_map(Tab::panes).chain(pinned(w).map(|p| p.pane))
+                tabs.flat_map(Tab::panes).chain(pinned(w))
             })
             .filter(|&pane| self.session(pane).is_some_and(Session::is_busy))
             .collect()
