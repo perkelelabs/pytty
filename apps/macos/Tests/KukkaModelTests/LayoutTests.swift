@@ -77,7 +77,7 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     let first = pinnedTab(id: 1, focused: 2)
     let second = pinnedTab(id: 2, focused: 9, own: .leaf(PaneID(4)))
     var window = WindowLayout(id: 1, activeTab: 1, fontSize: 13, pinned: PaneID(9), tabs: [first, second])
-    #expect(window.panes == [1, 2, 3, 4, 9].map { PaneID($0) } as Set)
+    #expect(window.panes == Set([1, 2, 3, 4, 9].map { PaneID($0) }))
     #expect(window.tab(of: PaneID(9))?.id == 2)
     #expect(window.tab(of: PaneID(3))?.id == 1)
     #expect(window.tab(of: PaneID(7)) == nil)
