@@ -10,6 +10,14 @@ Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xco
 | Linux (Docker) | `scripts/linux.sh build` (see [Linux](#linux-docker) below) |
 | macOS app | see `apps/macos` section below |
 
+The `justfile` gives short names to the common commands: `just` lists them. For example
+`just build` and `just test` build and test for the current host, `just deb`, `just rpm` and
+`just flatpak` build an install-tested package into `dist/` (`scripts/ci/linux.sh package`),
+and `just install` installs the app for daily use (macOS: `apps/macos/scripts/install.sh`;
+Linux: the Flatpak, per user). `just lint` runs the lint workflow's checks and `just fmt-check`
+lists the files `cargo fmt` would change. Recipes run in bash whatever your shell is. The `.deb` needs GTK 4.22 and libadwaita 1.9 (Ubuntu 26.04 or
+later); on older distributions use the Flatpak, which brings them in the GNOME runtime.
+
 Sections below are filled in as each part lands.
 
 ## Core crates
