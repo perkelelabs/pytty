@@ -177,7 +177,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         term.is_mapped(),
                         term.has_texture(),
                         term.has_focus(),
-                        !term.is_active()
+                        !term.active()
                     );
                 }
             }

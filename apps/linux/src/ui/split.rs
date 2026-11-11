@@ -98,31 +98,30 @@ impl Divider {
         // Drag start in the parent's coordinates.
         let start = Rc::new(Cell::new((0.0, 0.0)));
         let drag = gtk::GestureDrag::new();
+        let weak = ObjectExt::downgrade(parent);
         drag.connect_drag_begin(glib::clone!(
-            #[weak]
-            parent,
+            #[strong]
+            weak,
             #[weak]
             grip,
             #[strong]
             start,
             move |_, x, y| {
-                if let Some(p) = grip.compute_point(&parent, &graphene::Point::new(x as f32, y as f32)) {
+                let point = weak.upgrade().and_then(|parent| grip.compute_point(&parent, &graphene::Point::new(x as f32, y as f32)));
+                if let Some(p) = point {
                     start.set((f64::from(p.x()), f64::from(p.y())));
                 }
             }
         ));
-        drag.connect_drag_update(glib::clone!(
-            #[weak]
-            parent,
-            move |_, dx, dy| {
-                let (x, y) = start.get();
-                if let Some(ratio) = rect(&parent).map(|d| d.ratio_at((x + dx) as f32, (y + dy) as f32))
-                    && with_ws(|ws| ws.set_split_ratio(split, ratio))
-                {
-                    parent.queue_allocate();
-                }
+        drag.connect_drag_update(move |_, dx, dy| {
+            let Some(parent) = weak.upgrade() else { return };
+            let (x, y) = start.get();
+            if let Some(ratio) = rect(&parent).map(|d| d.ratio_at((x + dx) as f32, (y + dy) as f32))
+                && with_ws(|ws| ws.set_split_ratio(split, ratio))
+            {
+                parent.queue_allocate();
             }
-        ));
+        });
         grip.add_controller(drag);
         Self { split, line, grip }
     }
