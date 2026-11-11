@@ -184,6 +184,9 @@ pub struct PaneInfo {
     pub id: u64,
     pub title: String,
     pub focused: bool,
+    /// Shown in every tab of its window (`pin_pane`), so listed under each.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub pid: u32,

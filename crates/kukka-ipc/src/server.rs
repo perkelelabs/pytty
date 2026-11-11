@@ -355,9 +355,11 @@ fn target(ws: &Workspace, pane: Option<u64>) -> Result<PaneId, String> {
 
 fn tab_of(ws: &Workspace, pane: PaneId) -> Option<kukka_core::TabId> {
     let snapshot = ws.snapshot(ws.window_of(pane)?)?;
-    snapshot
-        .tabs
-        .iter()
+    // The active tab first: a pinned pane is in every tab.
+    let active = snapshot.tabs.get(snapshot.active_tab);
+    active
+        .into_iter()
+        .chain(&snapshot.tabs)
         .find(|tab| panes_of(tab).contains(&pane))
         .map(|tab| tab.id)
 }
@@ -397,6 +399,7 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                                 id: pane.get(),
                                 title: ws.pane_title(pane),
                                 focused: tab.focused == pane,
+                                pinned: snapshot.pinned == Some(pane),
                                 cwd: session.cwd().map(|c| c.path.to_string_lossy().into_owned()),
                                 pid: session.child_pid(),
                                 columns: size.cols,

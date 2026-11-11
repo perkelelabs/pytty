@@ -53,6 +53,9 @@ pub struct KukkaWindowSnapshot {
     pub id: u64,
     pub active_tab: usize,
     pub font_size: f32,
+    /// The pane shown in every tab (`pin_pane`), or 0. It is the outermost split of every
+    /// tab's `nodes`: show its view in whichever tab is on screen.
+    pub pinned_pane: u64,
     pub tabs: *const KukkaTabSnapshot,
     pub tab_count: usize,
 }
@@ -141,6 +144,7 @@ pub unsafe extern "C" fn kukka_app_snapshot(
             id: snapshot.id.get(),
             active_tab: snapshot.active_tab,
             font_size: snapshot.font_size,
+            pinned_pane: snapshot.pinned.map_or(0, PaneId::get),
             tabs: tabs.as_ptr(),
             tab_count: tabs.len(),
         },
