@@ -30,7 +30,8 @@ use crate::config::{
     ConfigWatcher, PaneContext,
 };
 use crate::layout::{
-    LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
+    LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
+    WindowLayout,
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
