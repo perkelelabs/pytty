@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kukka_frame::Rgb;
@@ -167,13 +167,16 @@ pub fn color_schemes(themes_dir: Option<&Path>) -> Vec<SchemeInfo> {
     list
 }
 
-/// The scheme name a themes-directory file provides, if it is a scheme file.
+/// The scheme name a themes-directory file provides, if it is a scheme file with a name
+/// that `find_scheme` accepts.
 fn scheme_name(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_str()?;
     if !matches!(ext, "toml" | "itermcolors") {
         return None;
     }
-    Some(path.file_stem()?.to_str()?.to_owned())
+    let name = path.file_stem()?.to_str()?;
+    check_scheme_name(name).ok()?;
+    Some(name.to_owned())
 }
 
 /// Find a scheme by name: a file in `themes_dir` first, then the built-in ones.
@@ -191,20 +194,19 @@ pub(crate) fn find_scheme(name: &str, themes_dir: Option<&Path>) -> Result<Color
         .ok_or_else(|| format!("unknown colour scheme `{name}`"))
 }
 
-/// Whether `name` can name a scheme file in the themes directory: one plain path component
-/// (no separators, drive or `..`) without control characters or a leading dot.
+/// Whether `name` can name a scheme file in the themes directory on every platform: not
+/// empty, no leading dot, no control character and none of `/ \ : < > " | ? *`, which
+/// Windows does not allow in a file name (`C:x` names a drive, `ab:cd` a data stream).
 pub fn check_scheme_name(name: &str) -> Result<(), String> {
-    let mut parts = Path::new(name).components();
-    let one_part = matches!(
-        (parts.next(), parts.next()),
-        (Some(Component::Normal(part)), None) if part == name
-    );
     if name.trim().is_empty() {
         Err("The name is empty".into())
     } else if name.starts_with('.') {
         Err("The name starts with a dot".into())
-    } else if !one_part || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
-        Err("The name contains a path separator or a control character".into())
+    } else if name
+        .chars()
+        .any(|c| c.is_control() || "/\\:<>\"|?*".contains(c))
+    {
+        Err("The name contains a control character or one of / \\ : < > \" | ? *".into())
     } else {
         Ok(())
     }
@@ -966,10 +968,29 @@ mod tests {
         assert_eq!(theme.palette[0], Rgb::new(2, 2, 2));
     }
 
-    #[cfg(windows)]
     #[test]
-    fn scheme_names_have_no_drive() {
-        assert!(check_scheme_name("C:x").is_err());
-        assert!(check_scheme_name("C:").is_err());
+    fn scheme_names_are_plain_file_names_on_every_platform() {
+        for bad in [
+            "", " ", "..", ".hidden", "../x", "a/b", "x/", "a\\b", "tab\t", "C:", "C:x", "ab:cd",
+            "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b",
+        ] {
+            assert!(check_scheme_name(bad).is_err(), "{bad:?}");
+        }
+        for good in ["nord", "My Nord", "my-theme_2", "a.b", "Väri"] {
+            assert!(check_scheme_name(good).is_ok(), "{good:?}");
+        }
+        for (name, ..) in builtins() {
+            assert!(check_scheme_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_list_leaves_out_files_whose_name_is_not_a_scheme_name() {
+        let themes = TempDir::new("scheme-hidden-name");
+        std::fs::write(themes.join(".hidden.toml"), "").unwrap();
+
+        let listed = color_schemes(Some(&themes));
+
+        assert!(listed.iter().all(|s| s.builtin), "{listed:?}");
     }
 }
