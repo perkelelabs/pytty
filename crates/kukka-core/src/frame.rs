@@ -338,7 +338,7 @@ fn resolve_cell(
         (fg, bg) = theme.selected(fg, bg);
     }
     let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
-    fg = fg.ensure_contrast(under, theme.minimum_contrast);
+    fg = theme.ensure_contrast(fg, under);
 
     let mut attrs = Attrs::empty();
     for (flag, attr) in [
@@ -384,6 +384,7 @@ fn cursor(
     let (cell_fg, cell_bg) = under.map_or((colors.foreground, colors.background), |cell| {
         (cell.style.fg, cell.style.bg)
     });
+    let (color, text_color) = theme.cursor_colors(colors.cursor.unwrap_or(cell_fg), cell_bg);
     Some(Cursor {
         col: at.col,
         row: at.row,
@@ -392,8 +393,8 @@ fn cursor(
         } else {
             CursorShape::HollowBlock
         },
-        color: theme.cursor.or(colors.cursor).unwrap_or(cell_fg),
-        text_color: theme.cursor_text.unwrap_or(cell_bg),
+        color,
+        text_color,
         wide: state.on_wide_char
             || under.is_some_and(|cell| cell.width == kukka_frame::CellWidth::Wide),
     })

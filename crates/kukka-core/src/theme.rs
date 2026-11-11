@@ -90,10 +90,17 @@ impl Theme {
         }
     }
 
-    /// `(cursor, text under the cursor)` over a cell whose colours are `fg` and `bg`, while
-    /// no program has set the cursor colour (OSC 12).
+    /// `(cursor, text under the cursor)` over a cell whose colours are `fg` and `bg`. An
+    /// unset `cursor` gives `fg`, so the frame builder gives the cursor colour that a
+    /// program set (OSC 12) as `fg`, when there is one.
     pub fn cursor_colors(&self, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
         (self.cursor.unwrap_or(fg), self.cursor_text.unwrap_or(bg))
+    }
+
+    /// The text colour `fg`, changed to have `minimum_contrast` against the colour `bg`
+    /// under it.
+    pub fn ensure_contrast(&self, fg: Rgb, bg: Rgb) -> Rgb {
+        fg.ensure_contrast(bg, self.minimum_contrast)
     }
 
     /// The colours handed to the terminal engine as its defaults.
@@ -144,5 +151,18 @@ mod tests {
         assert_eq!(theme.text_index(1, true), 9);
         assert_eq!(theme.text_index(1, false), 1);
         assert_eq!(theme.text_index(9, true), 9);
+    }
+
+    #[test]
+    fn text_gets_the_minimum_contrast() {
+        let (fg, bg) = (Rgb::new(0x30, 0x30, 0x30), Rgb::BLACK);
+        let mut theme = Theme::default();
+        assert_eq!(theme.ensure_contrast(fg, bg), fg, "off by default");
+
+        theme.minimum_contrast = 7.0;
+
+        let raised = theme.ensure_contrast(fg, bg);
+        assert_ne!(raised, fg);
+        assert_eq!(raised, fg.ensure_contrast(bg, 7.0));
     }
 }
