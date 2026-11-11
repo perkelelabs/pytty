@@ -489,3 +489,9 @@ tab, and a window resize with reflow.
 - Session restore cannot place windows: Wayland lets clients choose only their size.
 - Scaling has been verified on headless sway with the software renderer only; real GPUs
   and GNOME's fractional scaling remain to be checked.
+- The Flatpak shows a pointer that is too large (2x at scale 2) on GNOME 46, for example
+  Ubuntu 24.04, when a monitor scale is more than 1. Mutter 46 does not have the cursor-shape
+  protocol, and it ignores `wp_viewporter` on cursor surfaces. GTK 4.16 and later load the
+  cursor image at the monitor scale and make it smaller only with the viewport. This
+  occurs in all GTK 4.16+ Flatpak apps; Mutter 47.4 and later are correct (mutter!3859).
+  kukka has no workaround, because it needs GTK 4.22.
