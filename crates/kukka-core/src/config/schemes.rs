@@ -235,10 +235,15 @@ pub fn check_scheme_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Whether a new user scheme can be called `name`: a valid name, no built-in scheme of that
-/// name and no scheme file of that name in `themes_dir`, readable or not.
+/// Whether a new user scheme can be called `name`: a valid name, not a Windows device name,
+/// no built-in scheme of that name and no scheme file of that name in `themes_dir`, readable
+/// or not. Device names are refused on every platform, so that the themes directory also
+/// works on Windows.
 pub fn check_new_scheme(themes_dir: &Path, name: &str) -> Result<(), String> {
     check_scheme_name(name)?;
+    if is_windows_device(name) {
+        return Err("Windows uses this name for a device".into());
+    }
     if builtin_scheme(name).is_some() {
         return Err("A built-in scheme has this name".into());
     }
@@ -249,6 +254,25 @@ pub fn check_new_scheme(themes_dir: &Path, name: &str) -> Result<(), String> {
         return Err("A scheme file with this name exists".into());
     }
     Ok(())
+}
+
+/// The device names of Windows ("Naming Files, Paths, and Namespaces" and
+/// `RtlIsDosDeviceName_U` on Microsoft Learn). Windows reads ¹ ² ³ as digits.
+const WINDOWS_DEVICES: [&str; 30] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5",
+    "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+    "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
+/// Whether Windows opens a device for file `<name>.toml`. Up to Windows 10, the part of a
+/// file name before the first dot, without its trailing spaces, names the device: `nul.toml`
+/// and `NUL .x.toml` are the null device.
+fn is_windows_device(name: &str) -> bool {
+    let base = name.split_once('.').map_or(name, |(base, _)| base);
+    let base = base.trim_end_matches(' ');
+    WINDOWS_DEVICES
+        .iter()
+        .any(|device| device.eq_ignore_ascii_case(base))
 }
 
 /// The colours of scheme `name` for an appearance, as its file or built-in TOML sets them.
@@ -1081,6 +1105,24 @@ mod tests {
         }
         for (name, ..) in builtins() {
             assert!(check_scheme_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_new_scheme_cannot_have_the_name_of_a_windows_device() {
+        let themes = TempDir::new("scheme-device-names");
+        for device in [
+            "NUL", "con", "Prn", "aux", "Com1", "COM9", "lpt1", "lpt9", "COM¹", "com²", "LPT³",
+            "conin$", "CONOUT$", "nul.x", "Con.x.y", "nul .x",
+        ] {
+            assert!(check_new_scheme(&themes, device).is_err(), "{device:?}");
+            let created = create_scheme(&themes, device, &nord());
+            assert!(created.is_err(), "{device:?}");
+        }
+        for good in [
+            "console", "null", "com10", "COM0", "lpt0", "aux-dark", "my con", "x.nul", "com1x",
+        ] {
+            assert!(check_new_scheme(&themes, good).is_ok(), "{good:?}");
         }
     }
 

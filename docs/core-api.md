@@ -920,14 +920,17 @@ file sets, `resolve(&theme)` is the colour as drawn on plain text. The `Theme` m
 (`minimum_contrast`) hold the rules that the frame builder uses. A scheme theme has the
 default `minimum_contrast` of 1.0 (off): set it from the config for a preview.
 `config::create_scheme(&themes_dir, name, &colors)` writes a new `<name>.toml` and refuses
-a name that `config::check_new_scheme` refuses: a built-in name, or any `<name>.toml` /
-`<name>.itermcolors` file, readable or not. When the write fails, no part of the file
-stays. `config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir,
+a name that `config::check_new_scheme` refuses: a built-in name, any `<name>.toml` /
+`<name>.itermcolors` file, readable or not, or a Windows device name on every platform
+(`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9` and the forms
+with ¹ ² ³, in any case, also before a dot: `nul.x`). When the write fails, no part of the
+file stays. `config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir,
 name, SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme`
 removes the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
 `config::check_scheme_name(name)` accepts the same names on every platform: not empty, no
 leading dot, no control character and none of `/ \ : < > " | ? *`. `color_schemes` leaves
-out files with other names. `config.uses_scheme(name)` tells whether `theme.dark`,
+out files with other names. Device names pass this check, so an existing `aux.toml` still
+loads on Linux and macOS. `config.uses_scheme(name)` tells whether `theme.dark`,
 `theme.light` or the `dark_theme` / `light_theme` of a profile names the scheme.
 `config.profiles_using_scheme(name) -> Vec<&str>` gives the names of the profiles that name
 it, in the order of `profiles`. The config reads these schemes when it loads, so after a
