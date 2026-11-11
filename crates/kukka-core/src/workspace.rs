@@ -581,6 +581,20 @@ impl Workspace {
         layout.rects(layout.tab_index(tab)?, area, gap)
     }
 
+    /// Where a window's pinned pane and its divider go inside `area`, and the part left for
+    /// the tabs; `None` without a pinned pane. With [`Workspace::tab_rects`] this is
+    /// [`Workspace::layout_rects`] in two steps, for frontends that keep the pinned pane
+    /// outside their tab views.
+    pub fn pinned_rects(&self, window: WindowId, area: Rect, gap: f32) -> Option<PinnedRects> {
+        self.window(window)?.layout.pinned_rects(area, gap)
+    }
+
+    /// Pane and divider rectangles of a tab's own panes inside `area`: without the window's
+    /// pinned pane (lay the tab out in [`PinnedRects::tabs`]).
+    pub fn tab_rects(&self, tab: TabId, area: Rect, gap: f32) -> Option<LayoutRects> {
+        Some(self.find_tab(tab)?.rects(area, gap))
+    }
+
     /// The pane shown in every tab of a window (`pin_pane`), if any.
     pub fn pinned_pane(&self, window: WindowId) -> Option<PaneId> {
         self.window(window)?.layout.pinned().map(|p| p.pane)

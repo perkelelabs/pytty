@@ -164,6 +164,16 @@ pub struct PaneRect {
     pub rect: Rect,
 }
 
+/// Where a window's pinned pane goes inside an area ([`WindowLayout::pinned_rects`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinnedRects {
+    pub pane: PaneRect,
+    /// The divider between the pinned pane and the tabs.
+    pub divider: DividerRect,
+    /// What is left of the area for the tabs.
+    pub tabs: Rect,
+}
+
 /// A divider between the two halves of a split.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DividerRect {
@@ -983,37 +993,44 @@ impl WindowLayout {
         Some(snapshot)
     }
 
-    /// Pane and divider rectangles of tab `index` inside `area` ([`Tab::rects`]), the
-    /// pinned pane at its edge. A zoomed pane fills the tab's part; the pinned pane stays.
-    pub fn rects(&self, index: usize, area: Rect, gap: f32) -> Option<LayoutRects> {
-        let tab = self.tabs.get(index)?;
-        let Some(pinned) = &self.pinned else {
-            return Some(tab.rects(area, gap));
-        };
+    /// Where the pinned pane and its divider go inside `area`, and the part left for the
+    /// tabs; `None` without a pinned pane. For frontends that keep the pinned pane outside
+    /// their tab views: lay each tab out in `tabs` with [`Tab::rects`].
+    pub fn pinned_rects(&self, area: Rect, gap: f32) -> Option<PinnedRects> {
+        let pinned = self.pinned.as_ref()?;
         let (first, second, divider) = area.split(pinned.axis(), pinned.ratio(), gap);
-        let (own, rest) = if pinned.is_first() {
+        let (own, tabs) = if pinned.is_first() {
             (first, second)
         } else {
             (second, first)
         };
-        let mut out = tab.rects(rest, gap);
-        out.dividers.insert(
-            0,
-            DividerRect {
+        Some(PinnedRects {
+            pane: PaneRect {
+                pane: pinned.pane,
+                rect: own,
+            },
+            divider: DividerRect {
                 split: pinned.split,
                 axis: pinned.axis(),
                 rect: divider,
                 split_rect: area,
             },
-        );
-        let at = if pinned.is_first() { 0 } else { out.panes.len() };
-        out.panes.insert(
-            at,
-            PaneRect {
-                pane: pinned.pane,
-                rect: own,
-            },
-        );
+            tabs,
+        })
+    }
+
+    /// Pane and divider rectangles of tab `index` inside `area` ([`Tab::rects`]), the
+    /// pinned pane at its edge. A zoomed pane fills the tab's part; the pinned pane stays.
+    pub fn rects(&self, index: usize, area: Rect, gap: f32) -> Option<LayoutRects> {
+        let tab = self.tabs.get(index)?;
+        let Some(pinned) = self.pinned_rects(area, gap) else {
+            return Some(tab.rects(area, gap));
+        };
+        let mut out = tab.rects(pinned.tabs, gap);
+        out.dividers.insert(0, pinned.divider);
+        let first = self.pinned.is_some_and(|p| p.is_first());
+        let at = if first { 0 } else { out.panes.len() };
+        out.panes.insert(at, pinned.pane);
         Some(out)
     }
 
