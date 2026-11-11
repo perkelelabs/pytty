@@ -245,7 +245,6 @@ enum DebugAutomation {
                 window.tabGroup?.selectedWindow = next
                 (next.windowController as? TabWindowController)?.windowDidBecomeKey(
                     Notification(name: NSWindow.didBecomeKeyNotification, object: next))
-                windows.smokeLog("nexttab: \(windows.groups.values.compactMap { g in g.layout?.pinned.map { describePinned($0, in: g, g.layout!) } }.joined())")
             case "tofront":
                 if let first = window.tabbedWindows?.first, first !== window {
                     window.tabGroup?.removeWindow(window)
