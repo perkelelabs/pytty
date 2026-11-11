@@ -295,8 +295,9 @@ impl SchemeColor {
     }
 
     /// Set the colour in `colors`. A palette shorter than an ANSI index is filled with the
-    /// colours in effect, and overrides of the listed entries move into the list, so
-    /// nothing hides the edit.
+    /// colours in effect, and overrides of the listed ANSI colours move into the list, so
+    /// nothing hides the edit. Only the first 16 list entries are colours (as in
+    /// `ColorLayer::apply`), so overrides of the other palette entries stay.
     fn set(self, colors: &mut ColorLayer, color: Rgb) {
         let value = Some(color.to_hex());
         match self {
@@ -310,7 +311,7 @@ impl SchemeColor {
                 let index = usize::from(index);
                 let mut theme = Theme::default();
                 colors.apply(&mut theme, &mut Vec::new());
-                for i in 0..colors.palette.len().max(index + 1) {
+                for i in 0..colors.palette.len().min(16).max(index + 1) {
                     let effective = theme.palette[i].to_hex();
                     let overridden = colors.palette_overrides.remove(&(i as u8)).is_some();
                     match colors.palette.get_mut(i) {
@@ -908,6 +909,61 @@ mod tests {
         assert!(delete_scheme(&themes, "My Nord").is_err());
         assert!(delete_scheme(&themes, "../config").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty directory for one test, removed at the end of the test.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("kukka-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_ansi_edit_keeps_overrides_above_the_16_colours() {
+        let themes = TempDir::new("scheme-long-palette");
+        let palette = vec!["\"#010101\""; 17].join(", ");
+        std::fs::write(
+            themes.join("long.toml"),
+            format!("palette = [{palette}]\npalette_overrides = {{ 16 = \"#ff0000\" }}\n"),
+        )
+        .unwrap();
+
+        set_scheme_color(&themes, "long", SchemeColor::Ansi(1), Rgb::new(2, 2, 2)).unwrap();
+
+        let theme = scheme_theme("long", Some(&themes), Appearance::Dark).unwrap();
+        assert_eq!(theme.palette[1], Rgb::new(2, 2, 2));
+        assert_eq!(theme.palette[16], Rgb::new(255, 0, 0));
+    }
+
+    #[test]
+    fn an_ansi_edit_accepts_a_palette_longer_than_256_entries() {
+        let themes = TempDir::new("scheme-huge-palette");
+        let palette = vec!["\"#010101\""; 300].join(", ");
+        std::fs::write(themes.join("huge.toml"), format!("palette = [{palette}]\n")).unwrap();
+
+        set_scheme_color(&themes, "huge", SchemeColor::Ansi(0), Rgb::new(2, 2, 2)).unwrap();
+
+        let theme = scheme_theme("huge", Some(&themes), Appearance::Dark).unwrap();
+        assert_eq!(theme.palette[0], Rgb::new(2, 2, 2));
     }
 
     #[cfg(windows)]
