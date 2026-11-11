@@ -603,7 +603,9 @@ fn ask_name(prefs: &Rc<Prefs>, source: &str, appearance: Appearance, duplicate: 
     } else {
         ("New Color Scheme".to_owned(), "My Scheme".to_owned())
     };
-    let suggestion = (1..)
+    // A limit: a title with a character that a name cannot have never gives a valid name.
+    // The dialog then tells why the suggestion cannot be used.
+    let suggestion = (1..100)
         .map(|n| {
             if n == 1 {
                 base.clone()
@@ -657,10 +659,7 @@ fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog
         .build();
     dialog.add_responses(&[("cancel", "Cancel"), ("create", "Create")]);
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
-    let entry = gtk::Entry::builder()
-        .text(suggestion)
-        .activates_default(true)
-        .build();
+    let entry = gtk::Entry::builder().activates_default(true).build();
     let problem = gtk::Label::builder()
         .css_classes(["caption", "error"])
         .wrap(true)
@@ -681,6 +680,8 @@ fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog
             dialog.set_response_enabled("create", result.is_ok());
         }
     ));
+    // After the handler, so that a suggestion that cannot be used shows why.
+    entry.set_text(suggestion);
     (dialog, entry)
 }
 
