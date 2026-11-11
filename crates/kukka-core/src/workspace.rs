@@ -383,6 +383,18 @@ impl Workspace {
         Ok(())
     }
 
+    /// Load the config file again and apply it (`ConfigReloaded` or `ConfigFailed`
+    /// follows). Also reads the colour schemes it names again: the watcher sees only the
+    /// file itself, so call this after changing a scheme file. `false` without a file.
+    pub fn reload_config(&mut self) -> bool {
+        let Some(file) = &self.config_file else {
+            return false;
+        };
+        let result = file.load();
+        self.apply_config(result);
+        true
+    }
+
     /// The renderer font for a window at its current size: pass it to
     /// `Renderer::new` / `Renderer::set_font`.
     pub fn font_config(&self, window: WindowId) -> kukka_text::FontConfig {
@@ -1411,11 +1423,9 @@ impl Workspace {
                 self.push(WorkspaceEvent::OpenConfig(file.path().to_owned()));
             }
             Action::ReloadConfig => {
-                let Some(file) = &self.config_file else {
+                if !self.reload_config() {
                     return Ok(false);
-                };
-                let result = file.load();
-                self.apply_config(result);
+                }
             }
             Action::Preferences => self.push(WorkspaceEvent::Ui {
                 window,

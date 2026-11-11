@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use kukka_frame::Rgb;
 
 use super::{Appearance, ColorLayer, ConfigError};
+use crate::theme::Theme;
 
 /// Colours layered over kukka's defaults. iTerm2 presets with separate light and dark
 /// colours carry both: `colors` is then the dark variant.
@@ -53,6 +54,8 @@ pub struct SchemeInfo {
     /// Whether its background is light or dark (for filtering the two pickers).
     pub appearance: Appearance,
     pub builtin: bool,
+    /// The file in the themes directory; `None` for a built-in scheme.
+    pub path: Option<PathBuf>,
 }
 
 macro_rules! builtin_schemes {
@@ -128,6 +131,7 @@ pub fn color_schemes(themes_dir: Option<&Path>) -> Vec<SchemeInfo> {
             title: (*title).to_owned(),
             appearance: scheme.appearance(),
             builtin: true,
+            path: None,
         });
     }
     let entries = themes_dir.and_then(|dir| std::fs::read_dir(dir).ok());
@@ -136,6 +140,14 @@ pub fn color_schemes(themes_dir: Option<&Path>) -> Vec<SchemeInfo> {
         let Some(name) = scheme_name(&path) else {
             continue;
         };
+        // `find_scheme` prefers the TOML file when both exist.
+        let toml_listed = user
+            .get(&name)
+            .and_then(|s| s.path.as_deref())
+            .is_some_and(|p| p.extension().is_some_and(|e| e == "toml"));
+        if toml_listed {
+            continue;
+        }
         let Ok(scheme) = load_scheme_file(&path) else {
             continue;
         };
@@ -146,6 +158,7 @@ pub fn color_schemes(themes_dir: Option<&Path>) -> Vec<SchemeInfo> {
                 name,
                 appearance: scheme.appearance(),
                 builtin: false,
+                path: Some(path),
             },
         );
     }
@@ -165,8 +178,7 @@ fn scheme_name(path: &Path) -> Option<String> {
 
 /// Find a scheme by name: a file in `themes_dir` first, then the built-in ones.
 pub(crate) fn find_scheme(name: &str, themes_dir: Option<&Path>) -> Result<ColorScheme, String> {
-    if let Some(dir) = themes_dir.filter(|_| !name.contains(['/', '\\']) && !name.starts_with('.'))
-    {
+    if let Some(dir) = themes_dir.filter(|_| check_scheme_name(name).is_ok()) {
         for ext in ["toml", "itermcolors"] {
             let path = dir.join(format!("{name}.{ext}"));
             if path.is_file() {
@@ -177,6 +189,138 @@ pub(crate) fn find_scheme(name: &str, themes_dir: Option<&Path>) -> Result<Color
     builtin_scheme(name)
         .cloned()
         .ok_or_else(|| format!("unknown colour scheme `{name}`"))
+}
+
+/// Whether `name` can name a scheme file in the themes directory: not empty, no path
+/// separators or control characters, and no leading dot (no hidden or relative paths).
+pub fn check_scheme_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        Err("the name is empty".into())
+    } else if name.starts_with('.') {
+        Err("the name starts with a dot".into())
+    } else if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        Err("the name contains a path separator or a control character".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// The colours of scheme `name` for an appearance, as its file or built-in TOML sets them.
+pub fn scheme_colors(
+    name: &str,
+    themes_dir: Option<&Path>,
+    appearance: Appearance,
+) -> Result<ColorLayer, String> {
+    Ok(find_scheme(name, themes_dir)?.variant(appearance).clone())
+}
+
+fn scheme_path(themes_dir: &Path, name: &str, key: &str) -> Result<PathBuf, ConfigError> {
+    check_scheme_name(name).map_err(|message| ConfigError::Invalid {
+        key: key.to_owned(),
+        message,
+    })?;
+    Ok(themes_dir.join(format!("{name}.toml")))
+}
+
+/// Write `colors` as the user scheme `<name>.toml` in `themes_dir`, replacing the file if
+/// it exists. A config that names the scheme sees the change after it reloads
+/// (`Workspace::reload_config`).
+pub fn save_scheme(themes_dir: &Path, name: &str, colors: &ColorLayer) -> Result<(), ConfigError> {
+    let path = scheme_path(themes_dir, name, name)?;
+    std::fs::create_dir_all(themes_dir).map_err(|source| ConfigError::Write {
+        path: themes_dir.to_owned(),
+        source,
+    })?;
+    super::file::write_atomically(&path, &colors.to_toml())
+}
+
+/// Set one colour of the user scheme `<name>.toml`: `foreground`, `background`, `cursor`,
+/// `cursor_text`, `selection_foreground`, `selection_background` or `palette.0` to
+/// `palette.15`. A palette shorter than the index is filled with the colours in effect.
+pub fn set_scheme_color(
+    themes_dir: &Path,
+    name: &str,
+    key: &str,
+    color: Rgb,
+) -> Result<(), ConfigError> {
+    let path = scheme_path(themes_dir, name, key)?;
+    let invalid = |message: String| ConfigError::Invalid {
+        key: key.to_owned(),
+        message,
+    };
+    let mut colors = load_scheme_file(&path)
+        .map_err(|err| invalid(format!("{}: {err}", path.display())))?
+        .colors;
+    let value = hex(color);
+    match key {
+        "foreground" => colors.foreground = Some(value),
+        "background" => colors.background = Some(value),
+        "cursor" => colors.cursor = Some(value),
+        "cursor_text" => colors.cursor_text = Some(value),
+        "selection_foreground" => colors.selection_foreground = Some(value),
+        "selection_background" => colors.selection_background = Some(value),
+        _ => {
+            let index = key
+                .strip_prefix("palette.")
+                .and_then(|i| i.parse::<usize>().ok())
+                .filter(|i| *i < 16)
+                .ok_or_else(|| invalid("not a scheme colour".into()))?;
+            let mut theme = Theme::default();
+            colors.apply(&mut theme, &mut Vec::new());
+            // Overrides of the listed entries move into the list, so nothing hides the edit.
+            for i in 0..colors.palette.len().max(index + 1) {
+                let effective = hex(theme.palette[i]);
+                let overridden = colors.palette_overrides.remove(&(i as u8)).is_some();
+                match colors.palette.get_mut(i) {
+                    Some(entry) if overridden => *entry = effective,
+                    Some(_) => {}
+                    None => colors.palette.push(effective),
+                }
+            }
+            colors.palette[index] = value;
+        }
+    }
+    super::file::write_atomically(&path, &colors.to_toml())
+}
+
+/// Remove the user scheme `name` (`<name>.toml` and `<name>.itermcolors`) from
+/// `themes_dir`. A built-in scheme of the same name is then in effect again.
+pub fn delete_scheme(themes_dir: &Path, name: &str) -> Result<(), ConfigError> {
+    let toml = scheme_path(themes_dir, name, name)?;
+    let mut removed = false;
+    for path in [toml.clone(), toml.with_extension("itermcolors")] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(ConfigError::Write { path, source }),
+        }
+    }
+    if removed {
+        Ok(())
+    } else {
+        Err(ConfigError::Invalid {
+            key: name.to_owned(),
+            message: "no such scheme file".into(),
+        })
+    }
+}
+
+fn hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
+/// The colours of scheme `name` alone, over kukka's defaults (no `[colors]` layers), for
+/// swatches in a scheme picker. Invalid colours in the scheme are skipped.
+pub fn scheme_theme(
+    name: &str,
+    themes_dir: Option<&Path>,
+    appearance: Appearance,
+) -> Result<Theme, String> {
+    let mut theme = Theme::default();
+    find_scheme(name, themes_dir)?
+        .variant(appearance)
+        .apply(&mut theme, &mut Vec::new());
+    Ok(theme)
 }
 
 /// Load a scheme file: kukka's TOML format (the keys of `[colors]`) or `.itermcolors`.
@@ -435,7 +579,6 @@ pub fn import_scheme(file: &Path, themes_dir: &Path) -> Result<Vec<String>, Conf
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::Theme;
 
     #[test]
     fn builtins_parse_and_cover_both_appearances() {
@@ -570,6 +713,63 @@ mod tests {
             .collect();
         assert_eq!(names, ["my-theme", "my-theme-light", "raw"]);
         assert!(find_scheme("../x", Some(&themes)).is_err());
+        let light = scheme_theme("raw", Some(&themes), Appearance::Light).unwrap();
+        assert_eq!(light.background, Rgb::new(255, 255, 255));
+        assert_eq!(light.palette[1], Rgb::new(255, 0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn saves_edits_and_deletes_user_schemes() {
+        let dir = std::env::temp_dir().join(format!("kukka-scheme-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let themes = dir.join("themes");
+        let nord = scheme_colors("nord", None, Appearance::Dark).unwrap();
+        save_scheme(&themes, "My Nord", &nord).unwrap();
+        assert_eq!(
+            scheme_colors("My Nord", Some(&themes), Appearance::Dark).unwrap(),
+            nord
+        );
+        let info = color_schemes(Some(&themes))
+            .into_iter()
+            .find(|s| s.name == "My Nord")
+            .unwrap();
+        assert_eq!(info.path, Some(themes.join("My Nord.toml")));
+        assert!(!info.builtin);
+
+        set_scheme_color(&themes, "My Nord", "cursor", Rgb::new(1, 2, 3)).unwrap();
+        set_scheme_color(&themes, "My Nord", "palette.9", Rgb::new(255, 0, 0)).unwrap();
+        let theme = scheme_theme("My Nord", Some(&themes), Appearance::Dark).unwrap();
+        assert_eq!(theme.cursor, Some(Rgb::new(1, 2, 3)));
+        assert_eq!(theme.palette[9], Rgb::new(255, 0, 0));
+        assert!(set_scheme_color(&themes, "My Nord", "palette.16", Rgb::new(0, 0, 0)).is_err());
+        assert!(set_scheme_color(&themes, "nord", "cursor", Rgb::new(0, 0, 0)).is_err());
+
+        // A short palette with an override is filled up to the edited entry.
+        std::fs::write(
+            themes.join("short.toml"),
+            "palette = [\"#010101\"]\npalette_overrides = { 0 = \"#020202\", 5 = \"#050505\" }\n",
+        )
+        .unwrap();
+        set_scheme_color(&themes, "short", "palette.3", Rgb::new(3, 3, 3)).unwrap();
+        let short = scheme_colors("short", Some(&themes), Appearance::Dark).unwrap();
+        let defaults = Theme::default();
+        assert_eq!(short.palette.len(), 4);
+        assert_eq!(short.palette[0], "#020202");
+        assert_eq!(short.palette[1], hex(defaults.palette[1]));
+        assert_eq!(short.palette[3], "#030303");
+        assert_eq!(
+            short.palette_overrides.get(&5).map(String::as_str),
+            Some("#050505")
+        );
+
+        for bad in ["", "../x", ".hidden", "a/b", "a\\b", "tab\t"] {
+            assert!(check_scheme_name(bad).is_err(), "{bad:?}");
+            assert!(save_scheme(&themes, bad, &nord).is_err(), "{bad:?}");
+        }
+        delete_scheme(&themes, "My Nord").unwrap();
+        assert!(find_scheme("My Nord", Some(&themes)).is_err());
+        assert!(delete_scheme(&themes, "My Nord").is_err());
+        assert!(delete_scheme(&themes, "../config").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

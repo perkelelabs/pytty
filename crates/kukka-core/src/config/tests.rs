@@ -135,6 +135,9 @@ fn themes_follow_the_appearance() {
     assert_eq!(forced.appearance(Appearance::Light), Appearance::Dark);
     let nord = forced.theme(Appearance::Light, None).0;
     assert_eq!(nord.background, kukka_vt::parse_color("#2e3440").unwrap());
+    // A preview of the other appearance ignores the forced one.
+    let light = forced.appearance_theme(Appearance::Light, None).0;
+    assert_eq!(light.background, kukka_vt::parse_color("#fafafa").unwrap());
 
     let profile = Config::from_toml(
         "[profiles.p]\nlight_theme = \"solarized-light\"\n[light_colors]\ncursor = \"red\"\n",

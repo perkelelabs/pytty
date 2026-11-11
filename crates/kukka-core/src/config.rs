@@ -35,8 +35,9 @@ pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
-    ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
-    load_scheme_file,
+    ColorScheme, SchemeInfo, builtin_scheme, check_scheme_name, color_schemes, delete_scheme,
+    import_itermcolors, import_scheme, load_scheme_file, save_scheme, scheme_colors, scheme_theme,
+    set_scheme_color,
 };
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
@@ -828,7 +829,16 @@ impl Config {
         system: Appearance,
         profile: Option<&str>,
     ) -> (Theme, Vec<ConfigDiagnostic>) {
-        let appearance = self.appearance(system);
+        self.appearance_theme(self.appearance(system), profile)
+    }
+
+    /// The theme for one appearance whatever `theme.appearance` says, for example to
+    /// preview the dark and the light scheme side by side.
+    pub fn appearance_theme(
+        &self,
+        appearance: Appearance,
+        profile: Option<&str>,
+    ) -> (Theme, Vec<ConfigDiagnostic>) {
         let profile = self.profile_entry(profile);
         let mut problems = Vec::new();
         let mut theme = Theme {
