@@ -907,13 +907,20 @@ resolved `Theme` via `config.theme(system_appearance, profile)`;
 
 Scheme editors: `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
 `config::scheme_theme(...) -> Theme` read one scheme alone (no `[colors]` overrides).
-`config::save_scheme(&themes_dir, name, &colors)` writes `<name>.toml`,
-`config::set_scheme_color(&themes_dir, name, "palette.3", rgb)` changes one colour of it
-(`foreground`, `background`, `cursor`, `cursor_text`, `selection_foreground`,
-`selection_background`, `palette.0` to `palette.15`), and `config::delete_scheme` removes
-`<name>.toml` and `<name>.itermcolors`. `config::check_scheme_name(name)` refuses empty
-names, path separators, control characters and a leading dot. Then call
-`Workspace::reload_config` if the scheme is in use.
+`config::SchemeColor` names one colour of a scheme (`Foreground`, `Background`, `Cursor`,
+`CursorText`, `Selection`, `SelectionText`, `Ansi(0..16)`): `written(&colors)` is what the
+file sets, `resolve(&theme)` is the colour as drawn on plain text. The `Theme` methods
+`text_index` (bold is bright), `selected` and `cursor_colors` hold the rules that the frame
+builder also uses. `config::create_scheme(&themes_dir, name, &colors)` writes a new
+`<name>.toml` and refuses a name that `config::check_new_scheme` refuses: a built-in name,
+or any `<name>.toml` / `<name>.itermcolors` file, readable or not.
+`config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir, name,
+SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme` removes
+the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
+`config::check_scheme_name(name)` accepts one plain path component without control
+characters or a leading dot. Then call `Workspace::reload_config` if the scheme is in
+use. The TOML format holds one variant, so a copy of an iTerm2 preset with light and dark
+colours keeps one of them.
 
 ### Links and semantic history
 

@@ -95,12 +95,15 @@ AdwWindow "Preferences"                       one at a time; the action presents
   (its background, 16 ANSI swatches, its name in its text colour), user schemes first, tagged
   "Dark Mode" / "Light Mode" when `theme.dark` / `theme.light` names it. A scheme's page shows
   the sample session and every colour, "Use in Dark Mode" / "Use in Light Mode" (`set_config`)
-  and "Duplicate…". "Add New" copies `kukka-dark`. User TOML schemes are edited in place
-  (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted
-  (`config::delete_scheme`, after a confirmation; a deleted scheme in use goes back to the
-  default). Built-in schemes and `.itermcolors` files are read only. The config watcher
-  does not see `themes/`, so after a change to a scheme in use the window calls
-  `ws.reload_config()`.
+  and "Duplicate…". "Add New" copies `kukka-dark`. New schemes go through
+  `config::create_scheme`, which never replaces a file; the name dialog checks the name with
+  the same `config::check_new_scheme`. User TOML schemes are edited in place
+  (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted after a
+  confirmation: a scheme in use is first set back to the default, and the file
+  (`config::delete_scheme`) goes only if that worked. Built-in schemes and `.itermcolors`
+  files are read only. The config watcher does not see `themes/`, so after a change to a
+  scheme in use the window calls `ws.reload_config()`. A scheme picker whose scheme is gone
+  shows it as "(Missing)" and writes nothing for it.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
