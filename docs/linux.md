@@ -249,8 +249,8 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
-- **Dim inactive panes.** Panes other than the focused one (the pinned pane included) get a background veil of
-  `window.dim_inactive_panes` opacity (0 turns it off).
+- **Dim inactive panes.** Panes other than the focused one (the pinned pane included) get
+  a background veil of `window.dim_inactive_panes` opacity (0 turns it off).
 - **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
   set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer. Badges and the visual
   bell are drawn by the renderer from the frame; the frontend only plays the bell sound.
