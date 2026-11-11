@@ -107,7 +107,8 @@ AdwWindow "Preferences"                       one at a time; the action presents
   for `[colors]`, `[dark_colors]` and `[light_colors]`, also not on "Other" or in search.
   If the config sets options of these sections (for example a config that an earlier
   window wrote), one row below the sample names them (for example `colors.foreground`) and
-  tells that they replace the colours of the schemes in use. Its "Remove" button calls
+  tells that they replace the colours of the schemes in use. The row starts with a warning
+  icon (`dialog-warning-symbolic`, style class `warning`). Its "Remove" button calls
   `set_config(key, Unset)` for each of them, as an edit does; the row is hidden when the
   config sets none. The row finds them in `ws.config().options()`: an option is set when
   its value is not its default (an absent `palette` is an empty list, not `Unset`).

@@ -794,9 +794,15 @@ impl ColorOverrides {
                 }
             }
         });
+        let warning = gtk::Image::builder()
+            .icon_name("dialog-warning-symbolic")
+            .css_classes(["warning"])
+            .build();
+        warning.update_property(&[gtk::accessible::Property::Label("Warning")]);
         let row = adw::ActionRow::builder()
             .title("Colors Set in config.toml")
             .build();
+        row.add_prefix(&warning);
         row.add_suffix(&remove);
         let group = adw::PreferencesGroup::new();
         group.add(&row);
