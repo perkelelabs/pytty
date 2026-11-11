@@ -1876,7 +1876,7 @@ mod tests {
     use super::*;
     use crate::layout::LayoutNodeKind;
     use crate::links::LinkTarget;
-    use kukka_frame::Frame;
+    use kukka_frame::{Frame, Rgb};
     use kukka_vt::Mods;
     use parking_lot::Condvar;
     use std::time::{Duration, Instant};
@@ -2510,5 +2510,40 @@ mod tests {
         // Closing the pane hangs up the child even though the handle was shared.
         ws.close_pane(pane);
         assert!(ws.session(pane).is_none());
+    }
+
+    #[test]
+    fn reload_config_applies_a_changed_scheme_file() {
+        let dir = std::env::temp_dir().join(format!("kukka-reload-scheme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scheme = dir.join("themes/mine.toml");
+        std::fs::create_dir_all(scheme.parent().unwrap()).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[theme]\ndark = \"mine\"\n[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        std::fs::write(&scheme, "background = \"#010101\"\n").unwrap();
+        let (mut ws, problems) = Workspace::load(Some(dir.join("config.toml")), Arc::new(|_| {}));
+        assert!(problems.is_empty(), "{problems:?}");
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let background = |ws: &Workspace| ws.session(pane).unwrap().colors().background;
+        assert_eq!(background(&ws), Rgb::new(1, 1, 1));
+        ws.poll_events();
+
+        std::fs::write(&scheme, "background = \"#020202\"\n").unwrap();
+        assert!(ws.reload_config());
+
+        assert_eq!(background(&ws), Rgb::new(2, 2, 2));
+        let events = ws.poll_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. })),
+            "{events:?}"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
