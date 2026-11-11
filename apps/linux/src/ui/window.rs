@@ -150,12 +150,14 @@ impl KukkaWindow {
         with_ws(|ws| ws.focused_pane(id))
     }
 
+    /// Shows `message` as plain text (it can come from a program in the terminal).
     pub fn toast(&self, message: &str) {
-        self.imp()
-            .toasts
-            .get()
-            .expect("built")
-            .add_toast(adw::Toast::new(message));
+        self.imp().toasts.get().expect("built").add_toast(
+            adw::Toast::builder()
+                .title(message)
+                .use_markup(false)
+                .build(),
+        );
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
