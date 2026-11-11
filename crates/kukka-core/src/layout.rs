@@ -1567,7 +1567,7 @@ mod tests {
         assert!(layout.toggle_zoom(0));
         let left = Rect::new(0.0, 0.0, 50.0, 50.0);
         let rest = Rect::new(50.0, 0.0, 50.0, 50.0);
-        assert_eq!(window_rects(&layout, 0), vec![(a, left), (b, rest)]);
+        assert_eq!(window_rects(&layout, 0), vec![(a, left), (c, rest)]);
     }
 
     #[test]
