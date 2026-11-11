@@ -12,13 +12,15 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use kukka_core::config::{
-    ConfigValue, SchemeColor, SchemeInfo, check_new_scheme, create_scheme, delete_scheme,
-    scheme_colors, set_scheme_color,
+    ConfigError, ConfigValue, Profile, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme,
+    create_scheme, delete_scheme, scheme_colors, set_scheme_color,
 };
-use kukka_core::{Appearance, Config, Theme};
+use kukka_core::{Appearance, Config, Theme, Workspace};
 
 use super::app::{KukkaApplication, with_ws};
-use super::preferences::{PerAppearance, Prefs, SchemeList, rgb_of, rgba_of, scheme_key};
+use super::preferences::{
+    PerAppearance, Prefs, SchemeList, rgb_of, rgba_of, scheme_key, schemes_in_use,
+};
 use super::scheme_preview::{Css, Sample, swatches, unique_class};
 
 /// What "Add New" starts from: kukka's default colours.
@@ -217,9 +219,9 @@ fn mode_name(appearance: Appearance) -> &'static str {
     }
 }
 
-/// The appearances in which `theme.dark` / `theme.light` names scheme `name`.
-fn used_in(list: &SchemeList, name: &str) -> Vec<Appearance> {
-    list.in_use
+/// The appearances in which `in_use` (`theme.dark` / `theme.light`) names scheme `name`.
+fn used_in(in_use: &PerAppearance<String>, name: &str) -> Vec<Appearance> {
+    in_use
         .iter()
         .filter(|(_, used)| *used == name)
         .map(|(appearance, _)| appearance)
@@ -228,7 +230,10 @@ fn used_in(list: &SchemeList, name: &str) -> Vec<Appearance> {
 
 /// "Dark Mode" / "Light Mode" for a scheme that `theme.dark` / `theme.light` names.
 fn in_use_tags(list: &SchemeList, name: &str) -> Vec<&'static str> {
-    used_in(list, name).into_iter().map(mode_name).collect()
+    used_in(&list.in_use, name)
+        .into_iter()
+        .map(mode_name)
+        .collect()
 }
 
 /// A scheme's card: its background with the 16 ANSI colours, its name in its text colour.
@@ -570,13 +575,10 @@ fn themes_dir() -> Option<PathBuf> {
     with_ws(|ws| ws.config_path().map(Config::themes_dir))
 }
 
-/// After a scheme file changed: reload the config if the scheme is in use (the
-/// `ConfigReloaded` refreshes the window), else refresh the window.
+/// After a scheme file changed: reload the config if it uses the scheme, also in a profile
+/// (the `ConfigReloaded` refreshes the window), else refresh the window.
 fn scheme_file_changed(prefs: &Prefs, scheme: &str) {
-    let in_use = with_ws(|ws| {
-        let theme = &ws.config().theme;
-        theme.dark == scheme || theme.light == scheme
-    });
+    let in_use = with_ws(|ws| ws.config().uses_scheme(scheme));
     match KukkaApplication::get().filter(|_| in_use) {
         Some(app) => {
             with_ws(|ws| ws.reload_config());
@@ -683,8 +685,8 @@ fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog
     (dialog, entry)
 }
 
-/// Asks before deleting user scheme `name`. A scheme in use is replaced by the default
-/// first, and the file goes only if that worked.
+/// Asks before deleting user scheme `name`, then deletes its file. What the delete changes
+/// in the config is decided when the user confirms (see `delete`).
 fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
     let list = prefs.scheme_list();
     let (Some(dir), Some(scheme)) = (list.dir.clone(), list.find(name)) else {
@@ -697,14 +699,9 @@ fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let in_use: Vec<&'static str> = used_in(&list, name).into_iter().map(scheme_key).collect();
-    let mut body = format!("The file “{file}” is deleted. This cannot be undone.");
-    if !in_use.is_empty() {
-        body.push_str(" The scheme is in use: kukka goes back to its default scheme.");
-    }
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Delete “{}”?", scheme.info.title))
-        .body(body)
+        .body(delete_body(&list, name, &file))
         .default_response("cancel")
         .close_response("cancel")
         .build();
@@ -716,20 +713,78 @@ fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
         let Some(prefs) = weak.upgrade().filter(|_| response == "delete") else {
             return;
         };
-        let result = with_ws(|ws| {
-            for key in &in_use {
-                ws.set_config(key, ConfigValue::Unset)?;
-            }
-            delete_scheme(&dir, &name)
-        });
+        let mut applied = false;
+        let result = with_ws(|ws| delete(ws, &dir, &name, &mut applied));
         if let Err(err) = result {
             prefs.toast(&err.to_string());
         }
-        // The `ConfigReloaded` of the unset keys refreshes the window, without the scheme.
-        match KukkaApplication::get().filter(|_| !in_use.is_empty()) {
+        // A `ConfigReloaded` or `ConfigFailed` refreshes the window, without the scheme.
+        match KukkaApplication::get().filter(|_| applied) {
             Some(app) => app.pump(),
             None => prefs.refresh(),
         }
     });
     dialog.present(Some(&prefs.window));
+}
+
+/// Deletes user scheme `name`. If no built-in scheme has the name, `theme.dark` /
+/// `theme.light` that name it go back to the default first, and the file stays if that
+/// fails. If the config still uses the name (in a profile, or as the built-in scheme that
+/// the file hid), the config is loaded again. `applied` is set when the config was applied
+/// again, so that a `ConfigReloaded` or `ConfigFailed` follows.
+fn delete(
+    ws: &mut Workspace,
+    dir: &Path,
+    name: &str,
+    applied: &mut bool,
+) -> Result<(), ConfigError> {
+    if builtin_scheme(name).is_none() {
+        for appearance in used_in(&schemes_in_use(ws.config()), name) {
+            ws.set_config(scheme_key(appearance), ConfigValue::Unset)?;
+            *applied = true;
+        }
+    }
+    delete_scheme(dir, name)?;
+    if ws.config().uses_scheme(name) {
+        *applied |= ws.reload_config();
+    }
+    Ok(())
+}
+
+/// The body of the delete dialog: what the delete changes, from the config as it is now.
+fn delete_body(list: &SchemeList, name: &str, file: &str) -> String {
+    let mut body = format!("The file “{file}” is deleted. This cannot be undone.");
+    if builtin_scheme(name).is_some() {
+        body.push_str(&format!(
+            " The built-in scheme “{name}” takes its place, also where the scheme is in use."
+        ));
+        return body;
+    }
+    if !used_in(&list.in_use, name).is_empty() {
+        body.push_str(" Where it is the Dark Mode or Light Mode scheme, kukka goes back to its default scheme.");
+    }
+    let profiles = with_ws(|ws| profiles_using(ws.config(), name));
+    if !profiles.is_empty() {
+        body.push_str(&format!(
+            " The profiles that name it ({}) keep the name in the configuration file: kukka uses its default scheme for them and shows a configuration problem.",
+            profiles.join(", ")
+        ));
+    }
+    body
+}
+
+/// The names of the profiles whose `dark_theme` or `light_theme` is scheme `name`.
+fn profiles_using(config: &Config, name: &str) -> Vec<String> {
+    let names_it = |p: &Profile| {
+        [&p.dark_theme, &p.light_theme]
+            .into_iter()
+            .flatten()
+            .any(|n| n == name)
+    };
+    config
+        .profiles
+        .iter()
+        .filter(|(_, profile)| names_it(profile))
+        .map(|(profile_name, _)| profile_name.clone())
+        .collect()
 }
