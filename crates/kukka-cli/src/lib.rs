@@ -507,6 +507,9 @@ fn describe(pane: &PaneInfo) -> String {
     if let Some(profile) = &pane.profile {
         out.push_str(&format!(" profile={profile}"));
     }
+    if pane.pinned {
+        out.push_str(" pinned");
+    }
     out
 }
 
