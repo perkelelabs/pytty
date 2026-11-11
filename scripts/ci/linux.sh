@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Linux CI steps (docs/ci.md#linux), on top of scripts/linux.sh: the same Fedora 44 image,
 # volumes and commands as a local run, so `scripts/ci/linux.sh <step>` repeats a CI step.
+#   scripts/ci/linux.sh disk                 (CI) frees disk space on the runner (Flatpak SDK, tests)
 #   scripts/ci/linux.sh image [fedora|deb]   the build image (deb: Ubuntu, for .deb packages)
 #   scripts/ci/linux.sh test                 workspace tests (not the render goldens) + desktop file
 #   scripts/ci/linux.sh clippy               clippy for kukka-linux (the lint workflow does the rest)
@@ -120,6 +121,16 @@ step_package() {
   ls -l "$ROOT/dist"
 }
 
+# The x64 runner image has about 1 GB free after the build image; the GNOME SDK of the
+# Flatpak build needs 2.3 GB. Removes preinstalled SDKs the Linux jobs do not use.
+step_disk() {
+  on_ci || return 0
+  df -h / | tail -1
+  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+    /opt/hostedtoolcache/CodeQL /usr/share/swift
+  df -h / | tail -1
+}
+
 # Files the containers wrote are root's; the cache steps after the job run as the runner user.
 step_finish() {
   on_ci || return 0
@@ -128,6 +139,6 @@ step_finish() {
 }
 
 case ${1:-} in
-  image | test | clippy | goldens | screenshots | package | finish) step=$1; shift; "step_$step" "$@" ;;
+  disk | image | test | clippy | goldens | screenshots | package | finish) step=$1; shift; "step_$step" "$@" ;;
   *) usage ;;
 esac
