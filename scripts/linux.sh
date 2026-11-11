@@ -97,7 +97,7 @@ case "$cmd" in
                     -v "$ROOT":/src -w /src "$base" bash docker/package-test.sh "$kind"
             fi
         done
-        (cd "$ROOT" && ls build/linux/packages/ build/linux/package-*.png 2>/dev/null)
+        (shopt -s nullglob; cd "$ROOT" && ls build/linux/packages/ build/linux/package-*.png)
         ;;
     screenshot)
         name="${1:-window}"
@@ -124,7 +124,7 @@ case "$cmd" in
         mkdir -p "$ROOT/build/linux"
         rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
         run bash -c "cargo build -p kukka-linux && docker/screenshot.sh /src/build/linux/$name.png"
-        (cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png 2>/dev/null)
+        (shopt -s nullglob; cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png)
         ;;
     bench)
         # BENCH_PHASES=AD runs a subset; the 100 MB input is generated once into the target volume.
