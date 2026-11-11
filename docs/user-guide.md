@@ -248,6 +248,16 @@ Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) shows when e
 written, beside it: the time of day for today's lines, with the weekday or the date for
 older ones. Times are kept all along, so turning them on shows them for earlier output too.
 
+## A pane in every tab
+
+Show Pane in All Tabs (`⌥⌘P`, elsewhere `Ctrl+Alt+Shift+P`) keeps one pane in view whichever
+tab you are in: start `ping 1.1.1.1`, a log tail or a monitor in a pane, pin it, and it
+docks at the edge of the window where it was (the bottom for a pane alone in its tab) while
+the tabs change beside it. Drag its divider to resize it, move into it like into any pane,
+and choose the action again to put it back into the current tab. A window has one such
+pane: pinning another swaps them. Closing the last tab leaves the pinned pane as the
+window's tab, and it comes back pinned when the session is restored.
+
 ## Broadcast input
 
 Type into many panes at once, as with iTerm2's Broadcast Input: Broadcast Input to All
