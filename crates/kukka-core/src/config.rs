@@ -37,7 +37,8 @@ pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
     color_schemes, create_scheme, delete_scheme, import_itermcolors, import_scheme,
-    load_color_schemes, load_scheme_file, save_scheme, scheme_colors, scheme_theme, set_scheme_color,
+    load_color_schemes, load_scheme_file, save_scheme, scheme_colors, scheme_theme,
+    set_scheme_color,
 };
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 

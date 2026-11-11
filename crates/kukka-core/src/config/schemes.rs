@@ -174,7 +174,10 @@ pub fn load_color_schemes(themes_dir: Option<&Path>) -> Vec<(SchemeInfo, ColorSc
 
 /// The file of each user scheme in `themes_dir`, by name.
 fn user_scheme_files(themes_dir: &Path) -> BTreeMap<String, PathBuf> {
-    let entries = std::fs::read_dir(themes_dir).into_iter().flatten().flatten();
+    let entries = std::fs::read_dir(themes_dir)
+        .into_iter()
+        .flatten()
+        .flatten();
     entries
         .filter_map(|entry| scheme_name(&entry.path()))
         .filter_map(|name| Some((name.clone(), user_scheme_file(themes_dir, &name)?)))
@@ -643,8 +646,8 @@ pub fn import_scheme(file: &Path, themes_dir: &Path) -> Result<Vec<String>, Conf
         path: file.to_owned(),
         source,
     })?;
-    let scheme =
-        import_itermcolors(&data).map_err(|message| invalid(&file.display().to_string(), message))?;
+    let scheme = import_itermcolors(&data)
+        .map_err(|message| invalid(&file.display().to_string(), message))?;
     let stem = file
         .file_stem()
         .and_then(|s| s.to_str())
@@ -993,7 +996,10 @@ mod tests {
             ..Theme::default()
         };
         assert_eq!(SchemeColor::Selection.resolve(&theme), Rgb::new(1, 1, 1));
-        assert_eq!(SchemeColor::SelectionText.resolve(&theme), Rgb::new(2, 2, 2));
+        assert_eq!(
+            SchemeColor::SelectionText.resolve(&theme),
+            Rgb::new(2, 2, 2)
+        );
         assert_eq!(SchemeColor::Cursor.resolve(&theme), Rgb::new(3, 3, 3));
         assert_eq!(SchemeColor::CursorText.resolve(&theme), Rgb::new(4, 4, 4));
 
