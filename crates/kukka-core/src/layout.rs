@@ -318,6 +318,25 @@ impl Node {
         }
     }
 
+    /// The axis of the split directly above the leaf `target`, and whether the leaf is its
+    /// first child.
+    fn side_of(&self, target: PaneId) -> Option<(Axis, bool)> {
+        let Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        match (&**first, &**second) {
+            (Node::Pane(pane), _) if *pane == target => Some((*axis, true)),
+            (_, Node::Pane(pane)) if *pane == target => Some((*axis, false)),
+            _ => first.side_of(target).or_else(|| second.side_of(target)),
+        }
+    }
+
     /// Remove the leaf `target`, collapsing its parent split. `None` if this node was the
     /// leaf itself.
     fn remove_leaf(self, target: PaneId) -> Option<Node> {
@@ -697,34 +716,19 @@ impl Tab {
         self.zoomed = !self.zoomed && self.is_split();
     }
 
-    /// Where `pane` sits in the tab: the edge it is nearest to and its share of the tab
-    /// towards that edge. `None` for a pane that fills the tab (or is not in it).
+    /// Where `pane` sits in the tab: the side of its split it is on and its share of the
+    /// tab that way. `None` for a pane that fills the tab (or is not in it).
     pub fn placement(&self, pane: PaneId) -> Option<(Direction, f32)> {
-        const EPS: f32 = 1e-4;
+        let (axis, first) = self.root.side_of(pane)?;
         let mut rects = LayoutRects::default();
         self.root
             .rects(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, &mut rects);
-        let r = rects.panes.iter().find(|p| p.pane == pane)?.rect;
-        let (full_width, full_height) = (r.width > 1.0 - EPS, r.height > 1.0 - EPS);
-        if full_width && full_height {
-            return None;
-        }
-        // A column when it spans the height (or is taller than wide), otherwise a row.
-        let column = full_height || (!full_width && r.height >= r.width);
-        Some(if column {
-            let edge = if r.x + r.width / 2.0 < 0.5 {
-                Direction::Left
-            } else {
-                Direction::Right
-            };
-            (edge, r.width)
-        } else {
-            let edge = if r.y + r.height / 2.0 < 0.5 {
-                Direction::Up
-            } else {
-                Direction::Down
-            };
-            (edge, r.height)
+        let rect = rects.panes.iter().find(|p| p.pane == pane)?.rect;
+        Some(match (axis, first) {
+            (Axis::Horizontal, true) => (Direction::Left, rect.width),
+            (Axis::Horizontal, false) => (Direction::Right, rect.width),
+            (Axis::Vertical, true) => (Direction::Up, rect.height),
+            (Axis::Vertical, false) => (Direction::Down, rect.height),
         })
     }
 

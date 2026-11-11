@@ -2505,20 +2505,6 @@ mod tests {
         ws.set_window_frame(window, frame);
         ws.save_session(&dir, true).unwrap();
 
-        // A pinned pane comes back pinned, at its edge and with its contents.
-        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
-        ws.save_session(&dir, true).unwrap();
-        let (mut pinned, _) = workspace_running("read x");
-        let windows = pinned.restore_session(&dir).unwrap();
-        let restored = pinned.snapshot(windows[0]).unwrap();
-        let pane = restored.pinned.expect("the pinned pane");
-        assert!(shows(&pinned, pane));
-        assert_eq!(panes(&restored.tabs[0]).first(), Some(&pane), "docked left");
-        assert_eq!(panes(&restored.tabs[1]).first(), Some(&pane));
-        drop(pinned);
-        assert!(ws.set_pane_pinned(first, Some(false)).unwrap());
-        ws.save_session(&dir, true).unwrap();
-
         // The next launch runs another program; the contents come from the snapshots.
         let (mut next, _) = workspace_running("read x");
         let windows = next.restore_session(&dir).unwrap();
@@ -2536,6 +2522,18 @@ mod tests {
         assert_eq!(next.window_frame(windows[0]), Some(frame));
         let events = next.poll_events();
         assert!(events.contains(&WorkspaceEvent::WindowOpened(windows[0])));
+
+        // A pinned pane comes back pinned, at its edge and with its contents.
+        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
+        ws.save_session(&dir, true).unwrap();
+        let (mut pinned, _) = workspace_running("read x");
+        let windows = pinned.restore_session(&dir).unwrap();
+        let restored = pinned.snapshot(windows[0]).unwrap();
+        let pane = restored.pinned.expect("the pinned pane");
+        assert!(shows(&pinned, pane));
+        assert_eq!(panes(&restored.tabs[0]).first(), Some(&pane), "docked left");
+        assert_eq!(panes(&restored.tabs[1]).first(), Some(&pane));
+        drop(pinned);
 
         // Without contents the snapshots go; nothing saved restores nothing.
         ws.save_session(&dir, false).unwrap();
