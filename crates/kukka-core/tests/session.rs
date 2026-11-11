@@ -256,10 +256,11 @@ fn resize_reaches_the_program() {
 #[test]
 fn reports_title_cwd_notification_and_exit() {
     // ConPTY's console host keeps OSC 7 and OSC 9 to itself and reports the title on its
-    // own schedule, so the program waits for a key before it exits.
+    // own schedule, so the program waits for a line before it exits. The title can arrive
+    // before cmd.exe reads, and `pause` discards keys typed ahead, `set /p` keeps them.
     let Some(mut h) = Harness::spawn(&script(
         "printf '\\033]2;my title\\007\\033]7;file://host/tmp/a%%20b\\007\\033]9;done\\007'; read x; exit 7",
-        "title my title& pause>nul& exit 7",
+        "title my title& set /p x=& exit 7",
     )) else {
         return;
     };
@@ -269,7 +270,7 @@ fn reports_title_cwd_notification_and_exit() {
             .iter()
             .any(|e| matches!(e, Event::TitleChanged(title) if title.ends_with("my title")))
     });
-    h.session.write(b"\n");
+    h.type_text("\n");
     h.wait_for("the exit event", |h| {
         h.events.iter().any(|e| matches!(e, Event::ChildExited(_)))
     });

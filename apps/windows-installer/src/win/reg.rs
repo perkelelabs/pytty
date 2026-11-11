@@ -31,12 +31,16 @@ pub fn read_string(path: &str, name: &str) -> Option<String> {
     open(path).ok()??.get_string(name).ok()
 }
 
+/// windows-registry splits REG_MULTI_SZ data on every NUL, so its terminator comes back as
+/// empty items; an empty item cannot be stored, so drop them all.
 pub fn read_multi(path: &str, name: &str) -> Vec<String> {
-    open(path)
+    let mut items = open(path)
         .ok()
         .flatten()
         .and_then(|key| key.get_multi_string(name).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    items.retain(|item| !item.is_empty());
+    items
 }
 
 /// Deletes a key and everything below it; a missing key is fine.
