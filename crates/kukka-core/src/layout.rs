@@ -1271,6 +1271,16 @@ impl WindowLayout {
         }
     }
 
+    /// Move tab `from` to position `index` (clamped to the end) and select it.
+    pub fn place_tab(&mut self, from: usize, index: usize) -> bool {
+        if from >= self.tabs.len() {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.insert_tab(index, tab);
+        true
+    }
+
     /// Move the active tab by `delta` places, clamped to the ends.
     pub fn move_tab(&mut self, delta: isize) {
         let len = self.tabs.len();
@@ -1278,9 +1288,10 @@ impl WindowLayout {
             return;
         }
         let target = self.active.saturating_add_signed(delta).min(len - 1);
-        let tab = self.tabs.remove(self.active);
-        self.tabs.insert(target, tab);
-        self.active = target;
+        let focus = self.pinned;
+        self.place_tab(self.active, target);
+        // The same tab is still the one shown: the focus stays where it was.
+        self.pinned = focus;
     }
 }
 

@@ -737,6 +737,15 @@ impl Workspace {
         let touched: Vec<WindowId> = std::iter::once(source).chain(window).collect();
         let focused_before = self.keyboard_focus(&touched);
         let font_size = self.window(source)?.font_size;
+        if window == Some(source) {
+            return self
+                .change_layout(source, |layout| {
+                    layout
+                        .tab_index(tab)
+                        .is_some_and(|from| layout.place_tab(from, index))
+                })
+                .then_some(source);
+        }
         let moved = {
             let layout = &mut self.window_mut(source)?.layout;
             let from = layout.tab_index(tab)?;
@@ -1003,21 +1012,29 @@ impl Workspace {
     pub fn search_results(&self) -> Vec<PaneMatches> {
         let mut results = Vec::new();
         for window in &self.windows {
-            for tab in window.layout.tabs() {
-                for pane in tab.panes() {
-                    let Some(session) = self.session(pane).filter(|s| s.search_active()) else {
-                        continue;
-                    };
-                    let status = session.search_status().unwrap_or_default();
-                    results.push(PaneMatches {
-                        pane,
-                        tab: tab.id(),
-                        window: window.id,
-                        match_count: status.total_matches,
-                        complete: status.complete,
-                        first_match_preview: session.search_preview(0),
-                    });
-                }
+            let layout = &window.layout;
+            // The pinned pane is found in the tab on screen.
+            let pinned = layout
+                .pinned()
+                .filter(|_| !layout.is_empty())
+                .map(|p| (layout.active_tab().id(), p.pane));
+            let in_tabs = layout
+                .tabs()
+                .iter()
+                .flat_map(|tab| tab.panes().into_iter().map(|pane| (tab.id(), pane)));
+            for (tab, pane) in in_tabs.chain(pinned) {
+                let Some(session) = self.session(pane).filter(|s| s.search_active()) else {
+                    continue;
+                };
+                let status = session.search_status().unwrap_or_default();
+                results.push(PaneMatches {
+                    pane,
+                    tab,
+                    window: window.id,
+                    match_count: status.total_matches,
+                    complete: status.complete,
+                    first_match_preview: session.search_preview(0),
+                });
             }
         }
         results
