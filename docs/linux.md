@@ -87,6 +87,12 @@ AdwWindow "Preferences"                       one at a time; the action presents
   a toast in the window. On `ConfigReloaded` and `ConfigFailed` the window updates the scheme
   pickers, the scheme cards, the open scheme page and the preview; the other rows keep what
   they showed. After a rejected edit, a scheme picker shows the scheme in use again.
+- **Scheme list**: the window keeps one list of the schemes with their parsed colours
+  (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
+  it. An edit through `set_config` changes no scheme file, so the refreshes that follow
+  it keep the list and update only `theme.dark` / `theme.light`. Each other refresh (the
+  config watcher, Reload Configuration, a scheme edit, create or delete) reads the files
+  again.
 - **Markup**: `AdwActionRow` titles and subtitles, `AdwPreferencesGroup` descriptions and
   `AdwToast` titles parse Pango markup by default (libadwaita 1.9). Text from files and
   programs (colour values, paths, errors, notifications) is escaped with
@@ -96,8 +102,10 @@ AdwWindow "Preferences"                       one at a time; the action presents
   (`Config::appearance_theme`, so the overrides are included) is at the top, then `[theme]`,
   `[font]`, `[window]`. The `[colors]`, `[dark_colors]` and `[light_colors]` overrides are
   at the end: they are part of `config.toml` and change the schemes in use, while the
-  Color Schemes page edits scheme files.
-- **Color Schemes page** (`color_schemes.rs`): every scheme of `color_schemes()` as a card
+  Color Schemes page edits scheme files. The samples use the rules of the frame builder
+  (`Theme::selected`, `cursor_colors`, `ensure_contrast`), so `terminal.minimum_contrast`
+  shows in this preview. A scheme page shows the scheme alone, without the config.
+- **Color Schemes page** (`color_schemes.rs`): every scheme of the scheme list as a card
   (its background, 16 ANSI swatches, its name in its text colour), user schemes first, tagged
   "Dark Mode" / "Light Mode" when `theme.dark` / `theme.light` names it. A scheme's page shows
   the sample session and every colour, "Use in Dark Mode" / "Use in Light Mode" (`set_config`)
@@ -105,11 +113,17 @@ AdwWindow "Preferences"                       one at a time; the action presents
   `config::create_scheme`, which never replaces a file; the name dialog checks the name with
   the same `config::check_new_scheme`. User TOML schemes are edited in place
   (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted after a
-  confirmation: a scheme in use is first set back to the default, and the file
-  (`config::delete_scheme`) goes only if that worked. Built-in schemes and `.itermcolors`
-  files are read only; their page shows swatches, and a refresh that finds other colours
-  in the file builds the page again in place. The config watcher does not see `themes/`,
-  so after a change to a scheme in use the window calls `ws.reload_config()`. An open
+  confirmation. The delete decides what to do when the user confirms: if no built-in scheme
+  has the name, `theme.dark` / `theme.light` that name the scheme are set back to the
+  default first, and the file (`config::delete_scheme`) goes only if that worked. If the
+  config still uses the name after the delete (a profile, or the built-in scheme that the
+  file hid), the window calls `ws.reload_config()`. A profile keeps the name in the file:
+  kukka uses its default scheme for it and shows the problem banner. The dialog tells this
+  before the delete. Built-in schemes and `.itermcolors` files are read only; their page
+  shows swatches, and a refresh that finds other colours in the file builds the page again
+  in place. The config watcher does not see `themes/`, so after a change to a scheme that
+  the config uses (`Config::uses_scheme`, which includes the profiles) the window calls
+  `ws.reload_config()`. An open
   scheme page closes when its scheme is gone, or when the name now belongs to another file
   (for example a built-in scheme after the delete of a user file of the same name). A
   scheme picker whose scheme is gone shows it as "(Missing)" and writes nothing for it.
