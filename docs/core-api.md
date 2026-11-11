@@ -928,9 +928,10 @@ removes the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermco
 `config::check_scheme_name(name)` accepts the same names on every platform: not empty, no
 leading dot, no control character and none of `/ \ : < > " | ? *`. `color_schemes` leaves
 out files with other names. `config.uses_scheme(name)` tells whether `theme.dark`,
-`theme.light` or the `dark_theme` / `light_theme` of a profile names the scheme. The config
-reads these schemes when it loads, so after a change to such a file call
-`Workspace::reload_config`. The TOML format holds one variant, so a copy of an iTerm2
+`theme.light` or the `dark_theme` / `light_theme` of a profile names the scheme.
+`config.profiles_using_scheme(name) -> Vec<&str>` gives the names of the profiles that name
+it, in the order of `profiles`. The config reads these schemes when it loads, so after a
+change to such a file call `Workspace::reload_config`. The TOML format holds one variant, so a copy of an iTerm2
 preset with light and dark colours keeps one of them.
 
 ### Links and semantic history

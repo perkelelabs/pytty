@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use kukka_core::config::{
-    ConfigError, ConfigValue, Profile, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme,
+    ConfigError, ConfigValue, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme,
     create_scheme, delete_scheme, scheme_colors, set_scheme_color,
 };
 use kukka_core::{Appearance, Config, Theme, Workspace};
@@ -763,28 +763,11 @@ fn delete_body(list: &SchemeList, name: &str, file: &str) -> String {
     if !used_in(&list.in_use, name).is_empty() {
         body.push_str(" Where it is the Dark Mode or Light Mode scheme, kukka goes back to its default scheme.");
     }
-    let profiles = with_ws(|ws| profiles_using(ws.config(), name));
+    let profiles = with_ws(|ws| ws.config().profiles_using_scheme(name).join(", "));
     if !profiles.is_empty() {
         body.push_str(&format!(
-            " The profiles that name it ({}) keep the name in the configuration file: kukka uses its default scheme for them and shows a configuration problem.",
-            profiles.join(", ")
+            " The profiles that name it ({profiles}) keep the name in the configuration file: kukka uses its default scheme for them and shows a configuration problem."
         ));
     }
     body
-}
-
-/// The names of the profiles whose `dark_theme` or `light_theme` is scheme `name`.
-fn profiles_using(config: &Config, name: &str) -> Vec<String> {
-    let names_it = |p: &Profile| {
-        [&p.dark_theme, &p.light_theme]
-            .into_iter()
-            .flatten()
-            .any(|n| n == name)
-    };
-    config
-        .profiles
-        .iter()
-        .filter(|(_, profile)| names_it(profile))
-        .map(|(profile_name, _)| profile_name.clone())
-        .collect()
 }

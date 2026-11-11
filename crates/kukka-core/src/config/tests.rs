@@ -165,6 +165,19 @@ fn uses_scheme_includes_the_schemes_of_profiles() {
 }
 
 #[test]
+fn profiles_using_scheme_names_the_profiles_of_both_appearances() {
+    let config = Config::from_toml(
+        "[theme]\ndark = \"nord\"\n[profiles.work]\ndark_theme = \"nord\"\n\
+         [profiles.day]\nlight_theme = \"nord\"\n[profiles.other]\ndark_theme = \"dracula\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(config.profiles_using_scheme("nord"), ["day", "work"]);
+    assert_eq!(config.profiles_using_scheme("dracula"), ["other"]);
+    assert!(config.profiles_using_scheme("kukka-light").is_empty());
+}
+
+#[test]
 fn reports_errors_with_locations() {
     let Err(ConfigError::Parse(d)) =
         Config::parse("[font]\nsise = 12\n", Some(Path::new("c.toml")))

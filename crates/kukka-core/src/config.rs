@@ -468,6 +468,16 @@ pub struct Profile {
     pub when: Vec<ProfileRule>,
 }
 
+impl Profile {
+    /// Scheme names the profile refers to.
+    fn scheme_names(&self) -> impl Iterator<Item = &str> {
+        self.dark_theme
+            .iter()
+            .chain(&self.light_theme)
+            .map(String::as_str)
+    }
+}
+
 /// Where a config came from, for locating problems, and the colour schemes it names.
 /// Not part of equality.
 #[derive(Clone, Debug, Default)]
@@ -920,14 +930,9 @@ impl Config {
 
     /// Scheme names the config refers to.
     fn scheme_names(&self) -> impl Iterator<Item = &str> {
-        let profiles = self
-            .profiles
-            .values()
-            .flat_map(|p| p.dark_theme.iter().chain(&p.light_theme));
-        [&self.theme.dark, &self.theme.light]
+        [self.theme.dark.as_str(), self.theme.light.as_str()]
             .into_iter()
-            .chain(profiles)
-            .map(String::as_str)
+            .chain(self.profiles.values().flat_map(Profile::scheme_names))
     }
 
     /// Whether the config names colour scheme `name`: `theme.dark`, `theme.light`, or the
@@ -935,6 +940,16 @@ impl Config {
     /// loads, so after a change to such a scheme call `Workspace::reload_config`.
     pub fn uses_scheme(&self, name: &str) -> bool {
         self.scheme_names().any(|used| used == name)
+    }
+
+    /// The names of the profiles whose `dark_theme` or `light_theme` is colour scheme
+    /// `name`, in the order of `profiles`.
+    pub fn profiles_using_scheme(&self, name: &str) -> Vec<&str> {
+        self.profiles
+            .iter()
+            .filter(|(_, profile)| profile.scheme_names().any(|used| used == name))
+            .map(|(profile_name, _)| profile_name.as_str())
+            .collect()
     }
 
     /// Shortcuts: platform defaults plus the `[keybindings]` table. Invalid entries are
