@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use kukka_core::config::{
-    ConfigOption, ConfigValue, OptionKind, SchemeInfo, color_schemes, scheme_theme,
+    ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, load_color_schemes,
 };
 use kukka_core::frame_types::Rgb;
 use kukka_core::{Appearance, Config, Theme};
@@ -136,55 +136,68 @@ pub fn scheme_key(appearance: Appearance) -> &'static str {
     }
 }
 
-/// The colour schemes and the ones in use, read once per refresh.
+/// `theme.dark` and `theme.light` of `config`.
+pub fn schemes_in_use(config: &Config) -> PerAppearance<String> {
+    PerAppearance {
+        dark: config.theme.dark.clone(),
+        light: config.theme.light.clone(),
+    }
+}
+
+/// One colour scheme of the list, with its colours.
+#[derive(Clone, PartialEq)]
+pub struct Scheme {
+    pub info: SchemeInfo,
+    pub colors: ColorScheme,
+}
+
+impl Scheme {
+    /// The colours in the scheme's own appearance.
+    pub fn theme(&self) -> Theme {
+        self.colors.theme(self.info.appearance)
+    }
+}
+
+/// The colour schemes and the ones in use, as the window shows them.
 #[derive(Clone, PartialEq)]
 pub struct SchemeList {
     pub dir: Option<PathBuf>,
-    pub schemes: Vec<SchemeInfo>,
-    /// Each scheme in the dark and in the light appearance (a scheme file can hold both).
-    pub themes: PerAppearance<Vec<Theme>>,
-    /// `theme.dark` and `theme.light`.
+    pub schemes: Vec<Scheme>,
     pub in_use: PerAppearance<String>,
 }
 
 impl SchemeList {
+    /// Reads the scheme files (each one time) and the config.
     fn load() -> Self {
-        with_ws(|ws| {
+        let (dir, in_use) = with_ws(|ws| {
             let dir = ws.config_path().map(Config::themes_dir);
-            // A scheme that cannot be read (changed since it was listed) is left out.
-            let mut schemes = Vec::new();
-            let mut themes = PerAppearance::<Vec<Theme>>::default();
-            for info in color_schemes(dir.as_deref()) {
-                let (Ok(dark), Ok(light)) = (
-                    scheme_theme(&info.name, dir.as_deref(), Appearance::Dark),
-                    scheme_theme(&info.name, dir.as_deref(), Appearance::Light),
-                ) else {
-                    continue;
-                };
-                schemes.push(info);
-                themes.dark.push(dark);
-                themes.light.push(light);
-            }
-            let theme = &ws.config().theme;
-            Self {
-                dir,
-                schemes,
-                themes,
-                in_use: PerAppearance {
-                    dark: theme.dark.clone(),
-                    light: theme.light.clone(),
-                },
-            }
-        })
+            (dir, schemes_in_use(ws.config()))
+        });
+        let schemes = load_color_schemes(dir.as_deref())
+            .into_iter()
+            .map(|(info, colors)| Scheme { info, colors })
+            .collect();
+        Self {
+            dir,
+            schemes,
+            in_use,
+        }
     }
 
-    /// A scheme's colours in its own appearance.
-    pub fn theme(&self, index: usize) -> &Theme {
-        &self.themes.get(self.schemes[index].appearance)[index]
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.schemes.iter().position(|s| s.info.name == name)
     }
 
-    pub fn find(&self, name: &str) -> Option<usize> {
-        self.schemes.iter().position(|s| s.name == name)
+    pub fn find(&self, name: &str) -> Option<&Scheme> {
+        self.schemes.iter().find(|s| s.info.name == name)
+    }
+
+    /// Each scheme's colours in `appearance`, in list order.
+    pub fn themes(&self, appearance: Appearance) -> Vec<Theme> {
+        self.schemes
+            .iter()
+            .map(|s| s.colors.theme(appearance))
+            .collect()
     }
 }
 
@@ -210,7 +223,10 @@ pub struct Prefs {
     schemes_page: SchemesPage,
     search: Vec<SearchItem>,
     /// What the scheme lists show, to rebuild them only after a change.
-    shown: RefCell<Option<SchemeList>>,
+    shown: RefCell<Option<Rc<SchemeList>>>,
+    /// True while `set` applies an edit of the config: its refreshes keep the scheme files
+    /// of `shown`.
+    config_only: Cell<bool>,
 }
 
 impl Prefs {
@@ -375,6 +391,7 @@ impl Prefs {
                 schemes_page,
                 search,
                 shown: RefCell::new(None),
+                config_only: Cell::new(false),
             }
         })
         .init()
@@ -385,8 +402,10 @@ impl Prefs {
         self
     }
 
-    pub fn scheme_list(&self) -> SchemeList {
-        SchemeList::load()
+    /// The scheme list that the window shows.
+    pub fn scheme_list(&self) -> Rc<SchemeList> {
+        let shown = self.shown.borrow().clone();
+        shown.expect("the window refreshes when it opens")
     }
 
     pub fn schemes_page(&self) -> &SchemesPage {
@@ -405,8 +424,10 @@ impl Prefs {
 
     /// Writes one option; problems (validation, unreadable file) show as a toast. The
     /// `ConfigReloaded` that follows refreshes the window; after a problem, the refresh
-    /// here makes a scheme picker show the scheme in use again.
+    /// here makes a scheme picker show the scheme in use again. No scheme file changes, so
+    /// these refreshes do not read the scheme files again.
     pub fn set(&self, key: &str, value: ConfigValue) {
+        self.config_only.set(true);
         if let Err(err) = with_ws(|ws| ws.set_config(key, value)) {
             self.toast(&err.to_string());
             self.refresh();
@@ -414,19 +435,29 @@ impl Prefs {
         if let Some(app) = KukkaApplication::get() {
             app.pump();
         }
+        self.config_only.set(false);
     }
 
     /// Shows the current config and schemes. The scheme pickers and cards are rebuilt
     /// only when a scheme, its colours or the schemes in use changed.
     pub fn refresh(&self) {
-        let list = SchemeList::load();
-        let (rebuild, changed) = match &*self.shown.borrow() {
+        let shown = self.shown.borrow().clone();
+        let list = match &shown {
+            Some(shown) if self.config_only.get() => SchemeList {
+                in_use: with_ws(|ws| schemes_in_use(ws.config())),
+                ..SchemeList::clone(shown)
+            },
+            _ => SchemeList::load(),
+        };
+        let (rebuild, changed) = match &shown {
             Some(shown) => {
-                let rebuild = shown.schemes != list.schemes || shown.themes != list.themes;
+                let rebuild = shown.schemes != list.schemes;
                 (rebuild, rebuild || shown.in_use != list.in_use)
             }
             None => (true, true),
         };
+        let list = Rc::new(list);
+        self.shown.replace(Some(list.clone()));
         // Also without a change: a picker can show a selection that `set_config` rejected.
         for picker in &self.pickers {
             picker.update(&list, rebuild);
@@ -435,7 +466,6 @@ impl Prefs {
             self.schemes_page.update_cards(&list);
         }
         self.schemes_page.update_detail(&list);
-        self.shown.replace(Some(list));
         self.preview.refresh();
     }
 
@@ -715,7 +745,7 @@ impl SchemePicker {
     fn update(&self, list: &SchemeList, rebuild: bool) {
         self.updating.set(true);
         let name = list.in_use.get(self.appearance);
-        let selected = list.find(name);
+        let selected = list.position(name);
         // A scheme that is gone (or never was) gets an entry of its own, last.
         let missing = selected.is_none().then(|| name.clone());
         if rebuild || *self.missing.borrow() != missing {
@@ -737,14 +767,14 @@ impl SchemePicker {
     /// Lists the schemes, and `missing` after them. Picking the missing entry writes
     /// nothing: it has no name in `names`.
     fn rebuild(&self, list: &SchemeList, missing: Option<&str>) {
-        let mut labels: Vec<String> = list.schemes.iter().map(|s| s.title.clone()).collect();
+        let mut labels: Vec<String> = list.schemes.iter().map(|s| s.info.title.clone()).collect();
         labels.extend(missing.map(|name| format!("{name} (Missing)")));
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.row.set_model(Some(&gtk::StringList::new(&labels)));
-        let themes = list.themes.get(self.appearance).clone();
+        let themes = list.themes(self.appearance);
         self.row.set_list_factory(Some(&swatch_factory(themes)));
         self.names
-            .replace(list.schemes.iter().map(|s| s.name.clone()).collect());
+            .replace(list.schemes.iter().map(|s| s.info.name.clone()).collect());
     }
 }
 

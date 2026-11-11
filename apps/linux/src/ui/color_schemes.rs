@@ -115,9 +115,10 @@ impl SchemesPage {
         for list_box in &self.lists {
             list_box.remove_all();
         }
-        for (index, info) in list.schemes.iter().enumerate() {
+        for scheme in &list.schemes {
+            let info = &scheme.info;
             let class = unique_class();
-            let theme = list.theme(index);
+            let theme = scheme.theme();
             let _ = writeln!(
                 css,
                 ".{class} {{ background-color: {}; color: {}; }}",
@@ -126,7 +127,7 @@ impl SchemesPage {
             );
             let tags = in_use_tags(list, &info.name);
             let which = usize::from(info.builtin);
-            self.lists[which].append(&card(info, theme, &tags, &class));
+            self.lists[which].append(&card(info, &theme, &tags, &class));
             names[which].push(info.name.clone());
         }
         if names[0].is_empty() {
@@ -329,9 +330,9 @@ struct Detail {
 
 impl Detail {
     fn new(list: &SchemeList, name: &str, prefs: &Weak<Prefs>) -> Option<Self> {
-        let index = list.find(name)?;
-        let info = &list.schemes[index];
-        let theme = list.theme(index);
+        let scheme = list.find(name)?;
+        let info = &scheme.info;
+        let theme = scheme.theme();
         let preferences = adw::PreferencesPage::new();
         let sample = Sample::new();
         let sample_group = adw::PreferencesGroup::new();
@@ -340,7 +341,7 @@ impl Detail {
         let (actions, use_rows) = actions_group(info, prefs);
         preferences.add(&actions);
         let editable = is_editable(info);
-        let rows = color_groups(&preferences, info, editable, theme, prefs);
+        let rows = color_groups(&preferences, info, editable, &theme, prefs);
 
         let file = match &info.path {
             Some(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -362,7 +363,7 @@ impl Detail {
         let detail = Self {
             name: name.to_owned(),
             path: info.path.clone(),
-            swatch_theme: (!editable).then(|| theme.clone()),
+            swatch_theme: (!editable).then_some(theme),
             page,
             sample,
             css: Css::new(),
@@ -374,27 +375,21 @@ impl Detail {
 
     /// Shows the scheme's current colours and whether it is in use.
     fn refresh(&self, list: &SchemeList) -> Shown {
-        let Some(index) = list.find(&self.name) else {
+        let Some(scheme) = list.find(&self.name).filter(|s| s.info.path == self.path) else {
             return Shown::Gone;
         };
-        let info = &list.schemes[index];
-        if info.path != self.path {
-            return Shown::Gone;
-        }
-        let Ok(colors) = scheme_colors(&self.name, list.dir.as_deref(), info.appearance) else {
-            return Shown::Gone;
-        };
-        let theme = list.theme(index);
+        let theme = scheme.theme();
         if self
             .swatch_theme
             .as_ref()
-            .is_some_and(|shown| shown != theme)
+            .is_some_and(|shown| *shown != theme)
         {
             return Shown::Stale;
         }
+        let colors = scheme.colors.variant(scheme.info.appearance);
         let family = with_ws(|ws| ws.config().font.family.clone());
         self.css
-            .load(&self.sample.show(None, theme, family.as_deref()));
+            .load(&self.sample.show(None, &theme, family.as_deref()));
         for (appearance, row) in self.use_rows.iter() {
             let mode = mode_name(appearance);
             let used = *list.in_use.get(appearance) == self.name;
@@ -412,14 +407,14 @@ impl Detail {
         }
         for ColorRow { color, row, button } in &self.rows {
             // The subtitle is Pango markup.
-            row.set_subtitle(&match color.written(&colors) {
+            row.set_subtitle(&match color.written(colors) {
                 Some(value) => glib::markup_escape_text(value),
                 None => unset_note(*color).into(),
             });
             // Also after a failed edit: the button shows what the file holds.
             if let Some((button, handler)) = button {
                 button.block_signal(handler);
-                button.set_rgba(&rgba_of(color.resolve(theme)));
+                button.set_rgba(&rgba_of(color.resolve(&theme)));
                 button.unblock_signal(handler);
             }
         }
@@ -600,9 +595,7 @@ fn ask_name(prefs: &Rc<Prefs>, source: &str, appearance: Appearance, duplicate: 
         prefs.toast("There is no configuration file to keep schemes next to");
         return;
     };
-    let title = list
-        .find(source)
-        .map_or(source, |i| list.schemes[i].title.as_str());
+    let title = list.find(source).map_or(source, |s| s.info.title.as_str());
     let (heading, base) = if duplicate {
         (format!("Duplicate “{title}”"), format!("{title} Copy"))
     } else {
@@ -694,10 +687,11 @@ fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog
 /// first, and the file goes only if that worked.
 fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
     let list = prefs.scheme_list();
-    let (Some(dir), Some(index)) = (list.dir.clone(), list.find(name)) else {
+    let (Some(dir), Some(scheme)) = (list.dir.clone(), list.find(name)) else {
         return;
     };
-    let file = list.schemes[index]
+    let file = scheme
+        .info
         .path
         .as_deref()
         .and_then(Path::file_name)
@@ -709,7 +703,7 @@ fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
         body.push_str(" The scheme is in use: kukka goes back to its default scheme.");
     }
     let dialog = adw::AlertDialog::builder()
-        .heading(format!("Delete “{}”?", list.schemes[index].title))
+        .heading(format!("Delete “{}”?", scheme.info.title))
         .body(body)
         .default_response("cancel")
         .close_response("cancel")
