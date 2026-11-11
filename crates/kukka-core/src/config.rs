@@ -230,7 +230,7 @@ section! {
         cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
         /// Selected text; unset keeps the text colour.
         selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
-        /// Selection background; unset draws selections inverted.
+        /// Selection background; default `#3e475c`.
         selection_background: Option<String> = None, "Selection", OptionKind::Color;
         /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
         palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;

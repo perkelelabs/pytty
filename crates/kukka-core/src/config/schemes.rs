@@ -301,8 +301,9 @@ impl SchemeColor {
         value.as_deref()
     }
 
-    /// The colour as the renderer draws it on plain text in `theme` (an unset cursor takes
-    /// the text colour, an unset selection inverts...).
+    /// The colour as the renderer draws it on plain text in `theme`: an unset cursor takes
+    /// the text colour, unset cursor text the background, and unset selection text the
+    /// text colour.
     pub fn resolve(self, theme: &Theme) -> Rgb {
         let (fg, bg) = (theme.foreground, theme.background);
         match self {
