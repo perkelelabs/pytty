@@ -1059,6 +1059,30 @@ fn precise_scrolling_reports_wheel_events() {
 
 #[cfg(unix)]
 #[test]
+fn mouse_reporting_shows_the_arrow() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h'; echo tracking; read x; \
+         printf '\\033]22;pointer\\007'; echo pointer; read x; \
+         printf '\\033[?1000l\\033]22;\\007'; echo reset; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("tracking");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Default);
+    // A shape the program asks for (OSC 22) still wins.
+    h.session.write(b"\n");
+    h.wait_for_text("pointer");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Pointer);
+    h.session.write(b"\n");
+    h.wait_for_text("reset");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Text);
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
     let Some(mut h) = Harness::spawn(&[
         "/bin/sh",

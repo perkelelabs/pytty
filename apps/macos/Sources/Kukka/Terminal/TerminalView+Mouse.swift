@@ -68,7 +68,8 @@ extension TerminalView {
         pointerShape().set()
     }
 
-    /// The pointer the core asks for: hand over a link, the program's (OSC 22), else I-beam.
+    /// The pointer the core asks for: hand over a link, the program's (OSC 22), the arrow
+    /// while the program has mouse reporting on, else I-beam.
     func pointerShape() -> NSCursor {
         switch core.mouseShape(pane) {
         case KUKKA_MOUSE_SHAPE_POINTER: .pointingHand

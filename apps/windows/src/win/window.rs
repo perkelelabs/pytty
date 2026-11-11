@@ -2075,7 +2075,7 @@ impl Window {
     }
 
     /// The pointer for where it is: dividers, chrome, else what the pane's session asks
-    /// for (hand over a link, the program's OSC 22 shape, else the text cursor).
+    /// for (`Session::mouse_shape`).
     fn update_cursor(&self) {
         let mut pt = POINT::default();
         // SAFETY: cursor queries for our own window.

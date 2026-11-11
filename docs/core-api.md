@@ -451,7 +451,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 - `ws.set_hover(pane, Some(cell))` underlines the openable link there: its cells carry
   `Attrs::HOVERED_LINK` in the next frames; `None` (or hovering another pane) removes it.
   `session.mouse_shape()` is then `MouseShape::Pointer`; otherwise it is what the program
-  asked for with OSC 22, else the text cursor.
+  asked for with OSC 22, else `MouseShape::Default` (the arrow) while the program has mouse
+  reporting on, else `MouseShape::Text` (the I-beam).
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
   a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
   or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
@@ -777,7 +778,7 @@ off until the next one.
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |
-| `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the text cursor. |
+| `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the arrow while the program has mouse reporting on, else the I-beam. |
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |

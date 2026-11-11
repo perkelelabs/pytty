@@ -1790,12 +1790,17 @@ impl Session {
     }
 
     /// The pointer shape to show over the terminal: a pointing hand over an underlined link,
-    /// else what the program asked for (OSC 22), else the text cursor.
+    /// else what the program asked for (OSC 22), else the arrow while the program has mouse
+    /// reporting on, else the text cursor.
     pub fn mouse_shape(&self) -> MouseShape {
         if self.pointer.lock().hover.is_some() {
             return MouseShape::Pointer;
         }
-        self.shared.vt.lock().mouse_shape()
+        let vt = self.shared.vt.lock();
+        match vt.mouse_shape() {
+            MouseShape::Text if vt.mouse_tracking() => MouseShape::Default,
+            shape => shape,
+        }
     }
 
     pub fn title(&self) -> String {

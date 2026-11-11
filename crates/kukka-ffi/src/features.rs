@@ -16,7 +16,7 @@ use crate::{c_string, log_err, read_bytes, read_str};
 // ---- links --------------------------------------------------------------------------
 
 /// The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
-/// (OSC 22), else the I-beam.
+/// (OSC 22), the arrow while the program has mouse reporting on, else the I-beam.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KukkaMouseShape {

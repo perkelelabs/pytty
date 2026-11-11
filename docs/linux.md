@@ -276,7 +276,8 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
   `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
   `perform_with(NewTab, SpawnOptions { command })`), or `GtkFileLauncher` when no editor is
-  set. The pointer follows `session.mouse_shape()` (a hand over links, OSC 22 shapes).
+  set. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
+  OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
   reporting, alternate-screen arrows).

@@ -213,7 +213,7 @@ typedef enum {
 
 /**
  * The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
- * (OSC 22), else the I-beam.
+ * (OSC 22), the arrow while the program has mouse reporting on, else the I-beam.
  */
 typedef enum {
   KUKKA_MOUSE_SHAPE_TEXT,

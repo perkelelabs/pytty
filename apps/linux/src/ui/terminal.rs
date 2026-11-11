@@ -827,7 +827,7 @@ impl TerminalWidget {
     }
 
     /// Underlines the link under the pointer while the link modifier (Ctrl) is held, and
-    /// shows the pointer shape the core asks for (a hand over links, else OSC 22).
+    /// shows the pointer shape the core asks for (`Session::mouse_shape`).
     fn update_hover(&self, held: bool) {
         let (Some(pane), Some(session)) = (self.pane(), self.session()) else {
             return;
