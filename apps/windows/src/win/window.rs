@@ -52,6 +52,7 @@ use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+use crate::tab_model;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
 };
