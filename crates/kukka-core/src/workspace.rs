@@ -202,6 +202,9 @@ pub struct WindowSnapshot {
     pub id: WindowId,
     pub active_tab: usize,
     pub font_size: f32,
+    /// The pane shown in every tab (`pin_pane`), if any: the outermost split of each of
+    /// `tabs`.
+    pub pinned: Option<PaneId>,
     pub tabs: Vec<TabSnapshot>,
 }
 
@@ -558,18 +561,65 @@ impl Workspace {
             id: w.id,
             active_tab: w.layout.active_index(),
             font_size: w.font_size,
+            pinned: w.layout.pinned().map(|p| p.pane),
             tabs: w
                 .layout
                 .tabs()
                 .iter()
-                .map(|tab| tab.snapshot(self.tab_title(tab)))
+                .enumerate()
+                .filter_map(|(index, tab)| w.layout.snapshot(index, self.tab_title(tab)))
                 .collect(),
         })
     }
 
-    /// Pane and divider rectangles of a tab inside `area`, with `gap` between panes.
+    /// Pane and divider rectangles of a tab inside `area`, with `gap` between panes. The
+    /// window's pinned pane is part of every tab.
     pub fn layout_rects(&self, tab: TabId, area: Rect, gap: f32) -> Option<LayoutRects> {
-        Some(self.find_tab(tab)?.rects(area, gap))
+        let layout = &self.window(self.window_of_tab(tab)?)?.layout;
+        layout.rects(layout.tab_index(tab)?, area, gap)
+    }
+
+    /// The pane shown in every tab of a window (`pin_pane`), if any.
+    pub fn pinned_pane(&self, window: WindowId) -> Option<PaneId> {
+        self.window(window)?.layout.pinned().map(|p| p.pane)
+    }
+
+    /// Show `pane` in every tab of its window (`Some(true)`), put the pinned pane back into
+    /// a tab (`Some(false)`), or toggle (`None`): the `pin_pane` action. A window has one
+    /// pinned pane; pinning another swaps them. Panes of a tmux client stay in their tabs.
+    /// Returns whether anything changed.
+    pub fn set_pane_pinned(&mut self, pane: PaneId, pinned: Option<bool>) -> Result<bool> {
+        let Some(window) = self.window_of(pane) else {
+            return Ok(false);
+        };
+        let Some(layout) = self.window(window).map(|w| &w.layout) else {
+            return Ok(false);
+        };
+        let is_pinned = layout.is_pinned(pane);
+        if pinned == Some(is_pinned) || !self.can_pin(pane) {
+            return Ok(false);
+        }
+        if is_pinned {
+            return Ok(self.change_layout(window, |layout| layout.unpin().is_some()));
+        }
+        // The only pane of the only tab leaves a new shell behind.
+        let replacement = if layout.pin_needs_pane(pane) {
+            let size = self.session(pane).map_or_else(
+                || GridSize::new(self.config.window.columns, self.config.window.rows),
+                Session::size,
+            );
+            Some(self.spawn_pane(window, size, Some(pane), &SpawnOptions::default())?)
+        } else {
+            None
+        };
+        Ok(self.change_layout(window, |layout| layout.pin(pane, replacement)))
+    }
+
+    /// Whether `pin_pane` applies to `pane`: tmux lays out its own panes.
+    fn can_pin(&self, pane: PaneId) -> bool {
+        self.panes
+            .get(&pane)
+            .is_some_and(|p| p.tmux.is_none() && !self.is_tmux_gateway(pane))
     }
 
     /// Tell the workspace whether a window has keyboard focus (forwarded to its focused
@@ -591,10 +641,8 @@ impl Workspace {
             return;
         };
         let w = self.windows.remove(index);
-        for tab in w.layout.tabs() {
-            for pane in tab.panes() {
-                self.drop_pane(pane);
-            }
+        for pane in w.layout.panes() {
+            self.drop_pane(pane);
         }
         self.push(WorkspaceEvent::WindowClosed(window));
     }
@@ -618,10 +666,11 @@ impl Workspace {
         self.panes.get(&pane).map(|p| p.window)
     }
 
-    /// The focused pane of a window's active tab.
+    /// The pane with a window's focus: the focused pane of its active tab, or its pinned
+    /// pane.
     pub fn focused_pane(&self, window: WindowId) -> Option<PaneId> {
         let w = self.window(window)?;
-        (!w.layout.is_empty()).then(|| w.layout.active_tab().focused())
+        (!w.layout.is_empty()).then(|| w.layout.focused())
     }
 
     /// The pane's title: what its program set, or `kukka`.
@@ -637,13 +686,7 @@ impl Workspace {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
-        self.change_layout(window, |layout| {
-            let Some(index) = layout.tab_of(pane) else {
-                return false;
-            };
-            layout.select_tab(index);
-            layout.tab_mut(index).is_some_and(|tab| tab.focus(pane))
-        })
+        self.change_layout(window, |layout| layout.focus(pane))
     }
 
     pub fn select_tab(&mut self, window: WindowId, tab: TabId) -> bool {
@@ -743,22 +786,22 @@ impl Workspace {
     /// Move a divider: set its split's ratio (0..1, clamped away from the edges). Use
     /// [`crate::DividerRect::ratio_at`] to turn a pointer position into a ratio.
     pub fn set_split_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
-        let Some((window, tab)) = self.windows.iter().find_map(|w| {
-            let tab = w.layout.tabs().iter().find(|t| t.has_split(split))?;
-            Some((w.id, tab.id()))
-        }) else {
+        let Some(w) = self.windows.iter().find(|w| w.layout.has_split(split)) else {
             return false;
         };
+        let window = w.id;
         // tmux lays out its windows: it is asked to.
-        if self.is_tmux_tab(tab) {
+        let tmux_tab = w
+            .layout
+            .tabs()
+            .iter()
+            .find(|t| t.has_split(split))
+            .map(Tab::id)
+            .filter(|&tab| self.is_tmux_tab(tab));
+        if let Some(tab) = tmux_tab {
             return self.resize_tmux_split(tab, split, ratio);
         }
-        self.change_layout(window, |layout| {
-            let index = layout.tabs().iter().position(|t| t.has_split(split));
-            index
-                .and_then(|i| layout.tab_mut(i))
-                .is_some_and(|tab| tab.set_ratio(split, ratio))
-        })
+        self.change_layout(window, |layout| layout.set_ratio(split, ratio))
     }
 
     /// Close a pane (its tab and window too if it was the last).
@@ -1035,11 +1078,18 @@ impl Workspace {
             PaneScope::Window(id) => window.id == id,
             PaneScope::Tab(id) => tab.id() == id,
         };
+        // A pinned pane closes with its window, not with a tab.
+        let pinned = |w: &Window| match scope {
+            PaneScope::All => w.layout.pinned(),
+            PaneScope::Window(id) => w.layout.pinned().filter(|_| w.id == id),
+            PaneScope::Tab(_) => None,
+        };
         self.windows
             .iter()
-            .flat_map(|w| w.layout.tabs().iter().map(move |t| (w, t)))
-            .filter(|&(w, t)| in_scope(w, t))
-            .flat_map(|(_, t)| t.panes())
+            .flat_map(|w| {
+                let tabs = w.layout.tabs().iter().filter(move |t| in_scope(w, t));
+                tabs.flat_map(Tab::panes).chain(pinned(w).map(|p| p.pane))
+            })
             .filter(|&pane| self.session(pane).is_some_and(Session::is_busy))
             .collect()
     }
@@ -1079,7 +1129,7 @@ impl Workspace {
         let scope = match action {
             Action::CloseTab => self
                 .window(window)
-                .and_then(|w| w.layout.tab_of(target).map(|i| w.layout.tabs()[i].id()))
+                .and_then(|w| w.layout.tab_showing(target).map(|i| w.layout.tabs()[i].id()))
                 .map(PaneScope::Tab),
             Action::CloseWindow => Some(PaneScope::Window(window)),
             Action::Quit => Some(PaneScope::All),
@@ -1127,7 +1177,10 @@ impl Workspace {
             Action::CloseTab => {
                 let panes = window
                     .and_then(|window| self.window(window))
-                    .and_then(|w| w.layout.tab_of(target).map(|i| w.layout.tabs()[i].panes()))
+                    .and_then(|w| {
+                        let index = w.layout.tab_showing(target)?;
+                        Some(w.layout.tabs()[index].panes())
+                    })
                     .unwrap_or_default();
                 for pane in panes {
                     self.close_pane(pane);
@@ -1144,10 +1197,7 @@ impl Workspace {
     }
 
     fn panes_in_order(&self) -> Vec<PaneId> {
-        self.windows
-            .iter()
-            .flat_map(|w| w.layout.tabs().iter().flat_map(Tab::panes))
-            .collect()
+        self.windows.iter().flat_map(|w| w.layout.panes()).collect()
     }
 
     // ---- actions ------------------------------------------------------------------
@@ -1175,9 +1225,13 @@ impl Workspace {
     fn action_state(&self, action: Action, target: PaneId) -> (bool, bool) {
         let session = self.session(target);
         let window = self.window_of(target).and_then(|w| self.window(w));
-        let tab = window.and_then(|w| w.layout.tab_of(target).map(|i| &w.layout.tabs()[i]));
-        let tabs = window.map_or(0, |w| w.layout.tabs().len());
-        let split = tab.is_some_and(Tab::is_split);
+        let layout = window.map(|w| &w.layout);
+        let index = layout.and_then(|l| l.tab_showing(target));
+        let tab = layout.zip(index).map(|(l, i)| &l.tabs()[i]);
+        let tabs = layout.map_or(0, |l| l.tabs().len());
+        let pinned = layout.is_some_and(|l| l.is_pinned(target));
+        // Panes shown together, the pinned one included.
+        let split = layout.zip(index).is_some_and(|(l, i)| l.is_split(i));
         match action {
             Action::Copy => (session.is_some_and(Session::has_selection), false),
             Action::FindNext | Action::FindPrevious => {
@@ -1187,12 +1241,23 @@ impl Workspace {
                 session.is_some_and(|s| s.link_target(None).is_some()),
                 false,
             ),
-            Action::ToggleZoom => (split, tab.is_some_and(Tab::is_zoomed)),
-            Action::FocusPane(dir) => (tab.is_some_and(|t| t.neighbor(dir).is_some()), false),
-            Action::FocusNextPane
-            | Action::FocusPreviousPane
-            | Action::ResizePane(_)
-            | Action::EqualizePanes => (split, false),
+            Action::ToggleZoom => (
+                !pinned && tab.is_some_and(Tab::is_split),
+                tab.is_some_and(Tab::is_zoomed),
+            ),
+            Action::PinPane => (self.can_pin(target), pinned),
+            // The pinned pane has the window's edge to itself.
+            Action::Split(_) => (session.is_some() && !pinned, false),
+            Action::FocusPane(dir) => (
+                layout
+                    .zip(index)
+                    .is_some_and(|(l, i)| l.neighbor(i, dir).is_some()),
+                false,
+            ),
+            Action::FocusNextPane | Action::FocusPreviousPane | Action::ResizePane(_) => {
+                (split, false)
+            }
+            Action::EqualizePanes => (tab.is_some_and(Tab::is_split), false),
             Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => (tabs > 1, false),
             Action::SelectTab(n) => {
                 let index = if n == 0 {
@@ -1271,6 +1336,10 @@ impl Workspace {
                 });
             }
             Action::Split(dir) => {
+                // Not the pinned pane: it is in no tab's tree.
+                if self.tab_index_of(target).is_none() {
+                    return Ok(false);
+                }
                 let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
                 self.change_layout(window, |layout| {
                     let index = layout.tab_of(target);
@@ -1279,35 +1348,38 @@ impl Workspace {
                         .is_some_and(|tab| tab.split(target, dir, pane))
                 });
             }
+            Action::PinPane => return self.set_pane_pinned(target, None),
             Action::ClosePane | Action::CloseTab | Action::CloseWindow | Action::Quit => {
                 if !self.ask_before_closing(action, target, window) {
                     self.close(action, target);
                 }
             }
             Action::FocusPane(dir) => {
-                return Ok(self.change_tab(target, |tab| tab.focus_direction(dir).is_some()));
+                return Ok(self.change_tab(target, |layout, tab| {
+                    layout.focus_direction(tab, dir)
+                }));
             }
             Action::FocusNextPane | Action::FocusPreviousPane => {
                 let forward = action == Action::FocusNextPane;
-                return Ok(self.change_tab(target, |tab| {
-                    let before = tab.focused();
-                    tab.focus_next(forward) != before
+                return Ok(self.change_tab(target, |layout, tab| {
+                    layout.focus_next(tab, forward)
                 }));
             }
             Action::ResizePane(dir) => {
-                return Ok(self.change_tab(target, |tab| tab.resize(dir, RESIZE_STEP)));
+                return Ok(self.change_tab(target, |layout, tab| {
+                    layout.resize(tab, dir, RESIZE_STEP)
+                }));
             }
             Action::EqualizePanes => {
-                return Ok(self.change_tab(target, |tab| {
-                    tab.equalize();
-                    tab.is_split()
+                return Ok(self.change_tab(target, |layout, tab| {
+                    layout.tab_mut(tab).is_some_and(|tab| {
+                        tab.equalize();
+                        tab.is_split()
+                    })
                 }));
             }
             Action::ToggleZoom => {
-                return Ok(self.change_tab(target, |tab| {
-                    tab.toggle_zoom();
-                    tab.is_split()
-                }));
+                return Ok(self.change_tab(target, |layout, tab| layout.toggle_zoom(tab)));
             }
             Action::NextTab | Action::PreviousTab => {
                 let forward = action == Action::NextTab;
@@ -1602,15 +1674,24 @@ impl Workspace {
         }
     }
 
-    /// Mutate the tab holding `pane`.
-    fn change_tab(&mut self, pane: PaneId, f: impl FnOnce(&mut Tab) -> bool) -> bool {
+    /// Mutate the layout of `pane`'s window, given the index of the tab `pane` is seen in
+    /// (the active one for the pinned pane).
+    fn change_tab(
+        &mut self,
+        pane: PaneId,
+        f: impl FnOnce(&mut WindowLayout, usize) -> bool,
+    ) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
         self.change_layout(window, |layout| {
-            let index = layout.tab_of(pane);
-            index.and_then(|i| layout.tab_mut(i)).is_some_and(f)
+            layout.tab_showing(pane).is_some_and(|tab| f(layout, tab))
         })
+    }
+
+    /// The index of the tab whose split tree holds `pane` (none for a pinned pane).
+    fn tab_index_of(&self, pane: PaneId) -> Option<usize> {
+        self.window(self.window_of(pane)?)?.layout.tab_of(pane)
     }
 
     fn spawn_pane(

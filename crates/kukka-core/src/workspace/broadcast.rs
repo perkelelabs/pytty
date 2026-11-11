@@ -32,7 +32,7 @@ impl Window {
                 tabs.is_empty()
             }
             Some(Broadcast::Panes(panes)) => {
-                panes.retain(|&pane| layout.tab_of(pane).is_some());
+                panes.retain(|&pane| layout.contains(pane));
                 panes.is_empty()
             }
             Some(Broadcast::Window) | None => false,
@@ -56,20 +56,25 @@ impl Window {
         if !self.in_broadcast(pane) {
             return Vec::new();
         }
-        let tabs = self.layout.tabs().iter();
+        let mut panes = self.layout.panes();
         match &self.broadcast {
-            Some(Broadcast::Tabs(_)) => tabs
-                .filter(|tab| tab.contains(pane))
-                .flat_map(Tab::panes)
-                .collect(),
-            Some(Broadcast::Panes(group)) => tabs
-                .flat_map(Tab::panes)
-                .filter(|p| group.contains(p))
-                .collect(),
-            _ => tabs.flat_map(Tab::panes).collect(),
+            Some(Broadcast::Tabs(_)) => {
+                return self
+                    .layout
+                    .tabs()
+                    .iter()
+                    .filter(|tab| tab.contains(pane))
+                    .flat_map(Tab::panes)
+                    .collect();
+            }
+            Some(Broadcast::Panes(group)) => panes.retain(|p| group.contains(p)),
+            _ => {}
         }
+        panes
     }
 
+    /// The tab `pane` belongs to. A pinned pane belongs to none: a tab's group leaves it
+    /// out, a window's or a group of chosen panes can have it.
     fn tab_id_of(&self, pane: PaneId) -> Option<TabId> {
         self.layout.tab_of(pane).map(|i| self.layout.tabs()[i].id())
     }
@@ -152,7 +157,7 @@ impl Workspace {
         let Some(w) = self.window(window) else {
             return;
         };
-        for pane in w.layout.tabs().iter().flat_map(Tab::panes) {
+        for pane in w.layout.panes() {
             if let Some(session) = self.session(pane) {
                 session.set_broadcasting(self.broadcast_all || w.in_broadcast(pane));
             }
@@ -170,11 +175,7 @@ impl Workspace {
     /// The group `pane` is in, in order (itself included); empty when it is in none.
     fn group_of(&self, pane: PaneId) -> Vec<PaneId> {
         if self.broadcast_all {
-            return self
-                .windows
-                .iter()
-                .flat_map(|w| w.layout.tabs().iter().flat_map(Tab::panes))
-                .collect();
+            return self.panes_in_order();
         }
         self.pane_window(pane)
             .map(|w| w.broadcast_group(pane))

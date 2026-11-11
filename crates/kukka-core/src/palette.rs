@@ -288,7 +288,8 @@ fn action_category(id: &str) -> &'static str {
         | "focus_previous_pane"
         | "resize_pane"
         | "equalize_panes"
-        | "toggle_zoom" => "Pane",
+        | "toggle_zoom"
+        | "pin_pane" => "Pane",
         "new_tab" | "new_tab_at_start" | "close_tab" | "next_tab" | "previous_tab"
         | "select_tab" | "move_tab" => "Tab",
         "new_window" | "close_window" | "toggle_fullscreen" => "Window",
