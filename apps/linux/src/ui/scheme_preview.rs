@@ -224,27 +224,34 @@ fn font_attributes(family: Option<&str>) -> pango::AttrList {
 }
 
 /// The sample session and the 16 ANSI colours as Pango markup, resolved the way the
-/// renderer resolves them (bold brightening, inverted selection, cursor colours).
+/// renderer resolves them (bold brightening, inverted selection, cursor colours, the
+/// minimum contrast of text). The swatches are colours, not text: they stay as they are.
 fn sample_markup(theme: &Theme) -> String {
     let (fg, bg) = (theme.foreground, theme.background);
+    let on_bg = |color| theme.ensure_contrast(color, bg);
     let mut out = format!("<span foreground=\"{}\">", fg.to_hex());
     for line in SAMPLE {
         for &(ink, text) in *line {
             let text = glib::markup_escape_text(text);
             let ((fg, bg), bold) = match ink {
-                Fg => ((fg, None), false),
-                BoldFg => ((fg, None), true),
-                Ansi(i) => ((theme.palette[usize::from(i)], None), false),
+                Fg => ((on_bg(fg), None), false),
+                BoldFg => ((on_bg(fg), None), true),
+                Ansi(i) => ((on_bg(theme.palette[usize::from(i)]), None), false),
                 Bold(i) => (
-                    (theme.palette[usize::from(theme.text_index(i, true))], None),
+                    (
+                        on_bg(theme.palette[usize::from(theme.text_index(i, true))]),
+                        None,
+                    ),
                     true,
                 ),
                 Selected => {
                     let (fg, bg) = theme.selected(fg, bg);
-                    ((fg, Some(bg)), false)
+                    ((theme.ensure_contrast(fg, bg), Some(bg)), false)
                 }
+                // As in the frame builder: an unset cursor colour is that of the text
+                // under it (after the contrast rule); the text under the cursor has no rule.
                 Cursor => {
-                    let (cursor, text) = theme.cursor_colors(fg, bg);
+                    let (cursor, text) = theme.cursor_colors(on_bg(fg), bg);
                     ((text, Some(cursor)), false)
                 }
             };
