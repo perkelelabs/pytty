@@ -42,8 +42,11 @@ pub struct KukkaTabSnapshot {
     /// User-set title or the focused pane's title.
     pub title: *const c_char,
     pub focused_pane: u64,
-    /// Only the focused pane is shown.
+    /// One pane fills the tab: `zoomed_pane`. The window's pinned pane stays next to it.
     pub zoomed: bool,
+    /// The pane that fills the tab while `zoomed`, else 0. Not always `focused_pane`: the
+    /// focus can be in the pinned pane.
+    pub zoomed_pane: u64,
     pub nodes: *const KukkaLayoutNode,
     pub node_count: usize,
 }
@@ -135,6 +138,7 @@ pub unsafe extern "C" fn kukka_app_snapshot(
             title: title.as_ptr(),
             focused_pane: tab.focused.get(),
             zoomed: tab.zoomed,
+            zoomed_pane: tab.zoomed_pane.map_or(0, PaneId::get),
             nodes: nodes.as_ptr(),
             node_count: nodes.len(),
         })

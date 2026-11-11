@@ -222,8 +222,12 @@ pub enum LayoutNodeKind {
 pub struct TabSnapshot {
     pub id: TabId,
     pub title: String,
+    /// The pane with the focus in this tab; in the active tab that can be the window's
+    /// pinned pane.
     pub focused: PaneId,
     pub zoomed: bool,
+    /// While `zoomed`, the pane that fills the tab (the pinned pane stays next to it).
+    pub zoomed_pane: Option<PaneId>,
     pub nodes: Vec<LayoutNode>,
 }
 
@@ -554,6 +558,7 @@ impl Tab {
             title,
             focused: self.focused,
             zoomed: self.zoomed,
+            zoomed_pane: self.zoomed.then_some(self.focused),
             nodes,
         }
     }
