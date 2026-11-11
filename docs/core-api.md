@@ -71,6 +71,7 @@ Rules:
 | `busy_panes(PaneScope::All / Window(id) / Tab(id)) -> Vec<PaneId>` | Panes where a program other than the shell runs ("2 programs are still running" before closing a window, a tab or quitting). |
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
+| `reload_config() -> bool` | Load the config file and the schemes it names again and apply them (`ConfigReloaded` or `ConfigFailed`). Call it after a change to a scheme file in use: the watcher sees only the config file. `false` without a file. |
 | `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
@@ -836,7 +837,7 @@ ws.config().option("font.size")   // one option
 
 `OptionKind`: `Bool`, `Integer { min, max }`, `Float { min, max }`, `Text`,
 `Choice(&[Choice { value, label }])`, `Color`, `FontFamily`, `Shortcut`, `ColorScheme`
-(offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in),
+(offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in, file),
 `TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file only).
 `ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
 `Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
@@ -900,7 +901,19 @@ with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
 `config::import_itermcolors(bytes) -> ColorScheme { colors, light }` converts a preset, and
 `config::import_scheme(path, &themes_dir) -> Vec<String>` writes it as TOML scheme files and
 returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the
-resolved `Theme` via `config.theme(system_appearance, profile)`.
+resolved `Theme` via `config.theme(system_appearance, profile)`;
+`config.appearance_theme(appearance, profile)` gives the theme of one appearance whatever
+`theme.appearance` says (a preview of both schemes in use).
+
+Scheme editors: `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
+`config::scheme_theme(...) -> Theme` read one scheme alone (no `[colors]` overrides).
+`config::save_scheme(&themes_dir, name, &colors)` writes `<name>.toml`,
+`config::set_scheme_color(&themes_dir, name, "palette.3", rgb)` changes one colour of it
+(`foreground`, `background`, `cursor`, `cursor_text`, `selection_foreground`,
+`selection_background`, `palette.0` to `palette.15`), and `config::delete_scheme` removes
+`<name>.toml` and `<name>.itermcolors`. `config::check_scheme_name(name)` refuses empty
+names, path separators, control characters and a leading dot. Then call
+`Workspace::reload_config` if the scheme is in use.
 
 ### Links and semantic history
 

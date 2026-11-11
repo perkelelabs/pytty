@@ -33,7 +33,9 @@ config; GTK mirrors it:
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
-| `src/ui/preferences.rs` | `AdwPreferencesDialog` generated from the config schema |
+| `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
+| `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
+| `src/ui/scheme_preview.rs` | Sample session in a scheme's colours, palette swatches, run-time CSS for both |
 | `src/ui/hotkey.rs` | GlobalShortcuts portal client (ashpd) |
 | `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
 | `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
@@ -56,8 +58,20 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
             GtkSeparator + grip                    one per split, drag -> set_split_ratio
 ```
 
-Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
-`ws.actions()` and their core shortcuts) and `AdwAboutDialog`.
+Dialogs are `AdwDialog`s: `AdwShortcutsDialog` (generated from `ws.actions()` and their
+core shortcuts) and `AdwAboutDialog`. Preferences are a separate window, so the terminal
+stays in view and shows each change:
+
+```
+AdwWindow "Preferences"                       one at a time; the action presents the open one
+  AdwToastOverlay                              errors from set_config and scheme files
+    AdwNavigationSplitView                     collapses below 600sp (breakpoint)
+      sidebar: AdwToolbarView                  header with a search toggle, GtkSearchBar
+        AdwViewSwitcherSidebar                 the pages of the AdwViewStack; page mode when collapsed
+      content: AdwNavigationView               scheme pages are pushed here
+        AdwToolbarView > GtkStack              the AdwViewStack, or the search results
+          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Hotkey Window, Other
+```
 
 ## Configuration
 
@@ -65,11 +79,28 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   with its section, title, help, kind, default and value; `preferences.rs` only decides which
   sections go on which page (Appearance, Terminal, Hotkey Window, Other) and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
-  `Choice` and `ColorScheme` (from `color_schemes`) to `AdwComboRow`, `Color` to a
-  `GtkColorDialogButton`, `FontFamily` to a monospace-filtered `GtkFontDialogButton`,
-  `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and tables are edited in
-  the file. Every edit is `ws.set_config(key, value)`: validated, written with the user's
-  comments kept, applied at once (`ConfigReloaded`). Errors show as a toast in the dialog.
+  `Choice` and `ColorScheme` (from `color_schemes`, with palette swatches) to `AdwComboRow`,
+  `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
+  `GtkFontDialogButton`, `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and
+  tables are edited in the file. Every edit is `ws.set_config(key, value)`: validated,
+  written with the user's comments kept, applied at once (`ConfigReloaded`). Errors show as
+  a toast in the window. On `ConfigReloaded` the window updates the scheme pickers, the
+  scheme cards and the preview; the other rows keep what they showed.
+- **Appearance page**: a sample session in the dark and the light scheme in use
+  (`Config::appearance_theme`, so the overrides are included) is at the top, then `[theme]`,
+  `[font]`, `[window]`. The `[colors]`, `[dark_colors]` and `[light_colors]` overrides are
+  at the end: they are part of `config.toml` and change the schemes in use, while the
+  Color Schemes page edits scheme files.
+- **Color Schemes page** (`color_schemes.rs`): every scheme of `color_schemes()` as a card
+  (its background, 16 ANSI swatches, its name in its text colour), user schemes first, tagged
+  "Dark Mode" / "Light Mode" when `theme.dark` / `theme.light` names it. A scheme's page shows
+  the sample session and every colour, "Use in Dark Mode" / "Use in Light Mode" (`set_config`)
+  and "Duplicate…". "Add New" copies `kukka-dark`. User TOML schemes are edited in place
+  (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted
+  (`config::delete_scheme`, after a confirmation; a deleted scheme in use goes back to the
+  default). Built-in schemes and `.itermcolors` files are read only. The config watcher
+  does not see `themes/`, so after a change to a scheme in use the window calls
+  `ws.reload_config()`.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
@@ -362,7 +393,8 @@ scripts/linux.sh test                        # unit tests (workspace) + desktop-
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
-scripts/linux.sh screenshot prefs "" light   # schema-generated preferences (light style)
+scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
+                                             # (build/linux/prefs-*-preferences.png)
 scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
