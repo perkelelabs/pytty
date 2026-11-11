@@ -4,6 +4,7 @@
 //! It is a separate window with a sidebar, so the terminal stays in view and shows each
 //! change. Decided here: the grouping of sections into pages, the colour scheme preview
 //! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`.
+//! Colours are chosen through schemes, so the window has no rows for `OVERRIDE_SECTIONS`.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -24,20 +25,14 @@ use super::scheme_preview::{SchemePreview, swatch_factory};
 const QUICK_COMMAND: &str = "kukka --toggle-quick-terminal";
 
 /// Pages (stack name, title, icon) and the config sections they show, in order; sections
-/// not listed go to "Other". Color Schemes is inserted after Appearance.
+/// not listed, except `OVERRIDE_SECTIONS`, go to "Other". Color Schemes is inserted after
+/// Appearance.
 const PAGES: &[(&str, &str, &str, &[&str])] = &[
     (
         "appearance",
         "Appearance",
         "preferences-desktop-appearance-symbolic",
-        &[
-            "theme",
-            "font",
-            "window",
-            "colors",
-            "dark_colors",
-            "light_colors",
-        ],
+        &["theme", "font", "window"],
     ),
     (
         "terminal",
@@ -53,21 +48,9 @@ const PAGES: &[(&str, &str, &str, &[&str])] = &[
     ),
 ];
 
-/// Notes under section titles that do not say enough alone.
-const SECTION_NOTES: &[(&str, &str)] = &[
-    (
-        "colors",
-        "Single colors that replace the colors of the schemes in use, in both modes. To change a whole scheme, use the Color Schemes page.",
-    ),
-    (
-        "dark_colors",
-        "Single colors that replace the colors of the dark scheme.",
-    ),
-    (
-        "light_colors",
-        "Single colors that replace the colors of the light scheme.",
-    ),
-];
+/// Sections whose colours replace the colours of the schemes in use. They are not on any
+/// page: only `ColorOverrides` shows the options that the config sets, to remove them.
+const OVERRIDE_SECTIONS: &[&str] = &["colors", "dark_colors", "light_colors"];
 
 thread_local! {
     /// The open preferences window; there is at most one.
@@ -219,6 +202,7 @@ pub struct Prefs {
     root: adw::NavigationPage,
     search_bar: gtk::SearchBar,
     preview: Rc<SchemePreview>,
+    overrides: ColorOverrides,
     pickers: Vec<SchemePicker>,
     schemes_page: SchemesPage,
     search: Vec<SearchItem>,
@@ -241,7 +225,9 @@ impl Prefs {
                 .build();
             let stack = adw::ViewStack::new();
             let schemes_page = SchemesPage::new(weak.clone());
-            let (preview, pickers, search) = add_pages(app, weak, &stack, &schemes_page);
+            let overrides = ColorOverrides::new(weak.clone());
+            let (preview, pickers, search) =
+                add_pages(app, weak, &stack, &schemes_page, &overrides);
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -387,6 +373,7 @@ impl Prefs {
                 root,
                 search_bar,
                 preview,
+                overrides,
                 pickers,
                 schemes_page,
                 search,
@@ -467,6 +454,7 @@ impl Prefs {
         }
         self.schemes_page.update_detail(&list);
         self.preview.refresh();
+        self.overrides.update();
     }
 
     /// Shows a page by stack name, a scheme's page with `scheme:<name>`, the results of
@@ -518,11 +506,15 @@ fn add_pages(
     weak: &Weak<Prefs>,
     stack: &adw::ViewStack,
     schemes_page: &SchemesPage,
+    overrides: &ColorOverrides,
 ) -> (Rc<SchemePreview>, Vec<SchemePicker>, Vec<SearchItem>) {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
     let mut search = Vec::new();
-    let options = with_ws(|ws| ws.config().options());
+    let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
+        .into_iter()
+        .filter(|o| !OVERRIDE_SECTIONS.contains(&o.section))
+        .collect();
     let known: Vec<&str> = PAGES
         .iter()
         .flat_map(|(.., sections)| sections.iter().copied())
@@ -556,11 +548,10 @@ fn add_pages(
                 None => {
                     if option.section == "theme" {
                         page.add(&preview_group);
+                        page.add(&overrides.group);
                     }
-                    let note = SECTION_NOTES.iter().find(|(s, _)| *s == option.section);
                     let group = adw::PreferencesGroup::builder()
                         .title(section_title(option))
-                        .description(note.map_or("", |(_, note)| note))
                         .build();
                     page.add(&group);
                     groups.push((option.section, group.clone()));
@@ -776,6 +767,60 @@ impl SchemePicker {
         self.names
             .replace(list.schemes.iter().map(|s| s.info.name.clone()).collect());
     }
+}
+
+/// One row, below the preview, for a config that sets options of `OVERRIDE_SECTIONS`: it
+/// names them, and "Remove" removes them from the file. Hidden when the config sets none.
+struct ColorOverrides {
+    group: adw::PreferencesGroup,
+    row: adw::ActionRow,
+}
+
+impl ColorOverrides {
+    fn new(prefs: Weak<Prefs>) -> Self {
+        let remove = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("edit-clear-symbolic")
+                    .label("Remove")
+                    .build(),
+            )
+            .valign(gtk::Align::Center)
+            .build();
+        remove.connect_clicked(move |_| {
+            if let Some(prefs) = prefs.upgrade() {
+                for key in overridden_colors() {
+                    prefs.set(&key, ConfigValue::Unset);
+                }
+            }
+        });
+        let row = adw::ActionRow::builder()
+            .title("Colors Set in config.toml")
+            .build();
+        row.add_suffix(&remove);
+        let group = adw::PreferencesGroup::new();
+        group.add(&row);
+        Self { group, row }
+    }
+
+    fn update(&self) {
+        let keys = overridden_colors();
+        self.row.set_subtitle(&format!(
+            "These colors replace the colors of the schemes in use: {}",
+            keys.join(", ")
+        ));
+        self.group.set_visible(!keys.is_empty());
+    }
+}
+
+/// The keys of the `OVERRIDE_SECTIONS` options that the config sets.
+fn overridden_colors() -> Vec<String> {
+    with_ws(|ws| ws.config().options())
+        .into_iter()
+        // Not `Unset`: an absent `palette` or `palette_overrides` is an empty list or table.
+        .filter(|o| OVERRIDE_SECTIONS.contains(&o.section) && o.value != o.default)
+        .map(|o| o.key)
+        .collect()
 }
 
 fn section_title(option: &ConfigOption) -> &'static str {

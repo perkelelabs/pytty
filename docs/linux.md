@@ -77,7 +77,8 @@ AdwWindow "Preferences"                       one at a time; the action presents
 
 - **Preferences are generated from the schema.** `ws.config().options()` lists every option
   with its section, title, help, kind, default and value; `preferences.rs` only decides which
-  sections go on which page (Appearance, Terminal, Hotkey Window, Other) and maps each
+  sections go on which page (Appearance, Terminal, Hotkey Window, Other), leaves out
+  `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
   `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
   `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
@@ -85,8 +86,9 @@ AdwWindow "Preferences"                       one at a time; the action presents
   tables are edited in the file. Every edit is `ws.set_config(key, value)`: validated,
   written with the user's comments kept, applied at once (`ConfigReloaded`). Errors show as
   a toast in the window. On `ConfigReloaded` and `ConfigFailed` the window updates the scheme
-  pickers, the scheme cards, the open scheme page and the preview; the other rows keep what
-  they showed. After a rejected edit, a scheme picker shows the scheme in use again.
+  pickers, the scheme cards, the open scheme page, the preview and the colour override row;
+  the other rows keep what they showed. After a rejected edit, a scheme picker shows the
+  scheme in use again.
 - **Scheme list**: the window keeps one list of the schemes with their parsed colours
   (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
   it. An edit through `set_config` changes no scheme file, so the refreshes that follow
@@ -99,10 +101,17 @@ AdwWindow "Preferences"                       one at a time; the action presents
   `glib::markup_escape_text` or shown with `use-markup` off. `AdwComboRow` and
   `AdwAlertDialog` show plain text by default.
 - **Appearance page**: a sample session in the dark and the light scheme in use
-  (`Config::appearance_theme`, so the overrides are included) is at the top, then `[theme]`,
-  `[font]`, `[window]`. The `[colors]`, `[dark_colors]` and `[light_colors]` overrides are
-  at the end: they are part of `config.toml` and change the schemes in use, while the
-  Color Schemes page edits scheme files. The samples use the rules of the frame builder
+  (`Config::appearance_theme`, so the colours of `config.toml` are included) is at the top,
+  then `[theme]`, `[font]`, `[window]`. Colours are chosen through schemes: duplicate a
+  scheme or add a new one on the Color Schemes page, then edit it. The window has no rows
+  for `[colors]`, `[dark_colors]` and `[light_colors]`, also not on "Other" or in search.
+  If the config sets options of these sections (for example a config that an earlier
+  window wrote), one row below the sample names them (for example `colors.foreground`) and
+  tells that they replace the colours of the schemes in use. Its "Remove" button calls
+  `set_config(key, Unset)` for each of them, as an edit does; the row is hidden when the
+  config sets none. The row finds them in `ws.config().options()`: an option is set when
+  its value is not its default (an absent `palette` is an empty list, not `Unset`).
+  Profile colours are edited in the file. The samples use the rules of the frame builder
   (`Theme::selected`, `cursor_colors`, `ensure_contrast`), so `terminal.minimum_contrast`
   shows in this preview. A scheme page shows the scheme alone, without the config.
 - **Color Schemes page** (`color_schemes.rs`): every scheme of the scheme list as a card
