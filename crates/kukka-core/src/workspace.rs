@@ -2197,6 +2197,16 @@ mod tests {
                 .unwrap();
             let pinned = rects.panes.iter().find(|p| p.pane == first).unwrap();
             assert_eq!(pinned.rect, Rect::new(0.0, 420.0, 800.0, 180.0));
+
+            // The same layout in two steps: the pinned pane, then the tab in what is left.
+            let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+            let split = ws.pinned_rects(window, area, 0.0).unwrap();
+            assert_eq!(split.pane, *pinned);
+            assert_eq!(split.divider, rects.dividers[0]);
+            assert_eq!(split.tabs, Rect::new(0.0, 0.0, 800.0, 420.0));
+            let own = ws.tab_rects(tab.id, split.tabs, 0.0).unwrap();
+            assert_eq!(own.panes, rects.panes[..rects.panes.len() - 1]);
+            assert_eq!(own.dividers, rects.dividers[1..]);
         }
         assert_eq!(ws.busy_panes(PaneScope::Tab(snapshot.tabs[1].id)), vec![]);
 

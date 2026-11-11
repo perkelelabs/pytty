@@ -38,7 +38,7 @@ pub use kukka_vt::{
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
-    Pinned, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
+    Pinned, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
 };
 pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
 pub use palette::{PaletteError, PaletteItem, PaletteKind};
