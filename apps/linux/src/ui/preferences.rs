@@ -89,7 +89,8 @@ pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
     prefs.window.present();
 }
 
-/// The config was applied (`ConfigReloaded`): show its scheme choices and colours.
+/// The config was applied (`ConfigReloaded`) or did not load (`ConfigFailed`): show the
+/// scheme choices in effect and the colours of the scheme files.
 pub fn config_changed() {
     if let Some(prefs) = current() {
         prefs.refresh();
@@ -397,10 +398,12 @@ impl Prefs {
     }
 
     /// Writes one option; problems (validation, unreadable file) show as a toast. The
-    /// `ConfigReloaded` that follows refreshes the window.
+    /// `ConfigReloaded` that follows refreshes the window; after a problem, the refresh
+    /// here makes a scheme picker show the scheme in use again.
     pub fn set(&self, key: &str, value: ConfigValue) {
         if let Err(err) = with_ws(|ws| ws.set_config(key, value)) {
             self.toast(&err.to_string());
+            self.refresh();
         }
         if let Some(app) = KukkaApplication::get() {
             app.pump();
@@ -418,10 +421,11 @@ impl Prefs {
             }
             None => (true, true),
         };
+        // Also without a change: a picker can show a selection that `set_config` rejected.
+        for picker in &self.pickers {
+            picker.update(&list, rebuild);
+        }
         if changed {
-            for picker in &self.pickers {
-                picker.update(&list, rebuild);
-            }
             self.schemes_page.update_cards(&list);
         }
         self.schemes_page.update_detail(&list);
