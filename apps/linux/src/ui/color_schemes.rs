@@ -137,12 +137,13 @@ impl SchemesPage {
                     .build(),
             );
         }
-        self.custom.set_description(
-            list.dir
-                .as_deref()
-                .map(|dir| format!("Saved in {}", dir.display()))
-                .as_deref(),
-        );
+        // The description is Pango markup.
+        let saved_in = list
+            .dir
+            .as_deref()
+            .map(|dir| glib::markup_escape_text(&dir.to_string_lossy()))
+            .map(|dir| format!("Saved in {dir}"));
+        self.custom.set_description(saved_in.as_deref());
         self.builtin.set_visible(!names[1].is_empty());
         self.css.load(&css);
         self.names.replace(names);
@@ -410,7 +411,11 @@ impl Detail {
             row.set_sensitive(!used);
         }
         for ColorRow { color, row, button } in &self.rows {
-            row.set_subtitle(color.written(&colors).unwrap_or(unset_note(*color)));
+            // The subtitle is Pango markup.
+            row.set_subtitle(&match color.written(&colors) {
+                Some(value) => glib::markup_escape_text(value),
+                None => unset_note(*color).into(),
+            });
             // Also after a failed edit: the button shows what the file holds.
             if let Some((button, handler)) = button {
                 button.block_signal(handler);

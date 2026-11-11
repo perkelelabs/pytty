@@ -393,8 +393,14 @@ impl Prefs {
         &self.schemes_page
     }
 
+    /// Shows `message` as plain text (it can hold scheme names and paths).
     pub fn toast(&self, message: &str) {
-        self.toasts.add_toast(adw::Toast::new(message));
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .title(message)
+                .use_markup(false)
+                .build(),
+        );
     }
 
     /// Writes one option; problems (validation, unreadable file) show as a toast. The
@@ -722,6 +728,7 @@ impl SchemePicker {
         }
         self.row.set_subtitle(&match selected {
             Some(_) => self.help.clone(),
+            // `AdwComboRow` shows its subtitle without markup.
             None => format!("The scheme “{name}” is missing. Pick another one."),
         });
         self.updating.set(false);
@@ -939,7 +946,7 @@ fn config_file_group(app: &KukkaApplication) -> adw::PreferencesGroup {
         .build();
     let row = adw::ActionRow::builder()
         .title("config.toml")
-        .subtitle(path.to_string_lossy())
+        .subtitle(glib::markup_escape_text(&path.to_string_lossy()))
         .subtitle_selectable(true)
         .activatable_widget(&open)
         .build();
@@ -960,7 +967,11 @@ fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::Pre
         .title("Global Shortcut")
         .description("The shortcut is registered with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which may ask you to confirm it.")
         .build();
-    let status = adw::ActionRow::builder().title("Status").build();
+    // The status can quote the portal's error or key description, which are not markup.
+    let status = adw::ActionRow::builder()
+        .title("Status")
+        .use_markup(false)
+        .build();
     app.bind_property("hotkey-status", &status, "subtitle")
         .sync_create()
         .build();
