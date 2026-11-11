@@ -84,8 +84,14 @@ AdwWindow "Preferences"                       one at a time; the action presents
   `GtkFontDialogButton`, `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and
   tables are edited in the file. Every edit is `ws.set_config(key, value)`: validated,
   written with the user's comments kept, applied at once (`ConfigReloaded`). Errors show as
-  a toast in the window. On `ConfigReloaded` the window updates the scheme pickers, the
-  scheme cards and the preview; the other rows keep what they showed.
+  a toast in the window. On `ConfigReloaded` and `ConfigFailed` the window updates the scheme
+  pickers, the scheme cards, the open scheme page and the preview; the other rows keep what
+  they showed. After a rejected edit, a scheme picker shows the scheme in use again.
+- **Markup**: `AdwActionRow` titles and subtitles, `AdwPreferencesGroup` descriptions and
+  `AdwToast` titles parse Pango markup by default (libadwaita 1.9). Text from files and
+  programs (colour values, paths, errors, notifications) is escaped with
+  `glib::markup_escape_text` or shown with `use-markup` off. `AdwComboRow` and
+  `AdwAlertDialog` show plain text by default.
 - **Appearance page**: a sample session in the dark and the light scheme in use
   (`Config::appearance_theme`, so the overrides are included) is at the top, then `[theme]`,
   `[font]`, `[window]`. The `[colors]`, `[dark_colors]` and `[light_colors]` overrides are
@@ -101,9 +107,13 @@ AdwWindow "Preferences"                       one at a time; the action presents
   (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted after a
   confirmation: a scheme in use is first set back to the default, and the file
   (`config::delete_scheme`) goes only if that worked. Built-in schemes and `.itermcolors`
-  files are read only. The config watcher does not see `themes/`, so after a change to a
-  scheme in use the window calls `ws.reload_config()`. A scheme picker whose scheme is gone
-  shows it as "(Missing)" and writes nothing for it.
+  files are read only; their page shows swatches, and a refresh that finds other colours
+  in the file builds the page again in place. The config watcher does not see `themes/`,
+  so after a change to a scheme in use the window calls `ws.reload_config()`. An open
+  scheme page closes when its
+  scheme is gone, or when the name now belongs to another file (for example a built-in
+  scheme after the delete of a user file of the same name). A scheme picker whose scheme
+  is gone shows it as "(Missing)" and writes nothing for it.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
