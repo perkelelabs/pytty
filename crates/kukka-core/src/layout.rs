@@ -697,6 +697,46 @@ impl Tab {
         self.zoomed = !self.zoomed && self.is_split();
     }
 
+    /// Where `pane` sits in the tab: the edge it is nearest to and its share of the tab
+    /// towards that edge. `None` for a pane that fills the tab (or is not in it).
+    pub fn placement(&self, pane: PaneId) -> Option<(Direction, f32)> {
+        const EPS: f32 = 1e-4;
+        let mut rects = LayoutRects::default();
+        self.root
+            .rects(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0, &mut rects);
+        let r = rects.panes.iter().find(|p| p.pane == pane)?.rect;
+        let (full_width, full_height) = (r.width > 1.0 - EPS, r.height > 1.0 - EPS);
+        if full_width && full_height {
+            return None;
+        }
+        // A column when it spans the height (or is taller than wide), otherwise a row.
+        let column = full_height || (!full_width && r.height >= r.width);
+        Some(if column {
+            let edge = if r.x + r.width / 2.0 < 0.5 {
+                Direction::Left
+            } else {
+                Direction::Right
+            };
+            (edge, r.width)
+        } else {
+            let edge = if r.y + r.height / 2.0 < 0.5 {
+                Direction::Up
+            } else {
+                Direction::Down
+            };
+            (edge, r.height)
+        })
+    }
+
+    /// Put a pane that was pinned back into the tab, at the edge it was docked at, and
+    /// focus it.
+    fn dock(&mut self, pinned: &Pinned) {
+        let root = std::mem::replace(&mut self.root, Node::Pane(pinned.pane));
+        self.root = pinned.wrap(root);
+        self.focused = pinned.pane;
+        self.zoomed = false;
+    }
+
     /// Zoom `pane`, focusing it, or with `None` show every pane again (as tmux has its
     /// windows). Returns whether anything changed.
     pub fn set_zoom(&mut self, pane: Option<PaneId>) -> bool {
@@ -712,11 +752,86 @@ impl Tab {
     }
 }
 
-/// The tabs of one window.
+/// A pane shown in every tab of a window: docked at a window edge, outside the tabs' split
+/// trees ([`WindowLayout::pin`]). Frontends see it as the outermost split of every tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pinned {
+    pub pane: PaneId,
+    /// The divider between it and the tabs.
+    pub split: SplitId,
+    /// The window edge it is docked at.
+    pub edge: Direction,
+    /// Its share of the window towards that edge, 0..1.
+    pub share: f32,
+    /// It has the window's focus, instead of the active tab's focused pane.
+    pub focused: bool,
+}
+
+impl Pinned {
+    /// The share a pane gets when its tab does not say ([`Tab::placement`]).
+    const DEFAULT_PLACEMENT: (Direction, f32) = (Direction::Down, 0.3);
+    /// A pinned pane starts out with at most this share of the window.
+    const MAX_INITIAL_SHARE: f32 = 0.5;
+
+    pub fn new(pane: PaneId, edge: Direction, share: f32) -> Self {
+        Self {
+            pane,
+            split: SplitId::new(),
+            edge,
+            share: clamp_ratio(share),
+            focused: false,
+        }
+    }
+
+    pub fn axis(&self) -> Axis {
+        Axis::of(self.edge)
+    }
+
+    /// Whether it comes first (left or top) in its split with the tabs.
+    fn is_first(&self) -> bool {
+        matches!(self.edge, Direction::Left | Direction::Up)
+    }
+
+    /// The ratio of its split with the tabs: the share of whichever comes first.
+    pub fn ratio(&self) -> f32 {
+        if self.is_first() {
+            self.share
+        } else {
+            1.0 - self.share
+        }
+    }
+
+    fn set_ratio(&mut self, ratio: f32) -> bool {
+        let ratio = clamp_ratio(ratio);
+        let share = if self.is_first() { ratio } else { 1.0 - ratio };
+        let changed = share != self.share;
+        self.share = share;
+        changed
+    }
+
+    /// `root` and the pinned pane as one split tree.
+    fn wrap(&self, root: Node) -> Node {
+        let (first, second) = if self.is_first() {
+            (Node::Pane(self.pane), root)
+        } else {
+            (root, Node::Pane(self.pane))
+        };
+        Node::Split {
+            id: self.split,
+            axis: self.axis(),
+            ratio: self.ratio(),
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+}
+
+/// The tabs of one window, and the pane pinned to all of them if there is one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowLayout {
     tabs: Vec<Tab>,
     active: usize,
+    pinned: Option<Pinned>,
 }
 
 impl WindowLayout {
@@ -729,6 +844,7 @@ impl WindowLayout {
         Self {
             tabs: vec![tab],
             active: 0,
+            pinned: None,
         }
     }
 
@@ -737,6 +853,7 @@ impl WindowLayout {
         (!tabs.is_empty()).then(|| Self {
             active: active.min(tabs.len() - 1),
             tabs,
+            pinned: None,
         })
     }
 
@@ -757,9 +874,289 @@ impl WindowLayout {
         &mut self.tabs[self.active]
     }
 
-    /// The index of the tab holding `pane`.
+    /// The index of the tab whose split tree holds `pane`: none for the pinned pane (see
+    /// [`WindowLayout::tab_showing`]).
     pub fn tab_of(&self, pane: PaneId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.contains(pane))
+    }
+
+    /// The index of the tab `pane` is seen in: its own, or the active one for the pinned
+    /// pane.
+    pub fn tab_showing(&self, pane: PaneId) -> Option<usize> {
+        if self.is_pinned(pane) && !self.is_empty() {
+            Some(self.active)
+        } else {
+            self.tab_of(pane)
+        }
+    }
+
+    /// The pane shown in every tab, if one is pinned.
+    pub fn pinned(&self) -> Option<&Pinned> {
+        self.pinned.as_ref()
+    }
+
+    pub fn is_pinned(&self, pane: PaneId) -> bool {
+        self.pinned.is_some_and(|p| p.pane == pane)
+    }
+
+    pub fn contains(&self, pane: PaneId) -> bool {
+        self.is_pinned(pane) || self.tab_of(pane).is_some()
+    }
+
+    /// Every pane of the window: tab by tab in visual order, then the pinned pane.
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.tabs
+            .iter()
+            .flat_map(Tab::panes)
+            .chain(self.pinned.map(|p| p.pane))
+            .collect()
+    }
+
+    /// The pane with the window's focus: the pinned pane when it was focused, otherwise the
+    /// active tab's. Panics on an empty layout (see [`WindowLayout::is_empty`]).
+    pub fn focused(&self) -> PaneId {
+        match self.pinned {
+            Some(p) if p.focused => p.pane,
+            _ => self.active_tab().focused(),
+        }
+    }
+
+    /// Focus a pane, selecting its tab. The pinned pane takes the focus in whichever tab is
+    /// active.
+    pub fn focus(&mut self, pane: PaneId) -> bool {
+        if let Some(p) = self.pinned.as_mut().filter(|p| p.pane == pane) {
+            p.focused = true;
+            return true;
+        }
+        let Some(index) = self.tab_of(pane) else {
+            return false;
+        };
+        self.active = index;
+        self.focus_tabs();
+        self.tabs[index].focus(pane)
+    }
+
+    /// The focus is in the active tab (again), not in the pinned pane.
+    fn focus_tabs(&mut self) {
+        if let Some(p) = &mut self.pinned {
+            p.focused = false;
+        }
+    }
+
+    /// Tab `index` with the pinned pane in its tree, as the active tab is navigated; `None`
+    /// for other tabs and without a pinned pane.
+    fn with_pinned(&self, index: usize) -> Option<Tab> {
+        let pinned = self.pinned.filter(|_| index == self.active)?;
+        let tab = self.tabs.get(index)?;
+        Some(Tab {
+            id: tab.id,
+            root: pinned.wrap(tab.root.clone()),
+            focused: self.focused(),
+            zoomed: false,
+            title: None,
+        })
+    }
+
+    /// The flat form of tab `index`, with `title` as its display title. The pinned pane is
+    /// the outermost split of every tab.
+    pub fn snapshot(&self, index: usize, title: String) -> Option<TabSnapshot> {
+        let tab = self.tabs.get(index)?;
+        let mut snapshot = tab.snapshot(title);
+        if let Some(pinned) = &self.pinned {
+            snapshot.nodes.clear();
+            pinned
+                .wrap(tab.root.clone())
+                .flatten(None, &mut snapshot.nodes);
+            if pinned.focused && index == self.active {
+                snapshot.focused = pinned.pane;
+            }
+        }
+        Some(snapshot)
+    }
+
+    /// Pane and divider rectangles of tab `index` inside `area` ([`Tab::rects`]), the
+    /// pinned pane at its edge. A zoomed pane fills the tab's part; the pinned pane stays.
+    pub fn rects(&self, index: usize, area: Rect, gap: f32) -> Option<LayoutRects> {
+        let tab = self.tabs.get(index)?;
+        let Some(pinned) = &self.pinned else {
+            return Some(tab.rects(area, gap));
+        };
+        let (first, second, divider) = area.split(pinned.axis(), pinned.ratio(), gap);
+        let (own, rest) = if pinned.is_first() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mut out = tab.rects(rest, gap);
+        out.dividers.insert(
+            0,
+            DividerRect {
+                split: pinned.split,
+                axis: pinned.axis(),
+                rect: divider,
+                split_rect: area,
+            },
+        );
+        let at = if pinned.is_first() { 0 } else { out.panes.len() };
+        out.panes.insert(
+            at,
+            PaneRect {
+                pane: pinned.pane,
+                rect: own,
+            },
+        );
+        Some(out)
+    }
+
+    /// Whether tab `index` shows more than one pane.
+    pub fn is_split(&self, index: usize) -> bool {
+        self.pinned.is_some() || self.tabs.get(index).is_some_and(Tab::is_split)
+    }
+
+    /// The neighbour in `dir` of the focused pane of tab `index` ([`Tab::neighbor`]).
+    pub fn neighbor(&self, index: usize, dir: Direction) -> Option<PaneId> {
+        match self.with_pinned(index) {
+            Some(view) => view.neighbor(dir),
+            None => self.tabs.get(index)?.neighbor(dir),
+        }
+    }
+
+    /// Focus the neighbour in `dir` within tab `index`, if there is one.
+    pub fn focus_direction(&mut self, index: usize, dir: Direction) -> bool {
+        match self.with_pinned(index) {
+            Some(view) => view.neighbor(dir).is_some_and(|pane| self.focus(pane)),
+            None => self
+                .tabs
+                .get_mut(index)
+                .is_some_and(|tab| tab.focus_direction(dir).is_some()),
+        }
+    }
+
+    /// Focus the next (or previous) pane of tab `index` in visual order, wrapping around.
+    /// Returns whether the focus moved.
+    pub fn focus_next(&mut self, index: usize, forward: bool) -> bool {
+        match self.with_pinned(index) {
+            Some(mut view) => {
+                let before = view.focused();
+                let next = view.focus_next(forward);
+                next != before && self.focus(next)
+            }
+            None => self.tabs.get_mut(index).is_some_and(|tab| {
+                let before = tab.focused();
+                tab.focus_next(forward) != before
+            }),
+        }
+    }
+
+    /// Move the divider nearest the focused pane of tab `index` in `dir` ([`Tab::resize`]);
+    /// the pinned pane's divider when no split of the tab lies that way.
+    pub fn resize(&mut self, index: usize, dir: Direction, amount: f32) -> bool {
+        let in_pinned = index == self.active && self.pinned.is_some_and(|p| p.focused);
+        if !in_pinned
+            && self
+                .tabs
+                .get_mut(index)
+                .is_some_and(|tab| tab.resize(dir, amount))
+        {
+            return true;
+        }
+        let delta = match dir {
+            Direction::Left | Direction::Up => -amount,
+            Direction::Right | Direction::Down => amount,
+        };
+        self.pinned
+            .as_mut()
+            .filter(|p| p.axis() == Axis::of(dir))
+            .is_some_and(|p| p.set_ratio(p.ratio() + delta))
+    }
+
+    pub fn has_split(&self, split: SplitId) -> bool {
+        self.pinned.is_some_and(|p| p.split == split)
+            || self.tabs.iter().any(|tab| tab.has_split(split))
+    }
+
+    /// Set a split's ratio (a divider drag), the pinned pane's included.
+    pub fn set_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
+        if let Some(p) = self.pinned.as_mut().filter(|p| p.split == split) {
+            return p.set_ratio(ratio);
+        }
+        self.tabs.iter_mut().any(|tab| tab.set_ratio(split, ratio))
+    }
+
+    /// Zoom or unzoom the focused pane of tab `index`. The pinned pane does not zoom.
+    pub fn toggle_zoom(&mut self, index: usize) -> bool {
+        if index == self.active && self.pinned.is_some_and(|p| p.focused) {
+            return false;
+        }
+        self.tabs.get_mut(index).is_some_and(|tab| {
+            tab.toggle_zoom();
+            tab.is_split()
+        })
+    }
+
+    /// Whether pinning `pane` would leave the window without a tab: it is the only pane of
+    /// the only tab and no other pane is pinned. [`WindowLayout::pin`] then needs a pane to
+    /// take its place.
+    pub fn pin_needs_pane(&self, pane: PaneId) -> bool {
+        self.pinned.is_none()
+            && self.tabs.len() == 1
+            && !self.tabs[0].is_split()
+            && self.tabs[0].contains(pane)
+    }
+
+    /// Show `pane` in every tab: take it out of its tab and dock it at the window edge it
+    /// was nearest to, with its share of the tab (at most half the window). Its tab keeps
+    /// the focus; a tab left empty closes, or shows `replacement` when it was the only one
+    /// ([`WindowLayout::pin_needs_pane`]). A pane pinned before goes back into the tab.
+    pub fn pin(&mut self, pane: PaneId, replacement: Option<PaneId>) -> bool {
+        let Some(index) = self.tab_of(pane) else {
+            return false;
+        };
+        if self.pin_needs_pane(pane) && replacement.is_none() {
+            return false;
+        }
+        let (edge, share) = self.tabs[index]
+            .placement(pane)
+            .unwrap_or(Pinned::DEFAULT_PLACEMENT);
+        if let Some(old) = self.pinned.take() {
+            self.tabs[index].dock(&old);
+        }
+        match self.tabs[index].close(pane) {
+            Some(Closed::Pane { .. }) => {}
+            Some(Closed::Tab) if self.tabs.len() > 1 => {
+                self.take_tab(index);
+            }
+            Some(Closed::Tab) => match replacement {
+                Some(new) => self.tabs[index].set_root(Node::Pane(new)),
+                None => return false,
+            },
+            None => return false,
+        }
+        self.pinned = Some(Pinned::new(
+            pane,
+            edge,
+            share.min(Pinned::MAX_INITIAL_SHARE),
+        ));
+        true
+    }
+
+    /// Put the pinned pane back into the active tab, at the edge it was docked at, and
+    /// focus it there. Returns it.
+    pub fn unpin(&mut self) -> Option<PaneId> {
+        if self.is_empty() {
+            return None;
+        }
+        let pinned = self.pinned.take()?;
+        self.tabs[self.active].dock(&pinned);
+        Some(pinned.pane)
+    }
+
+    /// Restore a pinned pane (a saved window).
+    pub fn set_pinned(&mut self, pinned: Pinned) {
+        self.pinned = Some(Pinned {
+            focused: false,
+            ..pinned
+        });
     }
 
     pub fn tab_index(&self, id: TabId) -> Option<usize> {
@@ -782,7 +1179,9 @@ impl WindowLayout {
         self.take_tab(index).map(|tab| tab.panes())
     }
 
-    /// Remove tab `index` with its panes intact, to insert it elsewhere.
+    /// Remove tab `index` with its panes intact, to insert it elsewhere. When it was the
+    /// last tab, the pinned pane (if any) becomes the window's tab instead of closing with
+    /// it.
     pub fn take_tab(&mut self, index: usize) -> Option<Tab> {
         if index >= self.tabs.len() {
             return None;
@@ -790,6 +1189,11 @@ impl WindowLayout {
         let tab = self.tabs.remove(index);
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
+        }
+        if self.tabs.is_empty()
+            && let Some(pinned) = self.pinned.take()
+        {
+            self.tabs.push(Tab::new(pinned.pane));
         }
         Some(tab)
     }
@@ -799,6 +1203,7 @@ impl WindowLayout {
         let index = index.min(self.tabs.len());
         self.tabs.insert(index, tab);
         self.active = index;
+        self.focus_tabs();
         index
     }
 
@@ -809,23 +1214,30 @@ impl WindowLayout {
     /// Close a pane; an emptied tab is removed. Returns the pane to focus next, if any is
     /// left in this window.
     pub fn close_pane(&mut self, pane: PaneId) -> Option<PaneId> {
+        if self.is_pinned(pane) {
+            self.pinned = None;
+            return (!self.is_empty()).then(|| self.focused());
+        }
         let index = self.tab_of(pane)?;
         match self.tabs[index].close(pane)? {
             Closed::Pane { focus } => Some(focus),
             Closed::Tab => {
                 self.close_tab(index);
-                (!self.is_empty()).then(|| self.active_tab().focused())
+                (!self.is_empty()).then(|| self.focused())
             }
         }
     }
 
+    /// Select tab `index`. Switching tabs takes the focus out of the pinned pane.
     pub fn select_tab(&mut self, index: usize) -> bool {
-        if index < self.tabs.len() {
-            self.active = index;
-            true
-        } else {
-            false
+        if index >= self.tabs.len() {
+            return false;
         }
+        if index != self.active {
+            self.active = index;
+            self.focus_tabs();
+        }
+        true
     }
 
     /// `n` is 1-based; 0 selects the last tab (as the `select_tab` action does).
@@ -841,11 +1253,12 @@ impl WindowLayout {
     pub fn cycle_tab(&mut self, forward: bool) {
         let len = self.tabs.len();
         if len > 0 {
-            self.active = if forward {
+            let next = if forward {
                 (self.active + 1) % len
             } else {
                 (self.active + len - 1) % len
             };
+            self.select_tab(next);
         }
     }
 
