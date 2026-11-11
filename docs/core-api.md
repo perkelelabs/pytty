@@ -905,23 +905,33 @@ resolved `Theme` via `config.theme(system_appearance, profile)`;
 `config.appearance_theme(appearance, profile)` gives the theme of one appearance whatever
 `theme.appearance` says (a preview of both schemes in use).
 
-Scheme editors: `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
-`config::scheme_theme(...) -> Theme` read one scheme alone (no `[colors]` overrides).
+Scheme editors: `config::load_color_schemes(themes_dir) -> Vec<(SchemeInfo, ColorScheme)>`
+is `color_schemes` with the colours of each scheme, and reads each file one time. A name
+resolves as in the config: `<name>.toml`, else `<name>.itermcolors`, else the built-in
+scheme. When that file does not load, the name is not in the list. Of a `ColorScheme`,
+`variant(appearance) -> &ColorLayer` is what the file sets, and `theme(appearance) ->
+Theme` is the colours of that variant alone over kukka's defaults (no `[colors]`
+overrides). `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
+`config::scheme_theme(...) -> Theme` do the same for one scheme by name.
 `config::SchemeColor` names one colour of a scheme (`Foreground`, `Background`, `Cursor`,
 `CursorText`, `Selection`, `SelectionText`, `Ansi(0..16)`): `written(&colors)` is what the
 file sets, `resolve(&theme)` is the colour as drawn on plain text. The `Theme` methods
-`text_index` (bold is bright), `selected` and `cursor_colors` hold the rules that the frame
-builder also uses. `config::create_scheme(&themes_dir, name, &colors)` writes a new
-`<name>.toml` and refuses a name that `config::check_new_scheme` refuses: a built-in name,
-or any `<name>.toml` / `<name>.itermcolors` file, readable or not.
-`config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir, name,
-SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme` removes
-the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
+`text_index` (bold is bright), `selected`, `cursor_colors` and `ensure_contrast`
+(`minimum_contrast`) hold the rules that the frame builder uses. A scheme theme has the
+default `minimum_contrast` of 1.0 (off): set it from the config for a preview.
+`config::create_scheme(&themes_dir, name, &colors)` writes a new `<name>.toml` and refuses
+a name that `config::check_new_scheme` refuses: a built-in name, or any `<name>.toml` /
+`<name>.itermcolors` file, readable or not. When the write fails, no part of the file
+stays. `config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir,
+name, SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme`
+removes the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
 `config::check_scheme_name(name)` accepts the same names on every platform: not empty, no
 leading dot, no control character and none of `/ \ : < > " | ? *`. `color_schemes` leaves
-out files with other names. Then call `Workspace::reload_config` if the scheme is in
-use. The TOML format holds one variant, so a copy of an iTerm2 preset with light and dark
-colours keeps one of them.
+out files with other names. `config.uses_scheme(name)` tells whether `theme.dark`,
+`theme.light` or the `dark_theme` / `light_theme` of a profile names the scheme. The config
+reads these schemes when it loads, so after a change to such a file call
+`Workspace::reload_config`. The TOML format holds one variant, so a copy of an iTerm2
+preset with light and dark colours keeps one of them.
 
 ### Links and semantic history
 
