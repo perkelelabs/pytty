@@ -28,7 +28,9 @@ config; GTK mirrors it:
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
-| `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios |
+| `src/ui/tab.rs` | `TabContent`: one core tab; places its panes and dividers at `Workspace::tab_rects` |
+| `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the pinned pane at `Workspace::pinned_rects`, the tab view in the rest |
+| `src/ui/split.rs` | `PaneView` (terminal in a `GtkGraphicsOffload`) and `Divider` (line + grip, drags set split ratios), shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
@@ -50,11 +52,38 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
       AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
       GtkSearchBar                             find: entry, "n of m", regex and case toggles, previous/next
       AdwToastOverlay
-        AdwTabView                             pages mirror core tabs; its own shortcuts are disabled
-          TabContent                           one per core TabId
-            GtkGraphicsOffload > TerminalWidget    one per core PaneId, at layout_rects
-            GtkSeparator + grip                    one per split, drag -> set_split_ratio
+        PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
+          AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
+            TabContent                         one per core TabId
+              GtkGraphicsOffload > TerminalWidget  one per core PaneId of the tab, at tab_rects
+              GtkSeparator + grip                  one per split, drag -> set_split_ratio
+          GtkGraphicsOffload > TerminalWidget  the pinned pane (pin_pane), if any
+          GtkSeparator + grip                  between it and the tabs, drag -> set_split_ratio
 ```
+
+### Pinned pane
+
+`pin_pane` (Show Pane in All Tabs) shows one pane in every tab of a window. The core puts it
+in every tab's snapshot as the outermost split; a GTK widget has one parent, so the frontend
+shows it once, outside the tab view:
+
+- `KukkaWindow::sync` reads `WindowSnapshot::pinned` and the root split of the first tab
+  (the pinned divider's id and axis) and hands them to `PinnedSplit`; every `TabContent`
+  skips that split and pane. `PinnedSplit` allocates the pane and divider from
+  `Workspace::pinned_rects` and gives `PinnedRects::tabs` to the tab view; each `TabContent`
+  lays its own panes out there with `Workspace::tab_rects` (a zoomed pane fills it).
+- Switching tabs (from the core or by clicking, before the core round trip) does not touch
+  the pinned view: nothing is reparented, unrealized or redrawn.
+- Pinning and unpinning move the pane's `PaneView` (terminal, renderer, frame, IME state)
+  between its `TabContent` and `PinnedSplit`; so does pinning another pane (they swap) and
+  closing the last tab (the core turns the pinned pane into the window's tab).
+- A tab moved to another window (drag, drag-out, "Move to New Window") takes only its own
+  panes; the pinned pane stays, as in the core.
+- The tab overview's thumbnails show the tabs' own panes; the pinned pane is hidden with
+  the rest of the window while the overview is open.
+- Focus follows `Workspace::focused_pane(window)`, which is the pinned pane when it has the
+  focus; it is dimmed like any other unfocused pane. Its status never marks a tab (it is in
+  none, and always in view); a tab that gains or loses panes refreshes its indicator.
 
 Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
 `ws.actions()` and their core shortcuts) and `AdwAboutDialog`.
@@ -164,7 +193,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt
   on `ConfigReloaded`. Preferences (`ctrl+,`), Keyboard Shortcuts, Command Palette, Find in
   All Panes and Toggle Hotkey Window are core actions that come back as
-  `WorkspaceEvent::Ui`; the frontend only shows the UI. Frontend-only items: About, Move to
+  `WorkspaceEvent::Ui`; the frontend only shows the UI. Toggles (`menus::TOGGLES`:
+  `toggle_zoom`, `pin_pane`) are stateful window actions (`win.toggle-zoom`, `win.pin-pane`)
+  that perform the core action; every sync sets their check mark and sensitivity from
+  `action_info` for the focused pane. Frontend-only items: About, Move to
   New Window, the tab overview button.
 - **Command palette** (`palette.rs`, Ctrl+Shift+P): the core's `palette_items(query)`
   (enabled actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
@@ -217,7 +249,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
-- **Dim inactive panes.** Panes other than the tab's focused one get a background veil of
+- **Dim inactive panes.** Panes other than the focused one (the pinned pane included) get a background veil of
   `window.dim_inactive_panes` opacity (0 turns it off).
 - **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
   set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer. Badges and the visual
@@ -361,6 +393,7 @@ them, everything else lints clean. Deferred while the repository is private.
 scripts/linux.sh test                        # unit tests (workspace) + desktop-file-validate
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
+scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
 scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
 scripts/linux.sh screenshot prefs "" light   # schema-generated preferences (light style)
 scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
