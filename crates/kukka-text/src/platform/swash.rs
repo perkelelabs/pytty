@@ -7,7 +7,8 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Format, Transform, Vector};
 
 use crate::raster::{
-    BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW, synthetic_bold_width,
+    BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, SYNTHETIC_ITALIC_SKEW,
+    synthetic_bold_width,
 };
 use crate::{Error, colr};
 
@@ -29,13 +30,19 @@ impl Rasterizer for SwashRasterizer {
     type Face = SwashFace;
 
     fn new() -> Result<Self, Error> {
-        Ok(Self { context: ScaleContext::new() })
+        Ok(Self {
+            context: ScaleContext::new(),
+        })
     }
 
     fn load_face(&mut self, source: &FaceSource<'_>) -> Result<Self::Face, Error> {
-        let font = swash::FontRef::from_index(source.data.as_ref(), source.index as usize).ok_or(Error::InvalidFont)?;
-        let skrifa_font = FontRef::from_index(source.data.as_ref(), source.index).map_err(|_| Error::InvalidFont)?;
-        let location = skrifa_font.axes().location(source.variations.iter().copied());
+        let font = swash::FontRef::from_index(source.data.as_ref(), source.index as usize)
+            .ok_or(Error::InvalidFont)?;
+        let skrifa_font = FontRef::from_index(source.data.as_ref(), source.index)
+            .map_err(|_| Error::InvalidFont)?;
+        let location = skrifa_font
+            .axes()
+            .location(source.variations.iter().copied());
         Ok(SwashFace {
             data: source.data.clone(),
             offset: font.offset,
@@ -47,19 +54,45 @@ impl Rasterizer for SwashRasterizer {
         })
     }
 
-    fn rasterize(&mut self, face: &SwashFace, glyph: u32, size: f32, options: RasterOptions) -> Option<GlyphBitmap> {
-        let skew = if face.synthetic_italic { SYNTHETIC_ITALIC_SKEW } else { 0.0 };
+    fn rasterize(
+        &mut self,
+        face: &SwashFace,
+        glyph: u32,
+        size: f32,
+        options: RasterOptions,
+    ) -> Option<GlyphBitmap> {
+        let skew = if face.synthetic_italic {
+            SYNTHETIC_ITALIC_SKEW
+        } else {
+            0.0
+        };
         if options.color {
             let font = FontRef::from_index(face.data.as_ref(), face.index).ok()?;
-            if let Some(bitmap) = colr::paint(&font, LocationRef::from(&face.location), glyph, size, skew) {
+            if let Some(bitmap) =
+                colr::paint(&font, LocationRef::from(&face.location), glyph, size, skew)
+            {
                 return Some(bitmap);
             }
         }
-        let font = swash::FontRef { data: face.data.as_ref(), offset: face.offset, key: face.key };
+        let font = swash::FontRef {
+            data: face.data.as_ref(),
+            offset: face.offset,
+            key: face.key,
+        };
         let coords: Vec<i16> = face.location.coords().iter().map(|c| c.to_bits()).collect();
-        let mut scaler = self.context.builder(font).size(size).hint(!options.color).normalized_coords(&coords).build();
+        let mut scaler = self
+            .context
+            .builder(font)
+            .size(size)
+            .hint(!options.color)
+            .normalized_coords(&coords)
+            .build();
         let sources: &[Source] = if options.color {
-            &[Source::ColorBitmap(StrikeWith::BestFit), Source::ColorOutline(0), Source::Outline]
+            &[
+                Source::ColorBitmap(StrikeWith::BestFit),
+                Source::ColorOutline(0),
+                Source::Outline,
+            ]
         } else {
             &[Source::Outline, Source::Bitmap(StrikeWith::BestFit)]
         };
@@ -75,7 +108,8 @@ impl Rasterizer for SwashRasterizer {
         }
         // Stretched before the synthetic italic skew.
         let stretch = (options.x_scale != 1.0).then(|| Transform::scale(options.x_scale, 1.0));
-        let italic = (skew != 0.0).then(|| Transform::skew(Angle::from_radians(skew.atan()), Angle::ZERO));
+        let italic =
+            (skew != 0.0).then(|| Transform::skew(Angle::from_radians(skew.atan()), Angle::ZERO));
         render.transform(match (stretch, italic) {
             (Some(stretch), Some(italic)) => Some(stretch.then(&italic)),
             (stretch, italic) => stretch.or(italic),

@@ -27,19 +27,35 @@ impl PaneRenderer {
         let offscreen = std::env::var("KUKKA_RENDER").is_ok_and(|v| v == "offscreen");
         if !offscreen {
             match Renderer::new(SurfaceTarget::Dmabuf, size_px, scale, font.clone()) {
-                Ok(renderer) => return Ok(Self { renderer, output: Output::Dmabuf(Arc::default()) }),
-                Err(err) => glib::g_info!("kukka", "dmabuf rendering unavailable ({err}); using offscreen"),
+                Ok(renderer) => {
+                    return Ok(Self {
+                        renderer,
+                        output: Output::Dmabuf(Arc::default()),
+                    });
+                }
+                Err(err) => glib::g_info!(
+                    "kukka",
+                    "dmabuf rendering unavailable ({err}); using offscreen"
+                ),
             }
         }
         let renderer = Renderer::new(SurfaceTarget::Offscreen, size_px, scale, font)?;
-        Ok(Self { renderer, output: Output::Offscreen })
+        Ok(Self {
+            renderer,
+            output: Output::Offscreen,
+        })
     }
 
     pub fn is_dmabuf(&self) -> bool {
         matches!(self.output, Output::Dmabuf(_))
     }
 
-    pub fn resize(&mut self, size_px: (u32, u32), scale: f32, padding: f32) -> Result<(), RenderError> {
+    pub fn resize(
+        &mut self,
+        size_px: (u32, u32),
+        scale: f32,
+        padding: f32,
+    ) -> Result<(), RenderError> {
         self.renderer.set_padding(Padding::uniform(padding));
         self.renderer.resize(size_px.0, size_px.1, scale)
     }
@@ -68,7 +84,10 @@ impl PaneRenderer {
         self.renderer.render(frame).map_err(|e| e.to_string())?;
         match &self.output {
             Output::Dmabuf(released) => {
-                let dmabuf = self.renderer.dmabuf().ok_or("renderer produced no dmabuf")?;
+                let dmabuf = self
+                    .renderer
+                    .dmabuf()
+                    .ok_or("renderer produced no dmabuf")?;
                 let display = gdk::Display::default().ok_or("no display")?;
                 let released = released.clone();
                 // SAFETY: the renderer keeps the fd open and the buffer untouched until
@@ -85,7 +104,9 @@ impl PaneRenderer {
                         .set_fd(0, dmabuf.fd)
                         .set_stride(0, dmabuf.stride)
                         .set_offset(0, dmabuf.offset)
-                        .build_with_release_func(move || released.lock().expect("not poisoned").push(dmabuf.id))
+                        .build_with_release_func(move || {
+                            released.lock().expect("not poisoned").push(dmabuf.id)
+                        })
                 }
                 .map_err(|e| {
                     self.renderer.release_dmabuf(dmabuf.id);

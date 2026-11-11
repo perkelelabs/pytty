@@ -1019,7 +1019,10 @@ mod tests {
         assert!(window.select_tab_number(1));
         assert_eq!(window.add_tab(c), 2);
         assert_eq!(window.active_index(), 2);
-        assert_eq!(window.tabs().iter().map(Tab::focused).collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(
+            window.tabs().iter().map(Tab::focused).collect::<Vec<_>>(),
+            [a, b, c]
+        );
     }
 
     #[test]

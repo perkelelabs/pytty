@@ -5,7 +5,8 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    let served = kukka_pty::flatpak::socket_from_args(std::env::args_os().skip(1)).and_then(kukka_pty::flatpak::serve);
+    let served = kukka_pty::flatpak::socket_from_args(std::env::args_os().skip(1))
+        .and_then(kukka_pty::flatpak::serve);
     match served {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {

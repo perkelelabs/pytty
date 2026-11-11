@@ -59,15 +59,23 @@ mod macos {
         NSWindowOcclusionState, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    #[allow(deprecated, reason = "ScreenCaptureKit needs a permission; capturing our own window does not")]
+    #[allow(
+        deprecated,
+        reason = "ScreenCaptureKit needs a permission; capturing our own window does not"
+    )]
     use objc2_core_graphics::CGWindowListCreateImage;
-    use objc2_core_graphics::{CGColor, CGDataProvider, CGImage, CGWindowImageOption, CGWindowListOption};
+    use objc2_core_graphics::{
+        CGColor, CGDataProvider, CGImage, CGWindowImageOption, CGWindowListOption,
+    };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
     use objc2_metal::{
-        MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable,
-        MTLLoadAction, MTLRenderPassDescriptor, MTLStoreAction,
+        MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
+        MTLDrawable, MTLLoadAction, MTLRenderPassDescriptor, MTLStoreAction,
     };
-    use objc2_quartz_core::{CACurrentMediaTime, CALayer, CAMetalDrawable, CAMetalLayer, CATransaction, kCAGravityTopLeft};
+    use objc2_quartz_core::{
+        CACurrentMediaTime, CALayer, CAMetalDrawable, CAMetalLayer, CATransaction,
+        kCAGravityTopLeft,
+    };
 
     use super::support;
 
@@ -83,7 +91,10 @@ mod macos {
     impl Pane {
         fn pixels(&self) -> (u32, u32) {
             let size = self.window.contentView().unwrap().frame().size;
-            ((size.width * self.scale) as u32, (size.height * self.scale) as u32)
+            (
+                (size.width * self.scale) as u32,
+                (size.height * self.scale) as u32,
+            )
         }
 
         /// A full screen of coloured code sized to the current window.
@@ -132,17 +143,30 @@ mod macos {
         app.finishLaunching();
         window.orderFrontRegardless();
         pump(0.5);
-        let visible = window.occlusionState().contains(NSWindowOcclusionState::Visible);
+        let visible = window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible);
         println!("window visible (not occluded): {visible}");
 
         let size = view.frame().size;
         let px = ((size.width * scale) as u32, (size.height * scale) as u32);
         // SAFETY: the layer outlives the renderer (both in `Pane`, the renderer dropped first).
-        let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&*layer).cast()) });
+        let target =
+            SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&*layer).cast()) });
         let mut renderer = Renderer::new(target, px, scale as f32, FontConfig::default()).unwrap();
         renderer.set_padding(Padding::uniform(8.0));
-        let mut pane = Pane { window, layer, renderer, scale };
-        println!("window {}x{} pt at {scale}x, cell {:?}", size.width, size.height, pane.renderer.cell_size());
+        let mut pane = Pane {
+            window,
+            layer,
+            renderer,
+            scale,
+        };
+        println!(
+            "window {}x{} pt at {scale}x, cell {:?}",
+            size.width,
+            size.height,
+            pane.renderer.cell_size()
+        );
 
         // Warm up: glyph atlas, pipelines, drawables.
         let mut frame = pane.frame();
@@ -156,7 +180,12 @@ mod macos {
             streaming(&mut pane, &mut frame);
         }
         if section("resize") {
-            for mode in [Resize::NoRedraw, Resize::Async, Resize::NextRefresh, Resize::Transaction] {
+            for mode in [
+                Resize::NoRedraw,
+                Resize::Async,
+                Resize::NextRefresh,
+                Resize::Transaction,
+            ] {
                 resizing(&mut pane, mode, Backdrop::Magenta);
             }
             resizing(&mut pane, Resize::NextRefresh, Backdrop::Terminal);
@@ -164,7 +193,10 @@ mod macos {
         drop(pane.renderer);
         if section("panes") {
             panes(&pane.window);
-            pane.window.contentView().unwrap().setLayer(Some(&pane.layer));
+            pane.window
+                .contentView()
+                .unwrap()
+                .setLayer(Some(&pane.layer));
         }
         if section("latency") {
             let keystrokes = Some(Duration::from_millis(40));
@@ -183,7 +215,12 @@ mod macos {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
         let mode = unsafe { NSDefaultRunLoopMode };
-        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
+        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&until),
+            mode,
+            true,
+        ) {
             app.sendEvent(&event);
         }
     }
@@ -277,15 +314,24 @@ mod macos {
         let bg = support::theme::BG;
         let (r, g, b) = match backdrop {
             Backdrop::Magenta => (1.0, 0.0, 1.0),
-            Backdrop::Terminal => (bg.r as f64 / 255.0, bg.g as f64 / 255.0, bg.b as f64 / 255.0),
+            Backdrop::Terminal => (
+                bg.r as f64 / 255.0,
+                bg.g as f64 / 255.0,
+                bg.b as f64 / 255.0,
+            ),
         };
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        pane.layer.setBackgroundColor(Some(&CGColor::new_srgb(r, g, b, 1.0)));
+        pane.layer
+            .setBackgroundColor(Some(&CGColor::new_srgb(r, g, b, 1.0)));
         CATransaction::commit();
         set_layer(&pane.layer, true, mode == Resize::Transaction);
         let id = pane.window.windowNumber() as u32;
-        let fps = pane.window.screen().map_or(60, |s| s.maximumFramesPerSecond()).max(1);
+        let fps = pane
+            .window
+            .screen()
+            .map_or(60, |s| s.maximumFramesPerSecond())
+            .max(1);
         let refresh = Duration::from_secs_f64(1.0 / fps as f64);
         let stop = AtomicBool::new(false);
         let samples = Mutex::new(Vec::new());
@@ -330,10 +376,22 @@ mod macos {
         let samples = samples.into_inner().unwrap();
         let per_step: Vec<Vec<Corner>> = starts
             .windows(2)
-            .map(|span| samples.iter().filter(|(t, _)| *t > span[0] && *t <= span[1]).map(|&(_, c)| c).collect())
+            .map(|span| {
+                samples
+                    .iter()
+                    .filter(|(t, _)| *t > span[0] && *t <= span[1])
+                    .map(|&(_, c)| c)
+                    .collect()
+            })
             .collect();
-        let gaps = per_step.iter().filter(|step| step.contains(&Corner::Gap)).count();
-        let stale = per_step.iter().filter(|step| step.last() != Some(&Corner::Painted)).count();
+        let gaps = per_step
+            .iter()
+            .filter(|step| step.contains(&Corner::Gap))
+            .count();
+        let stale = per_step
+            .iter()
+            .filter(|step| step.last() != Some(&Corner::Painted))
+            .count();
         let other = samples.iter().filter(|(_, c)| *c == Corner::Other).count();
         println!(
             "resize, {mode:?}, {backdrop:?} backdrop: gap caught in {gaps}/{steps} steps, not painted 60 ms later in {stale}/{steps} ({} captures, {other} unrecognised)",
@@ -353,14 +411,17 @@ mod macos {
     /// The window as the window server composites it: width, height, row stride, bytes per
     /// pixel and the pixels.
     fn capture(id: u32) -> Option<(usize, usize, usize, usize, Vec<u8>)> {
-        let options = CGWindowImageOption::BoundsIgnoreFraming | CGWindowImageOption::BestResolution;
+        let options =
+            CGWindowImageOption::BoundsIgnoreFraming | CGWindowImageOption::BestResolution;
         let null = CGRect::new(CGPoint::new(f64::INFINITY, f64::INFINITY), CGSize::ZERO);
         #[allow(deprecated)]
-        let image = CGWindowListCreateImage(null, CGWindowListOption::OptionIncludingWindow, id, options)?;
+        let image =
+            CGWindowListCreateImage(null, CGWindowListOption::OptionIncludingWindow, id, options)?;
         let (w, h) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
         let stride = CGImage::bytes_per_row(Some(&image));
         let bpp = CGImage::bits_per_pixel(Some(&image)) / 8;
-        let data = CGImage::data_provider(Some(&image)).and_then(|p| CGDataProvider::data(Some(&p)))?;
+        let data =
+            CGImage::data_provider(Some(&image)).and_then(|p| CGDataProvider::data(Some(&p)))?;
         Some((w, h, stride, bpp, data.to_vec()))
     }
 
@@ -398,11 +459,16 @@ mod macos {
         for i in 0..4 {
             let layer = CAMetalLayer::new();
             layer.setContentsScale(scale);
-            layer.setFrame(CGRect::new(CGPoint::new((i % 2) as f64 * w, (i / 2) as f64 * h), CGSize::new(w, h)));
+            layer.setFrame(CGRect::new(
+                CGPoint::new((i % 2) as f64 * w, (i / 2) as f64 * h),
+                CGSize::new(w, h),
+            ));
             root.addSublayer(&layer);
             let px = ((w * scale) as u32, (h * scale) as u32);
             // SAFETY: the layers outlive their renderers (dropped together, renderer first).
-            let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&*layer).cast()) });
+            let target = SurfaceTarget::MetalLayer(unsafe {
+                MetalLayer::new(NonNull::from(&*layer).cast())
+            });
             let renderer = Renderer::new(target, px, scale as f32, FontConfig::default()).unwrap();
             let (cols, rows) = renderer.grid_size_for(px.0, px.1);
             panes.push((renderer, support::busy_scene(cols, rows), layer));
@@ -442,7 +508,11 @@ mod macos {
     /// timestamped by Metal's presented handler. `pace` idles between frames like typing;
     /// `None` presents back to back like streaming output.
     fn present_latency(layer: &CAMetalLayer, present: Present, pace: Option<Duration>) {
-        set_layer(layer, present != Present::NoVsync, present == Present::Transaction);
+        set_layer(
+            layer,
+            present != Present::NoVsync,
+            present == Present::Transaction,
+        );
         let device = layer.device().expect("set by wgpu");
         let queue = device.newCommandQueue().unwrap();
         // (committed, presented) in host seconds; presented 0 means dropped (replaced).
@@ -462,16 +532,25 @@ mod macos {
             attachment.setLoadAction(MTLLoadAction::Clear);
             attachment.setStoreAction(MTLStoreAction::Store);
             let shade = if i % 2 == 0 { 0.1 } else { 0.15 };
-            attachment.setClearColor(MTLClearColor { red: shade, green: shade, blue: shade, alpha: 1.0 });
+            attachment.setClearColor(MTLClearColor {
+                red: shade,
+                green: shade,
+                blue: shade,
+                alpha: 1.0,
+            });
             let buffer = queue.commandBuffer().unwrap();
-            buffer.renderCommandEncoderWithDescriptor(&pass).unwrap().endEncoding();
+            buffer
+                .renderCommandEncoderWithDescriptor(&pass)
+                .unwrap()
+                .endEncoding();
             let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
             let committed = CACurrentMediaTime();
             let results = times.clone();
-            let handler = RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
-                let presented = unsafe { drawable.as_ref() }.presentedTime();
-                results.lock().unwrap().push((committed, presented));
-            });
+            let handler =
+                RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                    let presented = unsafe { drawable.as_ref() }.presentedTime();
+                    results.lock().unwrap().push((committed, presented));
+                });
             unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&handler)) };
             if present == Present::Transaction {
                 CATransaction::begin();
@@ -492,13 +571,30 @@ mod macos {
         let mut times = times.lock().unwrap().clone();
         times.sort_by(|a, b| a.0.total_cmp(&b.0));
         let shown: Vec<f64> = times.iter().filter(|t| t.1 > 0.0).map(|t| t.1).collect();
-        let latency = times.iter().filter(|t| t.1 > 0.0).map(|t| Duration::from_secs_f64(t.1 - t.0)).collect();
-        let mode = if pace.is_some() { "keystroke pace" } else { "back to back" };
+        let latency = times
+            .iter()
+            .filter(|t| t.1 > 0.0)
+            .map(|t| Duration::from_secs_f64(t.1 - t.0))
+            .collect();
+        let mode = if pace.is_some() {
+            "keystroke pace"
+        } else {
+            "back to back"
+        };
         let dropped = frames - shown.len();
-        stats(&format!("present {present:?}, commit to on screen ({mode}, {dropped} not shown)"), latency);
-        stats(&format!("present {present:?}, nextDrawable ({mode})"), acquire);
+        stats(
+            &format!("present {present:?}, commit to on screen ({mode}, {dropped} not shown)"),
+            latency,
+        );
+        stats(
+            &format!("present {present:?}, nextDrawable ({mode})"),
+            acquire,
+        );
         if pace.is_none() {
-            let intervals = shown.windows(2).map(|w| Duration::from_secs_f64(w[1] - w[0])).collect();
+            let intervals = shown
+                .windows(2)
+                .map(|w| Duration::from_secs_f64(w[1] - w[0]))
+                .collect();
             stats("display interval between shown frames", intervals);
         }
     }

@@ -185,7 +185,11 @@ pub(crate) trait Backend: Send {
     fn resize_grid(&mut self, cols: u16, rows: u16, row_capacity: u32);
 
     /// Writes the sRGB + alpha backgrounds (a texel per cell) of the rows from `first` on.
-    fn upload_backgrounds(&mut self, first: u16, rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>);
+    fn upload_backgrounds(
+        &mut self,
+        first: u16,
+        rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>,
+    );
 
     /// Writes the quads of the row slots from `first` on (at most `row_capacity` each).
     fn upload_slots(&mut self, first: u32, slots: &mut dyn ExactSizeIterator<Item = &[Quad]>);
@@ -352,8 +356,13 @@ pub(crate) fn premultiply_linear(rgba: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     #[test]
     fn premultiplies_in_linear_light() {
-        assert_eq!(super::premultiply_linear(&[10, 20, 30, 255]), None, "opaque images upload as they are");
-        let out = super::premultiply_linear(&[255, 0, 0, 0, 255, 255, 255, 128, 10, 20, 30, 255]).unwrap();
+        assert_eq!(
+            super::premultiply_linear(&[10, 20, 30, 255]),
+            None,
+            "opaque images upload as they are"
+        );
+        let out = super::premultiply_linear(&[255, 0, 0, 0, 255, 255, 255, 128, 10, 20, 30, 255])
+            .unwrap();
         // Transparent red becomes nothing; half-covered white is half the light (sRGB 188).
         assert_eq!(out, [0, 0, 0, 0, 188, 188, 188, 128, 10, 20, 30, 255]);
     }

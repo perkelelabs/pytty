@@ -12,8 +12,13 @@ pub(super) fn system_contrast(factory: &IDWriteFactory2) -> TextContrast {
         return TextContrast::default();
     };
     let gamma = unsafe { params.GetGamma() };
-    let enhanced_contrast = params.cast::<IDWriteRenderingParams1>().map_or(1.0, |p| unsafe { p.GetGrayscaleEnhancedContrast() });
-    TextContrast { gamma_ratios: gamma_ratios(gamma), enhanced_contrast }
+    let enhanced_contrast = params
+        .cast::<IDWriteRenderingParams1>()
+        .map_or(1.0, |p| unsafe { p.GetGrayscaleEnhancedContrast() });
+    TextContrast {
+        gamma_ratios: gamma_ratios(gamma),
+        enhanced_contrast,
+    }
 }
 
 /// DirectWrite's alpha correction constants for a display gamma, from Windows Terminal's
@@ -37,7 +42,12 @@ fn gamma_ratios(gamma: f32) -> [f32; 4] {
     // Gamma 1.0 to 2.2 in steps of 0.1.
     let row = RATIOS[((gamma * 10.0).round() as i32).clamp(10, 22) as usize - 10];
     let (norm13, norm24) = (65536.0 / (255.0 * 255.0), 256.0 / 255.0);
-    [norm13 * row[0], norm24 * row[1], norm13 * row[2], norm24 * row[3]]
+    [
+        norm13 * row[0],
+        norm24 * row[1],
+        norm13 * row[2],
+        norm24 * row[3],
+    ]
 }
 
 #[cfg(test)]
@@ -47,7 +57,13 @@ mod tests {
         // Its documented defaults for gamma 1.8.
         let expected = [0.148_054_42_f32, -0.894_594_6, 1.475_908, -0.324_668_26];
         let ratios = super::gamma_ratios(1.8);
-        assert!(ratios.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "{ratios:?}");
+        assert!(
+            ratios
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-5),
+            "{ratios:?}"
+        );
         assert_eq!(super::gamma_ratios(1.0), [0.0; 4]);
     }
 }

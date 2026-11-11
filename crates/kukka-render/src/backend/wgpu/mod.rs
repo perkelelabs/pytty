@@ -18,8 +18,8 @@ use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 
-pub(crate) use gpu::window_adapter;
 use gpu::Gpu;
+pub(crate) use gpu::window_adapter;
 
 /// GPU errors raised on this thread while the scope is open (see [`Backend::error_scope`]).
 pub(crate) struct ErrorScope(Option<[wgpu::ErrorScopeGuard; 3]>);
@@ -33,7 +33,12 @@ impl ErrorScope {
     /// Closes the scope; the first error raised while it was open.
     pub fn finish(self) -> Option<String> {
         // Innermost first.
-        self.0?.into_iter().rev().filter_map(|scope| ready(scope.pop())).map(|error| error.to_string()).next()
+        self.0?
+            .into_iter()
+            .rev()
+            .filter_map(|scope| ready(scope.pop()))
+            .map(|error| error.to_string())
+            .next()
     }
 }
 
@@ -50,15 +55,23 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
 
 /// Creates the device windows use with every pipeline compiled (see [`crate::warm_up`]).
 pub(crate) fn warm_up() -> Result<(), RenderError> {
-    Gpu::warm_up(WINDOW_VIEW_FORMAT)?.pipelines(WINDOW_VIEW_FORMAT).compile_all();
+    Gpu::warm_up(WINDOW_VIEW_FORMAT)?
+        .pipelines(WINDOW_VIEW_FORMAT)
+        .compile_all();
     Ok(())
 }
 
 /// An empty atlas store on the device windows use (waiting while another thread creates
 /// it), with the device's id and texture size limit.
 pub(crate) fn window_atlas_store() -> Option<(u64, u32, Box<dyn AtlasStore>)> {
-    let gpu = Gpu::window().inspect_err(|err| log::warn!("no GPU for the glyph atlas: {err}")).ok()?;
-    Some((gpu.id, gpu.max_texture_size, Box::new(atlas::WgpuAtlasStore::new(gpu))))
+    let gpu = Gpu::window()
+        .inspect_err(|err| log::warn!("no GPU for the glyph atlas: {err}"))
+        .ok()?;
+    Some((
+        gpu.id,
+        gpu.max_texture_size,
+        Box::new(atlas::WgpuAtlasStore::new(gpu)),
+    ))
 }
 use images::ImageEntry;
 use kukka_frame::ImageData;
@@ -84,7 +97,10 @@ const QUAD_SIZE: u64 = size_of::<Quad>() as u64;
 /// Per image instance: target rectangle (x, y, width, height) and texture rectangle (u0, v0,
 /// u1, v1).
 const IMAGE_INSTANCE_SIZE: u64 = size_of::<[f32; 8]>() as u64;
-const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [wgpu::TextureFormat::R8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb];
+const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [
+    wgpu::TextureFormat::R8Unorm,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+];
 /// Images and the badge: sRGB, alpha premultiplied in linear light.
 const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Frames the GPU may lag behind before `draw` waits for the oldest: presentation paces
@@ -133,8 +149,6 @@ pub(crate) struct WgpuBackend {
     present_trace: Option<super::PresentTrace>,
 }
 
-
-
 impl WgpuBackend {
     pub fn new(target: SurfaceTarget, width: u32, height: u32) -> Result<Self, RenderError> {
         let (gpu, surface) = Gpu::for_target(&target)?;
@@ -149,11 +163,29 @@ impl WgpuBackend {
             contents: bytemuck::bytes_of(&Uniforms::default()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let backgrounds = texture(&device, "kukka backgrounds", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::empty());
+        let backgrounds = texture(
+            &device,
+            "kukka backgrounds",
+            [1, 1],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            wgpu::TextureUsages::empty(),
+        );
         let atlases = ATLAS_FORMATS.map(|format| {
-            texture(&device, "kukka atlas", [1, 1], format, wgpu::TextureUsages::COPY_SRC)
+            texture(
+                &device,
+                "kukka atlas",
+                [1, 1],
+                format,
+                wgpu::TextureUsages::COPY_SRC,
+            )
         });
-        let globals = globals_bind_group(&device, &gpu.resources().globals_layout, &uniforms, &backgrounds, &atlases);
+        let globals = globals_bind_group(
+            &device,
+            &gpu.resources().globals_layout,
+            &uniforms,
+            &backgrounds,
+            &atlases,
+        );
         Ok(Self {
             gpu,
             pending_size: None,
@@ -191,7 +223,11 @@ impl WgpuBackend {
 
     /// Submits the frame's commands (uploads, and the draw with `present` if there is one),
     /// then recycles the staging memory and keeps the GPU at most a few frames behind.
-    fn submit(&mut self, encoder: wgpu::CommandEncoder, present: Option<Present>) -> Result<(), RenderError> {
+    fn submit(
+        &mut self,
+        encoder: wgpu::CommandEncoder,
+        present: Option<Present>,
+    ) -> Result<(), RenderError> {
         self.staging.finish();
         let _queue = self.gpu.lock_queue();
         let submission = self.queue.submit([encoder.finish()]);
@@ -208,7 +244,10 @@ impl WgpuBackend {
             && let Some(oldest) = self.in_flight.pop_front()
         {
             self.device
-                .poll(wgpu::PollType::Wait { submission_index: Some(oldest), timeout: None })
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(oldest),
+                    timeout: None,
+                })
                 .map_err(|e| RenderError::Device(e.to_string()))?;
         }
         Ok(())
@@ -216,9 +255,14 @@ impl WgpuBackend {
 
     fn rebind(&mut self) {
         let layout = &self.gpu.resources().globals_layout;
-        self.globals = globals_bind_group(&self.device, layout, &self.uniforms, &self.backgrounds, &self.atlases);
+        self.globals = globals_bind_group(
+            &self.device,
+            layout,
+            &self.uniforms,
+            &self.backgrounds,
+            &self.atlases,
+        );
     }
-
 }
 
 impl Backend for WgpuBackend {
@@ -239,8 +283,14 @@ impl Backend for WgpuBackend {
     }
 
     fn error_scope(&self) -> ErrorScope {
-        let filters = [wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal];
-        ErrorScope(Some(filters.map(|filter| self.device.push_error_scope(filter))))
+        let filters = [
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::Internal,
+        ];
+        ErrorScope(Some(
+            filters.map(|filter| self.device.push_error_scope(filter)),
+        ))
     }
 
     fn device_lost(&self) -> bool {
@@ -269,7 +319,13 @@ impl Backend for WgpuBackend {
     }
 
     fn gpu_memory(&self) -> u64 {
-        let buffers = [&self.uniforms, &self.rows, &self.misc.buffer, &self.image_rects.buffer].map(wgpu::Buffer::size);
+        let buffers = [
+            &self.uniforms,
+            &self.rows,
+            &self.misc.buffer,
+            &self.image_rects.buffer,
+        ]
+        .map(wgpu::Buffer::size);
         let textures = [&self.backgrounds].map(resources::texture_bytes);
         let output = self.output.bytes(self.width, self.height);
         buffers.iter().chain(&textures).sum::<u64>() + output + self.staging.bytes()
@@ -280,7 +336,10 @@ impl Backend for WgpuBackend {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        let size = (width.min(self.max_texture_size), height.min(self.max_texture_size));
+        let size = (
+            width.min(self.max_texture_size),
+            height.min(self.max_texture_size),
+        );
         self.pending_size = (size != (self.width, self.height)).then_some(size);
     }
 
@@ -294,23 +353,47 @@ impl Backend for WgpuBackend {
             wgpu::TextureUsages::empty(),
         );
         self.row_capacity = row_capacity;
-        self.rows = vertex_buffer(&self.device, "kukka rows", rows as u64 * row_capacity as u64 * QUAD_SIZE);
+        self.rows = vertex_buffer(
+            &self.device,
+            "kukka rows",
+            rows as u64 * row_capacity as u64 * QUAD_SIZE,
+        );
         self.rebind();
     }
 
-    fn upload_backgrounds(&mut self, first: u16, rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>) {
+    fn upload_backgrounds(
+        &mut self,
+        first: u16,
+        rows: &mut dyn ExactSizeIterator<Item = &[[u8; 4]]>,
+    ) {
         let encoder = frame_encoder(&mut self.encoder, &self.device);
         let width = self.backgrounds.width();
         let mut rows = rows.map(bytemuck::cast_slice::<[u8; 4], u8>);
-        self.staging.write_texture(&self.device, encoder, &self.backgrounds, [0, first as u32], width, 4, &mut rows);
+        self.staging.write_texture(
+            &self.device,
+            encoder,
+            &self.backgrounds,
+            [0, first as u32],
+            width,
+            4,
+            &mut rows,
+        );
     }
 
     fn upload_slots(&mut self, first: u32, slots: &mut dyn ExactSizeIterator<Item = &[Quad]>) {
         let capacity = self.row_capacity as usize;
         let stride = capacity as u64 * QUAD_SIZE;
         let encoder = frame_encoder(&mut self.encoder, &self.device);
-        let mut parts = slots.map(|quads| bytemuck::cast_slice::<Quad, u8>(&quads[..quads.len().min(capacity)]));
-        self.staging.write_strided(&self.device, encoder, &self.rows, first as u64 * stride, stride, &mut parts);
+        let mut parts = slots
+            .map(|quads| bytemuck::cast_slice::<Quad, u8>(&quads[..quads.len().min(capacity)]));
+        self.staging.write_strided(
+            &self.device,
+            encoder,
+            &self.rows,
+            first as u64 * stride,
+            stride,
+            &mut parts,
+        );
     }
 
     fn upload_image(&mut self, image: &ImageData, mipmapped: bool) {
@@ -319,7 +402,11 @@ impl Backend for WgpuBackend {
 
     fn remove_image(&mut self, id: u64) {
         self.images.remove(&id);
-        if self.background.as_ref().is_some_and(|&(background, ..)| background == id) {
+        if self
+            .background
+            .as_ref()
+            .is_some_and(|&(background, ..)| background == id)
+        {
             self.background = None;
         }
     }
@@ -332,7 +419,12 @@ impl Backend for WgpuBackend {
         self.badge = badge.map(|(size, rgba)| {
             let texture = self.create_image("kukka badge", size, size[0], rgba, false);
             let resources = self.gpu.resources();
-            image_bind_group(&self.device, &resources.image_layout, &texture, &resources.sampler)
+            image_bind_group(
+                &self.device,
+                &resources.image_layout,
+                &texture,
+                &resources.sampler,
+            )
         });
     }
 
@@ -350,8 +442,14 @@ impl Backend for WgpuBackend {
             // The uniform buffer cannot be a copy source.
             encoder.copy_buffer_to_buffer(&self.uniforms, 0, &self.rows, 0, 4);
         }
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "a presentation trace goes with drawables"))]
-        let Some(mut target) = self.output.acquire(&self.gpu, list.uniforms.padding_color)? else {
+        #[cfg_attr(
+            not(target_os = "macos"),
+            allow(unused_mut, reason = "a presentation trace goes with drawables")
+        )]
+        let Some(mut target) = self
+            .output
+            .acquire(&self.gpu, list.uniforms.padding_color)?
+        else {
             // Nothing to draw into (occluded, or no drawable freed up); the uploads still go out.
             return self.submit(encoder, None);
         };
@@ -362,7 +460,10 @@ impl Backend for WgpuBackend {
                     view: &target.view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -384,7 +485,8 @@ impl Backend for WgpuBackend {
         };
         let (width, height) = (texture.width(), texture.height());
         let row_bytes = width * 4;
-        let padded = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         self.allocations += 1;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kukka readback"),
@@ -397,9 +499,17 @@ impl Backend for WgpuBackend {
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: None },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         let queue = self.gpu.lock_queue();
         self.queue.submit([encoder.finish()]);
@@ -409,7 +519,9 @@ impl Backend for WgpuBackend {
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| RenderError::Device(e.to_string()))?;
         drop(queue);
-        let mapped = slice.get_mapped_range().map_err(|e| RenderError::Device(e.to_string()))?;
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| RenderError::Device(e.to_string()))?;
         let mut rgba = Vec::with_capacity((row_bytes * height) as usize);
         for row in mapped.chunks(padded as usize).take(height as usize) {
             rgba.extend_from_slice(&row[..row_bytes as usize]);
@@ -417,7 +529,11 @@ impl Backend for WgpuBackend {
         drop(mapped);
         buffer.unmap();
         kukka_text::unpremultiply(&mut rgba);
-        Ok(Image { width, height, rgba })
+        Ok(Image {
+            width,
+            height,
+            rgba,
+        })
     }
 
     #[cfg(target_os = "linux")]

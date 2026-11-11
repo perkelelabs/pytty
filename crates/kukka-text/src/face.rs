@@ -43,17 +43,28 @@ pub(crate) const WGHT: Tag = Tag::new(b"wght");
 
 /// A name from a font's `name` table, English if it has one.
 pub(crate) fn font_name(font: &FontRef<'_>, id: skrifa::string::StringId) -> Option<String> {
-    Some(font.localized_strings(id).english_or_first()?.chars().collect())
+    Some(
+        font.localized_strings(id)
+            .english_or_first()?
+            .chars()
+            .collect(),
+    )
 }
 
 /// Whether a font has colour glyph tables.
 pub(crate) fn has_color_tables(font: &FontRef<'_>) -> bool {
-    COLOR_TABLES.iter().any(|&tag| font.table_data(tag).is_some())
+    COLOR_TABLES
+        .iter()
+        .any(|&tag| font.table_data(tag).is_some())
 }
 
 impl<F> Face<F> {
-    pub fn load<R: Rasterizer<Face = F>>(rasterizer: &mut R, source: FaceSource<'_>) -> Result<Self, Error> {
-        let font_ref = FontRef::from_index(source.data.as_ref(), source.index).map_err(|_| Error::InvalidFont)?;
+    pub fn load<R: Rasterizer<Face = F>>(
+        rasterizer: &mut R,
+        source: FaceSource<'_>,
+    ) -> Result<Self, Error> {
+        let font_ref = FontRef::from_index(source.data.as_ref(), source.index)
+            .map_err(|_| Error::InvalidFont)?;
         // The complete location: every axis, at the requested value or its default. Platform
         // APIs may otherwise start from a named instance other than the default (CoreText
         // lists JetBrains Mono's Thin first).
@@ -61,7 +72,11 @@ impl<F> Face<F> {
             .axes()
             .iter()
             .map(|axis| {
-                let requested = source.variations.iter().find(|(tag, _)| *tag == axis.tag()).map(|&(_, v)| v);
+                let requested = source
+                    .variations
+                    .iter()
+                    .find(|(tag, _)| *tag == axis.tag())
+                    .map(|&(_, v)| v);
                 let value = requested.unwrap_or(axis.default_value());
                 (axis.tag(), value.clamp(axis.min_value(), axis.max_value()))
             })
@@ -72,10 +87,17 @@ impl<F> Face<F> {
             font
         } else {
             font.instance_builder()
-                .variations(variations.iter().map(|&(tag, value)| Variation::new(tag, value)))
+                .variations(
+                    variations
+                        .iter()
+                        .map(|&(tag, value)| Variation::new(tag, value)),
+                )
                 .build()
         };
-        let raster = rasterizer.load_face(&FaceSource { variations: &variations, ..source })?;
+        let raster = rasterizer.load_face(&FaceSource {
+            variations: &variations,
+            ..source
+        })?;
         Ok(Self {
             data: source.data.clone(),
             path: source.path.map(PathBuf::from),
@@ -106,7 +128,11 @@ impl<F> Face<F> {
         }
         let font = self.font_ref();
         let id = GlyphId::new(glyph);
-        font.color_glyphs().get(id).is_some() || font.bitmap_strikes().glyph_for_size(Size::new(size), id).is_some()
+        font.color_glyphs().get(id).is_some()
+            || font
+                .bitmap_strikes()
+                .glyph_for_size(Size::new(size), id)
+                .is_some()
     }
 
     /// Ink bounds of `glyph`'s outline at `size` px: left, bottom, right, top, y up from the
@@ -115,7 +141,12 @@ impl<F> Face<F> {
         let font = self.font_ref();
         let outline = font.outline_glyphs().get(GlyphId::new(glyph))?;
         let mut pen = BoundsPen::default();
-        outline.draw(DrawSettings::unhinted(Size::new(size), self.location()), &mut pen).ok()?;
+        outline
+            .draw(
+                DrawSettings::unhinted(Size::new(size), self.location()),
+                &mut pen,
+            )
+            .ok()?;
         pen.bounds
     }
 
@@ -133,7 +164,11 @@ impl<F> Face<F> {
             ascent: m.ascent,
             descent: -m.descent,
             line_gap: m.leading.max(0.0),
-            advance: if advance > 0.0 { advance } else { m.average_width.unwrap_or(size * 0.6) },
+            advance: if advance > 0.0 {
+                advance
+            } else {
+                m.average_width.unwrap_or(size * 0.6)
+            },
             underline: m.underline.map(|d| (d.offset, d.thickness)),
             strikeout: m.strikeout.map(|d| (d.offset, d.thickness)),
             x_height: m.x_height,
@@ -172,7 +207,9 @@ impl OutlinePen for BoundsPen {
 
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         let [x0, y0] = self.last;
-        let at = |t: f32, p0: f32, p1: f32, p2: f32| (1.0 - t) * (1.0 - t) * p0 + 2.0 * (1.0 - t) * t * p1 + t * t * p2;
+        let at = |t: f32, p0: f32, p1: f32, p2: f32| {
+            (1.0 - t) * (1.0 - t) * p0 + 2.0 * (1.0 - t) * t * p1 + t * t * p2
+        };
         // Where an axis's derivative is zero: t = (p0 - p1) / (p0 - 2 p1 + p2).
         for (p0, p1, p2) in [(x0, cx, x), (y0, cy, y)] {
             let d = p0 - 2.0 * p1 + p2;
@@ -192,7 +229,11 @@ impl OutlinePen for BoundsPen {
         };
         // Roots of the derivative a t^2 + b t + c on each axis.
         for (p0, p1, p2, p3) in [(x0, cx0, cx1, x), (y0, cy0, cy1, y)] {
-            let (a, b, c) = (p3 - 3.0 * p2 + 3.0 * p1 - p0, 2.0 * (p2 - 2.0 * p1 + p0), p1 - p0);
+            let (a, b, c) = (
+                p3 - 3.0 * p2 + 3.0 * p1 - p0,
+                2.0 * (p2 - 2.0 * p1 + p0),
+                p1 - p0,
+            );
             let roots = if a.abs() < 1e-6 {
                 [-c / b, f32::NAN]
             } else {

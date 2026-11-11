@@ -11,16 +11,26 @@ use super::app::{KukkaApplication, with_ws};
 use super::window::KukkaWindow;
 
 pub fn present(win: &KukkaWindow) {
-    let entry = gtk::SearchEntry::builder().placeholder_text("Run a command, open a tab or profile").hexpand(true).build();
+    let entry = gtk::SearchEntry::builder()
+        .placeholder_text("Run a command, open a tab or profile")
+        .hexpand(true)
+        .build();
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let selection = gtk::SingleSelection::builder().model(&store).autoselect(true).build();
+    let selection = gtk::SingleSelection::builder()
+        .model(&store)
+        .autoselect(true)
+        .build();
     let list = gtk::ListView::builder()
         .model(&selection)
         .factory(&row_factory())
         .single_click_activate(true)
         .css_classes(["navigation-sidebar"])
         .build();
-    let scrolled = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&list).build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
     let dialog = search_dialog("Command Palette", &entry, &scrolled);
 
     let refill = glib::clone!(
@@ -29,8 +39,10 @@ pub fn present(win: &KukkaWindow) {
         #[weak]
         selection,
         move |query: &str| {
-            let items: Vec<glib::BoxedAnyObject> =
-                with_ws(|ws| ws.palette_items(query)).into_iter().map(glib::BoxedAnyObject::new).collect();
+            let items: Vec<glib::BoxedAnyObject> = with_ws(|ws| ws.palette_items(query))
+                .into_iter()
+                .map(glib::BoxedAnyObject::new)
+                .collect();
             store.splice(0, store.n_items(), &items);
             selection.set_selected(0);
         }
@@ -44,7 +56,10 @@ pub fn present(win: &KukkaWindow) {
         #[weak]
         selection,
         move |position: u32| {
-            let Some(id) = selection.item(position).and_downcast::<glib::BoxedAnyObject>().map(|o| o.borrow::<PaletteItem>().id.clone())
+            let Some(id) = selection
+                .item(position)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .map(|o| o.borrow::<PaletteItem>().id.clone())
             else {
                 return;
             };
@@ -100,34 +115,84 @@ pub fn present(win: &KukkaWindow) {
 fn row_factory() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let title = gtk::Label::builder().xalign(0.0).use_markup(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
-        let subtitle = gtk::Label::builder().xalign(0.0).css_classes(["dim-label", "caption"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
-        let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .use_markup(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let subtitle = gtk::Label::builder()
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
         text.append(&title);
         text.append(&subtitle);
-        let keys = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).css_classes(["kukka-keys"]).build();
-        let row = gtk::Box::builder().spacing(12).margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).build();
+        let keys = gtk::Box::builder()
+            .spacing(4)
+            .valign(gtk::Align::Center)
+            .css_classes(["kukka-keys"])
+            .build();
+        let row = gtk::Box::builder()
+            .spacing(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
         row.append(&text);
         row.append(&keys);
         item.set_child(Some(&row));
     });
     factory.connect_bind(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let (Some(data), Some(row)) = (item.item().and_downcast::<glib::BoxedAnyObject>(), item.child()) else { return };
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let (Some(data), Some(row)) = (
+            item.item().and_downcast::<glib::BoxedAnyObject>(),
+            item.child(),
+        ) else {
+            return;
+        };
         let data = data.borrow::<PaletteItem>();
         let text = row.first_child().expect("text box");
-        let title = text.first_child().and_downcast::<gtk::Label>().expect("title");
-        let subtitle = title.next_sibling().and_downcast::<gtk::Label>().expect("subtitle");
+        let title = text
+            .first_child()
+            .and_downcast::<gtk::Label>()
+            .expect("title");
+        let subtitle = title
+            .next_sibling()
+            .and_downcast::<gtk::Label>()
+            .expect("subtitle");
         title.set_markup(&highlight(&data.title, &data.matched));
         subtitle.set_label(&data.subtitle);
         subtitle.set_visible(!data.subtitle.is_empty());
-        let keys = text.next_sibling().and_downcast::<gtk::Box>().expect("keys");
+        let keys = text
+            .next_sibling()
+            .and_downcast::<gtk::Box>()
+            .expect("keys");
         while let Some(child) = keys.first_child() {
             keys.remove(&child);
         }
-        for key in data.shortcut_label.as_deref().map(keycaps).unwrap_or_default() {
-            keys.append(&gtk::Label::builder().label(key).css_classes(["keycap"]).build());
+        for key in data
+            .shortcut_label
+            .as_deref()
+            .map(keycaps)
+            .unwrap_or_default()
+        {
+            keys.append(
+                &gtk::Label::builder()
+                    .label(key)
+                    .css_classes(["keycap"])
+                    .build(),
+            );
         }
     });
     factory
@@ -158,12 +223,24 @@ fn highlight(title: &str, matched: &[u32]) -> String {
 
 /// A dialog with a search field in the header above `content` (palette and Find in All
 /// Panes share it).
-pub fn search_dialog(title: &str, entry: &gtk::SearchEntry, content: &impl IsA<gtk::Widget>) -> adw::Dialog {
-    let header = adw::HeaderBar::builder().title_widget(entry).show_end_title_buttons(false).build();
+pub fn search_dialog(
+    title: &str,
+    entry: &gtk::SearchEntry,
+    content: &impl IsA<gtk::Widget>,
+) -> adw::Dialog {
+    let header = adw::HeaderBar::builder()
+        .title_widget(entry)
+        .show_end_title_buttons(false)
+        .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(content));
-    let dialog = adw::Dialog::builder().title(title).content_width(560).content_height(460).child(&toolbar).build();
+    let dialog = adw::Dialog::builder()
+        .title(title)
+        .content_width(560)
+        .content_height(460)
+        .child(&toolbar)
+        .build();
     entry.set_key_capture_widget(Some(&dialog));
     dialog
 }
@@ -181,6 +258,9 @@ mod tests {
 
     #[test]
     fn bold_matches() {
-        assert_eq!(highlight("Split <Right>", &[0, 6]), "<b>S</b>plit <b>&lt;</b>Right&gt;");
+        assert_eq!(
+            highlight("Split <Right>", &[0, 6]),
+            "<b>S</b>plit <b>&lt;</b>Right&gt;"
+        );
     }
 }

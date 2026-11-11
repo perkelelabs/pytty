@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth, GenericFamily, QueryFamily,
-    QueryStatus, SourceCache, SourceKind,
+    Attributes, Blob, Collection, CollectionOptions, FamilyId, FontWeight, FontWidth,
+    GenericFamily, QueryFamily, QueryStatus, SourceCache, SourceKind,
 };
 use kukka_frame::CompactString;
 use rustc_hash::FxHashMap;
@@ -32,7 +32,8 @@ const RESOLVED_LIMIT: usize = 16384;
 static SYMBOLS: &[u8] = include_bytes!("../fonts/SymbolsNerdFont-Regular.ttf");
 
 /// The built-in symbols font's character map, read on first use.
-static SYMBOLS_FONT: LazyLock<Option<FontRef<'static>>> = LazyLock::new(|| FontRef::new(SYMBOLS).ok());
+static SYMBOLS_FONT: LazyLock<Option<FontRef<'static>>> =
+    LazyLock::new(|| FontRef::new(SYMBOLS).ok());
 
 pub(crate) struct FaceSet<R: Rasterizer> {
     pub faces: Vec<Face<R::Face>>,
@@ -88,8 +89,15 @@ impl<R: Rasterizer> FaceSet<R> {
         } else {
             config.families.iter().map(String::as_str).collect()
         };
-        let families: Vec<String> = configured.into_iter().map(|name| fonts.installed_name(name)).collect();
-        let style_families = [&config.bold_family, &config.italic_family, &config.bold_italic_family];
+        let families: Vec<String> = configured
+            .into_iter()
+            .map(|name| fonts.installed_name(name))
+            .collect();
+        let style_families = [
+            &config.bold_family,
+            &config.italic_family,
+            &config.bold_italic_family,
+        ];
         for family in style_families.into_iter().flatten() {
             let name = fonts.installed_name(family);
             if fonts.find(&name).is_none() {
@@ -112,13 +120,19 @@ impl<R: Rasterizer> FaceSet<R> {
         }
         let mut generic = None;
         if !found {
-            generic = crate::platform::generic_monospace().into_iter().find(|name| fonts.find(name).is_some());
+            generic = crate::platform::generic_monospace()
+                .into_iter()
+                .find(|name| fonts.find(name).is_some());
             if generic.is_none() {
                 fonts.scan_system();
             }
         }
         let scanned = fonts.scanned;
-        let any_family = if scanned { fonts.collection.family_names().next().map(str::to_owned) } else { None };
+        let any_family = if scanned {
+            fonts.collection.family_names().next().map(str::to_owned)
+        } else {
+            None
+        };
         let (collection, source_cache) = (fonts.collection.clone(), fonts.cache.clone());
         drop(fonts);
 
@@ -144,7 +158,9 @@ impl<R: Rasterizer> FaceSet<R> {
             scanned,
         };
         for style in FontStyle::ALL {
-            let style_family = config.style_family(style).map(|name| discovery().installed_name(name));
+            let style_family = config
+                .style_family(style)
+                .map(|name| discovery().installed_name(name));
             let generic = match &generic {
                 Some(name) => QueryFamily::Named(name),
                 None => QueryFamily::Generic(GenericFamily::Monospace),
@@ -160,16 +176,31 @@ impl<R: Rasterizer> FaceSet<R> {
             set.primary[style as usize] = id;
             set.primary_families[style as usize] = Some(family);
             let face = &set.faces[id.index()];
-            set.ascii[style as usize] = (0u8..128).filter(|&c| face.covers(c as char)).fold(0, |m, c| m | 1 << c);
+            set.ascii[style as usize] = (0u8..128)
+                .filter(|&c| face.covers(c as char))
+                .fold(0, |m, c| m | 1 << c);
             if style == FontStyle::Regular {
-                set.family = set.collection.family(family).map(|f| f.name().to_owned()).unwrap_or_default();
-                let axes: Vec<Tag> = face.font_ref().axes().iter().map(|axis| axis.tag()).collect();
+                set.family = set
+                    .collection
+                    .family(family)
+                    .map(|f| f.name().to_owned())
+                    .unwrap_or_default();
+                let axes: Vec<Tag> = face
+                    .font_ref()
+                    .axes()
+                    .iter()
+                    .map(|axis| axis.tag())
+                    .collect();
                 for (tag, _) in set.variations.iter().filter(|(tag, _)| !axes.contains(tag)) {
                     log::warn!("font variation {tag}: {} has no such axis", set.family);
                 }
             }
         }
-        log::debug!("primary font family: {}, then {:?}", set.family, set.configured);
+        log::debug!(
+            "primary font family: {}, then {:?}",
+            set.family,
+            set.configured
+        );
         Ok(set)
     }
 
@@ -181,7 +212,11 @@ impl<R: Rasterizer> FaceSet<R> {
         style: FontStyle,
         rasterizer: &mut R,
     ) -> Result<(FaceId, FamilyId), Error> {
-        let slant = if style.italic() { fontique::FontStyle::Italic } else { fontique::FontStyle::Normal };
+        let slant = if style.italic() {
+            fontique::FontStyle::Italic
+        } else {
+            fontique::FontStyle::Normal
+        };
         let weight = FontWeight::new(self.weights[style.bold() as usize]);
         let mut query = self.collection.query(&mut self.source_cache);
         query.set_families(families.iter().cloned());
@@ -198,12 +233,18 @@ impl<R: Rasterizer> FaceSet<R> {
         // `post.italicAngle` (macOS's SF Mono italic): with both faces looking upright it may
         // pick either for either style. Take a face of the family that really slants as
         // asked, and never synthesize slant on top of a slanted face.
-        let (mut blob, mut index, mut position, mut synthesis) = (font.blob.clone(), font.index, font.family.1, font.synthesis);
+        let (mut blob, mut index, mut position, mut synthesis) =
+            (font.blob.clone(), font.index, font.family.1, font.synthesis);
         if slanted(&blob, index) != style.italic() {
             let better = family.fonts().iter().enumerate().find_map(|(i, info)| {
                 let data = info.load(Some(&mut self.source_cache))?;
                 let synthesis = info.synthesis(FontWidth::NORMAL, info.style(), weight);
-                (slanted(&data, info.index()) == style.italic()).then_some((data, info.index(), i, synthesis))
+                (slanted(&data, info.index()) == style.italic()).then_some((
+                    data,
+                    info.index(),
+                    i,
+                    synthesis,
+                ))
             });
             if let Some(better) = better {
                 (blob, index, position, synthesis) = better;
@@ -257,11 +298,16 @@ impl<R: Rasterizer> FaceSet<R> {
             return ids.clone();
         }
         let mut known: Vec<(String, FamilyId)> = Vec::new();
-        let names: Vec<String> = std::iter::once(&self.family).chain(&self.configured).cloned().collect();
+        let names: Vec<String> = std::iter::once(&self.family)
+            .chain(&self.configured)
+            .cloned()
+            .collect();
         for name in &names {
             let installed = discovery().installed_name(name);
             match self.find_family(&installed) {
-                Some(id) if known.iter().all(|&(_, other)| other != id) => known.push((installed, id)),
+                Some(id) if known.iter().all(|&(_, other)| other != id) => {
+                    known.push((installed, id))
+                }
                 Some(_) => {}
                 None => discovery().warn_missing(name),
             }
@@ -270,11 +316,13 @@ impl<R: Rasterizer> FaceSet<R> {
         let ids: Vec<FaceId> = known
             .iter()
             .filter(|&&(_, id)| Some(id) != own)
-            .filter_map(|(name, _)| match self.load_family(&[QueryFamily::Named(name)], style, rasterizer) {
-                Ok((id, _)) => Some(id),
-                Err(err) => {
-                    log::warn!("cannot load font family {name:?}: {err}");
-                    None
+            .filter_map(|(name, _)| {
+                match self.load_family(&[QueryFamily::Named(name)], style, rasterizer) {
+                    Ok((id, _)) => Some(id),
+                    Err(err) => {
+                        log::warn!("cannot load font family {name:?}: {err}");
+                        None
+                    }
                 }
             })
             .collect();
@@ -311,7 +359,11 @@ impl<R: Rasterizer> FaceSet<R> {
         let mut chars = cluster.chars();
         match (chars.next(), chars.next()) {
             (None, _) => return primary,
-            (Some(c), None) if c.is_ascii() && self.ascii[style as usize] & (1 << c as u32) != 0 => return primary,
+            (Some(c), None)
+                if c.is_ascii() && self.ascii[style as usize] & (1 << c as u32) != 0 =>
+            {
+                return primary;
+            }
             _ => {}
         }
         let key = (CompactString::from(cluster), style);
@@ -328,7 +380,12 @@ impl<R: Rasterizer> FaceSet<R> {
 
     fn resolve_uncached(&mut self, cluster: &str, style: FontStyle, rasterizer: &mut R) -> FaceId {
         let presentation = presentation(cluster);
-        let covers = |face: &Face<R::Face>| cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| face.covers(c));
+        let covers = |face: &Face<R::Face>| {
+            cluster
+                .chars()
+                .filter(|&c| !is_ignorable(c))
+                .all(|c| face.covers(c))
+        };
         let fits = |face: &Face<R::Face>| match presentation {
             Presentation::Default => true,
             Presentation::Emoji => face.color,
@@ -339,13 +396,19 @@ impl<R: Rasterizer> FaceSet<R> {
             return primary;
         }
         let configured = self.extra_faces(style, rasterizer);
-        if let Some(id) = configured.into_iter().find(|&id| fits(&self.faces[id.index()]) && covers(&self.faces[id.index()])) {
+        if let Some(id) = configured
+            .into_iter()
+            .find(|&id| fits(&self.faces[id.index()]) && covers(&self.faces[id.index()]))
+        {
             return id;
         }
         // Monochrome, one style for all: icons are not bold or italic.
         if presentation != Presentation::Emoji
             && let Some(symbols) = SYMBOLS_FONT.as_ref()
-            && cluster.chars().filter(|&c| !is_ignorable(c)).all(|c| symbols.charmap().map(c).is_some())
+            && cluster
+                .chars()
+                .filter(|&c| !is_ignorable(c))
+                .all(|c| symbols.charmap().map(c).is_some())
             && let Some(id) = self.symbols_face(rasterizer)
         {
             return id;
@@ -359,8 +422,18 @@ impl<R: Rasterizer> FaceSet<R> {
         }
         let location = {
             let face = &self.faces[primary.index()];
-            let base = FallbackBase { family: &self.family, data: face.data.as_ref(), path: face.path.as_deref(), index: face.index };
-            self.system.get_or_insert_with(PlatformFallback::new).find(cluster, style, presentation, &base)
+            let base = FallbackBase {
+                family: &self.family,
+                data: face.data.as_ref(),
+                path: face.path.as_deref(),
+                index: face.index,
+            };
+            self.system.get_or_insert_with(PlatformFallback::new).find(
+                cluster,
+                style,
+                presentation,
+                &base,
+            )
         };
         if let Some(location) = location
             && let Some(id) = self.load_fallback(&location, style, rasterizer)
@@ -378,7 +451,12 @@ impl<R: Rasterizer> FaceSet<R> {
 
     /// Loads (or reuses) a face found by the platform fallback, synthesizing the style if
     /// the font lacks it.
-    fn load_fallback(&mut self, location: &FontLocation, style: FontStyle, rasterizer: &mut R) -> Option<FaceId> {
+    fn load_fallback(
+        &mut self,
+        location: &FontLocation,
+        style: FontStyle,
+        rasterizer: &mut R,
+    ) -> Option<FaceId> {
         let blob = self.file(&location.path)?;
         let font = FontRef::from_index(blob.as_ref(), location.index).ok()?;
         let color = has_color_tables(&font);
@@ -389,7 +467,10 @@ impl<R: Rasterizer> FaceSet<R> {
             path: location.path.clone(),
             index: location.index,
             weight: has_wght.then_some(weight.to_bits()),
-            synthetic_bold: !has_wght && !color && style.bold() && attributes.weight.value() + 150.0 < weight,
+            synthetic_bold: !has_wght
+                && !color
+                && style.bold()
+                && attributes.weight.value() + 150.0 < weight,
             synthetic_italic: !color && style.italic() && attributes.style == Style::Normal,
         };
         let id = match self.loaded.get(&key) {
@@ -408,12 +489,19 @@ impl<R: Rasterizer> FaceSet<R> {
                 let face = match Face::load(rasterizer, source) {
                     Ok(face) => face,
                     Err(err) => {
-                        log::warn!("cannot load fallback font {}: {err}", location.path.display());
+                        log::warn!(
+                            "cannot load fallback font {}: {err}",
+                            location.path.display()
+                        );
                         return None;
                     }
                 };
                 let id = self.push(face).ok()?;
-                log::debug!("fallback font {} #{} -> {id:?}", location.path.display(), location.index);
+                log::debug!(
+                    "fallback font {} #{} -> {id:?}",
+                    location.path.display(),
+                    location.index
+                );
                 self.loaded.insert(key, id);
                 id
             }
@@ -456,7 +544,10 @@ fn with_configured(synthesis: &[(Tag, f32)], configured: &[(Tag, f32)]) -> Vec<(
 /// Whether a face is italic or oblique by its own tables.
 fn slanted(data: &Blob<u8>, index: u32) -> bool {
     FontRef::from_index(data.as_ref(), index).is_ok_and(|font| {
-        font.attributes().style != Style::Normal || font.post().is_ok_and(|post| post.italic_angle().to_f64() != 0.0)
+        font.attributes().style != Style::Normal
+            || font
+                .post()
+                .is_ok_and(|post| post.italic_angle().to_f64() != 0.0)
     })
 }
 
@@ -471,8 +562,11 @@ pub(crate) struct HiddenFamily {
     pub postscript: &'static [&'static str],
 }
 
-pub(crate) const HIDDEN_FAMILIES: &[HiddenFamily] =
-    &[HiddenFamily { name: "SF Mono", hidden: ".SF NS Mono", postscript: &[".SFNSMono-", "SFMono-"] }];
+pub(crate) const HIDDEN_FAMILIES: &[HiddenFamily] = &[HiddenFamily {
+    name: "SF Mono",
+    hidden: ".SF NS Mono",
+    postscript: &[".SFNSMono-", "SFMono-"],
+}];
 
 /// What the process knows about installed fonts. fontique's scan of every system font takes
 /// 40-110 ms (on macOS it reads every font file), so families are looked up one at a time in
@@ -494,7 +588,10 @@ struct Discovery {
 
 static DISCOVERY: LazyLock<Mutex<Discovery>> = LazyLock::new(|| {
     Mutex::new(Discovery {
-        collection: Collection::new(CollectionOptions { shared: true, system_fonts: false }),
+        collection: Collection::new(CollectionOptions {
+            shared: true,
+            system_fonts: false,
+        }),
         cache: SourceCache::new_shared(),
         registered: HashSet::new(),
         asked: HashSet::new(),
@@ -510,7 +607,10 @@ fn discovery() -> MutexGuard<'static, Discovery> {
 impl Discovery {
     /// Registers font files (or directories of them) not registered yet.
     fn register(&mut self, paths: &[PathBuf]) {
-        let new: Vec<&PathBuf> = paths.iter().filter(|path| self.registered.insert((*path).clone())).collect();
+        let new: Vec<&PathBuf> = paths
+            .iter()
+            .filter(|path| self.registered.insert((*path).clone()))
+            .collect();
         if !new.is_empty() {
             self.collection.load_fonts_from_paths(new);
         }
@@ -544,7 +644,9 @@ impl Discovery {
     /// such.
     fn installed_name(&mut self, name: &str) -> String {
         match HIDDEN_FAMILIES.iter().find(|family| family.name == name) {
-            Some(family) if cfg!(target_os = "macos") && self.find(name).is_none() => family.hidden.to_owned(),
+            Some(family) if cfg!(target_os = "macos") && self.find(name).is_none() => {
+                family.hidden.to_owned()
+            }
             _ => name.to_owned(),
         }
     }
@@ -580,9 +682,9 @@ fn presentation(cluster: &str) -> Presentation {
         | EmojiStatus::EmojiPresentationAndModifierBase
         | EmojiStatus::EmojiPresentationAndEmojiComponent
         | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent => Presentation::Emoji,
-        EmojiStatus::EmojiModifierBase | EmojiStatus::EmojiOther | EmojiStatus::EmojiOtherAndEmojiComponent => {
-            Presentation::Text
-        }
+        EmojiStatus::EmojiModifierBase
+        | EmojiStatus::EmojiOther
+        | EmojiStatus::EmojiOtherAndEmojiComponent => Presentation::Text,
         _ => Presentation::Default,
     }
 }
@@ -603,8 +705,14 @@ mod tests {
     fn configured_axes_win_and_synthetic_slant_leans_right() {
         let wdth = Tag::new(b"wdth");
         let synthesis = [(WGHT, 700.0), (SLNT, 14.0)];
-        assert_eq!(with_configured(&synthesis, &[]), [(WGHT, 700.0), (SLNT, -14.0)]);
+        assert_eq!(
+            with_configured(&synthesis, &[]),
+            [(WGHT, 700.0), (SLNT, -14.0)]
+        );
         let configured = [(wdth, 87.5), (SLNT, -5.0)];
-        assert_eq!(with_configured(&synthesis, &configured), [(WGHT, 700.0), (wdth, 87.5), (SLNT, -5.0)]);
+        assert_eq!(
+            with_configured(&synthesis, &configured),
+            [(WGHT, 700.0), (wdth, 87.5), (SLNT, -5.0)]
+        );
     }
 }

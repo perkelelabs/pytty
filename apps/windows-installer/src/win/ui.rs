@@ -19,10 +19,10 @@ use windows::Win32::UI::Controls::{
     TD_ERROR_ICON, TD_WARNING_ICON, TDCBF_CANCEL_BUTTON, TDCBF_CLOSE_BUTTON, TDE_CONTENT,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_ENABLE_HYPERLINKS,
     TDF_SHOW_MARQUEE_PROGRESS_BAR, TDF_SHOW_PROGRESS_BAR, TDF_USE_HICON_MAIN,
-    TDF_VERIFICATION_FLAG_CHECKED, TDM_ENABLE_BUTTON, TDM_NAVIGATE_PAGE,
-    TDM_SET_ELEMENT_TEXT, TDM_SET_PROGRESS_BAR_MARQUEE, TDM_SET_PROGRESS_BAR_POS,
-    TDM_SET_PROGRESS_BAR_RANGE, TDN_BUTTON_CLICKED, TDN_CREATED, TDN_HYPERLINK_CLICKED,
-    TDN_NAVIGATED, TDN_TIMER, TDN_VERIFICATION_CLICKED, TaskDialogIndirect,
+    TDF_VERIFICATION_FLAG_CHECKED, TDM_ENABLE_BUTTON, TDM_NAVIGATE_PAGE, TDM_SET_ELEMENT_TEXT,
+    TDM_SET_PROGRESS_BAR_MARQUEE, TDM_SET_PROGRESS_BAR_POS, TDM_SET_PROGRESS_BAR_RANGE,
+    TDN_BUTTON_CLICKED, TDN_CREATED, TDN_HYPERLINK_CLICKED, TDN_NAVIGATED, TDN_TIMER,
+    TDN_VERIFICATION_CLICKED, TaskDialogIndirect,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{HICON, IDCANCEL, SM_CXICON, SendMessageW};
@@ -209,7 +209,12 @@ impl Wizard {
         process::running_in(&dirs)
     }
 
-    fn on(&mut self, msg: TASKDIALOG_NOTIFICATIONS, wparam: WPARAM, lparam: LPARAM) -> (HRESULT, Vec<Msg>) {
+    fn on(
+        &mut self,
+        msg: TASKDIALOG_NOTIFICATIONS,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> (HRESULT, Vec<Msg>) {
         match msg {
             TDN_CREATED | TDN_NAVIGATED => (S_OK, self.prepare_page()),
             TDN_BUTTON_CLICKED => self.clicked(wparam.0 as i32),
@@ -236,7 +241,11 @@ impl Wizard {
         match self.stage {
             Stage::Waiting => vec![Msg(TDM_SET_PROGRESS_BAR_MARQUEE.0 as u32, 1, 30)],
             Stage::Working => vec![
-                Msg(TDM_SET_PROGRESS_BAR_RANGE.0 as u32, 0, (PROGRESS_MAX << 16) as isize),
+                Msg(
+                    TDM_SET_PROGRESS_BAR_RANGE.0 as u32,
+                    0,
+                    (PROGRESS_MAX << 16) as isize,
+                ),
                 Msg(TDM_SET_PROGRESS_BAR_POS.0 as u32, 0, 0),
                 // Nothing may interrupt the swap; a failure rolls back by itself.
                 Msg(TDM_ENABLE_BUTTON.0 as u32, IDCANCEL.0 as usize, 0),
@@ -314,7 +323,12 @@ impl Wizard {
         let Some(work) = self.work.clone() else {
             return Vec::new();
         };
-        if let Some(outcome) = work.outcome.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(outcome) = work
+            .outcome
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let page = match outcome {
                 Ok(()) => {
                     self.exit = Exit::Ok;
@@ -382,18 +396,27 @@ impl Wizard {
                         "Replace",
                     ),
                 };
-                let kept = if plan.installed.is_some() { " Your settings stay." } else { "" };
+                let kept = if plan.installed.is_some() {
+                    " Your settings stay."
+                } else {
+                    ""
+                };
                 let content = format!(
                     "For you only, no administrator rights needed:\n{}\n\nSetup adds kukka to the Start menu and the kukka command to your PATH.{kept}",
                     plan.dir.display()
                 );
-                let footer = format!("Free software under the MIT license: <a href=\"{URL}\">github.com/matti/kukka</a>");
+                let footer = format!(
+                    "Free software under the MIT license: <a href=\"{URL}\">github.com/matti/kukka</a>"
+                );
                 self.page(Spec {
                     instruction: &instruction,
                     content: &content,
                     buttons: &[(ID_GO, button)],
                     common: TDCBF_CANCEL_BUTTON,
-                    verification: Some(("Add \"Open kukka here\" to folder context menus", plan.context_menu)),
+                    verification: Some((
+                        "Add \"Open kukka here\" to folder context menus",
+                        plan.context_menu,
+                    )),
                     footer: Some(&footer),
                     ..Spec::default()
                 })
@@ -625,7 +648,11 @@ impl Page {
             pszMainInstruction: text(spec.instruction),
             pszContent: text(spec.content),
             cButtons: buttons.len() as u32,
-            pButtons: if buttons.is_empty() { std::ptr::null() } else { buttons.as_ptr() },
+            pButtons: if buttons.is_empty() {
+                std::ptr::null()
+            } else {
+                buttons.as_ptr()
+            },
             nDefaultButton: spec.buttons.first().map_or(0, |b| b.0),
             pszVerificationText: verification,
             pszExpandedInformation: spec.expanded.map_or(PCWSTR::null(), &mut text),
@@ -651,7 +678,12 @@ fn app_icon() -> HICON {
             let size = GetSystemMetricsForDpi(SM_CXICON, GetDpiForSystem());
             GetModuleHandleW(None)
                 .and_then(|module| {
-                    LoadIconWithScaleDown(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), size, size)
+                    LoadIconWithScaleDown(
+                        Some(module.into()),
+                        PCWSTR(std::ptr::without_provenance(1)),
+                        size,
+                        size,
+                    )
                 })
                 .map_or(0, |icon| icon.0 as isize)
         }

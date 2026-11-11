@@ -65,16 +65,21 @@ mod imp {
     impl WidgetImpl for TabContent {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             // A new window has one pane: its natural size (the configured grid) sizes the window.
-            self.panes.borrow().values().fold((0, 0, -1, -1), |(min, nat, ..), pane| {
-                let (m, n, ..) = pane.offload.measure(orientation, for_size);
-                (min.max(m), nat.max(n), -1, -1)
-            })
+            self.panes
+                .borrow()
+                .values()
+                .fold((0, 0, -1, -1), |(min, nat, ..), pane| {
+                    let (m, n, ..) = pane.offload.measure(orientation, for_size);
+                    (min.max(m), nat.max(n), -1, -1)
+                })
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let Some(tab) = self.tab.get() else { return };
             let area = Rect::new(0.0, 0.0, width as f32, height as f32);
-            let Some(rects) = with_ws(|ws| ws.layout_rects(tab, area, GAP)) else { return };
+            let Some(rects) = with_ws(|ws| ws.layout_rects(tab, area, GAP)) else {
+                return;
+            };
             for (id, pane) in self.panes.borrow().iter() {
                 match rects.panes.iter().find(|r| r.pane == *id) {
                     Some(r) => {
@@ -128,11 +133,20 @@ impl TabContent {
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.imp().panes.borrow().values().map(|p| p.terminal.clone()).collect()
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .map(|p| p.terminal.clone())
+            .collect()
     }
 
     pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
-        self.imp().panes.borrow().get(&pane).map(|p| p.terminal.clone())
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .map(|p| p.terminal.clone())
     }
 
     /// Moves keyboard focus to the core's focused pane.
@@ -177,7 +191,9 @@ impl TabContent {
                 let offload = gtk::GraphicsOffload::new(Some(&terminal));
                 // Panes go below the dividers.
                 offload.insert_after(self, None::<&gtk::Widget>);
-                imp.panes.borrow_mut().insert(*id, Pane { offload, terminal });
+                imp.panes
+                    .borrow_mut()
+                    .insert(*id, Pane { offload, terminal });
             }
         }
 
@@ -224,7 +240,9 @@ impl TabContent {
             move |_, x, y| {
                 let start = grip.compute_point(&tab, &graphene::Point::new(x as f32, y as f32));
                 if let Some(p) = start {
-                    tab.imp().drag_start.set((f64::from(p.x()), f64::from(p.y())));
+                    tab.imp()
+                        .drag_start
+                        .set((f64::from(p.x()), f64::from(p.y())));
                 }
             }
         ));

@@ -54,10 +54,14 @@ impl<'a> Payload<'a> {
         let mut seen = HashSet::new();
         for _ in 0..count {
             let len = usize::from(reader.u16()?);
-            let path = std::str::from_utf8(reader.take(len)?).context("a payload path is not UTF-8")?;
+            let path =
+                std::str::from_utf8(reader.take(len)?).context("a payload path is not UTF-8")?;
             ensure!(format::valid_path(path), "invalid payload path {path:?}");
             // Windows file names are case-insensitive.
-            ensure!(seen.insert(path.to_lowercase()), "duplicate payload path {path:?}");
+            ensure!(
+                seen.insert(path.to_lowercase()),
+                "duplicate payload path {path:?}"
+            );
             let size = reader.u64()?;
             entries.push(Entry {
                 path: path.to_string(),
@@ -136,10 +140,14 @@ impl<'a> Payload<'a> {
             "the payload stream is longer than its file table"
         );
         let frame = &decoder.decoder;
-        if let (Some(stored), Some(computed)) =
-            (frame.get_checksum_from_data(), frame.get_calculated_checksum())
-        {
-            ensure!(stored == computed, "the decompressed payload fails its checksum");
+        if let (Some(stored), Some(computed)) = (
+            frame.get_checksum_from_data(),
+            frame.get_calculated_checksum(),
+        ) {
+            ensure!(
+                stored == computed,
+                "the decompressed payload fails its checksum"
+            );
         }
         Ok(())
     }
@@ -147,7 +155,8 @@ impl<'a> Payload<'a> {
 
 /// `dest` joined with a '/'-separated payload path.
 pub fn native_path(dest: &Path, path: &str) -> PathBuf {
-    path.split('/').fold(dest.to_path_buf(), |dir, name| dir.join(name))
+    path.split('/')
+        .fold(dest.to_path_buf(), |dir, name| dir.join(name))
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -221,11 +230,19 @@ mod tests {
         payload.extract(dir.path(), |done| last = done).unwrap();
         assert_eq!(last, total);
         for (path, data) in &files {
-            assert_eq!(&fs::read(native_path(dir.path(), path)).unwrap(), data, "{path}");
+            assert_eq!(
+                &fs::read(native_path(dir.path(), path)).unwrap(),
+                data,
+                "{path}"
+            );
         }
         // The window spans both copies, so the second one costs almost nothing.
         let one = files[0].1.len();
-        assert!(blob.len() < one + one / 10, "{} bytes for 2 x {one}", blob.len());
+        assert!(
+            blob.len() < one + one / 10,
+            "{} bytes for 2 x {one}",
+            blob.len()
+        );
     }
 
     #[test]
@@ -233,7 +250,10 @@ mod tests {
         let blob = pack(&files(), 1).unwrap();
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("kukka.exe"), b"old").unwrap();
-        let err = Payload::parse(&blob).unwrap().extract(dir.path(), |_| ()).unwrap_err();
+        let err = Payload::parse(&blob)
+            .unwrap()
+            .extract(dir.path(), |_| ())
+            .unwrap_err();
         assert!(err.to_string().contains("cannot create"), "{err:#}");
     }
 
@@ -272,26 +292,56 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_payloads() {
-        let files: Vec<_> = files().into_iter().filter(|(path, _)| path != CLI).collect();
+        let files: Vec<_> = files()
+            .into_iter()
+            .filter(|(path, _)| path != CLI)
+            .collect();
         let err = Payload::parse(&pack(&files, 1).unwrap()).err().unwrap();
         assert!(err.to_string().contains("no bin/kukka.exe"), "{err:#}");
     }
 
     #[test]
     fn rejects_duplicates_that_windows_would_merge() {
-        let files = vec![("a.txt".into(), b"1".to_vec()), ("A.TXT".into(), b"2".to_vec())];
+        let files = vec![
+            ("a.txt".into(), b"1".to_vec()),
+            ("A.TXT".into(), b"2".to_vec()),
+        ];
         let err = Payload::parse(&pack(&files, 1).unwrap()).err().unwrap();
         assert!(err.to_string().contains("duplicate"), "{err:#}");
     }
 
     #[test]
     fn paths() {
-        for ok in ["kukka.exe", "bin/kukka.exe", "a b/c-d_e.f", "console.exe", "com10", "lpt.txt"] {
+        for ok in [
+            "kukka.exe",
+            "bin/kukka.exe",
+            "a b/c-d_e.f",
+            "console.exe",
+            "com10",
+            "lpt.txt",
+        ] {
             assert!(valid_path(ok), "{ok}");
         }
         for bad in [
-            "", "/abs", "a//b", "trailing/", "../up", "a/./b", "C:/x", "a\\b", "x.", "x ",
-            "con", "CON.txt", "nul", "aux.md", "com1", "LPT9.log", "a|b", "q?", "tab\t",
+            "",
+            "/abs",
+            "a//b",
+            "trailing/",
+            "../up",
+            "a/./b",
+            "C:/x",
+            "a\\b",
+            "x.",
+            "x ",
+            "con",
+            "CON.txt",
+            "nul",
+            "aux.md",
+            "com1",
+            "LPT9.log",
+            "a|b",
+            "q?",
+            "tab\t",
         ] {
             assert!(!valid_path(bad), "{bad:?}");
             assert!(header(&[(bad, 0)]).is_err(), "{bad:?}");

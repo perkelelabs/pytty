@@ -12,7 +12,11 @@ pub enum Granularity {
 
 /// Characters `start..end` of `text` (character offsets, clamped).
 pub fn slice(text: &str, start: u32, end: u32) -> &str {
-    let byte = |n: u32| text.char_indices().nth(n as usize).map_or(text.len(), |(i, _)| i);
+    let byte = |n: u32| {
+        text.char_indices()
+            .nth(n as usize)
+            .map_or(text.len(), |(i, _)| i)
+    };
     let (start, end) = (byte(start), byte(end.max(start)));
     &text[start..end]
 }
@@ -30,10 +34,19 @@ pub fn boundaries(text: &str, offset: u32, granularity: Granularity) -> (u32, u3
     if granularity == Granularity::Character {
         return (offset, (offset + 1).min(len));
     }
-    let start = (0..offset).rev().find(|&i| is_break(chars[i as usize])).map_or(0, |i| i + 1);
-    let end = (offset..len).find(|&i| is_break(chars[i as usize])).unwrap_or(len);
+    let start = (0..offset)
+        .rev()
+        .find(|&i| is_break(chars[i as usize]))
+        .map_or(0, |i| i + 1);
+    let end = (offset..len)
+        .find(|&i| is_break(chars[i as usize]))
+        .unwrap_or(len);
     // Lines include their newline, as GTK's own text widgets report them.
-    let end = if granularity == Granularity::Line && end < len { end + 1 } else { end };
+    let end = if granularity == Granularity::Line && end < len {
+        end + 1
+    } else {
+        end
+    };
     (start, end)
 }
 
@@ -46,8 +59,18 @@ pub fn diff(old: &str, new: &str) -> Option<(u32, u32, u32)> {
     let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let max_suffix = a.len().min(b.len()) - prefix;
-    let suffix = a.iter().rev().zip(b.iter().rev()).take(max_suffix).take_while(|(x, y)| x == y).count();
-    Some((prefix as u32, (a.len() - suffix) as u32, (b.len() - suffix) as u32))
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suffix)
+        .take_while(|(x, y)| x == y)
+        .count();
+    Some((
+        prefix as u32,
+        (a.len() - suffix) as u32,
+        (b.len() - suffix) as u32,
+    ))
 }
 
 #[cfg(test)]

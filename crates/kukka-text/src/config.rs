@@ -7,7 +7,11 @@ use crate::face::WGHT;
 
 /// Pixels per point before display scaling. macOS treats a point as one logical pixel;
 /// Windows and Linux use 96 dpi.
-pub const PX_PER_PT: f32 = if cfg!(target_os = "macos") { 1.0 } else { 96.0 / 72.0 };
+pub const PX_PER_PT: f32 = if cfg!(target_os = "macos") {
+    1.0
+} else {
+    96.0 / 72.0
+};
 
 /// Families tried before the generic monospace family when the config names none.
 pub const DEFAULT_FAMILIES: &[&str] = if cfg!(target_os = "macos") {
@@ -65,7 +69,11 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             families: Vec::new(),
-            size: if cfg!(target_os = "macos") { 13.0 } else { 11.0 },
+            size: if cfg!(target_os = "macos") {
+                13.0
+            } else {
+                11.0
+            },
             weight: 400.0,
             bold_weight: 700.0,
             features: Vec::new(),
@@ -99,7 +107,11 @@ impl FontConfig {
             FontStyle::Regular => None,
             FontStyle::Bold => self.bold_family.as_deref(),
             FontStyle::Italic => self.italic_family.as_deref(),
-            FontStyle::BoldItalic => self.bold_italic_family.as_deref().or(self.italic_family.as_deref()).or(self.bold_family.as_deref()),
+            FontStyle::BoldItalic => self
+                .bold_italic_family
+                .as_deref()
+                .or(self.italic_family.as_deref())
+                .or(self.bold_family.as_deref()),
         }
     }
 
@@ -109,11 +121,18 @@ impl FontConfig {
             .iter()
             .filter_map(|entry| {
                 let parsed = entry.split_once('=').and_then(|(tag, value)| {
-                    Some((Tag::new_checked(tag.trim().as_bytes()).ok()?, value.trim().parse::<f32>().ok()?))
+                    Some((
+                        Tag::new_checked(tag.trim().as_bytes()).ok()?,
+                        value.trim().parse::<f32>().ok()?,
+                    ))
                 });
                 match parsed {
-                    Some((tag, _)) if tag == WGHT => log::warn!("font variation {entry:?}: set weight and bold_weight instead"),
-                    None => log::warn!("ignoring invalid font variation {entry:?} (expected \"tag=value\")"),
+                    Some((tag, _)) if tag == WGHT => {
+                        log::warn!("font variation {entry:?}: set weight and bold_weight instead")
+                    }
+                    None => log::warn!(
+                        "ignoring invalid font variation {entry:?} (expected \"tag=value\")"
+                    ),
                     Some(_) => {}
                 }
                 parsed.filter(|(tag, _)| *tag != WGHT)
@@ -127,11 +146,17 @@ impl FontConfig {
 /// turns it off for one app), then the global ones.
 #[cfg(target_os = "macos")]
 fn system_font_smoothing() -> bool {
-    use objc2_core_foundation::{CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesCurrentApplication};
+    use objc2_core_foundation::{
+        CFPreferencesGetAppIntegerValue, CFString, kCFPreferencesCurrentApplication,
+    };
     let mut set = 0;
     // SAFETY: plain preference lookup; `set` outlives the call.
     let value = unsafe {
-        CFPreferencesGetAppIntegerValue(&CFString::from_static_str("AppleFontSmoothing"), kCFPreferencesCurrentApplication, &mut set)
+        CFPreferencesGetAppIntegerValue(
+            &CFString::from_static_str("AppleFontSmoothing"),
+            kCFPreferencesCurrentApplication,
+            &mut set,
+        )
     };
     set == 0 || value != 0
 }
@@ -147,15 +172,33 @@ mod tests {
 
     #[test]
     fn variations_parse_like_harfbuzz_without_weight() {
-        let entries = ["wdth=87.5", " CASL = 1 ", "XOP=-3", "wght=700", "slnt", "toolong=1", "opsz=big"];
-        let config = FontConfig { variations: entries.map(String::from).to_vec(), ..FontConfig::default() };
-        let expected = [(Tag::new(b"wdth"), 87.5), (Tag::new(b"CASL"), 1.0), (Tag::new(b"XOP "), -3.0)];
+        let entries = [
+            "wdth=87.5",
+            " CASL = 1 ",
+            "XOP=-3",
+            "wght=700",
+            "slnt",
+            "toolong=1",
+            "opsz=big",
+        ];
+        let config = FontConfig {
+            variations: entries.map(String::from).to_vec(),
+            ..FontConfig::default()
+        };
+        let expected = [
+            (Tag::new(b"wdth"), 87.5),
+            (Tag::new(b"CASL"), 1.0),
+            (Tag::new(b"XOP "), -3.0),
+        ];
         assert_eq!(config.axis_values(), expected);
     }
 
     #[test]
     fn bold_italic_family_falls_back_to_italic_then_bold() {
-        let mut config = FontConfig { bold_family: Some("B".into()), ..FontConfig::default() };
+        let mut config = FontConfig {
+            bold_family: Some("B".into()),
+            ..FontConfig::default()
+        };
         assert_eq!(config.style_family(FontStyle::Regular), None);
         assert_eq!(config.style_family(FontStyle::Italic), None);
         assert_eq!(config.style_family(FontStyle::BoldItalic), Some("B"));
@@ -163,6 +206,12 @@ mod tests {
         assert_eq!(config.style_family(FontStyle::BoldItalic), Some("I"));
         config.bold_italic_family = Some("BI".into());
         assert_eq!(config.style_family(FontStyle::BoldItalic), Some("BI"));
-        assert_eq!((config.style_family(FontStyle::Bold), config.style_family(FontStyle::Italic)), (Some("B"), Some("I")));
+        assert_eq!(
+            (
+                config.style_family(FontStyle::Bold),
+                config.style_family(FontStyle::Italic)
+            ),
+            (Some("B"), Some("I"))
+        );
     }
 }

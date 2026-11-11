@@ -93,10 +93,16 @@ pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
 }
 
 async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Path>) {
-    for line in script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let (step, arg) = line.split_once(' ').unwrap_or((line, ""));
         settle(win).await;
-        let Some(app) = KukkaApplication::get() else { return };
+        let Some(app) = KukkaApplication::get() else {
+            return;
+        };
         match step {
             "do" => app.perform(arg, win.focused_pane()),
             "gaction" => {
@@ -115,7 +121,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "expect" => {
                 let start = Instant::now();
-                while !win.focused_terminal().is_some_and(|t| t.screen_text().contains(arg)) {
+                while !win
+                    .focused_terminal()
+                    .is_some_and(|t| t.screen_text().contains(arg))
+                {
                     if start.elapsed() > EXPECT_TIMEOUT {
                         eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {arg:?}");
                         break;
@@ -128,7 +137,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let start = Instant::now();
                 loop {
                     let windows = app.kukka_windows();
-                    let drawn = windows.iter().flat_map(KukkaWindow::terminals).all(|t| !t.is_mapped() || t.has_texture());
+                    let drawn = windows
+                        .iter()
+                        .flat_map(KukkaWindow::terminals)
+                        .all(|t| !t.is_mapped() || t.has_texture());
                     if windows.len() >= want && drawn {
                         break;
                     }
@@ -140,7 +152,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "save-texture" => {
-                if let Some(Err(err)) = win.focused_terminal().map(|t| t.save_texture(std::path::Path::new(arg))) {
+                if let Some(Err(err)) = win
+                    .focused_terminal()
+                    .map(|t| t.save_texture(std::path::Path::new(arg)))
+                {
                     eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
                 }
             }
@@ -159,7 +174,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "select" => select(win, arg),
             "hover" | "ctrl-click" => {
-                let v: Vec<u16> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                let v: Vec<u16> = arg
+                    .split_whitespace()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
                 if let (Some(term), &[col, row]) = (win.focused_terminal(), v.as_slice()) {
                     if step == "hover" {
                         term.hover_cell(col, row, true);
@@ -184,7 +202,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no focused text field"),
             },
-            "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
+            "preedit" => win
+                .focused_terminal()
+                .iter()
+                .for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
             "commit" => win.focused_terminal().iter().for_each(|t| {
                 t.set_preedit(None, 0);
                 t.commit_text(arg);
@@ -204,7 +225,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "shot" => {
                 if let Some(base) = screenshot {
-                    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let stem = base
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     shot(win, &base.with_file_name(format!("{stem}-{arg}.png"))).await;
                 }
             }
@@ -228,7 +252,9 @@ async fn exec(command: &str) {
 /// texture handoff) and the interval between a pane's consecutive frames while it keeps
 /// rendering (its frame rate as seen on screen).
 fn frame_stats() -> String {
-    let frames = FRAMES.with_borrow_mut(|frames| frames.as_mut().map(std::mem::take)).unwrap_or_default();
+    let frames = FRAMES
+        .with_borrow_mut(|frames| frames.as_mut().map(std::mem::take))
+        .unwrap_or_default();
     let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
         return "no frames\n".into();
     };
@@ -240,8 +266,16 @@ fn frame_stats() -> String {
     let intervals: Vec<Duration> = panes
         .iter()
         .flat_map(|pane| {
-            let starts: Vec<Instant> = frames.iter().filter(|f| f.0 == *pane).map(|f| f.1).collect();
-            starts.windows(2).map(|w| w[1] - w[0]).filter(|d| *d < MAX_FRAME_INTERVAL).collect::<Vec<_>>()
+            let starts: Vec<Instant> = frames
+                .iter()
+                .filter(|f| f.0 == *pane)
+                .map(|f| f.1)
+                .collect();
+            starts
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|d| *d < MAX_FRAME_INTERVAL)
+                .collect::<Vec<_>>()
         })
         .collect();
     format!(
@@ -259,8 +293,14 @@ fn percentiles(mut samples: Vec<Duration>) -> String {
         return "(none)".into();
     }
     samples.sort_unstable();
-    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1e3;
-    format!("p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", at(0.5), at(0.99), at(1.0))
+    let at =
+        |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1e3;
+    format!(
+        "p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+        at(0.5),
+        at(0.99),
+        at(1.0)
+    )
 }
 
 /// `\n` (sent as Enter, i.e. CR), `\t`, `\e` and `\\`; anything else stays as written.
@@ -289,15 +329,26 @@ fn unescape(s: &str) -> String {
 
 /// Drag-selects between two cells of the focused pane through the core's mouse handling.
 fn select(win: &KukkaWindow, arg: &str) {
-    let v: Vec<f64> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    let (Some(term), &[c1, r1, c2, r2]) = (win.focused_terminal(), v.as_slice()) else { return };
+    let v: Vec<f64> = arg
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let (Some(term), &[c1, r1, c2, r2]) = (win.focused_terminal(), v.as_slice()) else {
+        return;
+    };
     let ((cw, ch), padding) = term.cell_geometry();
     let at = |c: f64, r: f64| (padding + (c + 0.5) * cw, padding + (r + 0.5) * ch);
     let state = gtk::gdk::ModifierType::empty();
     let (x1, y1) = at(c1, r1);
     let (x2, y2) = at(c2, r2);
     term.send_mouse(MouseAction::Press, Some(MouseButton::Left), x1, y1, state);
-    term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), (x1 + x2) / 2.0, (y1 + y2) / 2.0, state);
+    term.send_mouse(
+        MouseAction::Motion,
+        Some(MouseButton::Left),
+        (x1 + x2) / 2.0,
+        (y1 + y2) / 2.0,
+        state,
+    );
     term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), x2, y2, state);
     term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
 }
@@ -308,8 +359,13 @@ async fn settle(_win: &KukkaWindow) {
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
         glib::timeout_future(POLL).await;
-        let windows = KukkaApplication::get().map(|app| app.kukka_windows()).unwrap_or_default();
-        let busy = windows.iter().flat_map(KukkaWindow::terminals).any(|t| t.is_mapped() && t.frame_pending());
+        let windows = KukkaApplication::get()
+            .map(|app| app.kukka_windows())
+            .unwrap_or_default();
+        let busy = windows
+            .iter()
+            .flat_map(KukkaWindow::terminals)
+            .any(|t| t.is_mapped() && t.frame_pending());
         quiet = if busy { 0 } else { quiet + 1 };
     }
 }
@@ -337,7 +393,10 @@ mod tests {
     #[test]
     fn unescape() {
         assert_eq!(super::unescape(r"ls\n"), "ls\r");
-        assert_eq!(super::unescape(r"printf '\\e[1m\\n'\n"), "printf '\\e[1m\\n'\r");
+        assert_eq!(
+            super::unescape(r"printf '\\e[1m\\n'\n"),
+            "printf '\\e[1m\\n'\r"
+        );
         assert_eq!(super::unescape(r"a\qb\"), "a\\qb\\");
     }
 }

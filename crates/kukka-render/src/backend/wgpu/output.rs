@@ -46,11 +46,14 @@ pub(super) fn create_surface(
     target: &SurfaceTarget,
 ) -> Result<Option<wgpu::Surface<'static>>, RenderError> {
     let raw = match target {
-        SurfaceTarget::Windows(crate::WindowsTarget(visual)) => wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr()),
+        SurfaceTarget::Windows(crate::WindowsTarget(visual)) => {
+            wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr())
+        }
         _ => return Ok(None),
     };
     // SAFETY: `WindowsTarget::composition_visual` made the caller guarantee a live visual.
-    let surface = unsafe { instance.create_surface_unsafe(raw) }.map_err(|e| RenderError::Surface(e.to_string()))?;
+    let surface = unsafe { instance.create_surface_unsafe(raw) }
+        .map_err(|e| RenderError::Surface(e.to_string()))?;
     Ok(Some(surface))
 }
 
@@ -73,17 +76,29 @@ impl Output {
     ) -> Result<Self, RenderError> {
         #[cfg(windows)]
         if let Some(surface) = surface {
-            return Ok(Output::Surface(SurfaceOutput::new(surface, gpu, width, height)?));
+            return Ok(Output::Surface(SurfaceOutput::new(
+                surface, gpu, width, height,
+            )?));
         }
         #[cfg(not(windows))]
         debug_assert!(surface.is_none(), "only Windows targets have wgpu surfaces");
         match target {
             // SAFETY: `MetalLayer::new` made the caller guarantee a live CAMetalLayer.
             #[cfg(target_os = "macos")]
-            SurfaceTarget::MetalLayer(layer) => Ok(Output::Metal(unsafe { super::metal::MetalOutput::new(layer.0, gpu, width, height)? })),
+            SurfaceTarget::MetalLayer(layer) => Ok(Output::Metal(unsafe {
+                super::metal::MetalOutput::new(layer.0, gpu, width, height)?
+            })),
             #[cfg(target_os = "linux")]
-            SurfaceTarget::Dmabuf => Ok(Output::Dmabuf(super::dmabuf::Exporter::new(&gpu.device, width, height)?)),
-            _ => Ok(Output::Offscreen(offscreen_texture(&gpu.device, width, height))),
+            SurfaceTarget::Dmabuf => Ok(Output::Dmabuf(super::dmabuf::Exporter::new(
+                &gpu.device,
+                width,
+                height,
+            )?)),
+            _ => Ok(Output::Offscreen(offscreen_texture(
+                &gpu.device,
+                width,
+                height,
+            ))),
         }
     }
 
@@ -135,8 +150,16 @@ impl Output {
     /// `background`; `None` skips the frame (window occluded, or no drawable freed up).
     pub fn acquire(
         &mut self,
-        #[cfg_attr(target_os = "linux", allow(unused_variables, reason = "for window outputs"))] gpu: &Gpu,
-        #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "the layer's backdrop"))] background: [f32; 4],
+        #[cfg_attr(
+            target_os = "linux",
+            allow(unused_variables, reason = "for window outputs")
+        )]
+        gpu: &Gpu,
+        #[cfg_attr(
+            not(target_os = "macos"),
+            allow(unused_variables, reason = "the layer's backdrop")
+        )]
+        background: [f32; 4],
     ) -> Result<Option<FrameTarget>, RenderError> {
         match self {
             #[cfg(target_os = "macos")]
@@ -155,7 +178,11 @@ impl Output {
     /// Presents a frame acquired here, after the commands drawing it were submitted.
     pub fn present(
         &self,
-        #[cfg_attr(not(windows), allow(unused_variables, reason = "only surfaces present through wgpu"))] queue: &wgpu::Queue,
+        #[cfg_attr(
+            not(windows),
+            allow(unused_variables, reason = "only surfaces present through wgpu")
+        )]
+        queue: &wgpu::Queue,
         present: Present,
     ) {
         match present {
@@ -173,7 +200,11 @@ impl Output {
 fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("kukka offscreen"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -185,13 +216,23 @@ fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
 
 #[cfg(windows)]
 impl SurfaceOutput {
-    fn new(surface: wgpu::Surface<'static>, gpu: &Gpu, width: u32, height: u32) -> Result<Self, RenderError> {
+    fn new(
+        surface: wgpu::Surface<'static>,
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, RenderError> {
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| matches!(f.remove_srgb_suffix(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .find(|f| {
+                matches!(
+                    f.remove_srgb_suffix(),
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| RenderError::Surface("no supported surface format".into()))?;
         let view_format = format.add_srgb_suffix();
@@ -206,10 +247,13 @@ impl SurfaceOutput {
         // only when it creates one, and the frontend has to commit that; switching alpha modes
         // would recreate it, so it stays premultiplied for opaque frames too (they host Mica
         // anyway).
-        let alpha_mode = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
-            .into_iter()
-            .find(|mode| caps.alpha_modes.contains(mode))
-            .unwrap_or(caps.alpha_modes[0]);
+        let alpha_mode = [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ]
+        .into_iter()
+        .find(|mode| caps.alpha_modes.contains(mode))
+        .unwrap_or(caps.alpha_modes[0]);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -219,9 +263,18 @@ impl SurfaceOutput {
             present_mode,
             desired_maximum_frame_latency: 1,
             alpha_mode,
-            view_formats: if view_format == format { vec![] } else { vec![view_format] },
+            view_formats: if view_format == format {
+                vec![]
+            } else {
+                vec![view_format]
+            },
         };
-        let output = Self { surface, config, view_format, suboptimal: false };
+        let output = Self {
+            surface,
+            config,
+            view_format,
+            suboptimal: false,
+        };
         output.configure(gpu);
         log::debug!("surface {format:?} {present_mode:?} {alpha_mode:?}");
         Ok(output)
@@ -244,20 +297,27 @@ impl SurfaceOutput {
                     self.suboptimal = true;
                     texture
                 }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(None);
+                }
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                     self.configure(gpu);
                     continue;
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
-                    return Err(RenderError::Surface("validation error acquiring a frame".into()));
+                    return Err(RenderError::Surface(
+                        "validation error acquiring a frame".into(),
+                    ));
                 }
             };
             let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(self.view_format),
                 ..Default::default()
             });
-            return Ok(Some(FrameTarget { view, present: Some(Present::Surface(texture)) }));
+            return Ok(Some(FrameTarget {
+                view,
+                present: Some(Present::Surface(texture)),
+            }));
         }
         Ok(None)
     }

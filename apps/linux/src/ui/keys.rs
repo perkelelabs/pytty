@@ -42,7 +42,10 @@ pub fn key_event(event: &gdk::KeyEvent, action: KeyAction) -> KeyEvent {
 
 /// What the key types in the current layout before Ctrl/Alt, if it types anything.
 pub fn typed_text(keyval: gdk::Key) -> Option<String> {
-    keyval.to_unicode().filter(|c| !c.is_control()).map(String::from)
+    keyval
+        .to_unicode()
+        .filter(|c| !c.is_control())
+        .map(String::from)
 }
 
 /// GTK accelerator syntax for a core shortcut, e.g. `<Control><Shift>t`.
@@ -61,7 +64,8 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
     let key = match chord.key {
         Key::Char(c) => {
             // SAFETY: any u32 is a valid keyval; gdk_unicode_to_keyval returns one for every char.
-            let keyval: gdk::Key = unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) };
+            let keyval: gdk::Key =
+                unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) };
             keyval.name()?.to_string()
         }
         Key::Code(code) => keyval_name(code.w3c())?.to_owned(),
@@ -75,12 +79,20 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
 pub fn xdg_trigger(shortcut: &str) -> Option<String> {
     let chord: KeyChord = shortcut.parse().ok()?;
     let mut out = String::new();
-    for (m, name) in [(Mods::CTRL, "CTRL+"), (Mods::ALT, "ALT+"), (Mods::SHIFT, "SHIFT+"), (Mods::SUPER, "LOGO+")] {
+    for (m, name) in [
+        (Mods::CTRL, "CTRL+"),
+        (Mods::ALT, "ALT+"),
+        (Mods::SHIFT, "SHIFT+"),
+        (Mods::SUPER, "LOGO+"),
+    ] {
         if chord.mods.contains(m) {
             out.push_str(name);
         }
     }
-    let plain = KeyChord { mods: Mods::empty(), key: chord.key };
+    let plain = KeyChord {
+        mods: Mods::empty(),
+        key: chord.key,
+    };
     out.push_str(&accel(&plain)?);
     Some(out)
 }

@@ -65,10 +65,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     };
     // Linux wraps both for Flatpak sessions; elsewhere the conversions change nothing.
     #[allow(clippy::useless_conversion)]
-    let (master, child) = (
-        PtyMaster(Master(master).into()),
-        crate::Child(child.into()),
-    );
+    let (master, child) = (PtyMaster(Master(master).into()), crate::Child(child.into()));
     Ok(Pty {
         reader: PtyReader(File::from(reader)),
         writer: PtyWriter(File::from(writer)),
@@ -319,9 +316,11 @@ fn ctty_exec(refresh: bool) -> io::Result<std::path::PathBuf> {
         ));
     }
     // FNV-1a: a new build gets a new name, so running sessions keep theirs.
-    let hash = CTTY_EXEC.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let hash = CTTY_EXEC
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     let path = dir.join(format!("ctty-exec-{hash:016x}"));
     if std::fs::read(&path).ok().as_deref() != Some(CTTY_EXEC) {
         let temporary = dir.join(format!("ctty-exec.{}.tmp", std::process::id()));
@@ -365,7 +364,9 @@ fn resolve_program(
             Some(cwd) if program.is_relative() => cwd.join(program),
             _ => program.to_owned(),
         };
-        return runnable(&in_cwd).then(|| program.to_owned()).ok_or_else(not_found);
+        return runnable(&in_cwd)
+            .then(|| program.to_owned())
+            .ok_or_else(not_found);
     }
     let path = path.unwrap_or(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
     std::env::split_paths(path)

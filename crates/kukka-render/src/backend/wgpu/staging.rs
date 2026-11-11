@@ -52,7 +52,11 @@ impl Staging {
 
     /// Bytes of the buffers kept, in use or not.
     pub fn bytes(&self) -> u64 {
-        self.ready.iter().chain(&self.active).map(wgpu::Buffer::size).sum()
+        self.ready
+            .iter()
+            .chain(&self.active)
+            .map(wgpu::Buffer::size)
+            .sum()
     }
 
     /// Writes `parts` back to back into `target` at `offset`, copied when `encoder` runs.
@@ -69,10 +73,15 @@ impl Staging {
         if len == 0 {
             return;
         }
-        debug_assert!((len as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT), "buffer writes are whole words");
+        debug_assert!(
+            (len as u64).is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+            "buffer writes are whole words"
+        );
         let (buffer, at) = self.reserve(device, len as u64, BUFFER_ALIGN);
         {
-            let mut view = buffer.get_mapped_range_mut(at..at + len as u64).expect("staging buffers stay mapped while active");
+            let mut view = buffer
+                .get_mapped_range_mut(at..at + len as u64)
+                .expect("staging buffers stay mapped while active");
             let mut start = 0;
             for part in parts {
                 view.slice(start..start + part.len()).copy_from_slice(part);
@@ -101,10 +110,13 @@ impl Staging {
         let len = stride * count;
         let (buffer, at) = self.reserve(device, len, BUFFER_ALIGN);
         {
-            let mut view = buffer.get_mapped_range_mut(at..at + len).expect("staging buffers stay mapped while active");
+            let mut view = buffer
+                .get_mapped_range_mut(at..at + len)
+                .expect("staging buffers stay mapped while active");
             for (i, part) in parts.enumerate() {
                 let start = i * stride as usize;
-                view.slice(start..start + part.len().min(stride as usize)).copy_from_slice(&part[..part.len().min(stride as usize)]);
+                view.slice(start..start + part.len().min(stride as usize))
+                    .copy_from_slice(&part[..part.len().min(stride as usize)]);
             }
         }
         encoder.copy_buffer_to_buffer(&buffer, at, target, offset, len);
@@ -134,7 +146,9 @@ impl Staging {
         let span = len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
         let (buffer, at) = self.reserve(device, span, TEXTURE_ALIGN);
         {
-            let mut view = buffer.get_mapped_range_mut(at..at + span).expect("staging buffers stay mapped while active");
+            let mut view = buffer
+                .get_mapped_range_mut(at..at + span)
+                .expect("staging buffers stay mapped while active");
             for (y, src) in rows.enumerate() {
                 let start = y * stride as usize;
                 let n = src.len().min(row as usize);
@@ -153,10 +167,18 @@ impl Staging {
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: origin[0], y: origin[1], z: 0 },
+                origin: wgpu::Origin3d {
+                    x: origin[0],
+                    y: origin[1],
+                    z: 0,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
     }
 
@@ -199,13 +221,22 @@ impl Staging {
         }
         self.ready.extend(self.returned.1.try_iter());
         // The smallest that fits, so small frames leave large buffers to be let go.
-        let fitting = self.ready.iter().enumerate().filter(|(_, b)| b.size() >= len).min_by_key(|(_, b)| b.size());
+        let fitting = self
+            .ready
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.size() >= len)
+            .min_by_key(|(_, b)| b.size());
         let buffer = match fitting.map(|(i, _)| i) {
             Some(i) => self.ready.swap_remove(i),
             None => {
                 // Small frames make first-size buffers, which they keep; a burst makes buffers
                 // as large as its frames upload, which the next small frame lets go.
-                let size = self.frame_bytes.next_power_of_two().clamp(FIRST_SIZE, MAX_SIZE).max(len.next_power_of_two());
+                let size = self
+                    .frame_bytes
+                    .next_power_of_two()
+                    .clamp(FIRST_SIZE, MAX_SIZE)
+                    .max(len.next_power_of_two());
                 self.created += 1;
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("kukka staging"),

@@ -40,7 +40,11 @@ impl Rgb {
     pub fn mix(self, to: Rgb, t: f32) -> Rgb {
         let t = t.clamp(0.0, 1.0);
         // In 0..=255 after clamping, so the casts are exact.
-        let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+        let lerp = |a: u8, b: u8| {
+            (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
         Rgb::new(lerp(self.r, to.r), lerp(self.g, to.g), lerp(self.b, to.b))
     }
 
@@ -60,7 +64,11 @@ impl Rgb {
         if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
             return self;
         }
-        let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) { Rgb::WHITE } else { Rgb::BLACK };
+        let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) {
+            Rgb::WHITE
+        } else {
+            Rgb::BLACK
+        };
         if target.contrast(bg) < min_ratio {
             return target;
         }
@@ -80,19 +88,31 @@ impl Rgb {
 
     /// Channels in linear light, 0.0 to 1.0.
     fn linear(self) -> [f32; 3] {
-        [srgb_to_linear(self.r), srgb_to_linear(self.g), srgb_to_linear(self.b)]
+        [
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        ]
     }
 }
 
 /// An 8-bit sRGB channel in linear light, 0.0 to 1.0.
 pub fn srgb_to_linear(v: u8) -> f32 {
     let v = f32::from(v) / 255.0;
-    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Linear light (0.0 to 1.0) as an 8-bit sRGB channel, rounded.
 pub fn linear_to_srgb(v: f32) -> u8 {
-    let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
     // In 0..=255 after clamping, so the cast is exact.
     (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
@@ -196,7 +216,9 @@ pub enum OverlayKind {
     SearchMatch,
     ActiveSearchMatch,
     /// Shell-integration prompt mark in the left gutter.
-    PromptMark { success: Option<bool> },
+    PromptMark {
+        success: Option<bool>,
+    },
     TriggerHighlight,
     /// The cursor's row (iTerm2's cursor guide), filled across the whole pane width.
     CursorGuide,
@@ -399,7 +421,10 @@ mod tests {
         assert_eq!(dim.ensure_contrast(bg, 1.0), dim);
         // Darker than a dark background: through its luminance towards white.
         let below = Rgb::new(10, 10, 10).ensure_contrast(Rgb::new(60, 60, 60), 4.5);
-        assert!(below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2, "{below:?}");
+        assert!(
+            below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2,
+            "{below:?}"
+        );
     }
 
     #[test]
@@ -409,6 +434,9 @@ mod tests {
         assert_eq!(red.over(blue, 0), blue);
         // Half of white over black is 0.5 in linear light: 188 in sRGB, not 128.
         assert_eq!(Rgb::WHITE.over(Rgb::BLACK, 128), Rgb::new(188, 188, 188));
-        assert_eq!(Rgb::new(0x81, 0xa2, 0xbe).mix(Rgb::BLACK, 0.5), Rgb::new(0x41, 0x51, 0x5f));
+        assert_eq!(
+            Rgb::new(0x81, 0xa2, 0xbe).mix(Rgb::BLACK, 0.5),
+            Rgb::new(0x41, 0x51, 0x5f)
+        );
     }
 }
