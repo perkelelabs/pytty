@@ -148,14 +148,30 @@ impl SchemesPage {
         self.names.replace(names);
     }
 
-    /// Shows the open scheme page with `list`, or leaves it if the scheme is gone.
+    /// Shows the open scheme page with `list`. Leaves the page if the scheme is gone, and
+    /// builds it again in place if its swatches are stale.
     pub fn update_detail(&self, list: &SchemeList) {
-        let detail_gone = match &*self.detail.borrow() {
-            Some(detail) => !detail.refresh(list),
-            None => false,
+        let Some(prefs) = self.prefs.upgrade() else {
+            return;
         };
-        if detail_gone && let Some(prefs) = self.prefs.upgrade() {
-            prefs.content.pop_to_tag("root");
+        let shown = self
+            .detail
+            .borrow()
+            .as_ref()
+            .map(|d| (d.refresh(list), d.name.clone()));
+        match shown {
+            Some((Shown::Gone, _)) => {
+                prefs.content.pop_to_tag("root");
+            }
+            Some((Shown::Stale, name)) => {
+                if let (Some(root), Some(page)) = (
+                    prefs.content.find_page("root"),
+                    self.new_detail(list, &name),
+                ) {
+                    prefs.content.replace(&[root, page]);
+                }
+            }
+            Some((Shown::Current, _)) | None => {}
         }
     }
 
@@ -164,14 +180,18 @@ impl SchemesPage {
         let Some(prefs) = self.prefs.upgrade() else {
             return;
         };
-        let list = prefs.scheme_list();
-        let Some(detail) = Detail::new(&list, name, &self.prefs) else {
-            return;
-        };
+        if let Some(page) = self.new_detail(&prefs.scheme_list(), name) {
+            prefs.content.pop_to_tag("root");
+            prefs.content.push(&page);
+        }
+    }
+
+    /// Makes a new page of scheme `name` the open scheme page, and returns it to show.
+    fn new_detail(&self, list: &SchemeList, name: &str) -> Option<adw::NavigationPage> {
+        let detail = Detail::new(list, name, &self.prefs)?;
         let page = detail.page.clone();
         self.detail.replace(Some(detail));
-        prefs.content.pop_to_tag("root");
-        prefs.content.push(&page);
+        Some(page)
     }
 
     /// A page left the content side: forget it if it was the open scheme.
@@ -281,9 +301,24 @@ struct ColorRow {
     button: Option<(gtk::ColorDialogButton, glib::SignalHandlerId)>,
 }
 
+/// What a scheme page shows after `Detail::refresh`.
+#[derive(PartialEq)]
+enum Shown {
+    Current,
+    /// The colours of a read-only scheme changed: its swatches are drawn once, so the page
+    /// must be built again.
+    Stale,
+    /// The scheme is gone, cannot be read, or another file now has its name.
+    Gone,
+}
+
 /// The page of one scheme.
 struct Detail {
     name: String,
+    /// The scheme's file, `None` for a built-in scheme.
+    path: Option<PathBuf>,
+    /// The colours that the swatches of a read-only scheme show.
+    swatch_theme: Option<Theme>,
     page: adw::NavigationPage,
     sample: Sample,
     css: Css,
@@ -295,6 +330,7 @@ impl Detail {
     fn new(list: &SchemeList, name: &str, prefs: &Weak<Prefs>) -> Option<Self> {
         let index = list.find(name)?;
         let info = &list.schemes[index];
+        let theme = list.theme(index);
         let preferences = adw::PreferencesPage::new();
         let sample = Sample::new();
         let sample_group = adw::PreferencesGroup::new();
@@ -302,7 +338,8 @@ impl Detail {
         preferences.add(&sample_group);
         let (actions, use_rows) = actions_group(info, prefs);
         preferences.add(&actions);
-        let rows = color_groups(&preferences, info, list.theme(index), prefs);
+        let editable = is_editable(info);
+        let rows = color_groups(&preferences, info, editable, theme, prefs);
 
         let file = match &info.path {
             Some(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -323,26 +360,37 @@ impl Detail {
             .build();
         let detail = Self {
             name: name.to_owned(),
+            path: info.path.clone(),
+            swatch_theme: (!editable).then(|| theme.clone()),
             page,
             sample,
             css: Css::new(),
             use_rows,
             rows,
         };
-        detail.refresh(list).then_some(detail)
+        (detail.refresh(list) == Shown::Current).then_some(detail)
     }
 
-    /// Shows the scheme's current colours and whether it is in use; `false` if it is gone
-    /// or cannot be read.
-    fn refresh(&self, list: &SchemeList) -> bool {
+    /// Shows the scheme's current colours and whether it is in use.
+    fn refresh(&self, list: &SchemeList) -> Shown {
         let Some(index) = list.find(&self.name) else {
-            return false;
+            return Shown::Gone;
         };
         let info = &list.schemes[index];
+        if info.path != self.path {
+            return Shown::Gone;
+        }
         let Ok(colors) = scheme_colors(&self.name, list.dir.as_deref(), info.appearance) else {
-            return false;
+            return Shown::Gone;
         };
         let theme = list.theme(index);
+        if self
+            .swatch_theme
+            .as_ref()
+            .is_some_and(|shown| shown != theme)
+        {
+            return Shown::Stale;
+        }
         let family = with_ws(|ws| ws.config().font.family.clone());
         self.css
             .load(&self.sample.show(None, theme, family.as_deref()));
@@ -370,7 +418,7 @@ impl Detail {
                 button.unblock_signal(handler);
             }
         }
-        true
+        Shown::Current
     }
 }
 
@@ -434,18 +482,22 @@ fn actions_group(
     (group, use_rows)
 }
 
-/// The colour groups of a scheme page: colour buttons for a user TOML scheme, swatches for
+/// Only user TOML schemes can be edited.
+fn is_editable(info: &SchemeInfo) -> bool {
+    info.path
+        .as_deref()
+        .is_some_and(|p| p.extension().is_some_and(|e| e == "toml"))
+}
+
+/// The colour groups of a scheme page: colour buttons for an `editable` scheme, swatches for
 /// the read-only ones.
 fn color_groups(
     page: &adw::PreferencesPage,
     info: &SchemeInfo,
+    editable: bool,
     theme: &Theme,
     prefs: &Weak<Prefs>,
 ) -> Vec<ColorRow> {
-    let editable = info
-        .path
-        .as_deref()
-        .is_some_and(|p| p.extension().is_some_and(|e| e == "toml"));
     let note = match (editable, info.builtin) {
         (true, _) => "",
         (false, true) => "Built-in schemes cannot be changed. Duplicate the scheme to edit a copy.",
