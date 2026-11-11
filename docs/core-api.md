@@ -58,7 +58,8 @@ Rules:
 | `open_window(size)` | Window with one tab running the default profile. `size: Option<GridSize>`; `None` uses `[window] columns/rows`. Emits `WindowOpened` and `LayoutChanged`. |
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below). |
-| `layout_rects(tab, area, gap) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes. Zoomed tabs return only the focused pane. |
+| `layout_rects(tab, area, gap) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes. Zoomed tabs return only the zoomed pane. The window's pinned pane and its divider are part of every tab, zoomed or not. |
+| `pinned_pane(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | The pane shown in every tab of a window, and pinning, unpinning or toggling one (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
 | `focused_pane(window)`, `window_of(pane)`, `pane_title(pane)` | Lookups. |
 | `focus_pane(pane)` | Focus a pane (selects its tab). Clicks do this automatically through `mouse`. |
 | `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). |
@@ -80,8 +81,8 @@ Rules:
 ### Snapshot format
 
 ```rust
-struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, tabs: Vec<TabSnapshot> }
-struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, nodes: Vec<LayoutNode> }
+struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Option<PaneId>, tabs: Vec<TabSnapshot> }
+struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
     Pane(PaneId),
@@ -99,6 +100,40 @@ the focused pane's terminal title.
 rect, split_rect }> }`: `rect` of a divider is the gap (hit testing, drawing),
 `split_rect` the whole split (for `ratio_at`). Frontends either lay out native split views
 from the snapshot's ratios or position pane views from `layout_rects`; both agree.
+
+### Pinned pane
+
+A window can show one pane in every tab: `pin_pane` (Show Pane in All Tabs, a toggle) takes
+the pane out of its tab and docks it at a window edge, outside the tabs' split trees. Start
+`ping 1.1.1.1`, pin the pane, and it stays in view whichever tab is selected.
+
+- **Where it goes.** The edge is the side of its split the pane was on (the right pane of
+  a side-by-side split docks right, the lower pane of a stacked split docks at the bottom),
+  with the share of the tab it had, at most half the window. A pane alone in its tab docks
+  at the bottom with 30%. Its tab closes when it was the only pane; when it was the only
+  pane of the only tab, a new shell takes its place.
+- **In the snapshot** it is the outermost split of every tab's `nodes` (the same `SplitId`
+  in each), and `WindowSnapshot::pinned` names it. `layout_rects` includes it and its
+  divider for every tab; `set_split_ratio` and `resize_pane:*` move that divider. A frontend
+  with one view per pane shows that view in whichever tab is on screen.
+- **Focus.** `focused_pane(window)` and the active tab's `TabSnapshot::focused` are the
+  pinned pane while it has the focus; `focus_pane:*` and `focus_next_pane` move in and out
+  of it. Each tab keeps its own focused pane underneath, and selecting another tab moves
+  the focus back into the tabs. Tab titles follow the tabs' own panes.
+- **Zoom** fills the tab's part with `TabSnapshot::zoomed_pane`; the pinned pane stays. The
+  pinned pane itself does not zoom or split (`toggle_zoom` and `split:*` are disabled on
+  it).
+- **Closing.** `close_tab` on the pinned pane closes the tab shown, not the pane.
+  `close_pane` closes it. When the last tab closes, or moves to another window, the pinned
+  pane becomes the window's tab instead of closing with it; `close_window` closes
+  everything. `busy_panes(PaneScope::Tab(..))` leaves it out, `Window` and `All` count it.
+- **One per window.** Pinning another pane puts the first back into the tab; unpinning
+  puts the pane into the active tab at the edge it was docked at. Panes of a tmux client
+  cannot be pinned (tmux lays out its windows).
+- **Broadcast input.** A window's group and a group of chosen panes can include it; a
+  tab's group never does.
+- **Session restore** brings it back pinned, at its edge and with its contents
+  (`SavedWindow::pinned`).
 
 After the frontend sizes a pane view it calls `session.resize(GridSize { cols, rows,
 cell_width, cell_height, padding_x, padding_y })` with its font metrics. New panes start
@@ -173,6 +208,7 @@ tab for `select_tab:N`).
 | `select_tab:1`...`select_tab:8`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Move Divider Left... | `LayoutChanged` |
+| `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on the pinned pane), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
 | `select_all` | Select All | in the core |
@@ -942,6 +978,11 @@ usable on their own: `split(target, dir, new)`, `close(pane)`, `focus`, `neighbo
 `focus_direction(dir)`, `focus_next(forward)`, `resize(dir, amount)`, `set_ratio(split,
 ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap)`, `snapshot(title)`; and per
 window `add_tab`, `close_tab`, `close_pane`, `select_tab_number`, `cycle_tab`, `move_tab`.
+The pinned pane (`layout::Pinned`) lives in `WindowLayout`: `pin(pane, replacement)`,
+`unpin()`, `pinned()`, and window-level `focus(pane)`, `focused()`, `rects(tab, area,
+gap)`, `snapshot(tab, title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`,
+`set_ratio` and `toggle_zoom` that take it into account. `tab_of(pane)` is the tab whose
+tree holds a pane (none for the pinned one), `tab_showing(pane)` the tab it is seen in.
 Directional focus picks, among panes on that side that overlap the focused one, the
 closest, then the one sharing the longest edge. Focusing another pane unzooms.
 
