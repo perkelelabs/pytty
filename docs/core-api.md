@@ -917,8 +917,9 @@ or any `<name>.toml` / `<name>.itermcolors` file, readable or not.
 `config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir, name,
 SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme` removes
 the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
-`config::check_scheme_name(name)` accepts one plain path component without control
-characters or a leading dot. Then call `Workspace::reload_config` if the scheme is in
+`config::check_scheme_name(name)` accepts the same names on every platform: not empty, no
+leading dot, no control character and none of `/ \ : < > " | ? *`. `color_schemes` leaves
+out files with other names. Then call `Workspace::reload_config` if the scheme is in
 use. The TOML format holds one variant, so a copy of an iTerm2 preset with light and dark
 colours keeps one of them.
 
