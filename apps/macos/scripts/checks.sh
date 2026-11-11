@@ -95,7 +95,7 @@ STEPS
 # Every state: "pinned pane2 in tab <shown> selected <on screen> frame x,y WxH of ...".
 pins=$(grep -c '^  pinned pane2 ' "$tmp/pin.txt" || true)
 [[ $pins -eq 7 ]] || fail "pinned pane missing from a state ($pins of 7): $(cat "$tmp/pin.txt")"
-awk '/^  pinned/ { split($9, size, "x"); if ($5 != $7 || size[1] < 100 || size[2] < 50) bad = 1 } END { exit bad }' \
+awk '/^  pinned/ { split($10, size, "x"); if ($5 != $7 || size[1] < 100 || size[2] < 50) bad = 1 } END { exit bad }' \
   "$tmp/pin.txt" || fail "pinned pane not in the tab on screen, or without a size: $(cat "$tmp/pin.txt")"
 state() { awk -v n="$1" '/^---/ { i++ } i == n' "$tmp/pin.txt"; }
 [[ $(grep '^  pinned' "$tmp/pin.txt" | awk '{ printf "%s ", $5 }') == "1 2 1 2 1 1 1 " ]] \
