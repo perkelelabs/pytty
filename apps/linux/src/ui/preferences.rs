@@ -14,6 +14,7 @@ use gtk::{glib, pango};
 use kukka_core::config::{
     ConfigOption, ConfigValue, OptionKind, SchemeInfo, color_schemes, scheme_theme,
 };
+use kukka_core::frame_types::Rgb;
 use kukka_core::{Appearance, Config, Theme};
 
 use super::app::{KukkaApplication, with_ws};
@@ -91,11 +92,12 @@ pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
 /// The config was applied (`ConfigReloaded`): show its scheme choices and colours.
 pub fn config_changed() {
     if let Some(prefs) = current() {
-        prefs.refresh(false);
+        prefs.refresh();
     }
 }
 
 /// The colour schemes and the ones in use, read once per refresh.
+#[derive(Clone, PartialEq)]
 pub struct SchemeList {
     pub dir: Option<PathBuf>,
     pub schemes: Vec<SchemeInfo>,
@@ -109,13 +111,19 @@ impl SchemeList {
     fn load() -> Self {
         with_ws(|ws| {
             let dir = ws.config_path().map(Config::themes_dir);
-            let schemes = color_schemes(dir.as_deref());
-            let themes = [Appearance::Dark, Appearance::Light].map(|appearance| {
-                schemes
-                    .iter()
-                    .map(|s| scheme_theme(&s.name, dir.as_deref(), appearance).unwrap_or_default())
-                    .collect()
-            });
+            // A scheme that cannot be read (changed since it was listed) is left out.
+            let mut schemes = Vec::new();
+            let mut themes: [Vec<Theme>; 2] = Default::default();
+            for info in color_schemes(dir.as_deref()) {
+                let [Ok(dark), Ok(light)] = [Appearance::Dark, Appearance::Light]
+                    .map(|appearance| scheme_theme(&info.name, dir.as_deref(), appearance))
+                else {
+                    continue;
+                };
+                schemes.push(info);
+                themes[0].push(dark);
+                themes[1].push(light);
+            }
             let theme = &ws.config().theme;
             let in_use = [theme.dark.clone(), theme.light.clone()];
             Self {
@@ -160,7 +168,7 @@ pub struct Prefs {
     schemes_page: SchemesPage,
     search: Vec<SearchItem>,
     /// What the scheme lists show, to rebuild them only after a change.
-    shown: RefCell<Option<(Vec<SchemeInfo>, [String; 2])>>,
+    shown: RefCell<Option<SchemeList>>,
 }
 
 impl Prefs {
@@ -331,7 +339,7 @@ impl Prefs {
     }
 
     fn init(self: Rc<Self>) -> Rc<Self> {
-        self.refresh(true);
+        self.refresh();
         self
     }
 
@@ -359,25 +367,24 @@ impl Prefs {
     }
 
     /// Shows the current config and schemes. The scheme pickers and cards are rebuilt
-    /// only when the scheme list or the schemes in use changed, or with `schemes_changed`
-    /// (a scheme file was edited).
-    pub fn refresh(&self, schemes_changed: bool) {
+    /// only when a scheme, its colours or the schemes in use changed.
+    pub fn refresh(&self) {
         let list = SchemeList::load();
-        let shown = (list.schemes.clone(), list.in_use.clone());
         let (rebuild, changed) = match &*self.shown.borrow() {
-            Some((schemes, in_use)) => (
-                schemes_changed || *schemes != shown.0,
-                schemes_changed || *schemes != shown.0 || *in_use != shown.1,
-            ),
+            Some(shown) => {
+                let rebuild = shown.schemes != list.schemes || shown.themes != list.themes;
+                (rebuild, rebuild || shown.in_use != list.in_use)
+            }
             None => (true, true),
         };
         if changed {
-            self.shown.replace(Some(shown));
             for picker in &self.pickers {
                 picker.update(&list, rebuild);
             }
-            self.schemes_page.update(&list);
+            self.schemes_page.update_cards(&list);
         }
+        self.schemes_page.update_detail(&list);
+        self.shown.replace(Some(list));
         self.preview.refresh();
     }
 
@@ -608,6 +615,9 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
 /// A `theme.dark` / `theme.light` picker: the schemes with their swatches.
 struct SchemePicker {
     row: adw::ComboRow,
+    help: String,
+    /// The scheme in use when it is not in the list.
+    missing: RefCell<Option<String>>,
     light: bool,
     names: Rc<RefCell<Vec<String>>>,
     updating: Rc<Cell<bool>>,
@@ -637,6 +647,8 @@ impl SchemePicker {
             }
         ));
         Self {
+            help: option.help.clone(),
+            missing: RefCell::new(None),
             light: option.key.ends_with("light"),
             row,
             names,
@@ -647,29 +659,34 @@ impl SchemePicker {
     /// Selects the scheme in use; with `rebuild` also lists the schemes again.
     fn update(&self, list: &SchemeList, rebuild: bool) {
         self.updating.set(true);
-        if rebuild {
-            self.rebuild(list);
+        let name = &list.in_use[usize::from(self.light)];
+        let selected = list.find(name);
+        // A scheme that is gone (or never was) gets an entry of its own, last.
+        let missing = selected.is_none().then(|| name.clone());
+        if rebuild || *self.missing.borrow() != missing {
+            self.rebuild(list, missing.as_deref());
+            self.missing.replace(missing);
         }
-        let selected = list
-            .find(&list.in_use[usize::from(self.light)])
-            .unwrap_or(0) as u32;
-        if self.row.selected() != selected {
-            self.row.set_selected(selected);
+        let position = selected.unwrap_or(list.schemes.len()) as u32;
+        if self.row.selected() != position {
+            self.row.set_selected(position);
         }
+        self.row.set_subtitle(&match selected {
+            Some(_) => self.help.clone(),
+            None => format!("The scheme “{name}” is missing. Pick another one."),
+        });
         self.updating.set(false);
     }
 
-    fn rebuild(&self, list: &SchemeList) {
-        let labels: Vec<&str> = list.schemes.iter().map(|s| s.title.as_str()).collect();
+    /// Lists the schemes, and `missing` after them. Picking the missing entry writes
+    /// nothing: it has no name in `names`.
+    fn rebuild(&self, list: &SchemeList, missing: Option<&str>) {
+        let mut labels: Vec<String> = list.schemes.iter().map(|s| s.title.clone()).collect();
+        labels.extend(missing.map(|name| format!("{name} (Missing)")));
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.row.set_model(Some(&gtk::StringList::new(&labels)));
-        let themes = &list.themes[usize::from(self.light)];
-        let swatches = list
-            .schemes
-            .iter()
-            .zip(themes)
-            .map(|(s, t)| (s.title.clone(), t.clone()))
-            .collect();
-        self.row.set_list_factory(Some(&swatch_factory(swatches)));
+        let themes = list.themes[usize::from(self.light)].clone();
+        self.row.set_list_factory(Some(&swatch_factory(themes)));
         self.names
             .replace(list.schemes.iter().map(|s| s.name.clone()).collect());
     }
@@ -701,15 +718,15 @@ fn text_of(value: &ConfigValue) -> String {
     }
 }
 
-/// `#rrggbb` for a colour button's colour.
-pub fn rgba_hex(c: &gtk::gdk::RGBA) -> String {
+/// A colour button's colour, without alpha.
+pub fn rgb_of(c: &gtk::gdk::RGBA) -> Rgb {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        byte(c.red()),
-        byte(c.green()),
-        byte(c.blue())
-    )
+    Rgb::new(byte(c.red()), byte(c.green()), byte(c.blue()))
+}
+
+pub fn rgba_of(c: Rgb) -> gtk::gdk::RGBA {
+    let unit = |v: u8| f32::from(v) / 255.0;
+    gtk::gdk::RGBA::new(unit(c.r), unit(c.g), unit(c.b), 1.0)
 }
 
 fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
@@ -786,7 +803,7 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
                 button.set_rgba(&rgba);
             }
             button.connect_rgba_notify(move |button| {
-                commit(ConfigValue::Text(rgba_hex(&button.rgba())));
+                commit(ConfigValue::Text(rgb_of(&button.rgba()).to_hex()));
             });
             suffix_row(option, &button)
         }

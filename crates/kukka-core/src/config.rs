@@ -35,9 +35,9 @@ pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
-    ColorScheme, SchemeInfo, builtin_scheme, check_scheme_name, color_schemes, delete_scheme,
-    import_itermcolors, import_scheme, load_scheme_file, save_scheme, scheme_colors, scheme_theme,
-    set_scheme_color,
+    ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
+    color_schemes, create_scheme, delete_scheme, import_itermcolors, import_scheme,
+    load_scheme_file, save_scheme, scheme_colors, scheme_theme, set_scheme_color,
 };
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 

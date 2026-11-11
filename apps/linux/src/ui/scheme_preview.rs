@@ -17,8 +17,8 @@ use super::app::with_ws;
 #[derive(Clone, Copy)]
 enum Ink {
     Fg,
-    Ansi(usize),
-    Bold(usize),
+    Ansi(u8),
+    Bold(u8),
     BoldFg,
     Selected,
     Cursor,
@@ -127,7 +127,7 @@ impl Sample {
         format!(
             ".{} {{ background-color: {}; }}\n",
             self.class,
-            hex(theme.background)
+            theme.background.to_hex()
         )
     }
 }
@@ -213,10 +213,6 @@ impl Drop for SchemePreview {
     }
 }
 
-pub fn hex(c: Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
-}
-
 /// The configured terminal font family at a size that fits the dialog.
 fn font_attributes(family: Option<&str>) -> pango::AttrList {
     let mut font = pango::FontDescription::new();
@@ -230,36 +226,31 @@ fn font_attributes(family: Option<&str>) -> pango::AttrList {
 /// The sample session and the 16 ANSI colours as Pango markup, resolved the way the
 /// renderer resolves them (bold brightening, inverted selection, cursor colours).
 fn sample_markup(theme: &Theme) -> String {
-    let ansi = |index: usize, bold: bool| {
-        let bright = bold && theme.bold_is_bright && index < 8;
-        theme.palette[if bright { index + 8 } else { index }]
-    };
-    let mut out = format!("<span foreground=\"{}\">", hex(theme.foreground));
+    let (fg, bg) = (theme.foreground, theme.background);
+    let mut out = format!("<span foreground=\"{}\">", fg.to_hex());
     for line in SAMPLE {
         for &(ink, text) in *line {
             let text = glib::markup_escape_text(text);
-            let (fg, bg, bold) = match ink {
-                Fg => (theme.foreground, None, false),
-                BoldFg => (theme.foreground, None, true),
-                Ansi(i) => (ansi(i, false), None, false),
-                Bold(i) => (ansi(i, true), None, true),
-                Selected => match theme.selection_background {
-                    Some(bg) => (
-                        theme.selection_foreground.unwrap_or(theme.foreground),
-                        Some(bg),
-                        false,
-                    ),
-                    None => (theme.background, Some(theme.foreground), false),
-                },
-                Cursor => (
-                    theme.cursor_text.unwrap_or(theme.background),
-                    Some(theme.cursor.unwrap_or(theme.foreground)),
-                    false,
+            let ((fg, bg), bold) = match ink {
+                Fg => ((fg, None), false),
+                BoldFg => ((fg, None), true),
+                Ansi(i) => ((theme.palette[usize::from(i)], None), false),
+                Bold(i) => (
+                    (theme.palette[usize::from(theme.text_index(i, true))], None),
+                    true,
                 ),
+                Selected => {
+                    let (fg, bg) = theme.selected(fg, bg);
+                    ((fg, Some(bg)), false)
+                }
+                Cursor => {
+                    let (cursor, text) = theme.cursor_colors(fg, bg);
+                    ((text, Some(cursor)), false)
+                }
             };
-            let _ = write!(out, "<span foreground=\"{}\"", hex(fg));
+            let _ = write!(out, "<span foreground=\"{}\"", fg.to_hex());
             if let Some(bg) = bg {
-                let _ = write!(out, " background=\"{}\"", hex(bg));
+                let _ = write!(out, " background=\"{}\"", bg.to_hex());
             }
             if bold {
                 out.push_str(" weight=\"bold\"");
@@ -274,7 +265,7 @@ fn sample_markup(theme: &Theme) -> String {
             let _ = write!(
                 out,
                 "<span foreground=\"{}\">██</span> ",
-                hex(theme.palette[index])
+                theme.palette[index].to_hex()
             );
         }
     }
@@ -320,8 +311,9 @@ pub fn swatches(colors: Vec<Rgb>, columns: usize, size: i32) -> gtk::DrawingArea
 }
 
 /// A list factory for a scheme picker: each scheme's background with its eight normal
-/// colours, then its title. `themes` follows the picker's model order.
-pub fn swatch_factory(themes: Vec<(String, Theme)>) -> gtk::SignalListItemFactory {
+/// colours, then its title (the model's string). `themes` follows the model's order; an
+/// entry past its end (a missing scheme) has no swatches.
+pub fn swatch_factory(themes: Vec<Theme>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
@@ -332,28 +324,29 @@ pub fn swatch_factory(themes: Vec<(String, Theme)>) -> gtk::SignalListItemFactor
     });
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
-        let Some((title, theme)) = themes.get(item.position() as usize) else {
-            return;
-        };
         let row = item.child().and_downcast::<gtk::Box>().expect("the row");
         let swatches = row
             .first_child()
             .and_downcast::<gtk::Label>()
             .expect("swatches");
-        let mut markup = format!(
-            "<span font_family=\"monospace\" background=\"{}\"> ",
-            hex(theme.background)
-        );
-        for &color in &theme.palette[..8] {
-            let _ = write!(markup, "<span foreground=\"{}\">■</span>", hex(color));
+        let mut markup = String::new();
+        if let Some(theme) = themes.get(item.position() as usize) {
+            markup = format!(
+                "<span font_family=\"monospace\" background=\"{}\"> ",
+                theme.background.to_hex()
+            );
+            for &color in &theme.palette[..8] {
+                let _ = write!(markup, "<span foreground=\"{}\">■</span>", color.to_hex());
+            }
+            markup.push_str(" </span>");
         }
-        markup.push_str(" </span>");
         swatches.set_markup(&markup);
+        let title = item.item().and_downcast::<gtk::StringObject>();
         let label = row
             .last_child()
             .and_downcast::<gtk::Label>()
             .expect("title");
-        label.set_label(title);
+        label.set_label(&title.map(|t| t.string()).unwrap_or_default());
     });
     factory
 }
