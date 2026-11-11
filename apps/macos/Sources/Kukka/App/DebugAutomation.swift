@@ -17,7 +17,8 @@ import KukkaCore
 ///   cmdclick:<x>,<y>    Cmd-click there (opens the link; smoke runs log it)
 ///   native:<what>       a native tab bar gesture on the focused tab's window: tabout (Move
 ///                       Tab to New Window), merge (Merge All Windows), tofront (drag the
-///                       focused tab to the first position)
+///                       focused tab to the first position), nexttab (click the next tab:
+///                       AppKit shows it before the core selects it)
 ///   wheel:<lines>       a mouse wheel event over the focused pane (positive: up / history)
 ///   find:<pattern>      open the focused pane's find bar and search for the pattern
 ///   findall:<pattern>   Find in All Panes
