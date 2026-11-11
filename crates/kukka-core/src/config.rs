@@ -929,6 +929,13 @@ impl Config {
             .map(String::as_str)
     }
 
+    /// Whether the config names colour scheme `name`: `theme.dark`, `theme.light`, or the
+    /// `dark_theme` / `light_theme` of a profile. The config reads these schemes when it
+    /// loads, so after a change to such a scheme call `Workspace::reload_config`.
+    pub fn uses_scheme(&self, name: &str) -> bool {
+        self.scheme_names().any(|used| used == name)
+    }
+
     /// Shortcuts: platform defaults plus the `[keybindings]` table. Invalid entries are
     /// reported and skipped.
     pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {

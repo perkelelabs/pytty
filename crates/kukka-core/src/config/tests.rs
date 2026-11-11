@@ -149,6 +149,22 @@ fn themes_follow_the_appearance() {
 }
 
 #[test]
+fn uses_scheme_includes_the_schemes_of_profiles() {
+    let config = Config::from_toml(
+        "[theme]\ndark = \"nord\"\n[profiles.work]\ndark_theme = \"dracula\"\n\
+         [profiles.day]\nlight_theme = \"tomorrow\"\n",
+    )
+    .unwrap();
+
+    for used in ["nord", "kukka-light", "dracula", "tomorrow"] {
+        assert!(config.uses_scheme(used), "{used}");
+    }
+    for unused in ["kukka-dark", "one-dark", "work"] {
+        assert!(!config.uses_scheme(unused), "{unused}");
+    }
+}
+
+#[test]
 fn reports_errors_with_locations() {
     let Err(ConfigError::Parse(d)) =
         Config::parse("[font]\nsise = 12\n", Some(Path::new("c.toml")))
