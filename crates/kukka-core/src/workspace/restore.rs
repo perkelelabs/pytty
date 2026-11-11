@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
-use crate::action::Action;
+use crate::action::Direction;
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use kukka_vt::GridSize;
@@ -157,7 +157,7 @@ impl Workspace {
                     let (cwd, profile, contents) =
                         self.save_pane_state(pinned.pane, contents, &mut snapshots);
                     SavedPinned {
-                        edge: crate::action::direction_name(pinned.edge).to_owned(),
+                        edge: pinned.edge.name().to_owned(),
                         share: pinned.share,
                         cwd,
                         profile,
@@ -292,7 +292,7 @@ impl Workspace {
                 continue;
             };
             if let Some(saved) = window.pinned
-                && let Ok(Action::FocusPane(edge)) = format!("focus_pane:{}", saved.edge).parse()
+                && let Some(edge) = Direction::from_name(&saved.edge)
             {
                 let state = (saved.cwd, saved.profile, saved.contents);
                 let pane = self.restore_pane(id, size, dir, state)?;

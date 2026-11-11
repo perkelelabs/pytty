@@ -23,6 +23,19 @@ impl Direction {
         ("up", Direction::Up),
         ("down", Direction::Down),
     ];
+
+    /// The config-file spelling: `left`, `right`, `up` or `down`.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, d)| *d == self)
+            .map_or("left", |(name, _)| name)
+    }
+
+    /// The direction [`Direction::name`] spells.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
+    }
 }
 
 /// Something a shortcut, menu item or command palette entry can do.
@@ -361,13 +374,6 @@ impl Action {
     }
 }
 
-pub(crate) fn direction_name(dir: Direction) -> &'static str {
-    Direction::NAMES
-        .iter()
-        .find(|(_, d)| *d == dir)
-        .map_or("left", |(name, _)| name)
-}
-
 impl fmt::Display for Action {
     /// The config-file spelling, e.g. `split:right` or `select_tab:3`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -375,9 +381,9 @@ impl fmt::Display for Action {
             return f.write_str(name);
         }
         match self {
-            Action::Split(dir) => write!(f, "split:{}", direction_name(*dir)),
-            Action::FocusPane(dir) => write!(f, "focus_pane:{}", direction_name(*dir)),
-            Action::ResizePane(dir) => write!(f, "resize_pane:{}", direction_name(*dir)),
+            Action::Split(dir) => write!(f, "split:{}", dir.name()),
+            Action::FocusPane(dir) => write!(f, "focus_pane:{}", dir.name()),
+            Action::ResizePane(dir) => write!(f, "resize_pane:{}", dir.name()),
             Action::SelectTab(n) => write!(f, "select_tab:{n}"),
             Action::MoveTab(n) => write!(f, "move_tab:{n}"),
             Action::ScrollToPrompt(n) => write!(f, "scroll_to_prompt:{n}"),
@@ -399,13 +405,7 @@ impl FromStr for Action {
             Some((name, arg)) => (name.trim(), Some(arg.trim())),
             None => (s.trim(), None),
         };
-        let direction = || {
-            Direction::NAMES
-                .iter()
-                .find(|(n, _)| Some(*n) == arg)
-                .map(|(_, d)| *d)
-                .ok_or_else(err)
-        };
+        let direction = || arg.and_then(Direction::from_name).ok_or_else(err);
         Ok(match (name, arg) {
             ("split", _) => Action::Split(direction()?),
             ("focus_pane", _) => Action::FocusPane(direction()?),

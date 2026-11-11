@@ -129,7 +129,9 @@ pub struct SpawnOptions {
 }
 
 pub use broadcast::Broadcast;
-pub use restore::{SavedNode, SavedSession, SavedTab, SavedWindow, default_state_dir};
+pub use restore::{
+    SavedNode, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
+};
 pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
