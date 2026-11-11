@@ -2137,6 +2137,68 @@ mod tests {
     }
 
     #[test]
+    fn pins_a_pane_to_every_tab() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+
+        // The only pane of the only tab leaves a new shell in the tab.
+        assert!(ws.action_info(Action::PinPane, first).enabled);
+        assert!(ws.perform(Action::PinPane, first).unwrap());
+        assert_eq!(ws.pinned_pane(window), Some(first));
+        let shell = ws.focused_pane(window).unwrap();
+        assert_ne!(shell, first);
+        assert!(ws.action_info(Action::PinPane, first).checked);
+        assert!(!ws.action_info(Action::PinPane, shell).checked);
+        assert!(!ws.action_info(Action::Split(Direction::Right), first).enabled);
+        assert!(!ws.perform_id("split:right", first).unwrap());
+
+        // It is in the layout of every tab, and new tabs open from it.
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let snapshot = ws.snapshot(window).unwrap();
+        assert_eq!(snapshot.pinned, Some(first));
+        assert_eq!(panes(&snapshot.tabs[0]), vec![shell, first]);
+        assert_eq!(panes(&snapshot.tabs[1]), vec![second, first]);
+        for tab in &snapshot.tabs {
+            let rects = ws
+                .layout_rects(tab.id, Rect::new(0.0, 0.0, 800.0, 600.0), 0.0)
+                .unwrap();
+            let pinned = rects.panes.iter().find(|p| p.pane == first).unwrap();
+            assert_eq!(pinned.rect, Rect::new(0.0, 420.0, 800.0, 180.0));
+        }
+        assert_eq!(ws.busy_panes(PaneScope::Tab(snapshot.tabs[1].id)), vec![]);
+
+        // Focus goes there and back; a window group reaches it, a tab's does not.
+        assert!(ws.perform_id("focus_pane:down", second).unwrap());
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert!(ws.perform(Action::BroadcastWindow, second).unwrap());
+        assert!(ws.is_broadcasting(first));
+        assert!(ws.perform(Action::BroadcastTab, second).unwrap());
+        assert!(!ws.is_broadcasting(first));
+
+        // Closing the tab from the pinned pane closes the tab shown, not the pane.
+        assert!(ws.perform(Action::CloseTab, first).unwrap());
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 1);
+        assert_eq!(ws.pinned_pane(window), Some(first));
+
+        // Toggling again puts it back into the tab.
+        assert!(ws.perform(Action::PinPane, first).unwrap());
+        assert_eq!(ws.pinned_pane(window), None);
+        assert_eq!(panes(&ws.snapshot(window).unwrap().tabs[0]), vec![shell, first]);
+        assert!(!ws.set_pane_pinned(first, Some(false)).unwrap());
+
+        // The last tab closing leaves the pinned pane as the window's tab.
+        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
+        ws.close_pane(shell);
+        assert_eq!(ws.windows(), vec![window]);
+        assert_eq!(ws.pinned_pane(window), None);
+        assert_eq!(ws.focused_pane(window), Some(first));
+        ws.close_pane(first);
+        assert!(ws.windows().is_empty());
+    }
+
+    #[test]
     fn frontend_requests_arrive_as_events() {
         let (mut ws, _) = workspace();
         let window = ws.open_window(None).unwrap();
@@ -2441,6 +2503,20 @@ mod tests {
             height: 700.0,
         };
         ws.set_window_frame(window, frame);
+        ws.save_session(&dir, true).unwrap();
+
+        // A pinned pane comes back pinned, at its edge and with its contents.
+        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
+        ws.save_session(&dir, true).unwrap();
+        let (mut pinned, _) = workspace_running("read x");
+        let windows = pinned.restore_session(&dir).unwrap();
+        let restored = pinned.snapshot(windows[0]).unwrap();
+        let pane = restored.pinned.expect("the pinned pane");
+        assert!(shows(&pinned, pane));
+        assert_eq!(panes(&restored.tabs[0]).first(), Some(&pane), "docked left");
+        assert_eq!(panes(&restored.tabs[1]).first(), Some(&pane));
+        drop(pinned);
+        assert!(ws.set_pane_pinned(first, Some(false)).unwrap());
         ws.save_session(&dir, true).unwrap();
 
         // The next launch runs another program; the contents come from the snapshots.

@@ -1476,4 +1476,125 @@ mod tests {
         assert_eq!(fresh.tabs().len(), 1);
         assert!(first.take_tab(5).is_none());
     }
+
+    /// One window: `a | b` in the first tab, `c` in the second (active).
+    fn two_tabs() -> (WindowLayout, [PaneId; 3]) {
+        let [a, b, c] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Right, b);
+        layout.add_tab(c);
+        (layout, [a, b, c])
+    }
+
+    fn window_rects(layout: &WindowLayout, tab: usize) -> Vec<(PaneId, Rect)> {
+        let rects = layout.rects(tab, full(), 0.0).unwrap();
+        rects.panes.iter().map(|p| (p.pane, p.rect)).collect()
+    }
+
+    #[test]
+    fn a_pinned_pane_is_in_every_tab() {
+        let (mut layout, [a, b, c]) = two_tabs();
+        assert_eq!(layout.tabs()[0].placement(b), Some((Direction::Right, 0.5)));
+        assert_eq!(layout.tabs()[1].placement(c), None);
+        assert!(layout.pin(b, None));
+        assert_eq!(layout.pinned().map(|p| p.pane), Some(b));
+        assert_eq!(layout.tab_of(b), None);
+        assert_eq!(layout.tab_showing(b), Some(1));
+        assert_eq!(layout.panes(), vec![a, c, b]);
+        // Docked where it was, in both tabs.
+        let right = Rect::new(50.0, 0.0, 50.0, 50.0);
+        let left = Rect::new(0.0, 0.0, 50.0, 50.0);
+        assert_eq!(window_rects(&layout, 0), vec![(a, left), (b, right)]);
+        assert_eq!(window_rects(&layout, 1), vec![(c, left), (b, right)]);
+        for tab in 0..2 {
+            let snapshot = layout.snapshot(tab, String::new()).unwrap();
+            assert_eq!(snapshot.nodes.len(), 3, "the pinned split wraps the tab");
+            assert!(matches!(snapshot.nodes[2].kind, LayoutNodeKind::Pane(p) if p == b));
+        }
+
+        // Its divider drags and resizes like any other.
+        let divider = layout.rects(1, full(), 0.0).unwrap().dividers[0];
+        assert!(layout.has_split(divider.split));
+        assert!(layout.set_ratio(divider.split, 0.8));
+        assert_eq!(window_rects(&layout, 0)[1].1, Rect::new(80.0, 0.0, 20.0, 50.0));
+        assert!(layout.resize(1, Direction::Left, 0.1));
+        assert!((layout.pinned().unwrap().share - 0.3).abs() < 1e-6);
+        assert!(!layout.resize(1, Direction::Up, 0.1));
+
+        // Unpinning puts it into the active tab, at the same edge.
+        assert_eq!(layout.unpin(), Some(b));
+        assert_eq!(layout.tabs()[1].panes(), vec![c, b]);
+        assert_eq!(layout.focused(), b);
+        assert!(layout.pinned().is_none());
+    }
+
+    #[test]
+    fn focus_moves_in_and_out_of_the_pinned_pane() {
+        let (mut layout, [a, b, c]) = two_tabs();
+        assert!(layout.pin(b, None));
+        assert_eq!(layout.focused(), c);
+        assert_eq!(layout.neighbor(1, Direction::Right), Some(b));
+        assert!(layout.focus_direction(1, Direction::Right));
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.snapshot(1, String::new()).unwrap().focused, b);
+        assert_eq!(layout.active_tab().focused(), c, "the tab keeps its own");
+        assert!(!layout.toggle_zoom(1), "the pinned pane does not zoom");
+        assert!(layout.focus_next(1, true));
+        assert_eq!(layout.focused(), c);
+        assert!(layout.focus(b));
+        // Switching tabs leaves it; selecting the same tab again does not.
+        assert!(layout.select_tab(1));
+        assert_eq!(layout.focused(), b);
+        assert!(layout.select_tab(0));
+        assert_eq!(layout.focused(), a);
+        // An inactive tab is navigated without it.
+        assert_eq!(layout.neighbor(1, Direction::Right), None);
+    }
+
+    #[test]
+    fn zoom_keeps_the_pinned_pane() {
+        let [a, b, c] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Right, b);
+        layout.active_tab_mut().split(b, Direction::Down, c);
+        assert_eq!(layout.tabs()[0].placement(c), Some((Direction::Down, 0.5)));
+        assert_eq!(layout.tabs()[0].placement(a), Some((Direction::Left, 0.5)));
+        assert!(layout.pin(a, None));
+        assert!(layout.toggle_zoom(0));
+        let left = Rect::new(0.0, 0.0, 50.0, 50.0);
+        let rest = Rect::new(50.0, 0.0, 50.0, 50.0);
+        assert_eq!(window_rects(&layout, 0), vec![(a, left), (b, rest)]);
+    }
+
+    #[test]
+    fn pinning_swaps_and_never_leaves_a_window_empty() {
+        let (mut layout, [a, b, c]) = two_tabs();
+        // The only pane of a tab: the tab closes, the pane docks at the default edge.
+        assert!(layout.pin(c, None));
+        assert_eq!(layout.tabs().len(), 1);
+        assert_eq!(layout.pinned().unwrap().edge, Direction::Down);
+        // Pinning another pane puts the first back into the tab.
+        assert!(layout.pin(a, None));
+        assert_eq!(layout.pinned().map(|p| p.pane), Some(a));
+        assert_eq!(layout.tabs()[0].panes(), vec![b, c]);
+        assert!(!layout.pin(a, None), "already pinned");
+
+        // The only pane of the only tab needs a pane to take its place.
+        let [d, e] = [PaneId::new(), PaneId::new()];
+        let mut lone = WindowLayout::new(d);
+        assert!(lone.pin_needs_pane(d));
+        assert!(!lone.pin(d, None));
+        assert!(lone.pin(d, Some(e)));
+        assert_eq!(lone.panes(), vec![e, d]);
+        assert_eq!(lone.focused(), e);
+
+        // Closing the last tab leaves the pinned pane as the window's tab.
+        assert_eq!(lone.close_pane(e), Some(d));
+        assert!(lone.pinned().is_none());
+        assert_eq!(lone.tabs().len(), 1);
+        assert_eq!(lone.panes(), vec![d]);
+        // Closing the pinned pane just closes it.
+        assert_eq!(layout.close_pane(a), Some(layout.active_tab().focused()));
+        assert!(layout.pinned().is_none());
+    }
 }
