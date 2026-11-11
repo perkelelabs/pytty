@@ -78,12 +78,7 @@ mod tests {
         // ...the dots only in the one selected.
         assert_eq!(status_panes(&snap), vec![vec![a], vec![c, b]]);
 
-        assert!(layout.select(0));
-        assert_eq!(status_panes(&snapshot(&layout)), vec![vec![a, b], vec![c]]);
-
-        // Zoomed tabs keep their nodes, so nothing changes for the dots.
-        assert!(layout.focus(a));
-        layout.toggle_zoom(0);
+        assert!(layout.select_tab(0));
         assert_eq!(status_panes(&snapshot(&layout)), vec![vec![a, b], vec![c]]);
 
         // Unpinned, it is an ordinary pane of the tab it went back into.

@@ -2199,6 +2199,20 @@ mod tests {
         assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 1);
         assert_eq!(ws.pinned_pane(window), Some(first));
 
+        // Reordering the only tab keeps it pinned; moving that tab out leaves the pinned
+        // pane behind as the window's tab.
+        let only = ws.snapshot(window).unwrap().tabs[0].id;
+        assert_eq!(ws.move_tab_to(only, Some(window), 0), Some(window));
+        assert_eq!(ws.pinned_pane(window), Some(first));
+        let other = ws.move_tab_to(only, None, 0).unwrap();
+        assert_eq!(ws.pinned_pane(window), None);
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert_eq!(ws.window_of(first), Some(window));
+        assert_eq!(ws.move_tab_to(only, Some(window), 0), Some(window));
+        assert!(!ws.windows().contains(&other));
+        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 1);
+
         // Toggling again puts it back into the tab.
         assert!(ws.perform(Action::PinPane, first).unwrap());
         assert_eq!(ws.pinned_pane(window), None);

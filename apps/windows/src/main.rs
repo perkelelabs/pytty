@@ -16,6 +16,7 @@ mod labels;
 mod launch;
 mod palette_model;
 mod settings_model;
+mod tab_model;
 #[cfg(windows)]
 mod win;
 

@@ -570,14 +570,12 @@ impl Window {
                 return;
             };
             let snap = ws.snapshot(self.core);
+            // Every pane of the window; the pinned one is in each tab's nodes.
             let live: HashMap<PaneId, Arc<Session>> = snap
                 .iter()
                 .flat_map(|s| s.tabs.iter())
-                .flat_map(|t| t.nodes.iter())
-                .filter_map(|n| match n.kind {
-                    kukka_core::LayoutNodeKind::Pane(p) => ws.session_handle(p).map(|s| (p, s)),
-                    _ => None,
-                })
+                .flat_map(tab_model::panes)
+                .filter_map(|p| ws.session_handle(p).map(|s| (p, s)))
                 .collect();
             let points = snap.map_or(ws.config().font.size, |s| s.font_size);
             // Each pane's font: its profile's family and features at the window's size.
@@ -1067,15 +1065,12 @@ impl Window {
             .snapshot
             .as_ref()
             .map(|snap| {
-                snap.tabs
+                tab_model::status_panes(snap)
                     .iter()
-                    .map(|tab| {
-                        let panes = tab.nodes.iter().filter_map(|n| match n.kind {
-                            kukka_core::LayoutNodeKind::Pane(p) => Some(p),
-                            _ => None,
-                        });
+                    .map(|panes| {
                         panes
-                            .filter_map(|p| st.statuses.get(&p))
+                            .iter()
+                            .filter_map(|p| st.statuses.get(p))
                             .filter_map(status_dot)
                             .min_by_key(|(rank, _)| *rank)
                             .map(|(_, c)| c)
