@@ -481,9 +481,11 @@ impl KukkaApplication {
                 preferences::config_changed();
                 self.set_diagnostics(warnings.iter().map(ToString::to_string).collect());
             }
-            // The previous config stays in effect; say what is wrong with the file.
+            // The previous config stays in effect; say what is wrong with the file. The
+            // preferences window refreshes too: a reload after a scheme file edit can fail.
             WorkspaceEvent::ConfigFailed(diagnostic) => {
-                self.set_diagnostics(vec![diagnostic.to_string()])
+                self.set_diagnostics(vec![diagnostic.to_string()]);
+                preferences::config_changed();
             }
             // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
             WorkspaceEvent::Quit => self.quit(),
