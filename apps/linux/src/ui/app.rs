@@ -245,6 +245,14 @@ impl KukkaApplication {
             ".kukka-keys > .keycap { background: color-mix(in srgb, currentColor 10%, transparent); ",
             "box-shadow: inset 0 -2px var(--card-shade-color); border-radius: 6px; padding: 2px 6px; ",
             "min-width: 12px; font-size: smaller; }\n",
+            // Colour scheme samples and cards in the preferences (ui/scheme_preview.rs); the
+            // colours come from per-widget rules.
+            ".kukka-scheme-preview { border-radius: 12px; padding: 12px 14px; ",
+            "box-shadow: 0 0 0 1px alpha(currentColor, 0.15); }\n",
+            ".kukka-scheme-list > row { padding: 0; }\n",
+            ".kukka-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
+            ".kukka-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
+            "font-size: smaller; background: alpha(currentColor, 0.15); }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -470,6 +478,7 @@ impl KukkaApplication {
                 for win in self.kukka_windows() {
                     win.config_changed();
                 }
+                preferences::config_changed();
                 self.set_diagnostics(warnings.iter().map(ToString::to_string).collect());
             }
             // The previous config stays in effect; say what is wrong with the file.

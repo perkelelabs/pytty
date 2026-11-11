@@ -1,6 +1,7 @@
 //! GTK 4 + libadwaita user interface (Linux only).
 
 mod app;
+mod color_schemes;
 mod debug;
 mod global_find;
 mod hotkey;
@@ -9,6 +10,7 @@ mod menus;
 mod palette;
 mod preferences;
 mod render;
+mod scheme_preview;
 mod tab;
 mod terminal;
 mod window;

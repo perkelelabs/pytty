@@ -14,13 +14,17 @@
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
-//! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...) |
+//! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
-//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
+//! | `prefs <page>` / `prefs scheme:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, search results or the narrow layout's page list in the open preferences window |
+//! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
+//! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
+//! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
@@ -33,6 +37,7 @@ use gtk::{gio, glib};
 use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
+use super::preferences;
 use super::window::KukkaWindow;
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -187,7 +192,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 app.pump();
             }
-            "dialog-response" => match win.visible_dialog().and_downcast::<adw::AlertDialog>() {
+            "dialog-response" => match win
+                .visible_dialog()
+                .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                .and_downcast::<adw::AlertDialog>()
+            {
                 Some(dialog) => {
                     dialog.emit_by_name::<()>("response", &[&arg]);
                     dialog.close();
@@ -217,10 +226,36 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
-            "resize" => {
+            "resize" | "prefs-resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
                 if let (Some(w), Some(h)) = (size.next(), size.next()) {
-                    win.set_default_size(w, h);
+                    match step {
+                        "resize" => win.set_default_size(w, h),
+                        _ => preferences::debug_window()
+                            .iter()
+                            .for_each(|p| p.set_default_size(w, h)),
+                    }
+                }
+            }
+            "prefs" => preferences::debug_show(arg),
+            "prefs-row" => match preferences_row(arg) {
+                Some(row) => {
+                    if let Some(row) = row.downcast_ref::<adw::ButtonRow>() {
+                        row.emit_by_name::<()>("activated", &[]);
+                    } else {
+                        row.activate();
+                    }
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+            },
+            "prefs-color" => {
+                let (color, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let button = preferences_row(title)
+                    .and_then(|row| find(&row, &|w| w.is::<gtk::ColorDialogButton>()))
+                    .and_downcast::<gtk::ColorDialogButton>();
+                match (button, gtk::gdk::RGBA::parse(color)) {
+                    (Some(button), Ok(rgba)) => button.set_rgba(&rgba),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-color {arg:?}"),
                 }
             }
             "shot" => {
@@ -235,6 +270,39 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
         }
     }
+}
+
+/// The mapped row titled `title`, or button labelled `title`, in the open preferences
+/// window.
+fn preferences_row(title: &str) -> Option<gtk::Widget> {
+    let window = preferences::debug_window()?;
+    let found = find(window.upcast_ref(), &|w| {
+        w.is_mapped()
+            && (w
+                .downcast_ref::<adw::PreferencesRow>()
+                .is_some_and(|row| row.title() == title)
+                || w.downcast_ref::<adw::ButtonContent>()
+                    .is_some_and(|content| content.label() == title))
+    })?;
+    match found.downcast_ref::<adw::ButtonContent>() {
+        Some(content) => content.parent(),
+        None => Some(found),
+    }
+}
+
+/// The first widget under `root` (depth first) that `matches`.
+fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if matches(&widget) {
+            return Some(widget);
+        }
+        if let Some(found) = find(&widget, matches) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 async fn exec(command: &str) {
@@ -374,6 +442,13 @@ async fn shot(win: &KukkaWindow, path: &std::path::Path) {
     settle(win).await;
     if let Err(err) = save_png(win.upcast_ref(), path) {
         eprintln!("KUKKA_SCREENSHOT: {err}");
+    }
+    if let Some(prefs) = preferences::debug_window().filter(|p| p.is_mapped()) {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let path = path.with_file_name(format!("{stem}-preferences.png"));
+        if let Err(err) = save_png(prefs.upcast_ref(), &path) {
+            eprintln!("KUKKA_SCREENSHOT: {err}");
+        }
     }
 }
 

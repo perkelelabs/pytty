@@ -1,20 +1,32 @@
-//! Preferences dialog generated from the core's config schema (`Config::options`): every
+//! Preferences window generated from the core's config schema (`Config::options`): every
 //! option becomes a libadwaita row chosen by its `OptionKind`, and edits go through
 //! `Workspace::set_config`, which validates, keeps the file's comments and applies at once.
-//! Only the grouping of sections into pages is decided here.
+//! It is a separate window with a sidebar, so the terminal stays in view and shows each
+//! change. Decided here: the grouping of sections into pages, the colour scheme preview
+//! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{glib, pango};
-use kukka_core::Config;
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, color_schemes};
+use kukka_core::config::{
+    ConfigOption, ConfigValue, OptionKind, SchemeInfo, color_schemes, scheme_theme,
+};
+use kukka_core::{Appearance, Config, Theme};
 
 use super::app::{KukkaApplication, with_ws};
+use super::color_schemes::SchemesPage;
+use super::scheme_preview::{SchemePreview, swatch_factory};
 
 const QUICK_COMMAND: &str = "kukka --toggle-quick-terminal";
 
-/// Pages and the config sections they show, in order; sections not listed go to "Other".
-const PAGES: &[(&str, &str, &[&str])] = &[
+/// Pages (stack name, title, icon) and the config sections they show, in order; sections
+/// not listed go to "Other". Color Schemes is inserted after Appearance.
+const PAGES: &[(&str, &str, &str, &[&str])] = &[
     (
+        "appearance",
         "Appearance",
         "preferences-desktop-appearance-symbolic",
         &[
@@ -27,25 +39,405 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "terminal",
         "Terminal",
         "utilities-terminal-symbolic",
         &["", "terminal", "clipboard", "notifications"],
     ),
-    ("Hotkey Window", "input-keyboard-symbolic", &["hotkey"]),
+    (
+        "hotkey",
+        "Hotkey Window",
+        "input-keyboard-symbolic",
+        &["hotkey"],
+    ),
 ];
 
-pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Widget>>) {
-    let dialog = adw::PreferencesDialog::builder()
-        .search_enabled(true)
-        .build();
-    let options = with_ws(|ws| ws.config().options());
-    let schemes = with_ws(|ws| {
-        let themes = ws.config_path().map(Config::themes_dir);
-        color_schemes(themes.as_deref())
+/// Notes under section titles that do not say enough alone.
+const SECTION_NOTES: &[(&str, &str)] = &[
+    (
+        "colors",
+        "Single colors that replace the colors of the schemes in use, in both modes. To change a whole scheme, use the Color Schemes page.",
+    ),
+    (
+        "dark_colors",
+        "Single colors that replace the colors of the dark scheme.",
+    ),
+    (
+        "light_colors",
+        "Single colors that replace the colors of the light scheme.",
+    ),
+];
+
+thread_local! {
+    /// The open preferences window; there is at most one.
+    static PREFS: RefCell<Option<Rc<Prefs>>> = const { RefCell::new(None) };
+}
+
+fn current() -> Option<Rc<Prefs>> {
+    PREFS.with_borrow(Clone::clone)
+}
+
+/// Opens the preferences window, or brings the open one to the front.
+pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+    let prefs = current().unwrap_or_else(|| {
+        let prefs = Prefs::new(app);
+        PREFS.set(Some(prefs.clone()));
+        prefs
     });
+    prefs.window.set_transient_for(parent);
+    prefs.window.present();
+}
+
+/// The config was applied (`ConfigReloaded`): show its scheme choices and colours.
+pub fn config_changed() {
+    if let Some(prefs) = current() {
+        prefs.refresh(false);
+    }
+}
+
+/// The colour schemes and the ones in use, read once per refresh.
+pub struct SchemeList {
+    pub dir: Option<PathBuf>,
+    pub schemes: Vec<SchemeInfo>,
+    /// Each scheme in the dark and in the light appearance (a scheme file can hold both).
+    pub themes: [Vec<Theme>; 2],
+    /// `theme.dark` and `theme.light`.
+    pub in_use: [String; 2],
+}
+
+impl SchemeList {
+    fn load() -> Self {
+        with_ws(|ws| {
+            let dir = ws.config_path().map(Config::themes_dir);
+            let schemes = color_schemes(dir.as_deref());
+            let themes = [Appearance::Dark, Appearance::Light].map(|appearance| {
+                schemes
+                    .iter()
+                    .map(|s| scheme_theme(&s.name, dir.as_deref(), appearance).unwrap_or_default())
+                    .collect()
+            });
+            let theme = &ws.config().theme;
+            let in_use = [theme.dark.clone(), theme.light.clone()];
+            Self {
+                dir,
+                schemes,
+                themes,
+                in_use,
+            }
+        })
+    }
+
+    /// A scheme's colours in its own appearance.
+    pub fn theme(&self, index: usize) -> &Theme {
+        let light = self.schemes[index].appearance == Appearance::Light;
+        &self.themes[usize::from(light)][index]
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.schemes.iter().position(|s| s.name == name)
+    }
+}
+
+/// A row that search can find, and where it is.
+struct SearchItem {
+    title: String,
+    subtitle: String,
+    page: &'static str,
+    row: gtk::Widget,
+}
+
+pub struct Prefs {
+    pub window: adw::Window,
+    toasts: adw::ToastOverlay,
+    split: adw::NavigationSplitView,
+    stack: adw::ViewStack,
+    /// The content side: the selected page, with scheme pages pushed on top.
+    pub content: adw::NavigationView,
+    root: adw::NavigationPage,
+    search_bar: gtk::SearchBar,
+    preview: Rc<SchemePreview>,
+    pickers: Vec<SchemePicker>,
+    schemes_page: SchemesPage,
+    search: Vec<SearchItem>,
+    /// What the scheme lists show, to rebuild them only after a change.
+    shown: RefCell<Option<(Vec<SchemeInfo>, [String; 2])>>,
+}
+
+impl Prefs {
+    fn new(app: &KukkaApplication) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &Weak<Self>| {
+            let window = adw::Window::builder()
+                .title("Preferences")
+                .default_width(900)
+                .default_height(720)
+                .width_request(360)
+                .height_request(294)
+                .build();
+            let stack = adw::ViewStack::new();
+            let schemes_page = SchemesPage::new(weak.clone());
+            let (preview, pickers, search) = add_pages(app, weak, &stack, &schemes_page);
+
+            let (search_bar, search_entry, results) = search_widgets(weak.clone());
+            let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
+            let search_button = gtk::ToggleButton::builder()
+                .icon_name("system-search-symbolic")
+                .tooltip_text("Search")
+                .build();
+            search_button
+                .bind_property("active", &search_bar, "search-mode-enabled")
+                .bidirectional()
+                .build();
+            let sidebar_header = adw::HeaderBar::new();
+            sidebar_header.pack_end(&search_button);
+            let sidebar_view = adw::ToolbarView::new();
+            sidebar_view.add_top_bar(&sidebar_header);
+            sidebar_view.add_top_bar(&search_bar);
+            sidebar_view.set_content(Some(&sidebar));
+            let sidebar_page = adw::NavigationPage::builder()
+                .title("Preferences")
+                .child(&sidebar_view)
+                .build();
+            search_bar.set_key_capture_widget(Some(&window));
+
+            let pages_or_results = gtk::Stack::new();
+            pages_or_results.add_named(&stack, Some("pages"));
+            pages_or_results.add_named(&results, Some("search"));
+            let content_view = adw::ToolbarView::new();
+            content_view.add_top_bar(&adw::HeaderBar::new());
+            content_view.set_content(Some(&pages_or_results));
+            let root = adw::NavigationPage::builder()
+                .tag("root")
+                .title("Appearance")
+                .child(&content_view)
+                .build();
+            let content = adw::NavigationView::new();
+            content.add(&root);
+            let prefs = weak.clone();
+            content.connect_popped(move |_, page| {
+                if let Some(prefs) = prefs.upgrade() {
+                    prefs.schemes_page.forget(page);
+                }
+            });
+            let content_page = adw::NavigationPage::builder()
+                .title("Appearance")
+                .child(&content)
+                .build();
+            root.bind_property("title", &content_page, "title")
+                .sync_create()
+                .build();
+
+            let split = adw::NavigationSplitView::builder()
+                .sidebar(&sidebar_page)
+                .content(&content_page)
+                .min_sidebar_width(200.0)
+                .max_sidebar_width(260.0)
+                .show_content(true)
+                .build();
+            let toasts = adw::ToastOverlay::new();
+            toasts.set_child(Some(&split));
+            window.set_content(Some(&toasts));
+
+            let breakpoint = adw::Breakpoint::new(
+                adw::BreakpointCondition::parse("max-width: 600sp").expect("a valid condition"),
+            );
+            breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+            window.add_breakpoint(breakpoint);
+            split.connect_collapsed_notify(glib::clone!(
+                #[weak]
+                sidebar,
+                move |split| sidebar.set_mode(if split.is_collapsed() {
+                    adw::SidebarMode::Page
+                } else {
+                    adw::SidebarMode::Sidebar
+                })
+            ));
+            sidebar.connect_activated(glib::clone!(
+                #[weak]
+                split,
+                move |_| split.set_show_content(true)
+            ));
+            // Another page: leave search and any scheme page open on top.
+            stack.connect_visible_child_notify(glib::clone!(
+                #[weak]
+                root,
+                #[weak]
+                content,
+                #[weak]
+                search_entry,
+                move |stack| {
+                    if let Some(title) = stack.visible_child().map(|c| stack.page(&c).title()) {
+                        root.set_title(title.as_deref().unwrap_or_default());
+                    }
+                    content.pop_to_page(&root);
+                    search_entry.set_text("");
+                }
+            ));
+            search_entry.connect_search_changed(glib::clone!(
+                #[weak]
+                pages_or_results,
+                #[weak]
+                root,
+                #[weak]
+                stack,
+                #[weak]
+                split,
+                move |entry| {
+                    let searching = !entry.text().is_empty();
+                    pages_or_results.set_visible_child_name(if searching {
+                        "search"
+                    } else {
+                        "pages"
+                    });
+                    let title = if searching {
+                        Some("Search Results".into())
+                    } else {
+                        stack.visible_child().and_then(|c| stack.page(&c).title())
+                    };
+                    root.set_title(title.as_deref().unwrap_or_default());
+                    if searching {
+                        split.set_show_content(true);
+                    }
+                }
+            ));
+
+            // Esc closes the window (the search bar takes it first while it is open).
+            let close = gtk::ShortcutController::new();
+            close.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("Escape"),
+                Some(gtk::NamedAction::new("window.close")),
+            ));
+            window.add_controller(close);
+            window.connect_close_request(|_| {
+                PREFS.take();
+                glib::Propagation::Proceed
+            });
+
+            Self {
+                window,
+                toasts,
+                split,
+                stack,
+                content,
+                root,
+                search_bar,
+                preview,
+                pickers,
+                schemes_page,
+                search,
+                shown: RefCell::new(None),
+            }
+        })
+        .init()
+    }
+
+    fn init(self: Rc<Self>) -> Rc<Self> {
+        self.refresh(true);
+        self
+    }
+
+    pub fn scheme_list(&self) -> SchemeList {
+        SchemeList::load()
+    }
+
+    pub fn schemes_page(&self) -> &SchemesPage {
+        &self.schemes_page
+    }
+
+    pub fn toast(&self, message: &str) {
+        self.toasts.add_toast(adw::Toast::new(message));
+    }
+
+    /// Writes one option; problems (validation, unreadable file) show as a toast. The
+    /// `ConfigReloaded` that follows refreshes the window.
+    pub fn set(&self, key: &str, value: ConfigValue) {
+        if let Err(err) = with_ws(|ws| ws.set_config(key, value)) {
+            self.toast(&err.to_string());
+        }
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+    }
+
+    /// Shows the current config and schemes. The scheme pickers and cards are rebuilt
+    /// only when the scheme list or the schemes in use changed, or with `schemes_changed`
+    /// (a scheme file was edited).
+    pub fn refresh(&self, schemes_changed: bool) {
+        let list = SchemeList::load();
+        let shown = (list.schemes.clone(), list.in_use.clone());
+        let (rebuild, changed) = match &*self.shown.borrow() {
+            Some((schemes, in_use)) => (
+                schemes_changed || *schemes != shown.0,
+                schemes_changed || *schemes != shown.0 || *in_use != shown.1,
+            ),
+            None => (true, true),
+        };
+        if changed {
+            self.shown.replace(Some(shown));
+            for picker in &self.pickers {
+                picker.update(&list, rebuild);
+            }
+            self.schemes_page.update(&list);
+        }
+        self.preview.refresh();
+    }
+
+    /// Shows a page by stack name, a scheme's page with `scheme:<name>`, the results of
+    /// `search:<text>`, or with `sidebar` the page list of the narrow layout.
+    pub fn show(&self, target: &str) {
+        if target == "sidebar" {
+            self.split.set_show_content(false);
+            return;
+        }
+        if let Some(text) = target.strip_prefix("search:") {
+            self.search_bar.set_search_mode(true);
+            if let Some(entry) = self.search_bar.child().and_downcast::<gtk::SearchEntry>() {
+                entry.set_text(text);
+            }
+            return;
+        }
+        match target.strip_prefix("scheme:") {
+            Some(scheme) => {
+                self.stack.set_visible_child_name("color-schemes");
+                self.schemes_page.open(scheme);
+            }
+            None => {
+                self.stack.set_visible_child_name(target);
+                self.content.pop_to_tag("root");
+            }
+        }
+        self.split.set_show_content(true);
+    }
+
+    fn reveal(&self, page: &str, row: &gtk::Widget) {
+        self.search_bar.set_search_mode(false);
+        self.stack.set_visible_child_name(page);
+        self.root.set_title(
+            self.stack
+                .child_by_name(page)
+                .and_then(|c| self.stack.page(&c).title())
+                .as_deref()
+                .unwrap_or_default(),
+        );
+        self.split.set_show_content(true);
+        row.grab_focus();
+    }
+}
+
+/// Adds the pages generated from the schema, and the Color Schemes page after
+/// Appearance, to `stack`.
+fn add_pages(
+    app: &KukkaApplication,
+    weak: &Weak<Prefs>,
+    stack: &adw::ViewStack,
+    schemes_page: &SchemesPage,
+) -> (Rc<SchemePreview>, Vec<SchemePicker>, Vec<SearchItem>) {
+    let (preview, preview_group) = SchemePreview::new();
+    let mut pickers = Vec::new();
+    let mut search = Vec::new();
+    let options = with_ws(|ws| ws.config().options());
     let known: Vec<&str> = PAGES
         .iter()
-        .flat_map(|(_, _, sections)| sections.iter().copied())
+        .flat_map(|(.., sections)| sections.iter().copied())
         .collect();
     let other: Vec<&str> = options
         .iter()
@@ -53,60 +445,245 @@ pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Widget>>) {
         .filter(|s| !known.contains(s))
         .collect();
     let pages = PAGES.iter().copied().chain(std::iter::once((
+        "other",
         "Other",
         "view-more-symbolic",
         other.as_slice(),
     )));
-    for (title, icon, sections) in pages {
-        let page = adw::PreferencesPage::builder()
-            .title(title)
-            .icon_name(icon)
-            .build();
-        if sections.contains(&"hotkey") {
-            page.add(&quick_terminal_status(app, &dialog));
+    for (name, title, icon, sections) in pages {
+        let page = adw::PreferencesPage::new();
+        if name == "hotkey" {
+            page.add(&quick_terminal_status(app, weak.clone()));
         }
         let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
-        for option in options.iter().filter(|o| sections.contains(&o.section)) {
-            let group = match groups
-                .iter()
-                .find(|(section, _)| *section == option.section)
-            {
+        // `[theme]` first, under the preview; then the sections in schema order.
+        let mut ordered: Vec<&ConfigOption> = options
+            .iter()
+            .filter(|o| sections.contains(&o.section))
+            .collect();
+        ordered.sort_by_key(|o| o.section != "theme");
+        for option in ordered {
+            let group = match groups.iter().find(|(s, _)| *s == option.section) {
                 Some((_, group)) => group.clone(),
                 None => {
-                    let title = if option.section.is_empty() {
-                        "General"
-                    } else {
-                        option.section_title
-                    };
-                    let group = adw::PreferencesGroup::builder().title(title).build();
+                    if option.section == "theme" {
+                        page.add(&preview_group);
+                    }
+                    let note = SECTION_NOTES.iter().find(|(s, _)| *s == option.section);
+                    let group = adw::PreferencesGroup::builder()
+                        .title(section_title(option))
+                        .description(note.map_or("", |(_, note)| note))
+                        .build();
                     page.add(&group);
                     groups.push((option.section, group.clone()));
                     group
                 }
             };
-            group.add(&row(option, &schemes, &dialog));
+            let row = if option.kind == OptionKind::ColorScheme {
+                let picker = SchemePicker::new(option, weak.clone());
+                let row = picker.row.clone().upcast();
+                pickers.push(picker);
+                row
+            } else {
+                row(option, weak.clone())
+            };
+            group.add(&row);
+            search.push(SearchItem {
+                title: option.title.to_owned(),
+                subtitle: format!("{title} › {}", section_title(option)),
+                page: name,
+                row,
+            });
         }
-        if title == "Terminal" {
+        if name == "terminal" {
             page.add(&config_file_group(app));
         }
         if !groups.is_empty() {
-            dialog.add(&page);
+            stack.add_titled_with_icon(&page, Some(name), title, icon);
+        }
+        if name == "appearance" {
+            stack.add_titled_with_icon(
+                &schemes_page.page,
+                Some("color-schemes"),
+                "Color Schemes",
+                "applications-graphics-symbolic",
+            );
         }
     }
-    dialog.present(parent);
+    (preview, pickers, search)
 }
 
-/// Writes one option; problems (validation, unreadable file) show as a toast.
-fn set(dialog: &adw::PreferencesDialog, key: &str, value: ConfigValue) {
-    if let Err(err) = with_ws(|ws| ws.set_config(key, value)) {
-        dialog.add_toast(adw::Toast::new(&err.to_string()));
-    }
-    if let Some(app) = KukkaApplication::get() {
-        app.pump();
+/// The open preferences window, for scripted checks (`ui/debug.rs`).
+pub fn debug_window() -> Option<adw::Window> {
+    current().map(|prefs| prefs.window.clone())
+}
+
+/// Shows a page or a scheme ([`Prefs::show`]) in the open window, for scripted checks.
+pub fn debug_show(target: &str) {
+    if let Some(prefs) = current() {
+        prefs.show(target);
     }
 }
 
-fn current(option: &ConfigOption) -> &ConfigValue {
+/// The search bar for the sidebar, its entry and the results page for the content side.
+fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk::Widget) {
+    let entry = gtk::SearchEntry::builder()
+        .placeholder_text("Search Preferences")
+        .hexpand(true)
+        .build();
+    let bar = gtk::SearchBar::builder().child(&entry).build();
+    bar.connect_entry(&entry);
+    let results = adw::PreferencesGroup::new();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    results.add(&list);
+    let empty = adw::StatusPage::builder()
+        .icon_name("edit-find-symbolic")
+        .title("No Results Found")
+        .description("Try a different search")
+        .build();
+    let page = adw::PreferencesPage::new();
+    page.add(&results);
+    let view = gtk::Stack::new();
+    view.add_named(&page, Some("results"));
+    view.add_named(&empty, Some("empty"));
+    // Results by index into `Prefs::search`.
+    let shown: Rc<RefCell<Vec<usize>>> = Rc::default();
+    entry.connect_search_changed(glib::clone!(
+        #[strong]
+        shown,
+        #[strong]
+        prefs,
+        #[weak]
+        list,
+        #[weak]
+        view,
+        move |entry| {
+            let Some(prefs) = prefs.upgrade() else {
+                return;
+            };
+            list.remove_all();
+            let query = entry.text().to_lowercase();
+            let items = &prefs.search;
+            let found: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    !query.is_empty()
+                        && (item.title.to_lowercase().contains(&query)
+                            || item.subtitle.to_lowercase().contains(&query))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for &i in &found {
+                let item = &items[i];
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&item.title))
+                    .subtitle(glib::markup_escape_text(&item.subtitle))
+                    .activatable(true)
+                    .build();
+                row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                list.append(&row);
+            }
+            view.set_visible_child_name(if found.is_empty() { "empty" } else { "results" });
+            shown.replace(found);
+        }
+    ));
+    list.connect_row_activated(move |_, row| {
+        let Some(prefs) = prefs.upgrade() else {
+            return;
+        };
+        let Some(&index) = shown.borrow().get(row.index() as usize) else {
+            return;
+        };
+        if let Some(item) = prefs.search.get(index) {
+            prefs.reveal(item.page, &item.row);
+        }
+    });
+    (bar, entry, view.upcast())
+}
+
+/// A `theme.dark` / `theme.light` picker: the schemes with their swatches.
+struct SchemePicker {
+    row: adw::ComboRow,
+    light: bool,
+    names: Rc<RefCell<Vec<String>>>,
+    updating: Rc<Cell<bool>>,
+}
+
+impl SchemePicker {
+    fn new(option: &ConfigOption, prefs: Weak<Prefs>) -> Self {
+        let row = adw::ComboRow::builder()
+            .title(option.title)
+            .subtitle(&option.help)
+            .build();
+        let names: Rc<RefCell<Vec<String>>> = Rc::default();
+        let updating = Rc::new(Cell::new(false));
+        let key = option.key.clone();
+        row.connect_selected_notify(glib::clone!(
+            #[strong]
+            names,
+            #[strong]
+            updating,
+            #[strong]
+            key,
+            move |row| {
+                let name = names.borrow().get(row.selected() as usize).cloned();
+                if let (false, Some(name), Some(prefs)) = (updating.get(), name, prefs.upgrade()) {
+                    prefs.set(&key, ConfigValue::Text(name));
+                }
+            }
+        ));
+        Self {
+            light: option.key.ends_with("light"),
+            row,
+            names,
+            updating,
+        }
+    }
+
+    /// Selects the scheme in use; with `rebuild` also lists the schemes again.
+    fn update(&self, list: &SchemeList, rebuild: bool) {
+        self.updating.set(true);
+        if rebuild {
+            self.rebuild(list);
+        }
+        let selected = list
+            .find(&list.in_use[usize::from(self.light)])
+            .unwrap_or(0) as u32;
+        if self.row.selected() != selected {
+            self.row.set_selected(selected);
+        }
+        self.updating.set(false);
+    }
+
+    fn rebuild(&self, list: &SchemeList) {
+        let labels: Vec<&str> = list.schemes.iter().map(|s| s.title.as_str()).collect();
+        self.row.set_model(Some(&gtk::StringList::new(&labels)));
+        let themes = &list.themes[usize::from(self.light)];
+        let swatches = list
+            .schemes
+            .iter()
+            .zip(themes)
+            .map(|(s, t)| (s.title.clone(), t.clone()))
+            .collect();
+        self.row.set_list_factory(Some(&swatch_factory(swatches)));
+        self.names
+            .replace(list.schemes.iter().map(|s| s.name.clone()).collect());
+    }
+}
+
+fn section_title(option: &ConfigOption) -> &'static str {
+    if option.section.is_empty() {
+        "General"
+    } else {
+        option.section_title
+    }
+}
+
+fn current_value(option: &ConfigOption) -> &ConfigValue {
     match &option.value {
         ConfigValue::Unset => &option.default,
         value => value,
@@ -124,19 +701,25 @@ fn text_of(value: &ConfigValue) -> String {
     }
 }
 
-fn row(
-    option: &ConfigOption,
-    schemes: &[kukka_core::config::SchemeInfo],
-    dialog: &adw::PreferencesDialog,
-) -> gtk::Widget {
+/// `#rrggbb` for a colour button's colour.
+pub fn rgba_hex(c: &gtk::gdk::RGBA) -> String {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(c.red()),
+        byte(c.green()),
+        byte(c.blue())
+    )
+}
+
+fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
     let key = option.key.clone();
-    let dialog = dialog.downgrade();
     let commit = move |value: ConfigValue| {
-        if let Some(dialog) = dialog.upgrade() {
-            set(&dialog, &key, value);
+        if let Some(prefs) = prefs.upgrade() {
+            prefs.set(&key, value);
         }
     };
-    let value = current(option);
+    let value = current_value(option);
     match &option.kind {
         OptionKind::Bool => {
             let row = adw::SwitchRow::builder()
@@ -180,26 +763,16 @@ fn row(
                 .iter()
                 .position(|c| text_of(value) == c.value)
                 .unwrap_or(0);
-            let row = combo(option, &labels, selected);
+            let row = adw::ComboRow::builder()
+                .title(option.title)
+                .subtitle(&option.help)
+                .model(&gtk::StringList::new(&labels))
+                .selected(selected as u32)
+                .build();
             let values: Vec<&'static str> = choices.iter().map(|c| c.value).collect();
             row.connect_selected_notify(move |row| {
                 if let Some(v) = values.get(row.selected() as usize) {
                     commit(ConfigValue::Text((*v).to_owned()));
-                }
-            });
-            row.upcast()
-        }
-        OptionKind::ColorScheme => {
-            let labels: Vec<&str> = schemes.iter().map(|s| s.title.as_str()).collect();
-            let selected = schemes
-                .iter()
-                .position(|s| text_of(value) == s.name)
-                .unwrap_or(0);
-            let row = combo(option, &labels, selected);
-            let names: Vec<String> = schemes.iter().map(|s| s.name.clone()).collect();
-            row.connect_selected_notify(move |row| {
-                if let Some(name) = names.get(row.selected() as usize) {
-                    commit(ConfigValue::Text(name.clone()));
                 }
             });
             row.upcast()
@@ -213,14 +786,7 @@ fn row(
                 button.set_rgba(&rgba);
             }
             button.connect_rgba_notify(move |button| {
-                let c = button.rgba();
-                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                commit(ConfigValue::Text(format!(
-                    "#{:02x}{:02x}{:02x}",
-                    byte(c.red()),
-                    byte(c.green()),
-                    byte(c.blue())
-                )));
+                commit(ConfigValue::Text(rgba_hex(&button.rgba())));
             });
             suffix_row(option, &button)
         }
@@ -271,21 +837,14 @@ fn row(
             });
             row.upcast()
         }
+        // Handled by `SchemePicker`.
+        OptionKind::ColorScheme => unreachable!("scheme pickers are built separately"),
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
             .title(option.title)
             .subtitle(format!("{} Edit in the configuration file.", option.help))
             .build()
             .upcast(),
     }
-}
-
-fn combo(option: &ConfigOption, labels: &[&str], selected: usize) -> adw::ComboRow {
-    adw::ComboRow::builder()
-        .title(option.title)
-        .subtitle(&option.help)
-        .model(&gtk::StringList::new(labels))
-        .selected(selected as u32)
-        .build()
 }
 
 fn suffix_row(option: &ConfigOption, widget: &impl IsA<gtk::Widget>) -> gtk::Widget {
@@ -330,10 +889,7 @@ fn config_file_group(app: &KukkaApplication) -> adw::PreferencesGroup {
 }
 
 /// Portal status and the desktop-shortcut fallback, above the `[hotkey]` options.
-fn quick_terminal_status(
-    app: &KukkaApplication,
-    dialog: &adw::PreferencesDialog,
-) -> adw::PreferencesGroup {
+fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Global Shortcut")
         .description("The shortcut is registered with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which may ask you to confirm it.")
@@ -350,14 +906,12 @@ fn quick_terminal_status(
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
-    copy.connect_clicked(glib::clone!(
-        #[weak]
-        dialog,
-        move |button| {
-            button.clipboard().set_text(QUICK_COMMAND);
-            dialog.add_toast(adw::Toast::new("Command copied"));
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(QUICK_COMMAND);
+        if let Some(prefs) = prefs.upgrade() {
+            prefs.toast("Command copied");
         }
-    ));
+    });
     let fallback = adw::ActionRow::builder()
         .title("Without the Portal")
         .subtitle(format!(
