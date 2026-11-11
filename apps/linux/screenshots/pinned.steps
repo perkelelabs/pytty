@@ -1,0 +1,34 @@
+# pin_pane ("Show Pane in All Tabs"): the pinned pane stays through tabs, focus and zoom.
+type echo pinned-pane\n
+expect pinned-pane
+do split:right
+do focus_pane:left
+do pin_pane
+panes
+do new_tab
+type echo second-tab\n
+expect second-tab
+panes
+shot tab2
+# Focus moves into the pinned pane and back.
+do focus_pane:down
+expect pinned-pane
+panes
+do focus_pane:up
+do previous_tab
+panes
+shot tab1
+# Zoom keeps it; switching back and forth does not move it.
+do split:down
+do toggle_zoom
+panes
+shot zoomed
+do toggle_zoom
+do next_tab
+do previous_tab
+do next_tab
+panes
+# Unpinning puts it back into the tab in view.
+do focus_pane:down
+do pin_pane
+panes

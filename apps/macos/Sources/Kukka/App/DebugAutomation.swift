@@ -1,5 +1,6 @@
 #if DEBUG || KUKKA_AUTOMATION
 import AppKit
+import KukkaModel
 import KukkaCore
 
 /// Scripted smoke test for debug builds, driven by the KUKKA_DEBUG_SCRIPT environment

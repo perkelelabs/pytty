@@ -198,10 +198,6 @@ impl KukkaWindow {
         self.pages().into_iter().find(|p| p.child().downcast::<TabContent>().ok().and_then(|c| c.tab()) == Some(tab))
     }
 
-    fn current_tab(&self) -> Option<TabContent> {
-        self.tab_view().selected_page()?.child().downcast().ok()
-    }
-
     /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
     pub fn sync(&self) {
         let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };

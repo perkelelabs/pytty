@@ -10,6 +10,7 @@
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
+//! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
@@ -154,6 +155,29 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         w.width(),
                         w.height(),
                         w.css_classes()
+                    );
+                }
+            }
+            "panes" => {
+                let tabs = win.tab_view();
+                let selected = tabs.selected_page().map_or(-1, |p| tabs.page_position(&p));
+                eprintln!("panes: tab {} of {}, focused {:?}, pinned {:?}", selected + 1, tabs.n_pages(), win.focused_pane(), win.pinned_pane());
+                let mut terminals = win.terminals();
+                terminals.sort_by_key(super::terminal::TerminalWidget::pane);
+                for term in terminals {
+                    let bounds = term.compute_bounds(win).unwrap_or_else(gtk::graphene::Rect::zero);
+                    eprintln!(
+                        "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={}",
+                        term.pane(),
+                        if term.pane() == win.pinned_pane() { " pinned" } else { "" },
+                        bounds.width(),
+                        bounds.height(),
+                        bounds.x(),
+                        bounds.y(),
+                        term.is_mapped(),
+                        term.has_texture(),
+                        term.has_focus(),
+                        !term.is_active()
                     );
                 }
             }
