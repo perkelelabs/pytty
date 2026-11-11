@@ -23,6 +23,11 @@ impl Rgb {
         Self { r, g, b }
     }
 
+    /// `#rrggbb`, as config files write colours.
+    pub fn to_hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
     /// WCAG relative luminance, 0.0 (black) to 1.0 (white).
     pub fn luminance(self) -> f32 {
         let [r, g, b] = self.linear();

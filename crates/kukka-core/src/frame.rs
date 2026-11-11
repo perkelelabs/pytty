@@ -321,8 +321,8 @@ fn resolve_cell(
 ) -> Cell {
     let flags = cell.flags;
     let fg_index = match cell.fg {
-        VtColor::Palette(i) if i < 8 && theme.bold_is_bright && flags.contains(CellFlags::BOLD) => {
-            VtColor::Palette(i + 8)
+        VtColor::Palette(i) => {
+            VtColor::Palette(theme.text_index(i, flags.contains(CellFlags::BOLD)))
         }
         other => other,
     };
@@ -335,13 +335,7 @@ fn resolve_cell(
         fg = bg.mix(fg, theme.faint_opacity);
     }
     if selected {
-        match theme.selection_background {
-            Some(selection) => {
-                bg = selection;
-                fg = theme.selection_foreground.unwrap_or(fg);
-            }
-            None => std::mem::swap(&mut fg, &mut bg),
-        }
+        (fg, bg) = theme.selected(fg, bg);
     }
     let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
     fg = fg.ensure_contrast(under, theme.minimum_contrast);

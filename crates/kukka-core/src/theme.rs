@@ -72,6 +72,30 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// The palette entry for text in colour `index`: with `bold_is_bright`, bold text in
+    /// colours 0-7 uses the bright variants 8-15.
+    pub fn text_index(&self, index: u8, bold: bool) -> u8 {
+        if index < 8 && bold && self.bold_is_bright {
+            index + 8
+        } else {
+            index
+        }
+    }
+
+    /// `(foreground, background)` of a selected cell whose colours are `fg` and `bg`.
+    pub fn selected(&self, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
+        match self.selection_background {
+            Some(selection) => (self.selection_foreground.unwrap_or(fg), selection),
+            None => (bg, fg),
+        }
+    }
+
+    /// `(cursor, text under the cursor)` over a cell whose colours are `fg` and `bg`, while
+    /// no program has set the cursor colour (OSC 12).
+    pub fn cursor_colors(&self, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
+        (self.cursor.unwrap_or(fg), self.cursor_text.unwrap_or(bg))
+    }
+
     /// The colours handed to the terminal engine as its defaults.
     pub fn term_colors(&self) -> TermColors {
         TermColors {
@@ -102,5 +126,23 @@ mod tests {
         assert_eq!(theme.color_scheme(), ColorScheme::Dark);
         theme.background = Rgb::new(250, 250, 250);
         assert_eq!(theme.color_scheme(), ColorScheme::Light);
+    }
+
+    #[test]
+    fn resolves_selection_cursor_and_bold_colours() {
+        let mut theme = Theme::default();
+        let (fg, bg) = (Rgb::WHITE, Rgb::BLACK);
+        let selection = theme.selection_background.unwrap();
+        assert_eq!(theme.selected(fg, bg), (fg, selection));
+        theme.selection_background = None;
+        assert_eq!(theme.selected(fg, bg), (bg, fg), "inverted");
+        assert_eq!(theme.cursor_colors(fg, bg), (fg, bg));
+        theme.cursor = Some(Rgb::new(1, 2, 3));
+        assert_eq!(theme.cursor_colors(fg, bg).0, Rgb::new(1, 2, 3));
+        assert_eq!(theme.text_index(1, true), 1);
+        theme.bold_is_bright = true;
+        assert_eq!(theme.text_index(1, true), 9);
+        assert_eq!(theme.text_index(1, false), 1);
+        assert_eq!(theme.text_index(9, true), 9);
     }
 }
