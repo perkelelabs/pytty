@@ -101,6 +101,7 @@ tab.
 | Every notification | `poll_events()`; events are applied in `App::apply` |
 | `WindowOpened` / `WindowClosed` | create / destroy the native window (the next `WindowOpened` after the hotkey becomes the dropdown) |
 | `LayoutChanged`, `TitleChanged` | `snapshot(window)` drives the tab strip and title; `layout_rects(tab, content, 2 DIP)` places pane visuals; changed pane sizes call `renderer.resize` then `session.resize(GridSize)` from `grid_size_for` and `cell_size` |
+| Pinned pane (`pin_pane`, "Show Pane in All Tabs": palette or Ctrl+Shift+Alt+P) | Nothing of its own in the frontend: the core puts the pane into every tab's snapshot nodes and into `layout_rects` of every tab (also next to a zoomed pane), so its view is in the visible set of each tab. Switching tabs neither detaches its visual nor touches its renderer or session (same rectangle, no resize); its divider drags with `set_split_ratio` like any other; focus, dimming, the find bar and UIA follow `TabSnapshot.focused` of the active tab, which is the pinned pane while it has the focus. The one place that looks at `WindowSnapshot.pinned` is the tab status dots (`src/tab_model.rs`, see `StatusChanged`) |
 | Tab click / `+` / tab close / middle click | `select_tab`, `perform_id("new_tab")`, `perform_id("close_tab", tab.focused)` |
 | Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another kukka window (`WindowFromPoint`) it joins that window at the drop position; released outside every kukka window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
@@ -116,7 +117,7 @@ tab.
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
 | `ClipboardReadRequest` (OSC 52 read) | With `confirm` a Yes/No box asks first; then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
 | `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
-| `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent; OSC 9;4 / OSC 7501 progress on the taskbar button |
+| `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent. A pinned pane counts for the selected tab's dot only, not for every tab (it is in view whichever tab is selected, as the core's `tab_showing` says; `tab_model::status_panes`); OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
 | `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
 | `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); anything newer is logged |
@@ -181,7 +182,8 @@ code; revisit only if users hit gaps.
 ## Pane overlays
 
 Each pane visual has one child visual drawn with Direct2D above the renderer's swap chain
-(DComp draws children over a visual's content): in split tabs every pane but the focused one is
+(DComp draws children over a visual's content): when more than one pane is shown (a split tab,
+or any tab next to a pinned pane) every pane but the focused one is
 covered with its terminal background at `window.dim_inactive_panes` (0.75 by default; 0 is off).
 Otherwise the overlay's surface is released. Badges and the visual bell are not drawn here:
 the core puts them in the frame (`Frame::badge`, `Frame::flash`) and kukka-render draws them.
@@ -492,7 +494,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
@@ -531,7 +533,9 @@ PTY tests use real ConPTY), the render goldens (compared with the committed ones
 `.actual.png` and `.diff.png` in the `golden-diffs-<target>` artifact), `kukka.exe`,
 `fetch-conpty.sh`, then a self-test (`apps/windows/scripts/self-test.ps1`, also run against the
 installed release app by the package job, see [Packaging](#packaging)) that types
-`echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, opens the
+`echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, pins the
+split's right pane (`pin_pane`), opens a second tab, moves the focus right into the pinned
+pane and expects its text there (`kukka-pinned.png`), unpins it, opens the
 find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
 inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
 Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
@@ -544,7 +548,7 @@ The app-level steps run even when the test step failed.
 
 ## Verification without a Windows machine
 
-- `cargo test -p kukka-windows` (any host): chrome layout/hit testing, modifier mapping.
+- `cargo test -p kukka-windows` (any host): chrome layout/hit testing, modifier mapping, which panes a tab's status dot speaks for (pinned pane).
 - `cargo clippy -p kukka-windows --target x86_64-pc-windows-msvc`: full type check of the Win32 code.
 - `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` (and `aarch64-pc-windows-msvc`):
   links the real executable with `lld-link` against the Windows SDK.
