@@ -73,8 +73,22 @@ config. The Swift side mirrors it and does platform work only:
   the first difference (a tab alone in a new bar, a tab in another window's bar, a reordered
   bar) and calls `kukka_app_move_tab`; the resulting layout change brings everything in line.
 - **Splits.** `PaneContainerView` builds nested `PaneSplitView`s from the tab's tree (only the
-  focused pane while zoomed) and reuses the terminal views; a ratio-only change relayouts
-  without rebuilding. Divider drags call `kukka_app_set_split_ratio`.
+  tab's `zoomed_pane` while zoomed) and reuses the terminal views; a ratio-only change
+  relayouts without rebuilding. Divider drags call `kukka_app_set_split_ratio`.
+- **Pinned pane** (`pin_pane`, "Show Pane in All Tabs" in the View and pane context menus).
+  The core sends the window's `pinned_pane` as the outermost split of every tab's tree, but
+  a pane has one `TerminalView` and a view is in one NSWindow at a time. So
+  `TabLayout.visible(pinned:)` (KukkaModel, unit tested) takes that split off the tree
+  (`PinnedDock`), and every tab's `PaneContainerView` shows its own panes next to an empty
+  slot at the docked edge; the slot's divider drags the pinned split's ratio. The view
+  itself is in the slot of the tab on screen: `WindowGroup.showPinned` moves it to the
+  active tab's window on every snapshot (the hotkey panel shows the active tab anyway).
+  A click on a native tab shows the other NSWindow before the core selects the tab, so
+  `tabDidBecomeKey` moves the view in the same turn, before `kukka_app_select_tab`; an empty
+  slot (other tabs, Show All Tabs) has the pane's background colour. Zoom changes only the
+  tab's own part, so the pinned pane stays. Everything per tab counts the pinned pane for
+  the active tab only (`WindowLayout.tab(of:)`, `panes(of:)`): tab indicators, titles of
+  notifications and Find in All Panes rows, dimming.
 - **Menus are core actions.** `MainMenu.swift` only decides placement; each item carries a
   core action id, its title and shortcut come from `kukka_app_actions` (so from the user's
   `[keybindings]`, refreshed on config reload), and validation asks
@@ -224,7 +238,8 @@ config. The Swift side mirrors it and does platform work only:
   is inactive each notification bumps the Dock badge (cleared on activation) and bounces
   the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
   the window front. Long-command notifications come from the core as ordinary notifications.
-- **Progress** (OSC 9;4): each native tab shows its pane's progress as the tab's
+- **Progress** (OSC 9;4): each native tab shows its panes' progress (a pinned pane's in the
+  active tab only) as the tab's
   `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
   symbol on error); the Dock tile draws the app icon with a progress bar (average of the
   determinate panes, red on error).
@@ -264,8 +279,9 @@ config. The Swift side mirrors it and does platform work only:
   `ACTIVATE_WINDOW` (jump to a search match in another window) brings that window front.
 - **Dim inactive panes** (`window.dim_inactive_panes`, the frontend's job by design): a
   veil layer of the pane's own background colour (`KukkaSurfaceMetrics.background`) at that
-  opacity over every pane that is not its tab's focused pane; tabs with one pane and zoomed
-  tabs never dim, and window focus does not matter. Recomputed after every event batch, so
+  opacity over every pane that is not its tab's focused pane (`WindowLayout.unfocusedPanes`);
+  a pane alone on screen (a tab with one pane, a zoomed tab without a pinned pane next to
+  it) never dims, and window focus does not matter. Recomputed after every event batch, so
   layout changes and config reloads apply at once, without redrawing frames.
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
   (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts window
@@ -385,10 +401,10 @@ builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`):
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
 `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
 `drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
-`wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
+`wheel:<lines>`, `native:tabout|merge|tofront|nexttab` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
-tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
+tabs next to the native tab order, plus where a pinned pane's view is), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
