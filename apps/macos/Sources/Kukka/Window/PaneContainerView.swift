@@ -4,39 +4,84 @@ import KukkaModel
 /// Displays a tab's split tree as the core describes it. Rebuilt only when the tree's
 /// shape changes; ratio-only changes just relayout. Terminal views are reused, so their
 /// layers and renderers survive.
+///
+/// A window's pinned pane is in every tab's tree but has one view, so every tab keeps a slot
+/// for it next to its own panes (`tabArea`), and the tab on screen holds the view
+/// (`hostPinned`).
 final class PaneContainerView: NSView {
     /// Divider drags report back here; the owner sends the ratio to the core.
     var onRatioChange: ((SplitID, Double) -> Void)?
+    /// The tab's own panes.
+    private let tabArea = NSView()
     private var shown: PaneNode?
+    private let pinnedSlot = PinnedSlotView()
+    private var dock: PinnedDock?
 
     override var isFlipped: Bool { true }
 
-    /// Shows `root`; with `tmux`, the panes sit on tmux's cells instead (a tmux tab).
-    func show(_ root: PaneNode, views: [PaneID: NSView], tmux: (TmuxGrid, CellMetrics)? = nil) {
+    /// Shows the tab's own panes (`own`) and, with `dock`, the slot of the window's pinned
+    /// pane next to them. With `tmux`, the own panes sit on tmux's cells (a tmux tab).
+    func show(_ own: PaneNode, dock: PinnedDock? = nil, views: [PaneID: NSView], tmux: (TmuxGrid, CellMetrics)? = nil) {
+        show(dock)
         if let (grid, metrics) = tmux {
             shown = nil
-            let content = subviews.first as? TmuxTabView ?? {
-                subviews.forEach { $0.removeFromSuperview() }
-                let view = TmuxTabView(frame: bounds)
-                view.autoresizingMask = [.width, .height]
+            let content = tabArea.subviews.first as? TmuxTabView ?? {
+                let view = TmuxTabView()
                 view.onRatioChange = { [weak self] split, ratio in self?.onRatioChange?(split, ratio) }
-                addSubview(view)
+                fill(tabArea, with: view)
                 return view
             }()
-            content.show(root, views: views, grid: grid, metrics: metrics)
+            content.show(own, views: views, grid: grid, metrics: metrics)
             return
         }
-        if let shown, shown.sameShape(as: root), let content = subviews.first {
-            Self.updateRatios(content, root)
-            self.shown = root
+        if let shown, shown.sameShape(as: own), let content = tabArea.subviews.first {
+            Self.updateRatios(content, own)
+            self.shown = own
             return
         }
-        shown = root
-        subviews.forEach { $0.removeFromSuperview() }
-        let content = build(root, views: views)
-        content.frame = bounds
+        shown = own
+        fill(tabArea, with: build(own, views: views))
+    }
+
+    /// Takes the pinned pane's view into this tab, out of the tab that showed it. False when
+    /// it is here already or this tab has no slot.
+    @discardableResult
+    func hostPinned(_ view: NSView) -> Bool {
+        guard dock != nil, view.superview !== pinnedSlot else { return false }
+        fill(pinnedSlot, with: view)
+        return true
+    }
+
+    /// What an empty slot shows (a tab that is not on screen, or shown by AppKit a moment
+    /// before the core selects it): the pinned pane's background, not the window's grey.
+    var pinnedBackground: CGColor? {
+        get { pinnedSlot.layer?.backgroundColor }
+        set { pinnedSlot.layer?.backgroundColor = newValue }
+    }
+
+    /// The outer level: the tab's panes alone, or split with the pinned pane's slot.
+    private func show(_ dock: PinnedDock?) {
+        defer { self.dock = dock }
+        if let dock, let old = self.dock, let split = subviews.first as? PaneSplitView,
+           (old.split, old.axis, old.isFirst) == (dock.split, dock.axis, dock.isFirst) {
+            split.setRatioFromModel(dock.ratio)
+            return
+        }
+        if dock == nil, self.dock == nil, tabArea.superview === self { return }
+        guard let dock else { return fill(self, with: tabArea) }
+        let split = PaneSplitView(axis: dock.axis, ratio: dock.ratio,
+                                  first: dock.isFirst ? pinnedSlot : tabArea,
+                                  second: dock.isFirst ? tabArea : pinnedSlot)
+        split.onRatioChange = { [weak self] ratio in self?.onRatioChange?(dock.split, ratio) }
+        fill(self, with: split)
+    }
+
+    /// Makes `content` the only subview of `parent`, following its size.
+    private func fill(_ parent: NSView, with content: NSView) {
+        for view in parent.subviews where view !== content { view.removeFromSuperview() }
+        content.frame = parent.bounds
         content.autoresizingMask = [.width, .height]
-        addSubview(content)
+        if content.superview !== parent { parent.addSubview(content) }
     }
 
     private func build(_ node: PaneNode, views: [PaneID: NSView]) -> NSView {
@@ -73,6 +118,19 @@ private extension PaneNode {
         default: false
         }
     }
+}
+
+/// Where a tab shows the window's pinned pane: holds its view while the tab is on screen.
+private final class PinnedSlotView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override var isFlipped: Bool { true }
 }
 
 /// A tmux tab: every pane's view placed on its tmux cells (`TmuxGrid`), the dividers in

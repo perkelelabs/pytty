@@ -181,9 +181,10 @@ final class Core {
             }
             guard let root = PaneNode(flat: flat) else { return nil }
             return TabLayout(id: tab.id, title: String(cString: tab.title), focused: PaneID(tab.focused_pane),
-                             zoomed: tab.zoomed, root: root)
+                             zoomedPane: tab.zoomed_pane == 0 ? nil : PaneID(tab.zoomed_pane), root: root)
         }
-        return WindowLayout(id: w.id, activeTab: Int(w.active_tab), fontSize: Double(w.font_size), tabs: tabs)
+        return WindowLayout(id: w.id, activeTab: Int(w.active_tab), fontSize: Double(w.font_size),
+                            pinned: w.pinned_pane == 0 ? nil : PaneID(w.pinned_pane), tabs: tabs)
     }
 
     // MARK: Actions
