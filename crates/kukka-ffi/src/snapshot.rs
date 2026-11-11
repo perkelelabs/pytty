@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, c_char};
 
-use kukka_core::{Axis, LayoutNodeKind, WindowId};
+use kukka_core::{Axis, LayoutNodeKind, PaneId, WindowId};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
