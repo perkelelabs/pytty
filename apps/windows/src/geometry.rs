@@ -45,6 +45,21 @@ impl Rect {
         )
     }
 
+    /// The part shared with `other`, if any.
+    pub fn intersection(&self, other: &Rect) -> Option<Rect> {
+        let (x0, y0) = (self.x.max(other.x), self.y.max(other.y));
+        let (x1, y1) = (
+            self.right().min(other.right()),
+            self.bottom().min(other.bottom()),
+        );
+        (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// The same rect seen from `origin` (a child visual's coordinates).
+    pub fn relative_to(&self, origin: &Rect) -> Rect {
+        Rect::new(self.x - origin.x, self.y - origin.y, self.w, self.h)
+    }
+
     /// Snap edges to whole pixels so adjacent rects never overlap or leave hairline gaps.
     pub fn snapped(&self) -> Self {
         let (x0, y0) = (self.x.round(), self.y.round());

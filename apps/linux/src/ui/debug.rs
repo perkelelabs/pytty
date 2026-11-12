@@ -10,7 +10,9 @@
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
-//! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus |
+//! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus, title bar |
+//! | `pin-button` | Click the pin button in the focused pane's title bar |
+//! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
@@ -34,6 +36,7 @@ use gtk::{gio, glib};
 use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
+use super::pane;
 use super::window::KukkaWindow;
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -167,7 +170,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 for term in terminals {
                     let bounds = term.compute_bounds(win).unwrap_or_else(gtk::graphene::Rect::zero);
                     eprintln!(
-                        "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={}",
+                        "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={} bar={}",
                         term.pane(),
                         if term.pane() == win.pinned_pane() { " pinned" } else { "" },
                         bounds.width(),
@@ -177,8 +180,32 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         term.is_mapped(),
                         term.has_texture(),
                         term.is_focus(),
-                        !term.active()
+                        !term.active(),
+                        match pane::bar_state(&term) {
+                            None => "none",
+                            Some((false, _)) => "no-pin",
+                            Some((true, false)) => "pin-off",
+                            Some((true, true)) => "pin-on",
+                        }
                     );
+                }
+            }
+            "pin-button" => match win.focused_terminal().as_ref().and_then(pane::pin_button).filter(|b| b.is_mapped()) {
+                Some(button) => button.emit_clicked(),
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: the focused pane shows no pin button"),
+            },
+            "move-pane" => {
+                let mut terminals = win.terminals();
+                terminals.sort_by_key(super::terminal::TerminalWidget::pane);
+                let v: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                let target = v.first().and_then(|n| terminals.get((*n as usize).checked_sub(1)?)).and_then(super::terminal::TerminalWidget::pane);
+                match (win.focused_pane(), target, v.as_slice()) {
+                    (Some(source), Some(target), &[_, x, y]) => {
+                        let moved = pane::drop_pane(source, target, x, y);
+                        eprintln!("move-pane: {source:?} onto {target:?} at {x},{y}: {}", if moved { "moved" } else { "refused" });
+                        app.pump();
+                    }
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: move-pane <n> <fx> <fy>"),
                 }
             }
             "select" => select(win, arg),

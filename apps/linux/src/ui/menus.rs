@@ -114,6 +114,12 @@ pub fn terminal_context() -> gio::Menu {
     ])
 }
 
+/// The menu of a pane's title bar (the pane is focused before it opens).
+pub fn pane_bar_context() -> gio::Menu {
+    use Entry::*;
+    menu(&[section(&[Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"), section(&[Core("close_pane")], "win.do")])
+}
+
 pub fn tab_context() -> gio::Menu {
     use Entry::*;
     menu(&[

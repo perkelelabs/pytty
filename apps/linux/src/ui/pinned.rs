@@ -107,11 +107,22 @@ impl PinnedSplit {
         self.imp().pane.borrow().as_ref().map(|p| p.terminal().clone())
     }
 
+    pub fn refresh_title(&self) {
+        self.imp().pane.borrow().iter().for_each(PaneView::refresh_title);
+    }
+
     /// Mirrors the window's pinned pane: `pinned` is the pane, its divider and the divider's
-    /// axis. A pane newly pinned brings its view along (`take` finds it in its tab) or gets
+    /// axis; `active` and `title_bar` are for its view (focused, showing its title bar).
+    /// A pane newly pinned brings its view along (`take` finds it in its tab) or gets
     /// a new one. Returns the view of the pane that was pinned before, detached, for the
     /// tab that shows it now.
-    pub fn sync(&self, pinned: Option<(PaneId, SplitId, Axis)>, take: impl FnOnce(PaneId) -> Option<PaneView>) -> Option<PaneView> {
+    pub fn sync(
+        &self,
+        pinned: Option<(PaneId, SplitId, Axis)>,
+        active: bool,
+        title_bar: bool,
+        take: impl FnOnce(PaneId) -> Option<PaneView>,
+    ) -> Option<PaneView> {
         let imp = self.imp();
         if imp.divider.borrow().as_ref().map(|(d, _)| d.split()) != pinned.map(|p| p.1) {
             if let Some((old, _)) = imp.divider.take() {
@@ -133,6 +144,10 @@ impl PinnedSplit {
             let old = imp.pane.replace(view);
             old.inspect(PaneView::detach)
         };
+        if let Some(view) = imp.pane.borrow().as_ref() {
+            view.set_active(active);
+            view.sync(title_bar);
+        }
         self.queue_resize();
         before
     }

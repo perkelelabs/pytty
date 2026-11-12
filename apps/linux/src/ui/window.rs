@@ -210,12 +210,14 @@ impl KukkaWindow {
             LayoutNodeKind::Split { id, axis, .. } => Some((pane, id, axis)),
             LayoutNodeKind::Pane(_) => None,
         });
-        let dock = self.pinned_split();
-        let unpinned = dock.sync(pinned, |pane| self.tab_contents().iter().find_map(|t| t.take_pane(pane)));
+        let active = snapshot.tabs.get(snapshot.active_tab);
+        let unpinned = self.pinned_split().sync(
+            pinned,
+            active.is_some_and(|t| Some(t.focused) == snapshot.pinned),
+            active.is_some_and(|t| t.title_bars),
+            |pane| self.tab_contents().iter().find_map(|t| t.take_pane(pane)),
+        );
         let mut spare: Vec<PaneView> = unpinned.into_iter().collect();
-        if let Some(term) = dock.terminal() {
-            term.set_active(snapshot.tabs.get(snapshot.active_tab).is_some_and(|t| Some(t.focused) == snapshot.pinned));
-        }
         for (index, tab) in snapshot.tabs.iter().enumerate() {
             let page = self.page_of(tab.id).unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
             if view.page_position(&page) != index as i32 {
@@ -275,9 +277,12 @@ impl KukkaWindow {
         }
     }
 
-    /// Tab titles follow the focused pane's terminal title (or a user-set title).
+    /// Tab titles follow the focused pane's terminal title (or a user-set title); pane title
+    /// bars show their own pane's.
     pub fn sync_titles(&self) {
         let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
+        self.tab_contents().iter().for_each(TabContent::refresh_titles);
+        self.pinned_split().refresh_title();
         for tab in &snapshot.tabs {
             if let Some(page) = self.page_of(tab.id) {
                 page.set_title(&tab.title);
@@ -461,6 +466,8 @@ impl KukkaWindow {
         header.pack_end(&adw::TabButton::builder().view(&tab_view).action_name("win.tab-overview").build());
 
         let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+        // A pane dragged by its title bar over a tab selects that tab, to be dropped on a pane there.
+        tab_bar.setup_extra_drop_target(gtk::gdk::DragAction::MOVE, &[super::pane::PaneDrag::static_type()]);
         let banner = adw::Banner::builder().button_label("Open Configuration").use_markup(false).build();
         banner.set_action_name(Some("win.do"));
         banner.set_action_target_value(Some(&"open_config".to_variant()));

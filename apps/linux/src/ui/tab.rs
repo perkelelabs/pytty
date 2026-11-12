@@ -100,6 +100,11 @@ impl TabContent {
         self.imp().panes.borrow().get(&pane).map(|p| p.terminal().clone())
     }
 
+    /// A pane's program changed its title: the title bars show it.
+    pub fn refresh_titles(&self) {
+        self.imp().panes.borrow().values().for_each(PaneView::refresh_title);
+    }
+
     /// Hands over the view of a pane that leaves this tab for the window's pinned place.
     pub fn take_pane(&self, pane: PaneId) -> Option<PaneView> {
         self.imp().panes.borrow_mut().remove(&pane)
@@ -168,7 +173,8 @@ impl TabContent {
         // The pinned pane is always next to the tab's panes, zoomed or not.
         let multi = pinned.is_some() || (ids.len() > 1 && !tab.zoomed);
         for (id, pane) in imp.panes.borrow().iter() {
-            pane.terminal().set_active(!multi || *id == tab.focused);
+            pane.set_active(!multi || *id == tab.focused);
+            pane.sync(tab.title_bars);
         }
         self.queue_allocate();
         changed

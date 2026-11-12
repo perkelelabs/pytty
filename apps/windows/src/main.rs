@@ -15,6 +15,7 @@ mod keymap;
 mod labels;
 mod launch;
 mod palette_model;
+mod pane_bar;
 mod settings_model;
 mod tab_model;
 #[cfg(windows)]

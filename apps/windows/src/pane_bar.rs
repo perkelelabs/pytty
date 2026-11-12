@@ -404,7 +404,7 @@ mod tests {
         drag.move_to(390.0, 50.0, SLOP, &panes, None);
         drag.forget_target();
         assert_eq!(drag.finish(), None);
-        assert!(drag.move_to(390.0, 50.0, SLOP, &panes, Some(b)) == false);
+        assert!(!drag.move_to(390.0, 50.0, SLOP, &panes, Some(b)));
         assert_eq!(drag.finish(), None, "the pinned pane takes no drops");
     }
 }
