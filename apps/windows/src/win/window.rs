@@ -68,6 +68,8 @@ const MIN_SIZE_DIP: (f32, f32) = (480.0, 300.0);
 const PANE_GAP_DIP: f32 = 2.0;
 /// Dividers are thin; grab them within this distance.
 const DIVIDER_GRAB_DIP: f32 = 4.0;
+/// How strongly the accent colour covers the half a dragged pane would take.
+const DROP_HIGHLIGHT_ALPHA: f32 = 0.35;
 const TIMER_BLINK: usize = 1;
 const TIMER_DROPDOWN_HIDE: usize = 3;
 /// Refreshes the find bar's match count while it is open (output keeps arriving).
@@ -1988,6 +1990,9 @@ impl Window {
             unsafe { SetCapture(self.hwnd()) };
             return;
         }
+        if self.bar_press(button, x, y) {
+            return;
+        }
         let Some((pane, px, py)) = self.state.borrow().pane_at(x, y) else {
             return;
         };
@@ -2038,11 +2043,124 @@ impl Window {
         }
     }
 
+    // ---- pane title bars (crate::pane_bar) -----------------------------------------------------
+
+    /// A button went down at client point (x, y): on a title bar the left button presses
+    /// the pin or focuses the pane and arms a drag. Returns whether the bar took the press.
+    fn bar_press(&self, button: MouseButton, x: f32, y: f32) -> bool {
+        let (hit, cy) = {
+            let st = self.state.borrow();
+            let cy = y - st.chrome.height();
+            (st.bars.hit(x, cy), cy)
+        };
+        let Some(pane) = hit.pane() else {
+            return false;
+        };
+        if button != MouseButton::Left {
+            // The bar is chrome: nothing there for the terminal.
+            return true;
+        }
+        match hit {
+            BarHit::Pin(_) => self.state.borrow_mut().bar_pressed = hit,
+            _ => {
+                self.app.ws().focus_pane(pane);
+                self.app.pump();
+                self.state.borrow_mut().pane_drag = Some(PaneDrag::new(pane, x, cy));
+            }
+        }
+        // SAFETY: capture for our own window so the drag keeps reporting outside it.
+        unsafe { SetCapture(self.hwnd()) };
+        self.invalidate();
+        true
+    }
+
+    /// The pointer moved to client point (x, y): a pane drag follows it (the drop target is
+    /// highlighted), otherwise the pin under it lights up. Returns whether a press on a
+    /// title bar owns the pointer.
+    fn bar_move(&self, x: f32, y: f32) -> bool {
+        // SAFETY: plain metric queries.
+        let slop = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        let (owned, changed) = {
+            let mut guard = self.state.borrow_mut();
+            let st = &mut *guard;
+            let cy = y - st.chrome.height();
+            let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+            let hover = st.bars.hit(x, cy);
+            let mut changed = std::mem::replace(&mut st.bar_hover, hover) != hover;
+            if let Some(drag) = st.pane_drag.as_mut() {
+                let slop = (slop.0 as f32, slop.1 as f32);
+                changed |= drag.move_to(x, cy, slop, &st.pane_rects, pinned);
+            }
+            (
+                st.pane_drag.is_some() || st.bar_pressed != BarHit::None,
+                changed,
+            )
+        };
+        if changed {
+            self.invalidate();
+        }
+        if owned {
+            self.update_cursor();
+        }
+        owned
+    }
+
+    /// A button came up at client point (x, y): drop the dragged pane on its target
+    /// (`Workspace::move_pane`), or click the pin. Returns whether a title bar had the press.
+    fn bar_release(&self, x: f32, y: f32) -> bool {
+        let (drag, pressed, hit) = {
+            let mut st = self.state.borrow_mut();
+            let hit = st.bars.hit(x, y - st.chrome.height());
+            (st.pane_drag.take(), std::mem::take(&mut st.bar_pressed), hit)
+        };
+        if let Some((pane, target, side)) = drag.and_then(PaneDrag::finish) {
+            let moved = self.app.ws().move_pane(pane, target, side);
+            log!(
+                "pane {} dropped {} of pane {}: {}",
+                pane.get(),
+                side.name(),
+                target.get(),
+                if moved { "moved" } else { "refused" }
+            );
+            self.app.pump();
+        } else if let BarHit::Pin(pane) = pressed
+            && hit == pressed
+        {
+            self.perform("pin_pane", Some(pane));
+        }
+        let had = drag.is_some() || pressed != BarHit::None;
+        if had {
+            self.invalidate();
+            self.update_cursor();
+        }
+        had
+    }
+
+    /// Escape, or the window lost the keyboard: a pane drag in progress ends without moving
+    /// anything. Returns whether there was one.
+    fn cancel_pane_drag(&self) -> bool {
+        let cancelled = {
+            let mut st = self.state.borrow_mut();
+            st.bar_pressed = BarHit::None;
+            st.pane_drag.take().is_some()
+        };
+        if cancelled {
+            // SAFETY: releasing our own capture.
+            let _ = unsafe { ReleaseCapture() };
+            self.invalidate();
+            self.update_cursor();
+        }
+        cancelled
+    }
+
     fn on_button_up(&self, button: MouseButton, lp: LPARAM) {
         // SAFETY: releasing our own capture.
         let _ = unsafe { ReleaseCapture() };
         let (x, y) = Self::client_point(lp);
         if self.state.borrow_mut().divider_drag.take().is_some() {
+            return;
+        }
+        if self.bar_release(x, y) {
             return;
         }
         let tab_drag = self.state.borrow_mut().tab_drag.take();
@@ -2088,6 +2206,9 @@ impl Window {
             let ratio = divider.ratio_at(x, y - top);
             self.app.ws().set_split_ratio(divider.split, ratio);
             self.app.pump();
+            return;
+        }
+        if self.bar_move(x, y) {
             return;
         }
         if self.drag_tab(x, y) {
@@ -2160,7 +2281,7 @@ impl Window {
         }
     }
 
-    /// The pointer for where it is: dividers, chrome, else what the pane's session asks
+    /// The pointer for where it is: a pane drag, dividers, chrome, else what the pane's session asks
     /// for (hand over a link, the program's OSC 22 shape, else the text cursor).
     fn update_cursor(&self) {
         let mut pt = POINT::default();
@@ -2173,11 +2294,14 @@ impl Window {
         let cursor = {
             let st = self.state.borrow();
             let divider = st.divider_drag.or_else(|| st.divider_at(x, y));
-            match divider {
-                Some(d) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
-                Some(_) => IDC_SIZENS,
-                None if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
-                None => match st.pane_at(x, y) {
+            match (divider, st.pane_drag.filter(PaneDrag::is_dragging)) {
+                // A dragged pane: whether it can land where the pointer is.
+                (_, Some(drag)) if drag.target().is_some() => IDC_SIZEALL,
+                (_, Some(_)) => IDC_NO,
+                (Some(d), _) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
+                (Some(_), _) => IDC_SIZENS,
+                (None, _) if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
+                (None, _) => match st.pane_at(x, y) {
                     Some((pane, _, _)) => {
                         let shape = self.app.ws().session(pane).map(|s| s.mouse_shape());
                         shape.map_or(IDC_IBEAM, cursor_for)
@@ -2629,6 +2753,10 @@ impl Window {
                 if !matches!(self.state.borrow().hover, ChromeHit::Button(_)) {
                     self.set_hover(ChromeHit::None);
                 }
+                let left_bar = std::mem::take(&mut self.state.borrow_mut().bar_hover);
+                if left_bar != BarHit::None {
+                    self.invalidate();
+                }
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -2665,6 +2793,10 @@ impl Window {
                 let vk = wp.0 as u16;
                 if vk == VK_CONTROL.0 {
                     self.update_link_hover();
+                }
+                // Escape ends a pane drag and is not typed.
+                if vk == VK_ESCAPE.0 && self.cancel_pane_drag() {
+                    return Some(LRESULT(0));
                 }
                 // Alt+F4 closes, Alt+Space opens the system menu: leave both to Windows.
                 if msg == WM_SYSKEYDOWN
@@ -2844,6 +2976,9 @@ impl Window {
                     st.wheel.reset();
                     // Releases of keys pressed elsewhere must not reach the terminal.
                     st.pressed_keys.clear();
+                }
+                if !focused {
+                    self.cancel_pane_drag();
                 }
                 self.app.ws().set_window_focused(self.core, focused);
                 self.app.wake_renderer();
