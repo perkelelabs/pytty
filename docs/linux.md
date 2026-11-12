@@ -30,7 +30,8 @@ config; GTK mirrors it:
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
 | `src/ui/tab.rs` | `TabContent`: one core tab; places its panes and dividers at `Workspace::tab_rects` |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the pinned pane at `Workspace::pinned_rects`, the tab view in the rest |
-| `src/ui/split.rs` | `PaneView` (terminal in a `GtkGraphicsOffload`) and `Divider` (line + grip, drags set split ratios), shared by the two |
+| `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
+| `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
@@ -55,11 +56,36 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
         PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
           AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
             TabContent                         one per core TabId
-              GtkGraphicsOffload > TerminalWidget  one per core PaneId of the tab, at tab_rects
-              GtkSeparator + grip                  one per split, drag -> set_split_ratio
-          GtkGraphicsOffload > TerminalWidget  the pinned pane (pin_pane), if any
+              PaneView                           one per core PaneId of the tab, at tab_rects
+              GtkSeparator + grip                one per split, drag -> set_split_ratio
+          PaneView                             the pinned pane (pin_pane), if any
           GtkSeparator + grip                  between it and the tabs, drag -> set_split_ratio
+
+PaneView (GtkOverlay; the overlay is the drop highlight)
+  GtkBox (vertical)
+    GtkCenterBox .kukka-pane-title           title bar, while TabSnapshot::title_bars: title | pin
+    GtkGraphicsOffload > TerminalWidget
 ```
+
+### Pane title bars
+
+`window.pane_title_bars` (`split`, `always`, `never`) is the core's: `TabSnapshot::title_bars`
+says whether the panes of a tab show their bar (the pinned pane follows the active tab), and
+every sync applies it. The bar is inside the pane's rectangle, so the terminal gets the rest
+and the session resizes with it.
+
+- **Title**: `pane_title`, refreshed on `TitleChanged`; dimmed with the pane.
+- **Pin button** (`view-pin-symbolic`, flat toggle): performs `pin_pane` on its pane. It is
+  lit and shown as `action_info(PinPane, pane)` says (`checked`, `enabled`).
+- **Click** focuses the pane (`focus_pane`); **right click** focuses it and opens a menu
+  (Zoom, Show Pane in All Tabs with their check marks, Close Pane).
+- **Drag** moves the pane: a `GtkDragSource` on the bar carries the pane id as a private
+  boxed type (`KukkaPaneDrag`, so only panes of this process take it, in any window), and
+  every `PaneView` is a `GtkDropTarget`. While hovering, the half nearest the pointer
+  (`PaneRect::drop_side`) is highlighted; the drop calls `move_pane`. The pane itself and
+  the pinned pane show no highlight and refuse the drop (the core refuses them too).
+  Hovering a tab in the tab bar selects it (`AdwTabBar` extra drop target), to drop on a
+  pane of another tab.
 
 ### Pinned pane
 
@@ -394,6 +420,7 @@ scripts/linux.sh test                        # unit tests (workspace) + desktop-
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
+scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
 scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
 scripts/linux.sh screenshot prefs "" light   # schema-generated preferences (light style)
 scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
