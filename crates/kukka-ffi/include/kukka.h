@@ -49,6 +49,16 @@
  */
 #define KUKKA_NO_PARENT UINT32_MAX
 
+/**
+ * A side of a pane.
+ */
+typedef enum {
+  KUKKA_DIRECTION_LEFT,
+  KUKKA_DIRECTION_RIGHT,
+  KUKKA_DIRECTION_UP,
+  KUKKA_DIRECTION_DOWN,
+} KukkaDirection;
+
 typedef enum {
   KUKKA_PASTE_OUTCOME_PASTED,
   /**
@@ -792,6 +802,11 @@ typedef struct {
    * focus can be in the pinned pane.
    */
   uint64_t zoomed_pane;
+  /**
+   * Each pane shows its title bar (`window.pane_title_bars`): title, pin button
+   * (`pin_pane`) and the handle to drag the pane by (`kukka_app_move_pane`).
+   */
+  bool title_bars;
   const KukkaLayoutNode *nodes;
   size_t node_count;
 } KukkaTabSnapshot;
@@ -977,6 +992,16 @@ bool kukka_app_select_tab(KukkaApp *app, uint64_t window, uint64_t tab);
  * `app` is a live `KukkaApp` (main thread).
  */
 uint64_t kukka_app_move_tab(KukkaApp *app, uint64_t tab, uint64_t window, size_t index);
+
+/**
+ * A pane dragged by its title bar and dropped on `target`: it moves to that side of
+ * `target`, sharing its space (other tabs and windows included; a pinned pane is
+ * unpinned). False when it cannot (same pane, a pinned target, tmux panes).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_move_pane(KukkaApp *app, uint64_t pane, uint64_t target, KukkaDirection side);
 
 /**
  * Divider drag: the first child's share of the split, clamped by the core.
