@@ -107,7 +107,7 @@ tab.
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
 | Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over the 2 DIP gap +-4 DIP) |
 | Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
-| Mouse | `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
+| Mouse | Pane title bars first ([below](#pane-title-bars)), then `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
@@ -185,8 +185,29 @@ Each pane visual has one child visual drawn with Direct2D above the renderer's s
 (DComp draws children over a visual's content): when more than one pane is shown (a split tab,
 or any tab next to a pinned pane) every pane but the focused one is
 covered with its terminal background at `window.dim_inactive_panes` (0.75 by default; 0 is off).
+While a pane is dragged by its title bar, the overlay also draws the part of the drop
+highlight that lies over its terminal (below).
 Otherwise the overlay's surface is released. Badges and the visual bell are not drawn here:
 the core puts them in the frame (`Frame::badge`, `Frame::flash`) and kukka-render draws them.
+
+## Pane title bars
+
+When the active tab's `TabSnapshot::title_bars` is set (`window.pane_title_bars`: `split` by
+default, `always`, `never`; the core decides), every pane on screen gets a 24 DIP strip at the
+top of its `layout_rects` rectangle (`src/pane_bar.rs`: geometry, hit testing and the drag's
+state, unit-tested on any host). The pane's visual, renderer and session get what is left
+below it, so everything that measures the terminal (mouse cells, the find bar's position, IME
+and UIA rectangles, overlays) uses the shrunken rectangle; a new window sized to
+`columns`/`rows` adds the bar's height.
+
+| Part | How |
+|---|---|
+| Drawing | In the content layer under the pane visuals (`paint::content`), with the tab strip's text format, icon font and palette on the terminal background: a tint, a 1 px line below, the title in the focused / unfocused / inactive-window text colour. Redrawn with the chrome, so per-monitor DPI changes follow |
+| Title | `Workspace::pane_title(pane)`, read on every chrome redraw; `TitleChanged` already invalidates the window |
+| Pin button | Segoe Fluent Icons Pin (E718), or Pinned (E840) in the accent colour while `WindowSnapshot.pinned` is that pane; hover and pressed backgrounds like the tab close button. A click (press and release on it) performs `pin_pane` on that pane. Not shown when `action_info(PinPane, pane)` is disabled (tmux panes) or the bar is too narrow |
+| Click on the bar | Focuses the pane (`focus_pane`); right and middle clicks do nothing (the bar is chrome, not terminal; there is no context menu, as on the tab strip) |
+| Drag | With mouse capture, after `SM_CXDRAG`/`SM_CYDRAG` of slop: the pane under the pointer shows the half the dragged pane would take (`PaneRect::drop_side`) in the accent colour at 35% (drawn in the content layer for the bar and in each pane's overlay for the terminal), the pointer is the move cursor over a target and the "no" cursor elsewhere. Release calls `move_pane(pane, target, side)`. No target on the pane itself or on the pinned pane; the pinned pane can be dragged out (the core unpins it). Same window only |
+| Cancel | Escape (not typed into the terminal), the window losing keyboard focus, or the dragged pane leaving the screen. A layout change under a resting pointer finds the target again |
 
 ## Find bar
 
@@ -479,6 +500,9 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 ## Not done yet
 
+- UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
+  exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
+  another window or onto a tab; a context menu on the bar.
 - Tooltips on the find bar's buttons; a shortcut recorder and colour list editing in
   Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
@@ -494,14 +518,14 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
-| `src/win/paint.rs` | Tab strip (with status dots), caption buttons, dividers, pane overlays (Direct2D/DirectWrite) |
+| `src/win/paint.rs` | Tab strip (with status dots), caption buttons, dividers, pane title bars, pane overlays (Direct2D/DirectWrite) |
 | `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
 | `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
 | `src/win/dialogs.rs`, `import.rs` | Task dialogs (close confirmation, import offer, notices); Windows Terminal import |
@@ -515,7 +539,9 @@ Windows counterpart of the macOS and Linux hooks: `do <action id>`, `type <text>
 `\t` Tab, `\e` Escape, `\\` a backslash), `expect <text>` (waits up to 20 s for the focused
 pane to show it, else the run fails), `expectlog <text>` (the same for a log line, not counting the script's own lines; scripts
 log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`, `preedit <text>` / `commit <text>`, `resize <w> <h>`
-(DIPs), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
+(DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
+the focused pane by its title bar onto that side of the first other pane; the drop logs
+`pane drop moved: ...`; both go through the real press, move and release handlers), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
 `KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
 (`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
@@ -534,8 +560,10 @@ PTY tests use real ConPTY), the render goldens (compared with the committed ones
 `fetch-conpty.sh`, then a self-test (`apps/windows/scripts/self-test.ps1`, also run against the
 installed release app by the package job, see [Packaging](#packaging)) that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, pins the
-split's right pane (`pin_pane`), opens a second tab, moves the focus right into the pinned
-pane and expects its text there (`kukka-pinned.png`), unpins it, opens the
+split's right pane with the pin button on its title bar, opens a second tab, moves the focus
+right into the pinned pane and expects its text there (`kukka-pinned.png`), unpins it with
+the same button, drags it by its title bar to the left of the tab's other pane and expects
+the drop in the log and that pane to its right (`kukka-moved.png`), opens the
 find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
 inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
 Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
@@ -548,7 +576,7 @@ The app-level steps run even when the test step failed.
 
 ## Verification without a Windows machine
 
-- `cargo test -p kukka-windows` (any host): chrome layout/hit testing, modifier mapping, which panes a tab's status dot speaks for (pinned pane).
+- `cargo test -p kukka-windows` (any host): chrome layout/hit testing, modifier mapping, which panes a tab's status dot speaks for (pinned pane), pane title bar geometry, hit testing and drag state.
 - `cargo clippy -p kukka-windows --target x86_64-pc-windows-msvc`: full type check of the Win32 code.
 - `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` (and `aarch64-pc-windows-msvc`):
   links the real executable with `lld-link` against the Windows SDK.
