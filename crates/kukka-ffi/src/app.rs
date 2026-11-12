@@ -288,6 +288,42 @@ pub unsafe extern "C" fn kukka_app_move_tab(
         .map_or(0, WindowId::get)
 }
 
+/// A side of a pane.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// A pane dragged by its title bar and dropped on `target`: it moves to that side of
+/// `target`, sharing its space (other tabs and windows included; a pinned pane is
+/// unpinned). False when it cannot (same pane, a pinned target, tmux panes).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_pane(
+    app: *mut KukkaApp,
+    pane: u64,
+    target: u64,
+    side: KukkaDirection,
+) -> bool {
+    let side = match side {
+        KukkaDirection::Left => Direction::Left,
+        KukkaDirection::Right => Direction::Right,
+        KukkaDirection::Up => Direction::Up,
+        KukkaDirection::Down => Direction::Down,
+    };
+    unsafe { self::app(app) }.ws.move_pane(
+        PaneId::from_raw(pane),
+        PaneId::from_raw(target),
+        side,
+    )
+}
+
 /// Divider drag: the first child's share of the split, clamped by the core.
 ///
 /// # Safety

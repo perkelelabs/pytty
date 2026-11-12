@@ -1919,7 +1919,13 @@ impl Workspace {
         match result {
             Ok(config) => {
                 let old_size = self.config.font.size;
+                let old_title_bars = self.config.window.pane_title_bars;
                 self.config = config;
+                if self.config.window.pane_title_bars != old_title_bars {
+                    for window in self.windows() {
+                        self.push(WorkspaceEvent::LayoutChanged(window));
+                    }
+                }
                 self.bindings = self.config.keybindings(self.platform).0;
                 let warnings = self.config.diagnostics(self.platform);
                 self.auto_profiles.retain_existing(&self.config);
