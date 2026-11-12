@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, SearchCase, SearchQuery, Session, TabId, WindowId,
-    WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchQuery, Session, TabId,
+    WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -31,7 +31,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_CONTROL, VK_F4, VK_SPACE,
+    TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_F4, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
@@ -43,7 +43,7 @@ use super::findbar::FindBar;
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
 use super::notify;
-use super::paint::{self, ChromeView, Fonts};
+use super::paint::{self, BarView, ButtonState, ChromeView, ContentView, Fonts};
 use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
@@ -52,6 +52,7 @@ use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+use crate::pane_bar::{self, BarHit, PaneBars, PaneDrag};
 use crate::tab_model;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
@@ -109,7 +110,8 @@ struct PaneView {
     overlay: Option<Layer>,
     /// The font the renderer was last given (per-pane profiles can differ).
     font: Option<FontConfig>,
-    /// Content-area pixels.
+    /// The terminal in content-area pixels: the pane's rectangle without its title bar
+    /// (`State::bars`).
     rect: Rect,
     attached: bool,
 }
@@ -138,6 +140,15 @@ struct State {
     gfx: Option<Gfx>,
     panes: HashMap<PaneId, PaneView>,
     dividers: Vec<DividerRect>,
+    /// The panes on screen with their whole rectangles (title bar included): drop targets
+    /// of a pane drag.
+    pane_rects: Vec<PaneRect>,
+    /// Title bars of the panes on screen (`TabSnapshot::title_bars`).
+    bars: PaneBars,
+    bar_hover: BarHit,
+    bar_pressed: BarHit,
+    /// A press on a title bar: moves the pane once it leaves the slop.
+    pane_drag: Option<PaneDrag>,
     /// Font size (points) the renderers were built with.
     font_points: f32,
     /// Background of the focused pane: the selected tab and gaps use it.
@@ -290,6 +301,11 @@ impl Window {
                 gfx: None,
                 panes: HashMap::new(),
                 dividers: Vec::new(),
+                pane_rects: Vec::new(),
+                bars: PaneBars::default(),
+                bar_hover: BarHit::None,
+                bar_pressed: BarHit::None,
+                pane_drag: None,
                 font_points: 0.0,
                 terminal_bg: None,
                 preedit: Preedit::default(),
@@ -552,7 +568,7 @@ impl Window {
     /// Make the native pane views match the core's active tab: create, attach, detach and
     /// drop visuals, then resize renderers and sessions whose rectangles changed.
     fn sync_panes(&self) {
-        let (tab, area, gap) = {
+        let (tab, title_bars, area, gap, scale) = {
             let st = self.state.borrow();
             if st.size.0 == 0 || st.size.1 == 0 {
                 return;
@@ -563,13 +579,28 @@ impl Window {
             let Some(tab) = snap.tabs.get(snap.active_tab) else {
                 return;
             };
-            (tab.id, st.content_rect(), st.gap())
+            (
+                tab.id,
+                tab.title_bars,
+                st.content_rect(),
+                st.gap(),
+                st.scale(),
+            )
         };
-        let (rects, live, fonts, points, padding) = {
+        let (rects, bars, live, fonts, points, padding) = {
             let ws = self.app.ws();
             let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else {
                 return;
             };
+            // The pin button is there for panes `pin_pane` applies to.
+            let bars = PaneBars::compute(
+                rects.panes.iter().map(|p| {
+                    let can_pin = ws.action_info(kukka_core::Action::PinPane, p.pane).enabled;
+                    (p.pane, Rect::from(p.rect).snapped(), can_pin)
+                }),
+                scale,
+                title_bars,
+            );
             let snap = ws.snapshot(self.core);
             // Every pane of the window; the pinned one is in each tab's nodes.
             let live: HashMap<PaneId, Arc<Session>> = snap
@@ -587,6 +618,7 @@ impl Window {
                 .collect();
             (
                 rects,
+                bars,
                 live,
                 fonts,
                 points,
@@ -602,7 +634,15 @@ impl Window {
             let mut guard = self.state.borrow_mut();
             let st = &mut *guard;
             st.dividers = rects.dividers.clone();
-            let scale = st.scale();
+            st.pane_rects = rects.panes.clone();
+            st.bars = bars;
+            // A pane drag goes on while its pane stays on screen; its target is found again
+            // when the pointer moves.
+            let on_screen = |pane| rects.panes.iter().any(|p| p.pane == pane);
+            match st.pane_drag.as_mut() {
+                Some(drag) if on_screen(drag.pane) => drag.forget_target(),
+                _ => st.pane_drag = None,
+            }
 
             // Drop views of panes that left this window (closed, or their tab moved away).
             let dead: Vec<PaneId> = st
@@ -637,7 +677,9 @@ impl Window {
                 let Some(session) = live.get(&placed.pane) else {
                     continue;
                 };
-                let rect = Rect::from(placed.rect).snapped();
+                // The terminal is what the title bar leaves of the pane.
+                let (_, rect) =
+                    pane_bar::split(Rect::from(placed.rect).snapped(), scale, title_bars);
                 let view = st.panes.entry(placed.pane).or_insert_with(|| {
                     let shared = Arc::new(Mutex::new(PaneRender {
                         pane: placed.pane,
@@ -775,7 +817,9 @@ impl Window {
             (
                 u32::from(cfg.columns),
                 u32::from(cfg.rows),
-                st.chrome.height() as i32,
+                // Above the grid: the tab strip and the pane's title bar
+                // (`pane_title_bars = "always"`).
+                (st.chrome.height() + st.bars.height()) as i32,
                 !single,
             )
         };
