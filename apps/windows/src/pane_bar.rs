@@ -1,0 +1,410 @@
+//! Per-pane title bars (`TabSnapshot::title_bars`): a strip at the top of each pane's
+//! rectangle with the pane's title and a pin button, and the handle to drag the pane by.
+//! Pure geometry, hit testing and the drag's state; drawing is in `win::paint`, the mouse
+//! plumbing in `win::window`. Everything is in content-area pixels (below the tab strip),
+//! like the core's `layout_rects`.
+
+use kukka_core::{Direction, PaneId, PaneRect};
+
+use crate::geometry::{Rect, Scale};
+
+/// Title bar height in DIPs.
+pub const BAR_HEIGHT: f32 = 24.0;
+const PIN_SIZE: f32 = 20.0;
+const PIN_RIGHT: f32 = 4.0;
+const TITLE_LEFT: f32 = 8.0;
+const TITLE_GAP: f32 = 4.0;
+
+/// A pane's rectangle as its title bar (when shown) and the terminal below it. A pane too
+/// low for both gives the bar what there is.
+pub fn split(pane: Rect, scale: Scale, shown: bool) -> (Option<Rect>, Rect) {
+    if !shown {
+        return (None, pane);
+    }
+    let h = scale.px(BAR_HEIGHT).min(pane.h);
+    (
+        Some(Rect::new(pane.x, pane.y, pane.w, h)),
+        Rect::new(pane.x, pane.y + h, pane.w, pane.h - h),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneBar {
+    pub pane: PaneId,
+    pub rect: Rect,
+    /// The pin button; `None` when `pin_pane` is disabled for the pane or it does not fit.
+    pub pin: Option<Rect>,
+    /// Where the title is drawn.
+    pub title: Rect,
+}
+
+impl PaneBar {
+    fn new(pane: PaneId, rect: Rect, scale: Scale, can_pin: bool) -> Self {
+        let size = scale.px(PIN_SIZE).min(rect.h);
+        let pin_x = rect.right() - scale.px(PIN_RIGHT) - size;
+        let left = rect.x + scale.px(TITLE_LEFT);
+        let pin = (can_pin && pin_x >= left)
+            .then(|| Rect::new(pin_x, rect.y + ((rect.h - size) / 2.0).round(), size, size));
+        let right = pin.map_or(rect.right() - scale.px(TITLE_LEFT), |p| {
+            p.x - scale.px(TITLE_GAP)
+        });
+        Self {
+            pane,
+            rect,
+            pin,
+            title: Rect::new(left, rect.y, (right - left).max(0.0), rect.h),
+        }
+    }
+}
+
+/// What of a pane's title bar a point is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarHit {
+    #[default]
+    None,
+    /// The bar itself: focuses the pane, and drags it.
+    Bar(PaneId),
+    Pin(PaneId),
+}
+
+impl BarHit {
+    pub fn pane(self) -> Option<PaneId> {
+        match self {
+            BarHit::None => None,
+            BarHit::Bar(pane) | BarHit::Pin(pane) => Some(pane),
+        }
+    }
+}
+
+/// The title bars of the panes on screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaneBars {
+    pub bars: Vec<PaneBar>,
+}
+
+impl PaneBars {
+    /// Bars for `panes` (pane, its whole rectangle snapped to pixels, whether it can be
+    /// pinned); none unless `shown`.
+    pub fn compute(
+        panes: impl IntoIterator<Item = (PaneId, Rect, bool)>,
+        scale: Scale,
+        shown: bool,
+    ) -> Self {
+        let bars = panes
+            .into_iter()
+            .filter_map(|(pane, rect, can_pin)| {
+                let (bar, _) = split(rect, scale, shown);
+                bar.map(|bar| PaneBar::new(pane, bar, scale, can_pin))
+            })
+            .collect();
+        Self { bars }
+    }
+
+    /// The height the bars take from each pane (0 without bars), for sizing a window to a
+    /// grid.
+    pub fn height(&self) -> f32 {
+        self.bars.first().map_or(0.0, |bar| bar.rect.h)
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> BarHit {
+        self.bars
+            .iter()
+            .find(|bar| bar.rect.contains(x, y))
+            .map_or(BarHit::None, |bar| {
+                if bar.pin.is_some_and(|pin| pin.contains(x, y)) {
+                    BarHit::Pin(bar.pane)
+                } else {
+                    BarHit::Bar(bar.pane)
+                }
+            })
+    }
+
+    pub fn get(&self, pane: PaneId) -> Option<&PaneBar> {
+        self.bars.iter().find(|bar| bar.pane == pane)
+    }
+}
+
+/// The half of `rect` on its `side`: what a pane dropped there takes.
+pub fn half(rect: Rect, side: Direction) -> Rect {
+    let (w, h) = (rect.w / 2.0, rect.h / 2.0);
+    match side {
+        Direction::Left => Rect::new(rect.x, rect.y, w, rect.h),
+        Direction::Right => Rect::new(rect.x + w, rect.y, rect.w - w, rect.h),
+        Direction::Up => Rect::new(rect.x, rect.y, rect.w, h),
+        Direction::Down => Rect::new(rect.x, rect.y + h, rect.w, rect.h - h),
+    }
+}
+
+/// A point well inside the `side` half of `rect` (scripted drags aim there).
+pub fn side_point(rect: Rect, side: Direction) -> (f32, f32) {
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    match side {
+        Direction::Left => (rect.x + rect.w * 0.1, cy),
+        Direction::Right => (rect.x + rect.w * 0.9, cy),
+        Direction::Up => (cx, rect.y + rect.h * 0.1),
+        Direction::Down => (cx, rect.y + rect.h * 0.9),
+    }
+}
+
+/// Where a dragged pane would land.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropTarget {
+    pub pane: PaneId,
+    pub side: Direction,
+    /// The half of the target the pane would take, snapped to pixels.
+    pub highlight: Rect,
+}
+
+/// The drop target under a point: the pane there and its nearest side
+/// (`PaneRect::drop_side`). Not the dragged pane itself and not the window's pinned pane
+/// (nothing lands next to it, `Workspace::move_pane`).
+pub fn drop_target(
+    panes: &[PaneRect],
+    dragged: PaneId,
+    pinned: Option<PaneId>,
+    x: f32,
+    y: f32,
+) -> Option<DropTarget> {
+    let under = panes
+        .iter()
+        .find(|p| Rect::from(p.rect).contains(x, y))
+        .filter(|p| p.pane != dragged && Some(p.pane) != pinned)?;
+    let side = under.drop_side(x, y);
+    Some(DropTarget {
+        pane: under.pane,
+        side,
+        highlight: half(Rect::from(under.rect).snapped(), side),
+    })
+}
+
+/// A press on a pane's title bar: a click until the pointer leaves the slop, then a drag
+/// that moves the pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneDrag {
+    pub pane: PaneId,
+    start: (f32, f32),
+    dragging: bool,
+    target: Option<DropTarget>,
+}
+
+impl PaneDrag {
+    pub fn new(pane: PaneId, x: f32, y: f32) -> Self {
+        Self {
+            pane,
+            start: (x, y),
+            dragging: false,
+            target: None,
+        }
+    }
+
+    /// The pointer left the slop: the pane is being dragged.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn target(&self) -> Option<DropTarget> {
+        self.target
+    }
+
+    /// The pointer moved. `slop` is how far (x, y) it may stray from the press before the
+    /// drag starts. Returns whether what is shown (dragging, the highlight) changed.
+    pub fn move_to(
+        &mut self,
+        x: f32,
+        y: f32,
+        slop: (f32, f32),
+        panes: &[PaneRect],
+        pinned: Option<PaneId>,
+    ) -> bool {
+        let before = (self.dragging, self.target);
+        self.dragging = self.dragging
+            || (x - self.start.0).abs() >= slop.0
+            || (y - self.start.1).abs() >= slop.1;
+        self.target = self
+            .dragging
+            .then(|| drop_target(panes, self.pane, pinned, x, y))
+            .flatten();
+        before != (self.dragging, self.target)
+    }
+
+    /// The layout changed under the drag: the target is recomputed on the next move.
+    pub fn forget_target(&mut self) {
+        self.target = None;
+    }
+
+    /// The button was released: the `move_pane(pane, target, side)` to make, if any.
+    pub fn finish(self) -> Option<(PaneId, PaneId, Direction)> {
+        self.target.map(|t| (self.pane, t.pane, t.side))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SLOP: (f32, f32) = (4.0, 4.0);
+
+    fn ids<const N: usize>() -> [PaneId; N] {
+        std::array::from_fn(|_| PaneId::new())
+    }
+
+    /// `a | b` side by side, 200 x 100 each.
+    fn side_by_side(a: PaneId, b: PaneId) -> Vec<PaneRect> {
+        vec![
+            PaneRect {
+                pane: a,
+                rect: kukka_core::Rect::new(0.0, 0.0, 200.0, 100.0),
+            },
+            PaneRect {
+                pane: b,
+                rect: kukka_core::Rect::new(202.0, 0.0, 200.0, 100.0),
+            },
+        ]
+    }
+
+    fn bars(panes: &[PaneRect], scale: Scale, can_pin: bool) -> PaneBars {
+        PaneBars::compute(
+            panes.iter().map(|p| (p.pane, Rect::from(p.rect), can_pin)),
+            scale,
+            true,
+        )
+    }
+
+    #[test]
+    fn the_bar_takes_the_top_of_the_pane() {
+        let pane = Rect::new(10.0, 20.0, 300.0, 200.0);
+        assert_eq!(split(pane, Scale(1.0), false), (None, pane));
+        let (bar, body) = split(pane, Scale(1.0), true);
+        assert_eq!(bar, Some(Rect::new(10.0, 20.0, 300.0, 24.0)));
+        assert_eq!(body, Rect::new(10.0, 44.0, 300.0, 176.0));
+        // DPI aware.
+        let (bar, body) = split(pane, Scale(1.5), true);
+        assert_eq!(bar.unwrap().h, 36.0);
+        assert_eq!(body.bottom(), pane.bottom());
+        // A pane lower than a bar is all bar.
+        let low = Rect::new(0.0, 0.0, 300.0, 10.0);
+        let (bar, body) = split(low, Scale(1.0), true);
+        assert_eq!(bar, Some(low));
+        assert_eq!(body.h, 0.0);
+    }
+
+    #[test]
+    fn hits_bar_and_pin() {
+        let [a, b] = ids();
+        let panes = side_by_side(a, b);
+        let bars = bars(&panes, Scale(1.0), true);
+        assert_eq!(bars.height(), 24.0);
+        assert_eq!(bars.hit(50.0, 5.0), BarHit::Bar(a));
+        assert_eq!(bars.hit(250.0, 23.0), BarHit::Bar(b));
+        let pin = bars.get(b).unwrap().pin.unwrap();
+        assert_eq!(pin, Rect::new(378.0, 2.0, 20.0, 20.0));
+        let (px, py) = pin.center();
+        assert_eq!(bars.hit(px, py), BarHit::Pin(b));
+        assert_eq!(BarHit::Pin(b).pane(), Some(b));
+        // Below the bar is the terminal; the gap between panes is nobody's.
+        assert_eq!(bars.hit(50.0, 24.0), BarHit::None);
+        assert_eq!(bars.hit(201.0, 5.0), BarHit::None);
+        // The title ends before the pin.
+        let title = bars.get(b).unwrap().title;
+        assert_eq!(title.x, 210.0);
+        assert_eq!(title.right(), pin.x - 4.0);
+    }
+
+    #[test]
+    fn no_pin_when_disabled_or_too_narrow() {
+        let [a, b] = ids();
+        let panes = side_by_side(a, b);
+        let without = bars(&panes, Scale(1.0), false);
+        assert_eq!(without.get(a).unwrap().pin, None);
+        assert_eq!(without.hit(190.0, 12.0), BarHit::Bar(a));
+        assert_eq!(without.get(a).unwrap().title.right(), 192.0);
+
+        let narrow = PaneBars::compute([(a, Rect::new(0.0, 0.0, 20.0, 100.0), true)], Scale(1.0), true);
+        assert_eq!(narrow.bars[0].pin, None);
+
+        let hidden = PaneBars::compute([(a, Rect::new(0.0, 0.0, 200.0, 100.0), true)], Scale(1.0), false);
+        assert!(hidden.bars.is_empty());
+        assert_eq!(hidden.height(), 0.0);
+        assert_eq!(hidden.hit(10.0, 10.0), BarHit::None);
+    }
+
+    #[test]
+    fn halves_cover_the_pane() {
+        let r = Rect::new(10.0, 20.0, 101.0, 51.0);
+        assert_eq!(half(r, Direction::Left), Rect::new(10.0, 20.0, 50.5, 51.0));
+        assert_eq!(half(r, Direction::Right).right(), r.right());
+        assert_eq!(half(r, Direction::Up).h, 25.5);
+        assert_eq!(half(r, Direction::Down).bottom(), r.bottom());
+        // A scripted drag to a side lands in that side's half, and the core agrees.
+        let pane = PaneRect {
+            pane: PaneId::new(),
+            rect: r.to_core(),
+        };
+        for side in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            let (x, y) = side_point(r, side);
+            assert!(half(r, side).contains(x, y));
+            assert_eq!(pane.drop_side(x, y), side);
+        }
+    }
+
+    #[test]
+    fn drop_targets_skip_self_and_pinned() {
+        let [a, b] = ids();
+        let panes = side_by_side(a, b);
+        // Over b's right part: lands right of b.
+        let target = drop_target(&panes, a, None, 390.0, 50.0).unwrap();
+        assert_eq!((target.pane, target.side), (b, Direction::Right));
+        assert_eq!(target.highlight, Rect::new(302.0, 0.0, 100.0, 100.0));
+        assert_eq!(
+            drop_target(&panes, a, None, 300.0, 5.0).map(|t| t.side),
+            Some(Direction::Up)
+        );
+        // Not on itself, not on the pinned pane, not in the gap or outside.
+        assert_eq!(drop_target(&panes, a, None, 50.0, 50.0), None);
+        assert_eq!(drop_target(&panes, a, Some(b), 390.0, 50.0), None);
+        assert_eq!(drop_target(&panes, a, None, 201.0, 50.0), None);
+        assert_eq!(drop_target(&panes, a, None, 900.0, 50.0), None);
+        // The pinned pane itself can be dragged away.
+        assert!(drop_target(&panes, a, Some(a), 390.0, 50.0).is_some());
+    }
+
+    #[test]
+    fn a_drag_starts_after_the_slop() {
+        let [a, b] = ids();
+        let panes = side_by_side(a, b);
+        let mut drag = PaneDrag::new(a, 50.0, 10.0);
+        assert!(!drag.move_to(52.0, 11.0, SLOP, &panes, None));
+        assert!(!drag.is_dragging());
+        assert_eq!(drag.finish(), None, "a click moves nothing");
+
+        // Past the slop, still over itself: dragging, no target.
+        assert!(drag.move_to(60.0, 10.0, SLOP, &panes, None));
+        assert!(drag.is_dragging());
+        assert_eq!(drag.target(), None);
+        assert_eq!(drag.finish(), None);
+
+        // Over the other pane: a target; the same half again changes nothing.
+        assert!(drag.move_to(220.0, 50.0, SLOP, &panes, None));
+        assert_eq!(drag.target().map(|t| t.side), Some(Direction::Left));
+        assert!(!drag.move_to(222.0, 52.0, SLOP, &panes, None));
+        assert!(drag.move_to(390.0, 50.0, SLOP, &panes, None));
+        assert_eq!(drag.finish(), Some((a, b, Direction::Right)));
+
+        // Back inside the slop it stays a drag.
+        assert!(drag.move_to(50.0, 10.0, SLOP, &panes, None));
+        assert!(drag.is_dragging());
+        assert_eq!(drag.finish(), None);
+
+        // A layout change drops the target until the pointer moves again.
+        drag.move_to(390.0, 50.0, SLOP, &panes, None);
+        drag.forget_target();
+        assert_eq!(drag.finish(), None);
+        assert!(drag.move_to(390.0, 50.0, SLOP, &panes, Some(b)) == false);
+        assert_eq!(drag.finish(), None, "the pinned pane takes no drops");
+    }
+}
