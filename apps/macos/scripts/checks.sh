@@ -116,6 +116,7 @@ echo "checks: pinned pane ok"
 # more than one is on screen, inside the pane's frame, so the terminal and its grid are
 # that much lower; the pin button pins and unpins; dragging a bar onto another pane moves
 # the pane to the nearest side (other windows included), never onto itself or the pinned pane.
+rm -rf "$KUKKA_STATE_DIR" # not the windows the check before left (session restore)
 "$here/smoke.sh" - <<STEPS
 wait:1
 layout:$tmp/bars.txt
@@ -203,6 +204,7 @@ echo "checks: pane title bars ok"
 # taller, so its grid is the configured one.
 want=$(pane 1 pane1 13)
 printf '[window]\npane_title_bars = "always"\n' > "$KUKKA_CONFIG"
+rm -rf "$KUKKA_STATE_DIR"
 "$here/smoke.sh" - <<STEPS
 wait:1
 layout:$tmp/always.txt
