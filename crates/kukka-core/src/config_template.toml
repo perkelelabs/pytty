@@ -30,6 +30,7 @@
 # blur = false                # blur behind a translucent background
 # dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
+# pane_title_bars = "split"   # a title bar on each pane (drag to move, pin): split | always | never
 
 [terminal]
 # command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"]
