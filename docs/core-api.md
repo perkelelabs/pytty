@@ -65,6 +65,7 @@ Rules:
 | `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). |
 | `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab becomes the destination's active tab and keeps its panes, splits and title. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane's title again. |
+| `move_pane(pane, target, dir) -> bool` | A pane dragged by its title bar and dropped on `target`: it moves to the `dir` side of `target`, sharing its space. `PaneRect::drop_side(x, y)` turns the pointer position into `dir` (the nearest side). Works across tabs and windows (`LayoutChanged` for both, `WindowClosed` for a window left empty); a tab left empty closes. A pinned pane moved this way is unpinned; `false` for the same pane, a pinned target and panes of a tmux client. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). These never ask; the `close_*` actions and `quit` do (below). |
@@ -82,7 +83,7 @@ Rules:
 
 ```rust
 struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Option<PaneId>, tabs: Vec<TabSnapshot> }
-struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, nodes: Vec<LayoutNode> }
+struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, title_bars: bool, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
     Pane(PaneId),
@@ -100,6 +101,18 @@ the focused pane's terminal title.
 rect, split_rect }> }`: `rect` of a divider is the gap (hit testing, drawing),
 `split_rect` the whole split (for `ratio_at`). Frontends either lay out native split views
 from the snapshot's ratios or position pane views from `layout_rects`; both agree.
+
+### Pane title bars
+
+`TabSnapshot::title_bars` says whether each pane of the tab shows a title bar
+(`window.pane_title_bars`: `split`, the default, while the tab has more than one pane on
+screen, the pinned one included; `always`; `never`). The frontend draws the bar natively
+above the terminal, inside the pane's rectangle: the pane's title (`pane_title`), a pin
+button that performs `pin_pane` (lit while `WindowSnapshot::pinned` is that pane, hidden
+when the action is disabled), and the whole bar as the handle to drag the pane by. While
+dragging, the pane under the pointer highlights the half the pane would take
+(`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
+`LayoutChanged`.
 
 ### Pinned pane
 

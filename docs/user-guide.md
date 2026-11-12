@@ -248,6 +248,13 @@ Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) shows when e
 written, beside it: the time of day for today's lines, with the weekday or the date for
 older ones. Times are kept all along, so turning them on shows them for earlier output too.
 
+## Moving panes
+
+With more than one pane in a tab, each has a title bar. Drag a pane by its bar onto
+another pane, in this tab, another tab or another window: the half of the pane you drop on
+lights up, and the dragged pane takes that half. The pin in the bar shows the pane in every
+tab (below). `window.pane_title_bars` shows the bars always or never.
+
 ## A pane in every tab
 
 Show Pane in All Tabs (`⌥⌘P`, elsewhere `Ctrl+Alt+Shift+P`) keeps one pane in view whichever
