@@ -7,6 +7,7 @@ mod hotkey;
 mod keys;
 mod menus;
 mod palette;
+mod pane;
 mod pinned;
 mod preferences;
 mod render;

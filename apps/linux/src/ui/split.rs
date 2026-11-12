@@ -1,15 +1,15 @@
-//! Pane views and split dividers, the parts `TabContent` (a tab's panes) and `PinnedSplit`
-//! (the window's pinned pane) are made of. Both place them at rectangles the core computes.
+//! Split dividers and the geometry `TabContent` (a tab's panes) and `PinnedSplit` (the
+//! window's pinned pane) share. Both place pane views (`pane.rs`) and dividers at rectangles
+//! the core computes.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{glib, graphene};
-use kukka_core::{Axis, DividerRect, PaneId, Rect, SplitId};
+use kukka_core::{Axis, DividerRect, Rect, SplitId};
 
 use super::app::with_ws;
-use super::terminal::TerminalWidget;
 
 /// Gap between panes (the divider line), logical pixels.
 pub const GAP: f32 = 1.0;
@@ -22,56 +22,6 @@ pub fn allocation(rect: Rect, grow: f32) -> gtk::Allocation {
     let x1 = (rect.x + rect.width + grow).round() as i32;
     let y1 = (rect.y + rect.height + grow).round() as i32;
     gtk::Allocation::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
-}
-
-/// The view of one pane: its terminal inside a `GtkGraphicsOffload`. It moves between
-/// containers whole (pinning, unpinning), keeping the renderer, frame and input state.
-pub struct PaneView {
-    id: PaneId,
-    offload: gtk::GraphicsOffload,
-    terminal: TerminalWidget,
-}
-
-impl PaneView {
-    pub fn new(id: PaneId) -> Self {
-        let terminal = TerminalWidget::new(id);
-        let offload = gtk::GraphicsOffload::new(Some(&terminal));
-        Self { id, offload, terminal }
-    }
-
-    pub fn id(&self) -> PaneId {
-        self.id
-    }
-
-    pub fn terminal(&self) -> &TerminalWidget {
-        &self.terminal
-    }
-
-    /// Makes `parent` the container, below its other children (dividers).
-    pub fn attach(&self, parent: &impl IsA<gtk::Widget>) {
-        if self.offload.parent().as_ref() != Some(parent.upcast_ref()) {
-            self.offload.unparent();
-            self.offload.insert_after(parent, None::<&gtk::Widget>);
-        }
-    }
-
-    pub fn detach(&self) {
-        self.offload.unparent();
-    }
-
-    /// Allocates the pane at `rect` (container coordinates); `None` hides it (zoom).
-    pub fn place(&self, rect: Option<Rect>) {
-        self.offload.set_child_visible(rect.is_some());
-        if let Some(rect) = rect {
-            self.offload.size_allocate(&allocation(rect, 0.0), -1);
-        }
-    }
-
-    /// Minimum and natural size.
-    pub fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32) {
-        let (min, nat, ..) = self.offload.measure(orientation, for_size);
-        (min, nat)
-    }
 }
 
 /// The line between the halves of a split, with a wider grip; dragging it sets the split's

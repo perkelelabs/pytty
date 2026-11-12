@@ -13,7 +13,7 @@ use kukka_core::{Action, KeyAction, LayoutNodeKind, PaneId, SearchCase, SearchQu
 
 use super::app::{KukkaApplication, with_ws};
 use super::pinned::PinnedSplit;
-use super::split::PaneView;
+use super::pane::PaneView;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
 use super::{keys, menus};

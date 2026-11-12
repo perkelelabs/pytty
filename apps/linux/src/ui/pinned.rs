@@ -15,7 +15,8 @@ use gtk::subclass::prelude::*;
 use kukka_core::{Axis, PaneId, PinnedRects, Rect, SplitId};
 
 use super::app::with_ws;
-use super::split::{Divider, GAP, PaneView, allocation};
+use super::pane::PaneView;
+use super::split::{Divider, GAP, allocation};
 use super::terminal::TerminalWidget;
 
 mod imp {

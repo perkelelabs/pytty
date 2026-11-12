@@ -15,7 +15,8 @@ use gtk::glib;
 use kukka_core::{Axis, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot};
 
 use super::app::with_ws;
-use super::split::{Divider, GAP, PaneView};
+use super::pane::PaneView;
+use super::split::{Divider, GAP};
 use super::terminal::TerminalWidget;
 
 mod imp {
