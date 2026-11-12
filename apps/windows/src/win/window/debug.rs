@@ -10,6 +10,8 @@
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `preedit <text>` / `commit <text>` | Simulate an input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
+//! | `bar pin` | Click the pin button on the focused pane's title bar |
+//! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane N dropped <side> of pane M: moved`) |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
 //! | `settings` / `shotsettings <png>` | Open the Settings window / capture it |
 //! | `settle` | Wait until no visible pane has anything left to draw |
@@ -25,7 +27,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
+use kukka_core::{Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer,
     SetWindowPos,
@@ -36,6 +38,7 @@ use super::super::ime::Preedit;
 use super::super::render;
 use super::super::util::log;
 use super::Window;
+use crate::pane_bar;
 
 pub const TIMER_SCRIPT: usize = 2;
 const TICK_MS: u32 = 16;
@@ -191,6 +194,12 @@ impl Window {
                 self.send_text(arg);
             }
             "resize" => self.script_resize(arg),
+            "bar" => {
+                if let Err(why) = self.script_bar(arg) {
+                    log!("debug script: bar {arg}: {why}");
+                    script.failed = true;
+                }
+            }
             "find" => {
                 if let Some(pane) = self.focused_pane() {
                     self.show_find(pane);
@@ -328,6 +337,47 @@ impl Window {
         self.mouse_to_pane(pane, MouseAction::Motion, Some(MouseButton::Left), x2, y2);
         self.mouse_to_pane(pane, MouseAction::Release, Some(MouseButton::Left), x2, y2);
         self.app.pump();
+    }
+
+    /// `bar pin` / `bar move <side>`: the mouse on the focused pane's title bar, through
+    /// the same press, move and release handlers as the real pointer (client pixels).
+    fn script_bar(&self, arg: &str) -> Result<(), &'static str> {
+        let (press, release) = {
+            let st = self.state.borrow();
+            let top = st.chrome.height();
+            let focused = st.focused_pane().ok_or("no focused pane")?;
+            let bar = st.bars.get(focused).ok_or("the pane has no title bar")?;
+            match arg.split_once(' ').unwrap_or((arg, "")) {
+                ("pin", _) => {
+                    let pin = bar.pin.ok_or("the title bar has no pin")?;
+                    let at = (pin.x + pin.w / 2.0, top + pin.y + pin.h / 2.0);
+                    (at, at)
+                }
+                ("move", side) => {
+                    let side = Direction::from_name(side).ok_or("unknown side")?;
+                    let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+                    let target = st
+                        .pane_rects
+                        .iter()
+                        .find(|p| p.pane != focused && Some(p.pane) != pinned)
+                        .ok_or("no pane to drop it on")?;
+                    let (x, y) = pane_bar::side_point(target.rect.into(), side);
+                    (
+                        (bar.title.x, top + bar.rect.y + bar.rect.h / 2.0),
+                        (x, top + y),
+                    )
+                }
+                _ => return Err("expected `pin` or `move <side>`"),
+            }
+        };
+        if !self.bar_press(MouseButton::Left, press.0, press.1) {
+            return Err("the press missed the title bar");
+        }
+        self.bar_move(release.0, release.1);
+        self.bar_release(release.0, release.1);
+        // SAFETY: releasing the capture the press took (the real button-up does it).
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+        Ok(())
     }
 
     fn script_resize(&self, arg: &str) {
