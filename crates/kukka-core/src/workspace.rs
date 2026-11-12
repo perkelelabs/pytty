@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
-    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
+    Appearance, AutoProfiles, Config, PaneTitleBars, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
     ConfigWatcher, PaneContext,
 };
 use crate::layout::{
@@ -570,7 +570,15 @@ impl Workspace {
                 .tabs()
                 .iter()
                 .enumerate()
-                .filter_map(|(index, tab)| w.layout.snapshot(index, self.tab_title(tab)))
+                .filter_map(|(index, tab)| {
+                    let mut snapshot = w.layout.snapshot(index, self.tab_title(tab))?;
+                    snapshot.title_bars = match self.config.window.pane_title_bars {
+                        PaneTitleBars::Always => true,
+                        PaneTitleBars::Never => false,
+                        PaneTitleBars::Split => w.layout.shows_panes_together(index),
+                    };
+                    Some(snapshot)
+                })
                 .collect(),
         })
     }
@@ -630,6 +638,54 @@ impl Workspace {
             None
         };
         Ok(self.change_layout(window, |layout| layout.pin(pane, replacement)))
+    }
+
+    /// Move `pane` to the `dir` side of `target`, sharing its space (a pane dragged by its
+    /// title bar and dropped there; [`crate::PaneRect::drop_side`] turns the pointer
+    /// position into `dir`). The panes can be in different tabs or windows; a tab left
+    /// empty closes, and so does a window. A pinned pane moved this way is unpinned; nothing
+    /// lands next to a pinned pane. Panes of a tmux client stay where tmux has them.
+    /// Returns whether it moved.
+    pub fn move_pane(&mut self, pane: PaneId, target: PaneId, dir: Direction) -> bool {
+        let (Some(source), Some(destination)) = (self.window_of(pane), self.window_of(target))
+        else {
+            return false;
+        };
+        let lands = self
+            .window(destination)
+            .is_some_and(|w| w.layout.tab_of(target).is_some());
+        if pane == target || !lands || !self.can_pin(pane) || !self.can_pin(target) {
+            return false;
+        }
+        let touched = [source, destination];
+        let focused_before = self.keyboard_focus(&touched);
+        let moved = self.window_mut(source).is_some_and(|w| w.layout.take_pane(pane))
+            && self
+                .window_mut(destination)
+                .is_some_and(|w| w.layout.insert_pane(pane, target, dir));
+        if !moved {
+            return false;
+        }
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.window = destination;
+        }
+        for window in touched {
+            if let Some(w) = self.window_mut(window) {
+                w.prune_broadcast();
+            }
+            self.sync_broadcast(window);
+        }
+        if source != destination {
+            if self.window(source).is_some_and(|w| w.layout.is_empty()) {
+                self.windows.retain(|w| w.id != source);
+                self.push(WorkspaceEvent::WindowClosed(source));
+            } else {
+                self.push(WorkspaceEvent::LayoutChanged(source));
+            }
+        }
+        self.push(WorkspaceEvent::LayoutChanged(destination));
+        self.sync_focus(&focused_before, &touched);
+        true
     }
 
     /// Whether `pin_pane` applies to `pane`: tmux lays out its own panes.
@@ -2252,6 +2308,46 @@ mod tests {
         assert_eq!(ws.focused_pane(window), Some(first));
         ws.close_pane(first);
         assert!(ws.windows().is_empty());
+    }
+
+    #[test]
+    fn moves_panes_and_shows_title_bars() {
+        let (mut ws, _) = workspace();
+        let a = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(a).unwrap();
+        assert!(!ws.snapshot(a).unwrap().tabs[0].title_bars, "one pane");
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(a).unwrap();
+        assert!(ws.snapshot(a).unwrap().tabs[0].title_bars);
+        ws.perform(Action::ToggleZoom, second).unwrap();
+        assert!(!ws.snapshot(a).unwrap().tabs[0].title_bars, "zoomed");
+        ws.perform(Action::ToggleZoom, second).unwrap();
+
+        // Within the tab: second goes above first.
+        assert!(ws.move_pane(second, first, Direction::Up));
+        assert_eq!(panes(&ws.snapshot(a).unwrap().tabs[0]), vec![second, first]);
+        assert!(!ws.move_pane(first, first, Direction::Up));
+
+        // Into another window, whose own closes when that was its last pane.
+        let b = ws.open_window(None).unwrap();
+        let third = ws.focused_pane(b).unwrap();
+        ws.poll_events();
+        assert!(ws.move_pane(third, first, Direction::Right));
+        assert_eq!(ws.window_of(third), Some(a));
+        assert_eq!(ws.focused_pane(a), Some(third));
+        assert_eq!(ws.windows(), vec![a]);
+        assert!(ws.poll_events().contains(&WorkspaceEvent::WindowClosed(b)));
+        assert!(ws.session(third).is_some(), "its program keeps running");
+
+        // A pinned pane dragged into the tab is unpinned; nothing lands next to one.
+        assert!(ws.set_pane_pinned(third, Some(true)).unwrap());
+        assert!(!ws.move_pane(first, third, Direction::Left));
+        assert!(ws.move_pane(third, second, Direction::Left));
+        assert_eq!(ws.pinned_pane(a), None);
+        assert_eq!(
+            panes(&ws.snapshot(a).unwrap().tabs[0]),
+            vec![third, second, first]
+        );
     }
 
     #[test]

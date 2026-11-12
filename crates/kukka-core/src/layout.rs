@@ -186,6 +186,26 @@ pub struct DividerRect {
     pub split_rect: Rect,
 }
 
+impl PaneRect {
+    /// The side of the pane a pointer position is nearest to, relative to its size: where
+    /// a pane dropped there goes ([`crate::Workspace::move_pane`]).
+    pub fn drop_side(&self, x: f32, y: f32) -> Direction {
+        let r = self.rect;
+        let fx = if r.width > 0.0 { (x - r.x) / r.width } else { 0.5 };
+        let fy = if r.height > 0.0 { (y - r.y) / r.height } else { 0.5 };
+        let sides = [
+            (fx, Direction::Left),
+            (1.0 - fx, Direction::Right),
+            (fy, Direction::Up),
+            (1.0 - fy, Direction::Down),
+        ];
+        sides
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(Direction::Right, |(_, dir)| dir)
+    }
+}
+
 impl DividerRect {
     /// The split ratio that puts the divider at a pointer position.
     pub fn ratio_at(&self, x: f32, y: f32) -> f32 {
@@ -238,6 +258,9 @@ pub struct TabSnapshot {
     pub zoomed: bool,
     /// While `zoomed`, the pane that fills the tab (the pinned pane stays next to it).
     pub zoomed_pane: Option<PaneId>,
+    /// Each pane shows its title bar (`window.pane_title_bars`): title, pin, and the
+    /// handle to drag the pane by ([`crate::Workspace::move_pane`]).
+    pub title_bars: bool,
     pub nodes: Vec<LayoutNode>,
 }
 
@@ -569,6 +592,7 @@ impl Tab {
             focused: self.focused,
             zoomed: self.zoomed,
             zoomed_pane: self.zoomed.then_some(self.focused),
+            title_bars: false,
             nodes,
         }
     }
@@ -1034,9 +1058,43 @@ impl WindowLayout {
         Some(out)
     }
 
-    /// Whether tab `index` shows more than one pane.
+    /// Whether tab `index` has more than one pane, the pinned one included.
     pub fn is_split(&self, index: usize) -> bool {
         self.pinned.is_some() || self.tabs.get(index).is_some_and(Tab::is_split)
+    }
+
+    /// Whether tab `index` has more than one pane on screen: a zoomed pane is alone unless
+    /// one is pinned.
+    pub fn shows_panes_together(&self, index: usize) -> bool {
+        self.pinned.is_some()
+            || self
+                .tabs
+                .get(index)
+                .is_some_and(|tab| tab.is_split() && !tab.is_zoomed())
+    }
+
+    /// Take `pane` out of the layout to put it elsewhere ([`WindowLayout::insert_pane`]):
+    /// as closing it, but its session lives on. Returns whether it was there.
+    pub fn take_pane(&mut self, pane: PaneId) -> bool {
+        if !self.contains(pane) {
+            return false;
+        }
+        self.close_pane(pane);
+        true
+    }
+
+    /// Put `pane` (from [`WindowLayout::take_pane`], here or in another window) on the
+    /// `dir` side of `target`, sharing its space, and focus it.
+    pub fn insert_pane(&mut self, pane: PaneId, target: PaneId, dir: Direction) -> bool {
+        let Some(index) = self.tab_of(target) else {
+            return false;
+        };
+        if !self.tabs[index].split(target, dir, pane) {
+            return false;
+        }
+        self.active = index;
+        self.focus_tabs();
+        true
     }
 
     /// The neighbour in `dir` of the focused pane of tab `index` ([`Tab::neighbor`]).
@@ -1586,6 +1644,33 @@ mod tests {
         assert_eq!(layout.focused(), a);
         // An inactive tab is navigated without it.
         assert_eq!(layout.neighbor(1, Direction::Right), None);
+    }
+
+    #[test]
+    fn panes_move_next_to_others() {
+        let (mut layout, [a, b, c]) = two_tabs();
+        // Into another tab, whose own tab closes when it was alone.
+        assert!(layout.take_pane(c));
+        assert_eq!(layout.tabs().len(), 1);
+        assert!(layout.insert_pane(c, a, Direction::Up));
+        assert_eq!(layout.tabs()[0].panes(), vec![c, a, b]);
+        assert_eq!(layout.focused(), c);
+        // A pinned pane dragged out is a pane of the tab again.
+        assert!(layout.pin(b, None));
+        assert!(layout.take_pane(b));
+        assert!(layout.pinned().is_none());
+        assert!(layout.insert_pane(b, c, Direction::Left));
+        assert_eq!(layout.tabs()[0].panes(), vec![b, c, a]);
+        assert!(!layout.insert_pane(PaneId::new(), PaneId::new(), Direction::Left));
+
+        let rect = PaneRect {
+            pane: a,
+            rect: Rect::new(100.0, 0.0, 200.0, 100.0),
+        };
+        assert_eq!(rect.drop_side(110.0, 50.0), Direction::Left);
+        assert_eq!(rect.drop_side(290.0, 50.0), Direction::Right);
+        assert_eq!(rect.drop_side(200.0, 5.0), Direction::Up);
+        assert_eq!(rect.drop_side(200.0, 95.0), Direction::Down);
     }
 
     #[test]

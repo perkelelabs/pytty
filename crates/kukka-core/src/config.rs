@@ -120,6 +120,15 @@ section! {
     }
 }
 
+choice! {
+    /// When panes show a title bar.
+    pub enum PaneTitleBars {
+        Split => "split", "With split panes";
+        Always => "always", "Always";
+        Never => "never", "Never";
+    }
+}
+
 section! {
     /// `[window]`.
     pub struct WindowConfig {
@@ -137,6 +146,8 @@ section! {
         dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
+        /// A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane.
+        pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
     }
 }
 
