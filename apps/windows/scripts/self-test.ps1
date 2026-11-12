@@ -6,8 +6,10 @@ Drives a kukka.exe through the self-test (KUKKA_DEBUG_SCRIPT) and saves its log 
 Used by CI against the debug build and against the installed release app (docs/windows.md, CI).
 The script types into the default shell (pwsh with automatic shell integration):
 - a command and its output, a split, the find bar and the Settings window;
-- the split's right pane pinned (`pin_pane`): a new tab must show it too (focus moves into it
-  and finds its `world`), then it is unpinned into that tab;
+- pane title bars (shown in split tabs): the pin button on the right pane's bar pins it
+  (`pin_pane`), a new tab must show it too (focus moves into it and finds its `world`), the
+  pin button unpins it into that tab, and a drag by its title bar moves it to the left of the
+  tab's other pane (`move_pane`; that pane is then to its right);
 - the app icon printed inline with OSC 1337 File, to see whether images survive ConPTY;
 - `exit 3`, which must arrive as OSC 133 marks and CommandFinished(3);
 - a badge set through the CLI over IPC (the pane comes from KUKKA_PANE);
@@ -49,7 +51,7 @@ type echo ('wor' + 'ld')\n
 expect world
 settle
 shot SHOTS/kukka-split.png
-do pin_pane
+bar pin
 do new_tab
 type echo ('tab' + 'two')\n
 expect tabtwo
@@ -57,7 +59,14 @@ do focus_pane:right
 expect world
 settle
 shot SHOTS/kukka-pinned.png
-do pin_pane
+bar pin
+bar move left
+expectlog pane drop moved
+do focus_pane:right
+expect tabtwo
+settle
+shot SHOTS/kukka-moved.png
+do focus_pane:left
 type & $env:KUKKA_CLI set-badge CI; echo ('bad' + 'ge-set')\n
 expect badge-set
 type 1..30 | % { Write-Host -NoNewline ([char]7); Start-Sleep -Milliseconds 50 }; echo ('bel' + 'l-done')\n

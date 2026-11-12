@@ -2116,11 +2116,11 @@ impl Window {
         if let Some((pane, target, side)) = drag.and_then(PaneDrag::finish) {
             let moved = self.app.ws().move_pane(pane, target, side);
             log!(
-                "pane {} dropped {} of pane {}: {}",
+                "pane drop {}: pane {} {} of pane {}",
+                if moved { "moved" } else { "refused" },
                 pane.get(),
                 side.name(),
-                target.get(),
-                if moved { "moved" } else { "refused" }
+                target.get()
             );
             self.app.pump();
         } else if let BarHit::Pin(pane) = pressed

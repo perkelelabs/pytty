@@ -11,7 +11,7 @@
 //! | `preedit <text>` / `commit <text>` | Simulate an input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window's client area (DIPs) |
 //! | `bar pin` | Click the pin button on the focused pane's title bar |
-//! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane N dropped <side> of pane M: moved`) |
+//! | `bar move <left/right/up/down>` | Drag the focused pane by its title bar onto that side of the first other pane on screen (not the pinned one); the drop is logged (`pane drop moved: pane N <side> of pane M`, or `refused`) |
 //! | `find <text>` / `findnext` / `findprev` / `findclose` | Drive the find bar |
 //! | `settings` / `shotsettings <png>` | Open the Settings window / capture it |
 //! | `settle` | Wait until no visible pane has anything left to draw |
