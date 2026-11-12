@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use kukka_core::frame_types::Rgb;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchQuery, Session, TabId,
-    WindowId, WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchQuery, Session, TabId, WindowId,
+    WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -2111,7 +2111,11 @@ impl Window {
         let (drag, pressed, hit) = {
             let mut st = self.state.borrow_mut();
             let hit = st.bars.hit(x, y - st.chrome.height());
-            (st.pane_drag.take(), std::mem::take(&mut st.bar_pressed), hit)
+            (
+                st.pane_drag.take(),
+                std::mem::take(&mut st.bar_pressed),
+                hit,
+            )
         };
         if let Some((pane, target, side)) = drag.and_then(PaneDrag::finish) {
             let moved = self.app.ws().move_pane(pane, target, side);

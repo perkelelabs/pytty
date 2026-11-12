@@ -477,7 +477,10 @@ pub fn content(dc: &ID2D1DeviceContext, fonts: &Fonts, v: &ContentView<'_>) -> R
     for b in v.bars {
         let r = b.bar.rect;
         p.fill(r, pal.tab_hover);
-        p.fill(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), pal.tab_separator);
+        p.fill(
+            Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0),
+            pal.tab_separator,
+        );
         let text = match (v.active, b.focused) {
             (true, true) => pal.text,
             (true, false) => pal.text_secondary,

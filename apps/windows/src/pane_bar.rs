@@ -324,10 +324,18 @@ mod tests {
         assert_eq!(without.hit(190.0, 12.0), BarHit::Bar(a));
         assert_eq!(without.get(a).unwrap().title.right(), 192.0);
 
-        let narrow = PaneBars::compute([(a, Rect::new(0.0, 0.0, 20.0, 100.0), true)], Scale(1.0), true);
+        let narrow = PaneBars::compute(
+            [(a, Rect::new(0.0, 0.0, 20.0, 100.0), true)],
+            Scale(1.0),
+            true,
+        );
         assert_eq!(narrow.bars[0].pin, None);
 
-        let hidden = PaneBars::compute([(a, Rect::new(0.0, 0.0, 200.0, 100.0), true)], Scale(1.0), false);
+        let hidden = PaneBars::compute(
+            [(a, Rect::new(0.0, 0.0, 200.0, 100.0), true)],
+            Scale(1.0),
+            false,
+        );
         assert!(hidden.bars.is_empty());
         assert_eq!(hidden.height(), 0.0);
         assert_eq!(hidden.hit(10.0, 10.0), BarHit::None);
