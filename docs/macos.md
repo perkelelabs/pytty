@@ -11,13 +11,15 @@ Build commands are in [building.md](building.md#macos-app).
 apps/macos/
   Package.swift
   Sources/KukkaModel/     pure Swift, unit tested: the core's layout snapshot as Swift types
-                          (PaneNode tree decoded from the flat pre-order array), ShellEscape
+                          (PaneNode tree decoded from the flat pre-order array), PaneSide
+                          (where a dragged pane drops), ShellEscape
   Sources/Kukka/
     Core/                 Core: Swift wrapper over kukka.h (notify, events, snapshots, actions)
     App/                  AppDelegate, MainMenu, SecureInput, DebugAutomation
     Window/               TerminalWindows (core events -> AppKit), WindowGroup (one core
                           window), TabWindowController (one core tab = one NSWindow),
-                          PaneContainerView + PaneSplitView
+                          PaneContainerView + PaneSplitView, PaneView (a pane's terminal
+                          under its title bar)
     Terminal/             TerminalView (+Keyboard, +Mouse, +Pasteboard)
     Hotkey/               GlobalHotKey (Carbon), HotkeyWindowController
   Tests/KukkaModelTests/  swift-testing
@@ -89,6 +91,28 @@ config. The Swift side mirrors it and does platform work only:
   tab's own part, so the pinned pane stays. Everything per tab counts the pinned pane for
   the active tab only (`WindowLayout.tab(of:)`, `panes(of:)`): tab indicators, titles of
   notifications and Find in All Panes rows, dimming.
+- **Pane title bars** (`PaneView.swift`; `window.pane_title_bars`, the core decides per tab:
+  `KukkaTabSnapshot.title_bars`). The layout places a `PaneView` per pane: the
+  `TerminalView` and, when the tab says so, a 22 pt `PaneTitleBar` above it, inside the
+  pane's frame. The terminal view stays exactly the terminal's area, so the grid (the
+  session resizes with the view), the find bar, the dimming veil, the badge and the
+  accessibility frames need no knowledge of the bar; only a new window's size adds the bar's
+  height to `kukka_app_initial_grid` (`pane_title_bars = "always"`). The bar shows the
+  pane's own title (kept from `TITLE_CHANGED`, `kukka` when empty) in the small system font
+  on a shade of the terminal's background, in the appearance that background calls for
+  (light text on a dark theme whatever the system's), dimmed when the pane is not its tab's
+  focused one. At the trailing end a pin button (SF Symbol `pin`, `pin.fill` in the accent
+  colour on the pinned pane) performs `pin_pane` on that pane; it is hidden when the action
+  is disabled (tmux panes). Right click on the bar opens the pane's context menu. A tmux
+  tab laid out on tmux's cells shows no bars (its views have exactly tmux's sizes).
+- **Dragging a pane** by its title bar is an AppKit drag session (`NSDraggingSource`, the
+  private pasteboard type `dev.kukka.pane` carrying the pane id, this app only), so it
+  works onto panes of other tabs' windows and other kukka windows, and Escape cancels it.
+  Every `PaneView` is a dragging destination: it highlights the half the pane would take,
+  the side nearest to the pointer relative to the pane's size (`PaneSide.nearest`,
+  KukkaModel, the core's `PaneRect::drop_side` rule), and the drop calls
+  `kukka_app_move_pane`. No highlight and no drop on the dragged pane itself, on the pinned
+  pane, or on a pane that cannot move (tmux).
 - **Menus are core actions.** `MainMenu.swift` only decides placement; each item carries a
   core action id, its title and shortcut come from `kukka_app_actions` (so from the user's
   `[keybindings]`, refreshed on config reload), and validation asks
@@ -400,17 +424,22 @@ builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`):
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
 `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
 `drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
-`wheel:<lines>`, `native:tabout|merge|tofront|nexttab` (native tab bar
+`wheel:<lines>`, `bar:pin` (click the focused pane's pin button),
+`bar:hover:<pane>:<fx>,<fy>` / `bar:drop:<pane>:<fx>,<fy>` (drag the focused pane's title bar
+over that pane, at a fraction of its size, or drop it there; a real drag session would
+follow the real pointer, so these call what the dragging destination calls), `native:tabout|merge|tofront|nexttab` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
-tabs next to the native tab order, plus where a pinned pane's view is), `notifications:<txt>` (what would have been posted;
+tabs next to the native tab order, where a pinned pane's view is, and for each pane on
+screen its frame, title bar, pin button, terminal frame, grid and title), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked
+states), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
