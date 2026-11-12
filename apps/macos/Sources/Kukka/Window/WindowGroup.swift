@@ -208,7 +208,9 @@ final class WindowGroup {
         LaunchTrace.mark("initial_grid")
         if grid.cols > 0 {
             let w = (Double(grid.cols) * Double(grid.cell_width) + 2 * Double(grid.padding)) / scale
-            let h = (Double(grid.rows) * Double(grid.cell_height) + 2 * Double(grid.padding)) / scale
+            // The grid is the terminal's: a title bar (`pane_title_bars = "always"`) comes on top.
+            let bar = windows.view(for: firstPane)?.paneView?.showsTitleBar == true ? PaneView.barHeight : 0
+            let h = (Double(grid.rows) * Double(grid.cell_height) + 2 * Double(grid.padding)) / scale + bar
             window.setContentSize(NSSize(width: w.rounded(.up), height: h.rounded(.up)))
         }
         if let key = NSApp.keyWindow, key.windowController is TabWindowController {

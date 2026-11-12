@@ -93,3 +93,20 @@ impl Scale {
         (dip * self.0).round()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intersections() {
+        let a = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let b = Rect::new(60.0, 40.0, 100.0, 50.0);
+        let shared = a.intersection(&b).unwrap();
+        assert_eq!(shared, Rect::new(60.0, 40.0, 40.0, 10.0));
+        assert_eq!(shared.relative_to(&b), Rect::new(0.0, 0.0, 40.0, 10.0));
+        // Touching edges share nothing.
+        assert_eq!(a.intersection(&Rect::new(100.0, 0.0, 10.0, 10.0)), None);
+        assert_eq!(a.intersection(&Rect::new(0.0, 60.0, 10.0, 10.0)), None);
+    }
+}

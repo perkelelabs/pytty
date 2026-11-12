@@ -1,5 +1,6 @@
 //! Direct2D/DirectWrite drawing of the chrome (tabs, caption buttons), the terminal-area
-//! background with split dividers, and pane overlays (dimming). Physical pixels throughout.
+//! background with split dividers and pane title bars, and pane overlays (dimming, the drop
+//! highlight of a pane drag). Physical pixels throughout.
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
@@ -23,6 +24,7 @@ use windows_numerics::Vector2;
 use super::theme::{Color, Palette};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
 use crate::geometry::{Rect, Scale};
+use crate::pane_bar::PaneBar;
 
 /// Segoe Fluent Icons code points (same in Segoe MDL2 Assets on Windows 10).
 mod glyph {
@@ -33,6 +35,8 @@ mod glyph {
     pub const ADD: &str = "\u{E710}";
     pub const TAB_CLOSE: &str = "\u{E711}";
     pub const TERMINAL: &str = "\u{E756}";
+    pub const PIN: &str = "\u{E718}";
+    pub const PINNED: &str = "\u{E840}";
 }
 
 const TAB_RADIUS: f32 = 8.0;
@@ -428,24 +432,93 @@ fn fill_tab_shape(
     Ok(())
 }
 
-/// Terminal-area background with split dividers, in content-layer coordinates.
-pub fn content(
-    dc: &ID2D1DeviceContext,
-    size: (f32, f32),
-    dividers: &[Rect],
-    bg: Color,
-    divider: Color,
-) -> Result<()> {
+/// How a small button looks under the pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonState {
+    #[default]
+    Normal,
+    Hover,
+    Pressed,
+}
+
+/// One pane's title bar as drawn.
+pub struct BarView<'a> {
+    pub bar: &'a PaneBar,
+    pub title: &'a str,
+    /// The pane has the window's focus.
+    pub focused: bool,
+    /// The pane is the window's pinned pane: the pin is lit.
+    pub pinned: bool,
+    pub pin: ButtonState,
+}
+
+/// The terminal area below the pane visuals.
+pub struct ContentView<'a> {
+    pub size: (f32, f32),
+    pub dividers: &'a [Rect],
+    pub bars: &'a [BarView<'a>],
+    /// Where a dragged pane would land (the part over a terminal is in that pane's overlay).
+    pub highlight: Option<(Rect, Color)>,
+    pub active: bool,
+    pub accent: Color,
+    pub palette: &'a Palette,
+}
+
+/// Terminal-area background with split dividers and pane title bars, in content-layer
+/// coordinates. The bars use the tab strip's fonts and colours on the terminal background.
+pub fn content(dc: &ID2D1DeviceContext, fonts: &Fonts, v: &ContentView<'_>) -> Result<()> {
     let p = Painter::new(dc)?;
-    p.fill(Rect::new(0.0, 0.0, size.0, size.1), bg);
-    for d in dividers {
-        p.fill(*d, divider);
+    let pal = v.palette;
+    let s = fonts.scale;
+    p.fill(Rect::new(0.0, 0.0, v.size.0, v.size.1), pal.terminal_bg);
+    for d in v.dividers {
+        p.fill(*d, pal.divider);
+    }
+    for b in v.bars {
+        let r = b.bar.rect;
+        p.fill(r, pal.tab_hover);
+        p.fill(Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0), pal.tab_separator);
+        let text = match (v.active, b.focused) {
+            (true, true) => pal.text,
+            (true, false) => pal.text_secondary,
+            (false, _) => pal.text_inactive,
+        };
+        p.text(b.title, &fonts.tab, b.bar.title, text);
+        if let Some(pin) = b.bar.pin {
+            let bg = match b.pin {
+                ButtonState::Pressed => pal.button_pressed,
+                ButtonState::Hover => pal.button_hover,
+                ButtonState::Normal => Color::TRANSPARENT,
+            };
+            p.fill_rounded(pin, s.px(SMALL_BUTTON_RADIUS), bg);
+            let (icon, color) = if b.pinned {
+                (glyph::PINNED, v.accent)
+            } else {
+                (glyph::PIN, text)
+            };
+            p.text(icon, &fonts.small_icons, pin, color);
+        }
+    }
+    if let Some((rect, color)) = v.highlight {
+        p.fill(rect, color);
     }
     Ok(())
 }
 
-/// The overlay of an inactive split pane (`window.dim_inactive_panes`).
-pub fn pane_dim(dc: &ID2D1DeviceContext, size: (f32, f32), color: Color) -> Result<()> {
-    Painter::new(dc)?.fill(Rect::new(0.0, 0.0, size.0, size.1), color);
+/// A pane's overlay, above its terminal: the dimming of an inactive split pane
+/// (`window.dim_inactive_panes`) and the part of a pane drag's drop highlight over it.
+pub fn pane_overlay(
+    dc: &ID2D1DeviceContext,
+    size: (f32, f32),
+    dim: Option<Color>,
+    highlight: Option<(Rect, Color)>,
+) -> Result<()> {
+    let p = Painter::new(dc)?;
+    if let Some(dim) = dim {
+        p.fill(Rect::new(0.0, 0.0, size.0, size.1), dim);
+    }
+    if let Some((rect, color)) = highlight {
+        p.fill(rect, color);
+    }
     Ok(())
 }

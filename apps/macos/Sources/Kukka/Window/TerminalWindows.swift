@@ -12,6 +12,10 @@ final class TerminalWindows: CoreDelegate {
     /// between windows; anything no group shows any more is freed after each event batch.
     var tabs: [UInt64: TabWindowController] = [:]
     private var paneViews: [PaneID: TerminalView] = [:]
+    /// What the layout places for each pane: its terminal view under its title bar.
+    private var paneFrames: [PaneID: PaneView] = [:]
+    /// Pane titles as `TITLE_CHANGED` reported them (title bars).
+    private var paneTitles: [PaneID: String] = [:]
     /// The next window the core opens is shown in this panel (the hotkey window).
     var pendingPanel: NSWindow?
     /// `kukka toggle-hotkey-window`, the `toggle_hotkey_window` action.
@@ -104,9 +108,30 @@ final class TerminalWindows: CoreDelegate {
             let view = paneViews[pane] ?? TerminalView(pane: pane, core: core, fontSize: layout.fontSize)
             view.fontSize = layout.fontSize
             paneViews[pane] = view
+            if paneFrames[pane] == nil { paneFrames[pane] = PaneView(terminal: view) }
             result[pane] = view
         }
+        showTitleBars(layout)
         return result
+    }
+
+    /// Every pane's title bar as the core wants it: shown or not (per tab; the pinned pane
+    /// follows the active tab), its title and its pin button.
+    private func showTitleBars(_ layout: WindowLayout) {
+        for tab in layout.tabs {
+            // A tmux tab's views sit exactly on tmux's cells: no room for bars.
+            let bars = tab.titleBars && core.tmuxCells(tab.id) == nil
+            for pane in layout.panes(of: tab) {
+                let state = core.actionState("pin_pane", pane: pane)
+                paneFrames[pane]?.update(titleBar: bars, title: title(ofPane: pane),
+                                         pin: !state.enabled ? .unavailable : state.checked ? .on : .off)
+            }
+        }
+    }
+
+    /// The pane's own title: what its program set, or `kukka` (as the core's `pane_title`).
+    func title(ofPane pane: PaneID) -> String {
+        paneTitles[pane].flatMap { $0.isEmpty ? nil : $0 } ?? "kukka"
     }
 
     /// Frees every renderer before the core goes away.
@@ -134,6 +159,7 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_WINDOW_CLOSED:
             groups.removeValue(forKey: event.window)?.close()
         case KUKKA_EVENT_KIND_LAYOUT_CHANGED, KUKKA_EVENT_KIND_TITLE_CHANGED:
+            if event.kind == KUKKA_EVENT_KIND_TITLE_CHANGED, event.pane.raw != 0 { paneTitles[event.pane] = event.text }
             guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
             group.apply(layout)
         case KUKKA_EVENT_KIND_BELL:
@@ -230,7 +256,10 @@ final class TerminalWindows: CoreDelegate {
         let amount = core.configNumber("window.dim_inactive_panes") ?? 0
         for layout in groups.values.compactMap(\.layout) {
             let unfocused = layout.unfocusedPanes
-            for pane in layout.panes { paneViews[pane]?.setDimmed(unfocused.contains(pane) ? amount : 0) }
+            for pane in layout.panes {
+                paneViews[pane]?.setDimmed(unfocused.contains(pane) ? amount : 0)
+                paneFrames[pane]?.setFocused(!unfocused.contains(pane))
+            }
         }
     }
 
@@ -285,7 +314,8 @@ final class TerminalWindows: CoreDelegate {
             progress[pane] = nil
             status[pane] = nil
             view.teardown()
-            view.removeFromSuperview()
+            paneFrames.removeValue(forKey: pane)?.removeFromSuperview()
+            paneTitles[pane] = nil
             paneViews[pane] = nil
         }
     }
