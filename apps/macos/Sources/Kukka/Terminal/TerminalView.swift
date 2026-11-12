@@ -23,6 +23,10 @@ final class TerminalView: NSView {
 
     private(set) var surface: OpaquePointer?
 
+    /// The view the layout places: this terminal and its title bar (`PaneView`).
+    var paneView: PaneView? { superview as? PaneView }
+    private var lastBackground: UInt32?
+
     // Keyboard / IME state, see TerminalView+Keyboard.swift.
     var markedText = NSMutableAttributedString()
     /// Non-nil only while `keyDown` runs `interpretKeyEvents`: collects committed text.
@@ -205,6 +209,10 @@ final class TerminalView: NSView {
     func outputDidChange() {
         // The theme may have changed (appearance switch): keep the veil the background's colour.
         if let veil, veil.opacity > 0 { setDimmed(Double(veil.opacity)) }
+        if lastBackground != backgroundRGB {
+            lastBackground = backgroundRGB
+            paneView?.refreshColors()
+        }
         updateBlinkTimer()
         announceOutputChanged()
         refreshFindStatus()
@@ -278,9 +286,11 @@ final class TerminalView: NSView {
         CATransaction.commit()
     }
 
-    /// The terminal's background as of the last frame, else its colour scheme's.
+    /// The terminal's background (0xRRGGBB) as of the last frame, else its colour scheme's.
+    var backgroundRGB: UInt32 { metrics?.background ?? kukka_app_pane_background(core.handle, pane.raw) }
+
     private var backgroundColor: NSColor {
-        let rgb = metrics?.background ?? kukka_app_pane_background(core.handle, pane.raw)
+        let rgb = backgroundRGB
         return NSColor(srgbRed: CGFloat(rgb >> 16 & 0xff) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255,
                        blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
     }

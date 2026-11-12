@@ -145,6 +145,17 @@ final class Core {
     func moveTab(_ tab: UInt64, to window: UInt64?, index: Int) {
         kukka_app_move_tab(handle, tab, window ?? 0, max(0, index))
     }
+    /// A pane dragged by its title bar and dropped on `target`: it goes to that side of it.
+    @discardableResult
+    func movePane(_ pane: PaneID, onto target: PaneID, side: PaneSide) -> Bool {
+        let direction = switch side {
+        case .left: KUKKA_DIRECTION_LEFT
+        case .right: KUKKA_DIRECTION_RIGHT
+        case .up: KUKKA_DIRECTION_UP
+        case .down: KUKKA_DIRECTION_DOWN
+        }
+        return kukka_app_move_pane(handle, pane.raw, target.raw, direction)
+    }
     func setAppearance(dark: Bool) { kukka_app_set_appearance(handle, dark) }
     var windowPadding: Double { Double(kukka_app_window_padding(handle)) }
     /// `[window] opacity`; below 1 windows are translucent (blurred with `window.blur`).
@@ -181,7 +192,8 @@ final class Core {
             }
             guard let root = PaneNode(flat: flat) else { return nil }
             return TabLayout(id: tab.id, title: String(cString: tab.title), focused: PaneID(tab.focused_pane),
-                             zoomedPane: tab.zoomed_pane == 0 ? nil : PaneID(tab.zoomed_pane), root: root)
+                             zoomedPane: tab.zoomed_pane == 0 ? nil : PaneID(tab.zoomed_pane),
+                             titleBars: tab.title_bars, root: root)
         }
         return WindowLayout(id: w.id, activeTab: Int(w.active_tab), fontSize: Double(w.font_size),
                             pinned: w.pinned_pane == 0 ? nil : PaneID(w.pinned_pane), tabs: tabs)

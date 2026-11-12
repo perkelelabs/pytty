@@ -127,10 +127,14 @@ public struct TabLayout: Sendable, Equatable {
     /// The pane filling the tab's part while zoomed. Not always `focused`: the focus can be
     /// in the pinned pane.
     public var zoomedPane: PaneID?
+    /// Each pane of the tab shows a title bar (the core decides, `window.pane_title_bars`).
+    public var titleBars: Bool
     /// The split tree, the window's pinned pane included.
     public var root: PaneNode
 
-    public init(id: UInt64, title: String, focused: PaneID, zoomedPane: PaneID? = nil, root: PaneNode) {
+    public init(id: UInt64, title: String, focused: PaneID, zoomedPane: PaneID? = nil, titleBars: Bool = false,
+                root: PaneNode) {
+        self.titleBars = titleBars
         self.id = id
         self.title = title
         self.focused = focused

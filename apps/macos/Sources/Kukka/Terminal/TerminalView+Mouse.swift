@@ -95,7 +95,11 @@ extension TerminalView {
         kukka_app_scroll(core.handle, pane.raw, -lines)
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu() }
+
+    /// The pane's context menu (right click on the terminal or on its title bar): core
+    /// actions on this pane, enabled and checked as the core says (`validateMenuItem`).
+    func contextMenu() -> NSMenu {
         let menu = NSMenu()
         for (title, id) in [("Copy", "copy"), ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
                             ("Split Down", "split:down"),
@@ -107,6 +111,8 @@ extension TerminalView {
             }
             let item = NSMenuItem(title: title, action: #selector(performCoreAction(_:)), keyEquivalent: "")
             item.representedObject = id
+            // This pane, whichever has the keyboard.
+            item.target = self
             menu.addItem(item)
         }
         return menu
