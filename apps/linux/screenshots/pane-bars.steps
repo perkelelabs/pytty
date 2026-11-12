@@ -1,0 +1,30 @@
+# Pane title bars (window.pane_title_bars = "split"): shown while more than one pane is in
+# view, with a pin button; `move-pane` drops a pane like a title bar drag does.
+panes
+do split:right
+panes
+shot split
+# The pin button pins the focused pane, and unpins it again.
+pin-button
+panes
+shot pinned
+do focus_pane:right
+pin-button
+panes
+# Three panes; the lower right one is dropped on the left edge of the first.
+do split:down
+type echo moved-pane\n
+expect moved-pane
+panes
+move-pane 1 0.1 0.5
+panes
+shot moved
+# Refused: onto itself, and onto the pinned pane.
+move-pane 3 0.5 0.5
+do pin_pane
+move-pane 3 0.5 0.5
+panes
+do pin_pane
+# A zoomed pane is alone in view: no bars.
+do toggle_zoom
+panes
