@@ -191,8 +191,16 @@ impl PaneRect {
     /// a pane dropped there goes ([`crate::Workspace::move_pane`]).
     pub fn drop_side(&self, x: f32, y: f32) -> Direction {
         let r = self.rect;
-        let fx = if r.width > 0.0 { (x - r.x) / r.width } else { 0.5 };
-        let fy = if r.height > 0.0 { (y - r.y) / r.height } else { 0.5 };
+        let fx = if r.width > 0.0 {
+            (x - r.x) / r.width
+        } else {
+            0.5
+        };
+        let fy = if r.height > 0.0 {
+            (y - r.y) / r.height
+        } else {
+            0.5
+        };
         let sides = [
             (fx, Direction::Left),
             (1.0 - fx, Direction::Right),
@@ -1527,7 +1535,10 @@ mod tests {
         assert!(window.select_tab_number(1));
         assert_eq!(window.add_tab(c), 2);
         assert_eq!(window.active_index(), 2);
-        assert_eq!(window.tabs().iter().map(Tab::focused).collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(
+            window.tabs().iter().map(Tab::focused).collect::<Vec<_>>(),
+            [a, b, c]
+        );
     }
 
     #[test]
@@ -1611,7 +1622,10 @@ mod tests {
         let divider = layout.rects(1, full(), 0.0).unwrap().dividers[0];
         assert!(layout.has_split(divider.split));
         assert!(layout.set_ratio(divider.split, 0.8));
-        assert_eq!(window_rects(&layout, 0)[1].1, Rect::new(80.0, 0.0, 20.0, 50.0));
+        assert_eq!(
+            window_rects(&layout, 0)[1].1,
+            Rect::new(80.0, 0.0, 20.0, 50.0)
+        );
         assert!(layout.resize(1, Direction::Left, 0.1));
         assert!((layout.pinned().unwrap().share - 0.3).abs() < 1e-6);
         assert!(!layout.resize(1, Direction::Up, 0.1));

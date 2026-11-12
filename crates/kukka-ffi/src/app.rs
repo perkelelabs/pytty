@@ -4,7 +4,9 @@ use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kukka_core::{Action, Appearance, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace};
+use kukka_core::{
+    Action, Appearance, Direction, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace,
+};
 
 use crate::{log_err, owned_string, read_bytes, read_str};
 
@@ -317,11 +319,9 @@ pub unsafe extern "C" fn kukka_app_move_pane(
         KukkaDirection::Up => Direction::Up,
         KukkaDirection::Down => Direction::Down,
     };
-    unsafe { self::app(app) }.ws.move_pane(
-        PaneId::from_raw(pane),
-        PaneId::from_raw(target),
-        side,
-    )
+    unsafe { self::app(app) }
+        .ws
+        .move_pane(PaneId::from_raw(pane), PaneId::from_raw(target), side)
 }
 
 /// Divider drag: the first child's share of the split, clamped by the core.

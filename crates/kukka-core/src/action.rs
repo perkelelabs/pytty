@@ -34,7 +34,10 @@ impl Direction {
 
     /// The direction [`Direction::name`] spells.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
+        Self::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| *d)
     }
 }
 

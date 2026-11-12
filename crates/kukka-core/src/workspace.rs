@@ -26,8 +26,8 @@ use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
-    Appearance, AutoProfiles, Config, PaneTitleBars, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
-    ConfigWatcher, PaneContext,
+    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
+    ConfigWatcher, PaneContext, PaneTitleBars,
 };
 use crate::layout::{
     LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
@@ -130,9 +130,7 @@ pub struct SpawnOptions {
 }
 
 pub use broadcast::Broadcast;
-pub use restore::{
-    SavedNode, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
-};
+pub use restore::{SavedNode, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir};
 pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
@@ -659,7 +657,9 @@ impl Workspace {
         }
         let touched = [source, destination];
         let focused_before = self.keyboard_focus(&touched);
-        let moved = self.window_mut(source).is_some_and(|w| w.layout.take_pane(pane))
+        let moved = self
+            .window_mut(source)
+            .is_some_and(|w| w.layout.take_pane(pane))
             && self
                 .window_mut(destination)
                 .is_some_and(|w| w.layout.insert_pane(pane, target, dir));
@@ -1222,7 +1222,11 @@ impl Workspace {
         let scope = match action {
             Action::CloseTab => self
                 .window(window)
-                .and_then(|w| w.layout.tab_showing(target).map(|i| w.layout.tabs()[i].id()))
+                .and_then(|w| {
+                    w.layout
+                        .tab_showing(target)
+                        .map(|i| w.layout.tabs()[i].id())
+                })
                 .map(PaneScope::Tab),
             Action::CloseWindow => Some(PaneScope::Window(window)),
             Action::Quit => Some(PaneScope::All),
@@ -1448,20 +1452,16 @@ impl Workspace {
                 }
             }
             Action::FocusPane(dir) => {
-                return Ok(self.change_tab(target, |layout, tab| {
-                    layout.focus_direction(tab, dir)
-                }));
+                return Ok(self.change_tab(target, |layout, tab| layout.focus_direction(tab, dir)));
             }
             Action::FocusNextPane | Action::FocusPreviousPane => {
                 let forward = action == Action::FocusNextPane;
-                return Ok(self.change_tab(target, |layout, tab| {
-                    layout.focus_next(tab, forward)
-                }));
+                return Ok(self.change_tab(target, |layout, tab| layout.focus_next(tab, forward)));
             }
             Action::ResizePane(dir) => {
-                return Ok(self.change_tab(target, |layout, tab| {
-                    layout.resize(tab, dir, RESIZE_STEP)
-                }));
+                return Ok(
+                    self.change_tab(target, |layout, tab| layout.resize(tab, dir, RESIZE_STEP))
+                );
             }
             Action::EqualizePanes => {
                 return Ok(self.change_tab(target, |layout, tab| {
@@ -2244,7 +2244,10 @@ mod tests {
         assert_ne!(shell, first);
         assert!(ws.action_info(Action::PinPane, first).checked);
         assert!(!ws.action_info(Action::PinPane, shell).checked);
-        assert!(!ws.action_info(Action::Split(Direction::Right), first).enabled);
+        assert!(
+            !ws.action_info(Action::Split(Direction::Right), first)
+                .enabled
+        );
         assert!(!ws.perform_id("split:right", first).unwrap());
 
         // It is in the layout of every tab, and new tabs open from it.
@@ -2303,7 +2306,10 @@ mod tests {
         // Toggling again puts it back into the tab.
         assert!(ws.perform(Action::PinPane, first).unwrap());
         assert_eq!(ws.pinned_pane(window), None);
-        assert_eq!(panes(&ws.snapshot(window).unwrap().tabs[0]), vec![shell, first]);
+        assert_eq!(
+            panes(&ws.snapshot(window).unwrap().tabs[0]),
+            vec![shell, first]
+        );
         assert!(!ws.set_pane_pinned(first, Some(false)).unwrap());
 
         // The last tab closing leaves the pinned pane as the window's tab.
