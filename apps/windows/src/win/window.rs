@@ -636,11 +636,11 @@ impl Window {
             st.dividers = rects.dividers.clone();
             st.pane_rects = rects.panes.clone();
             st.bars = bars;
-            // A pane drag goes on while its pane stays on screen; its target is found again
-            // when the pointer moves.
+            // A pane drag goes on while its pane stays on screen.
             let on_screen = |pane| rects.panes.iter().any(|p| p.pane == pane);
+            let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
             match st.pane_drag.as_mut() {
-                Some(drag) if on_screen(drag.pane) => drag.forget_target(),
+                Some(drag) if on_screen(drag.pane) => drag.retarget(&rects.panes, pinned),
                 _ => st.pane_drag = None,
             }
 
@@ -1077,11 +1077,19 @@ impl Window {
     }
 
     fn render_chrome_with(&self, gpu: &Rc<Gpu>) -> Result<()> {
-        let (opacity, dim_amount) = {
+        let bar_panes: Vec<PaneId> = {
+            let st = self.state.borrow();
+            st.bars.bars.iter().map(|bar| bar.pane).collect()
+        };
+        let (opacity, dim_amount, bar_titles) = {
             let ws = self.app.ws();
             (
                 ws.config().window.opacity.clamp(0.0, 1.0),
                 ws.config().window.dim_inactive_panes.clamp(0.0, 1.0),
+                bar_panes
+                    .iter()
+                    .map(|pane| ws.pane_title(*pane))
+                    .collect::<Vec<_>>(),
             )
         };
         let mut guard = self.state.borrow_mut();
@@ -1155,20 +1163,54 @@ impl Window {
             .iter()
             .map(|d| Rect::from(d.rect).snapped())
             .collect();
+        // Pane title bars, and where a dragged pane would land.
+        let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+        let accent = super::theme::accent();
+        let highlight = st
+            .pane_drag
+            .as_ref()
+            .and_then(PaneDrag::target)
+            .map(|target| (target.highlight, accent.with_alpha(DROP_HIGHLIGHT_ALPHA)));
+        let bars: Vec<BarView<'_>> = st
+            .bars
+            .bars
+            .iter()
+            .zip(&bar_titles)
+            .map(|(bar, title)| BarView {
+                bar,
+                title,
+                focused: focused == Some(bar.pane),
+                pinned: pinned == Some(bar.pane),
+                pin: match (st.bar_pressed, st.bar_hover) {
+                    (BarHit::Pin(p), BarHit::Pin(h)) if p == bar.pane && h == p => {
+                        ButtonState::Pressed
+                    }
+                    (BarHit::None, BarHit::Pin(h)) if h == bar.pane => ButtonState::Hover,
+                    _ => ButtonState::Normal,
+                },
+            })
+            .collect();
         gfx.tree.content.set_bounds(content)?;
         gfx.tree
             .content
             .draw(gpu, content.w as u32, content.h as u32, |dc| {
                 paint::content(
                     dc,
-                    (content.w, content.h),
-                    &dividers,
-                    palette.terminal_bg,
-                    palette.divider,
+                    &gfx.fonts,
+                    &ContentView {
+                        size: (content.w, content.h),
+                        dividers: &dividers,
+                        bars: &bars,
+                        highlight,
+                        active: st.active,
+                        accent,
+                        palette: &palette,
+                    },
                 )
             })?;
 
-        // Overlays: dim inactive split panes (`window.dim_inactive_panes`).
+        // Overlays: dim inactive split panes (`window.dim_inactive_panes`), and the part of
+        // the drop highlight over each terminal.
         for (id, view) in st.panes.iter_mut().filter(|(_, v)| v.attached) {
             let Some(layer) = view.layer.as_ref() else {
                 continue;
@@ -1179,12 +1221,16 @@ impl Window {
                     .map_or(palette.terminal_bg, |bg| Color::from_rgb(bg, 1.0))
                     .with_alpha(dim_amount)
             });
-            let Some(dim) = dim else {
+            let highlight = highlight.and_then(|(rect, color)| {
+                let over = rect.intersection(&view.rect)?;
+                Some((over.relative_to(&view.rect), color))
+            });
+            if dim.is_none() && highlight.is_none() {
                 if let Some(overlay) = view.overlay.as_mut() {
                     overlay.clear()?;
                 }
                 continue;
-            };
+            }
             if view.overlay.is_none() {
                 let overlay = Layer::new(gpu)?;
                 layer.add_child(&overlay)?;
@@ -1193,7 +1239,7 @@ impl Window {
             let size = (view.rect.w, view.rect.h);
             if let Some(overlay) = view.overlay.as_mut() {
                 overlay.draw(gpu, size.0 as u32, size.1 as u32, |dc| {
-                    paint::pane_dim(dc, size, dim)
+                    paint::pane_overlay(dc, size, dim, highlight)
                 })?;
             }
         }

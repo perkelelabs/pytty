@@ -183,6 +183,8 @@ pub fn drop_target(
 pub struct PaneDrag {
     pub pane: PaneId,
     start: (f32, f32),
+    /// Where the pointer was last seen.
+    at: (f32, f32),
     dragging: bool,
     target: Option<DropTarget>,
 }
@@ -192,6 +194,7 @@ impl PaneDrag {
         Self {
             pane,
             start: (x, y),
+            at: (x, y),
             dragging: false,
             target: None,
         }
@@ -217,19 +220,21 @@ impl PaneDrag {
         pinned: Option<PaneId>,
     ) -> bool {
         let before = (self.dragging, self.target);
+        self.at = (x, y);
         self.dragging = self.dragging
             || (x - self.start.0).abs() >= slop.0
             || (y - self.start.1).abs() >= slop.1;
-        self.target = self
-            .dragging
-            .then(|| drop_target(panes, self.pane, pinned, x, y))
-            .flatten();
+        self.retarget(panes, pinned);
         before != (self.dragging, self.target)
     }
 
-    /// The layout changed under the drag: the target is recomputed on the next move.
-    pub fn forget_target(&mut self) {
-        self.target = None;
+    /// The target for where the pointer is (also after the layout changed under the drag,
+    /// e.g. a pane closed or a title bar appeared).
+    pub fn retarget(&mut self, panes: &[PaneRect], pinned: Option<PaneId>) {
+        self.target = self
+            .dragging
+            .then(|| drop_target(panes, self.pane, pinned, self.at.0, self.at.1))
+            .flatten();
     }
 
     /// The button was released: the `move_pane(pane, target, side)` to make, if any.
@@ -400,11 +405,16 @@ mod tests {
         assert!(drag.is_dragging());
         assert_eq!(drag.finish(), None);
 
-        // A layout change drops the target until the pointer moves again.
+        // A layout change under a resting pointer finds the target again: here the panes
+        // swapped places, then the target became the pinned pane.
         drag.move_to(390.0, 50.0, SLOP, &panes, None);
-        drag.forget_target();
-        assert_eq!(drag.finish(), None);
-        assert!(!drag.move_to(390.0, 50.0, SLOP, &panes, Some(b)));
+        let swapped = side_by_side(b, a);
+        drag.retarget(&swapped, None);
+        assert_eq!(drag.finish(), None, "now over itself");
+        drag.retarget(&panes, None);
+        assert_eq!(drag.finish(), Some((a, b, Direction::Right)));
+        drag.retarget(&panes, Some(b));
         assert_eq!(drag.finish(), None, "the pinned pane takes no drops");
+        assert!(!drag.move_to(390.0, 50.0, SLOP, &panes, Some(b)));
     }
 }

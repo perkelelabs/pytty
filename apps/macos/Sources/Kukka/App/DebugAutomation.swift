@@ -194,7 +194,7 @@ enum DebugAutomation {
         let (own, dock) = tab.visible(pinned: layout.pinned)
         return (own.panes + (dock.map { [$0.pane] } ?? [])).compactMap { pane in
             guard let view = windows.view(for: pane), let frame = view.paneView else { return nil }
-            let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.image?.name() ?? ($0.accessibilityValue() as? String ?? "?") } ?? "none"
+            let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.accessibilityValue() as? String ?? "?" } ?? "none"
             let grid = view.metrics.map { "\($0.cols)x\($0.rows)" } ?? "-"
             return "  \(pane) frame \(describeFrame(frame)) bar \(Int(frame.bounds.height - view.frame.height)) pin \(pin) "
                 + "terminal \(describeFrame(view)) grid \(grid) title \(frame.title.debugDescription)\n"
