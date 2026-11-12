@@ -12,6 +12,9 @@ export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
 
 fail() { echo "checks: FAIL, $1" >&2; exit 1; }
 
+# The n-th state a script's `layout:` steps wrote to a file.
+block() { awk -v n="$2" '/^---/ { i++ } i == n' "$1"; }
+
 # The pane's screen as the accessibility value (one line per row).
 screen() { sed -n '/^value:/,$p' "$tmp/ax.txt"; }
 
@@ -97,7 +100,7 @@ pins=$(grep -c '^  pinned pane2 ' "$tmp/pin.txt" || true)
 [[ $pins -eq 7 ]] || fail "pinned pane missing from a state ($pins of 7): $(cat "$tmp/pin.txt")"
 awk '/^  pinned/ { split($10, size, "x"); if ($5 != $7 || size[1] < 100 || size[2] < 50) bad = 1 } END { exit bad }' \
   "$tmp/pin.txt" || fail "pinned pane not in the tab on screen, or without a size: $(cat "$tmp/pin.txt")"
-state() { awk -v n="$1" '/^---/ { i++ } i == n' "$tmp/pin.txt"; }
+state() { block "$tmp/pin.txt" "$1"; }
 [[ $(grep '^  pinned' "$tmp/pin.txt" | awk '{ printf "%s ", $5 }') == "1 2 1 2 1 1 1 " ]] \
   || fail "pinned pane did not follow the tab switches: $(cat "$tmp/pin.txt")"
 state 6 | grep -q 'focus pane2 responder pane2' || fail "focus did not move into the pinned pane: $(state 6)"
@@ -108,3 +111,104 @@ state 8 | grep -q pinned && fail "still pinned after unpinning: $(state 8)"
 [[ $(tail -1 "$tmp/log.txt") == "pinned pane2 to tab 1 (native tab)" ]] \
   || fail "native tab click did not take the pinned pane along: $(cat "$tmp/log.txt")"
 echo "checks: pinned pane ok"
+
+# Pane title bars (window.pane_title_bars, "split" by default): a bar on every pane while
+# more than one is on screen, inside the pane's frame, so the terminal and its grid are
+# that much lower; the pin button pins and unpins; dragging a bar onto another pane moves
+# the pane to the nearest side (other windows included), never onto itself or the pinned pane.
+"$here/smoke.sh" - <<STEPS
+wait:1
+layout:$tmp/bars.txt
+core:split:right
+wait:0.6
+type:printf '\\e]0;hello bar\\a'; sleep 100
+enter
+wait:0.5
+layout:$tmp/bars.txt
+bar:pin
+wait:0.4
+layout:$tmp/bars.txt
+core:focus_pane:right
+wait:0.2
+menu:$tmp/menu.txt
+core:focus_pane:left
+wait:0.2
+core:split:down
+wait:0.6
+bar:hover:3:0.5,0.5
+bar:hover:2:0.5,0.5
+bar:drop:1:0.1,0.5
+wait:0.4
+layout:$tmp/bars.txt
+bar:drop:1:0.9,0.5
+wait:0.4
+layout:$tmp/bars.txt
+bar:drop:1:0.5,0.1
+wait:0.4
+layout:$tmp/bars.txt
+bar:drop:1:0.5,0.9
+wait:0.4
+layout:$tmp/bars.txt
+core:toggle_zoom
+wait:0.3
+layout:$tmp/bars.txt
+core:toggle_zoom
+wait:0.2
+core:focus_pane:right
+wait:0.2
+bar:pin
+wait:0.4
+core:toggle_zoom
+wait:0.3
+layout:$tmp/bars.txt
+core:toggle_zoom
+wait:0.2
+core:new_window
+wait:0.8
+bar:drop:1:0.5,0.1
+wait:0.6
+layout:$tmp/bars.txt
+notifications:$tmp/log.txt
+quit
+STEPS
+# A pane's line: "  pane1 frame x,y WxH bar <h> pin <on|off|none> terminal x,y WxH grid CxR title ...".
+pane() { block "$tmp/bars.txt" "$1" | awk -v p="$2" -v f="$3" '$1 == p { print $f }'; }
+bars() { block "$tmp/bars.txt" "$1" | awk '$5 == "bar" { printf "%s:%s:%s ", $1, $6, $8 }'; }
+rows() { pane "$1" "$2" 13 | cut -dx -f2; }
+[[ $(bars 1) == "pane1:0:none " ]] || fail "a single pane has a title bar: $(block "$tmp/bars.txt" 1)"
+[[ $(bars 2) == "pane1:22:off pane2:22:off " ]] || fail "split panes without title bars: $(block "$tmp/bars.txt" 2)"
+[[ $(pane 2 pane1 10) == "0,22" && $(rows 2 pane1) -lt $(rows 1 pane1) ]] \
+  || fail "the title bar is not taken from the terminal's grid: $(block "$tmp/bars.txt" 2)"
+block "$tmp/bars.txt" 2 | grep -q 'pane2 .* title "hello bar"' || fail "title bar without the pane's title: $(block "$tmp/bars.txt" 2)"
+[[ $(bars 3) == "pane1:22:off pane2:22:on " ]] || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
+block "$tmp/bars.txt" 3 | grep -q '^  pinned pane2 ' || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
+[[ $(grep -c 'Show Pane in All Tabs.* (on)' "$tmp/menu.txt") -eq 2 ]] \
+  || fail "View and context menus do not check Show Pane in All Tabs: $(grep 'All Tabs' "$tmp/menu.txt")"
+# pane3 dropped on each side of pane1: left, right, above, below.
+[[ $(pane 4 pane3 3) == "0,0" && $(pane 4 pane1 3) == *",0" && $(pane 4 pane1 3) != "0,0" ]] || fail "drop left: $(block "$tmp/bars.txt" 4)"
+[[ $(pane 5 pane1 3) == "0,0" && $(pane 5 pane3 3) == *",0" && $(pane 5 pane3 3) != "0,0" ]] || fail "drop right: $(block "$tmp/bars.txt" 5)"
+[[ $(pane 6 pane3 3) == "0,0" && $(pane 6 pane1 3) == "0,"* && $(pane 6 pane1 3) != "0,0" ]] || fail "drop above: $(block "$tmp/bars.txt" 6)"
+[[ $(pane 7 pane1 3) == "0,0" && $(pane 7 pane3 3) == "0,"* && $(pane 7 pane3 3) != "0,0" ]] || fail "drop below: $(block "$tmp/bars.txt" 7)"
+grep -q '^bar: pane3 on pane3 rejected' "$tmp/log.txt" || fail "a pane can be dropped on itself: $(cat "$tmp/log.txt")"
+grep -q '^bar: pane3 on pane2 rejected' "$tmp/log.txt" || fail "a pane can be dropped on the pinned pane: $(cat "$tmp/log.txt")"
+# Zoomed next to the pinned pane the bars stay; zoomed alone (unpinned) they go.
+[[ $(bars 8) == "pane3:22:off pane2:22:on " ]] || fail "zoom next to a pinned pane: $(block "$tmp/bars.txt" 8)"
+[[ $(bars 9) == "pane2:0:none " ]] || fail "a zoomed pane has a title bar: $(block "$tmp/bars.txt" 9)"
+# The new window's pane went above pane1, and its window closed.
+[[ $(block "$tmp/bars.txt" 10 | grep -c '^window') -eq 1 && $(pane 10 pane4 3) == "0,0" && $(pane 10 pane1 3) == "0,"* ]] \
+  || fail "drop from another window: $(block "$tmp/bars.txt" 10)"
+echo "checks: pane title bars ok"
+
+# pane_title_bars = "always": a single pane has the bar too, and a new window is that much
+# taller, so its grid is the configured one.
+want=$(pane 1 pane1 13)
+printf '[window]\npane_title_bars = "always"\n' > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1
+layout:$tmp/always.txt
+quit
+STEPS
+: > "$KUKKA_CONFIG"
+block "$tmp/always.txt" 1 | grep -q "pane1 .* bar 22 pin off .* grid $want " \
+  || fail "always: no title bar, or the window does not fit the grid $want: $(cat "$tmp/always.txt")"
+echo "checks: pane title bars always ok"
