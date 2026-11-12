@@ -20,6 +20,10 @@ import KukkaCore
 ///                       Tab to New Window), merge (Merge All Windows), tofront (drag the
 ///                       focused tab to the first position), nexttab (click the next tab:
 ///                       AppKit shows it before the core selects it)
+///   bar:<what>          the focused pane's title bar: pin (click its pin button),
+///                       hover:<pane>:<fx>,<fy> (drag it over that pane, at a fraction of
+///                       the pane's size; the drop highlight shows), drop:<pane>:<fx>,<fy>
+///                       (drop it there), end (end the drag)
 ///   wheel:<lines>       a mouse wheel event over the focused pane (positive: up / history)
 ///   find:<pattern>      open the focused pane's find bar and search for the pattern
 ///   findall:<pattern>   Find in All Panes
@@ -166,14 +170,64 @@ enum DebugAutomation {
         let selected = (group.activeWindow?.tabGroup?.selectedWindow ?? group.activeWindow).flatMap(windows.tabID(of:))
         var frame = "-"
         if let view, let content = window?.contentView {
-            let r = view.convert(view.bounds, to: content)
-            let y = content.isFlipped ? r.minY : content.bounds.height - r.maxY
-            frame = "\(Int(r.minX)),\(Int(y)) \(Int(r.width))x\(Int(r.height)) of \(Int(content.bounds.width))x\(Int(content.bounds.height))"
+            frame = "\(describeFrame(view)) of \(Int(content.bounds.width))x\(Int(content.bounds.height))"
         }
         let responder = (group.activeWindow?.firstResponder as? TerminalView).map { "\($0.pane)" } ?? "-"
         let zoomed = layout.tabs.map { $0.zoomedPane.map { "\($0)" } ?? "-" }
         return "  pinned \(pinned) in tab \(shown) selected \(selected.map { "\($0)" } ?? "-") frame \(frame) "
             + "focus \(layout.active.map { "\($0.focused)" } ?? "-") responder \(responder) zoomed \(zoomed)\n"
+    }
+
+    /// A view's frame in its window's content view, top-left origin: "x,y WxH".
+    private static func describeFrame(_ view: NSView) -> String {
+        guard let content = view.window?.contentView else { return "-" }
+        let r = view.convert(view.bounds, to: content)
+        let y = content.isFlipped ? r.minY : content.bounds.height - r.maxY
+        return "\(Int(r.minX.rounded())),\(Int(y.rounded())) \(Int(r.width.rounded()))x\(Int(r.height.rounded()))"
+    }
+
+    /// The panes of a window's tab on screen, one `layout:` line each: the pane's frame
+    /// (title bar included), its bar's height (0: none), pin button (on, off, none), the
+    /// terminal's frame and grid, and the title the bar shows.
+    private static func describePanes(of group: WindowGroup, _ layout: WindowLayout) -> String {
+        guard let tab = layout.active else { return "" }
+        let (own, dock) = tab.visible(pinned: layout.pinned)
+        return (own.panes + (dock.map { [$0.pane] } ?? [])).compactMap { pane in
+            guard let view = windows.view(for: pane), let frame = view.paneView else { return nil }
+            let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.image?.name() ?? ($0.accessibilityValue() as? String ?? "?") } ?? "none"
+            let grid = view.metrics.map { "\($0.cols)x\($0.rows)" } ?? "-"
+            return "  \(pane) frame \(describeFrame(frame)) bar \(Int(frame.bounds.height - view.frame.height)) pin \(pin) "
+                + "terminal \(describeFrame(view)) grid \(grid) title \(frame.title.debugDescription)\n"
+        }.joined()
+    }
+
+    /// `bar:<what>`: a pane's title bar. `pin` clicks the focused pane's pin button;
+    /// `hover:<pane>:<fx>,<fy>` drags the focused pane's bar over pane <pane> at that
+    /// fraction of its size (the drop highlight shows), `drop:<pane>:<fx>,<fy>` drops it
+    /// there, `end` ends a drag without dropping. Real drag sessions follow the real
+    /// pointer, so these call what the dragging destination calls.
+    private static func bar(_ arg: String) {
+        guard let source = focusedView else { return }
+        let parts = arg.split(separator: ":").map(String.init)
+        windows.allViews.forEach { $0.paneView?.endDrop() }
+        switch parts.first {
+        case "pin":
+            guard let button = source.paneView?.pinButton, !button.isHidden else {
+                return windows.smokeLog("bar: \(source.pane) has no pin button")
+            }
+            button.performClick(nil)
+        case "hover", "drop":
+            let at = parts.count == 3 ? parts[2].split(separator: ",").compactMap { Double($0) } : []
+            guard at.count == 2, let raw = UInt64(parts[1]), let target = windows.view(for: PaneID(raw))?.paneView else { return }
+            let point = NSPoint(x: target.bounds.width * at[0], y: target.bounds.height * at[1])
+            guard let side = target.proposeDrop(of: source.pane, at: point) else {
+                return windows.smokeLog("bar: \(source.pane) on \(target.terminal.pane) rejected")
+            }
+            let highlight = target.dropHighlightFrame.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-"
+            windows.smokeLog("bar: \(parts[0]) \(source.pane) on \(target.terminal.pane) \(side) highlight \(highlight)")
+            if parts[0] == "drop" { target.drop(source.pane, at: point) }
+        default: break
+        }
     }
 
     private static var targetWindow: NSWindow? {
@@ -254,6 +308,8 @@ enum DebugAutomation {
                 }
             default: NSLog("kukka debug: unknown native gesture \(arg)")
             }
+        case "bar":
+            bar(arg)
         case "palette":
             let palette = AppDelegate.shared.palette
             palette.show(over: targetWindow)
@@ -308,6 +364,7 @@ enum DebugAutomation {
                 out += "window \(group.id): core tabs \(group.layout?.tabs.map(\.id) ?? []) panes \(titles) "
                     + "active \(group.layout?.activeTab ?? -1) native \(native)\n"
                 if let layout = group.layout, let pinned = layout.pinned { out += describePinned(pinned, in: group, layout) }
+                if let layout = group.layout { out += describePanes(of: group, layout) }
             }
             if let handle = FileHandle(forWritingAtPath: arg) {
                 handle.seekToEndOfFile()
@@ -355,7 +412,8 @@ enum DebugAutomation {
             let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
             try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
-            try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
+            let context = focusedView.map { "Pane context menu\n" + describe($0.contextMenu(), depth: 1) } ?? ""
+            try? (describe(NSApp.mainMenu, depth: 0) + context).write(toFile: arg, atomically: true, encoding: .utf8)
         case "import":
             let controller = AppDelegate.shared.iTerm2Import
             switch arg {
