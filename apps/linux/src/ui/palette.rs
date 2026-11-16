@@ -199,7 +199,7 @@ fn row_factory() -> gtk::SignalListItemFactory {
 }
 
 /// `Ctrl+Shift+T` as keycaps in the core's order; a `+` key stays a key.
-fn keycaps(label: &str) -> Vec<&str> {
+pub fn keycaps(label: &str) -> Vec<&str> {
     let mut keys: Vec<&str> = label.split('+').filter(|k| !k.is_empty()).collect();
     if label.ends_with("++") || label == "+" {
         keys.push("+");

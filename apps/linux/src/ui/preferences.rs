@@ -21,6 +21,7 @@ use kukka_core::{Appearance, Config, Theme};
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::scheme_preview::{SchemePreview, swatch_factory};
+use super::shortcuts_page::ShortcutsPage;
 
 const QUICK_COMMAND: &str = "kukka --toggle-quick-terminal";
 
@@ -48,6 +49,9 @@ const PAGES: &[(&str, &str, &str, &[&str])] = &[
     ),
 ];
 
+/// The stack name of the Keyboard Shortcuts page, which comes after the Hotkey Window page.
+const SHORTCUTS_PAGE: &str = "shortcuts";
+
 /// Sections whose colours replace the colours of the schemes in use. They are not on any
 /// page: only `ColorOverrides` shows the options that the config sets, to remove them.
 const OVERRIDE_SECTIONS: &[&str] = &["colors", "dark_colors", "light_colors"];
@@ -70,6 +74,14 @@ pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
     });
     prefs.window.set_transient_for(parent);
     prefs.window.present();
+}
+
+/// Opens the preferences window on the Keyboard Shortcuts page (`show_shortcuts`).
+pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+    present(app, parent);
+    if let Some(prefs) = current() {
+        prefs.show(SHORTCUTS_PAGE);
+    }
 }
 
 /// The config was applied (`ConfigReloaded`) or did not load (`ConfigFailed`): show the
@@ -205,6 +217,7 @@ pub struct Prefs {
     overrides: ColorOverrides,
     pickers: Vec<SchemePicker>,
     schemes_page: SchemesPage,
+    shortcuts: Rc<ShortcutsPage>,
     search: Vec<SearchItem>,
     /// What the scheme lists show, to rebuild them only after a change.
     shown: RefCell<Option<Rc<SchemeList>>>,
@@ -226,8 +239,9 @@ impl Prefs {
             let stack = adw::ViewStack::new();
             let schemes_page = SchemesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone());
+            let shortcuts = ShortcutsPage::new(weak.clone());
             let (preview, pickers, search) =
-                add_pages(app, weak, &stack, &schemes_page, &overrides);
+                add_pages(app, weak, &stack, &schemes_page, &shortcuts, &overrides);
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -316,7 +330,13 @@ impl Prefs {
                 content,
                 #[weak]
                 search_entry,
+                #[strong]
+                shortcuts,
                 move |stack| {
+                    // GNOME's shortcuts can have changed since the page was last shown.
+                    if stack.visible_child_name().as_deref() == Some(SHORTCUTS_PAGE) {
+                        shortcuts.reload_gnome();
+                    }
                     if let Some(title) = stack.visible_child().map(|c| stack.page(&c).title()) {
                         root.set_title(title.as_deref().unwrap_or_default());
                     }
@@ -390,6 +410,7 @@ impl Prefs {
                 overrides,
                 pickers,
                 schemes_page,
+                shortcuts,
                 search,
                 shown: RefCell::new(None),
                 config_only: Cell::new(false),
@@ -400,6 +421,7 @@ impl Prefs {
 
     fn init(self: Rc<Self>) -> Rc<Self> {
         self.refresh();
+        self.shortcuts.reload_gnome();
         self
     }
 
@@ -411,6 +433,10 @@ impl Prefs {
 
     pub fn schemes_page(&self) -> &SchemesPage {
         &self.schemes_page
+    }
+
+    pub fn add_toast(&self, toast: adw::Toast) {
+        self.toasts.add_toast(toast);
     }
 
     /// Shows `message` as plain text (it can hold scheme names and paths).
@@ -469,6 +495,7 @@ impl Prefs {
         self.schemes_page.update_detail(&list);
         self.preview.refresh();
         self.overrides.update();
+        self.shortcuts.update();
     }
 
     /// Shows a page by stack name, a scheme's page with `scheme:<name>`, the results of
@@ -520,6 +547,7 @@ fn add_pages(
     weak: &Weak<Prefs>,
     stack: &adw::ViewStack,
     schemes_page: &SchemesPage,
+    shortcuts: &ShortcutsPage,
     overrides: &ColorOverrides,
 ) -> (Rc<SchemePreview>, Vec<SchemePicker>, Vec<SearchItem>) {
     let (preview, preview_group) = SchemePreview::new();
@@ -602,6 +630,22 @@ fn add_pages(
                 "applications-graphics-symbolic",
             );
         }
+        if name == "hotkey" {
+            stack.add_titled_with_icon(
+                &shortcuts.page,
+                Some(SHORTCUTS_PAGE),
+                "Keyboard Shortcuts",
+                "preferences-desktop-keyboard-shortcuts-symbolic",
+            );
+            for (title, group, row) in shortcuts.search_rows() {
+                search.push(SearchItem {
+                    title,
+                    subtitle: format!("Keyboard Shortcuts › {group}"),
+                    page: SHORTCUTS_PAGE,
+                    row,
+                });
+            }
+        }
     }
     (preview, pickers, search)
 }
@@ -609,6 +653,12 @@ fn add_pages(
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
 pub fn debug_window() -> Option<adw::Window> {
     current().map(|prefs| prefs.window.clone())
+}
+
+/// Clicks a button of the shortcut row of action `id` in the open window, for scripted
+/// checks (see `ShortcutsPage::debug_click`).
+pub fn debug_shortcut_click(id: &str, what: &str) -> bool {
+    current().is_some_and(|prefs| prefs.shortcuts.debug_click(id, what))
 }
 
 /// Shows a page or a scheme ([`Prefs::show`]) in the open window, for scripted checks.

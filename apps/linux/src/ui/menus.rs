@@ -9,7 +9,7 @@ use kukka_core::{Action, KeyChord};
 use super::app::with_ws;
 use super::keys;
 
-/// Presentation grouping for the shortcuts dialog. A trailing `:` matches every variant
+/// Presentation grouping for the Keyboard Shortcuts page of the preferences. A trailing `:` matches every variant
 /// (`split:` covers `split:right`, `split:down`, ...).
 pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
     (

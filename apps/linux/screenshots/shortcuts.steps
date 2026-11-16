@@ -1,1 +1,65 @@
-gaction app.shortcuts
+# Keyboard Shortcuts page of the preferences. Run with COMPOSITOR=x11: xdotool sends real X
+# key events to the capture dialog. The harness has no GNOME Shell, but it has gsettings and
+# dconf with GNOME's desktop schemas: Ctrl+Alt+Left and Super+Alt+Left are GNOME's workspace
+# shortcuts by default, and show-desktop gets Super+D (as on stock Ubuntu). Checks print
+# "shortcuts-check <name>: ok|FAIL".
+exec gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d', '<Super>h']"
+exec mkdir -p ~/.config/kukka && printf '# my config\n[font]\nsize = 11\n' > ~/.config/kukka/config.toml
+do reload_config
+do show_shortcuts
+exec sleep 1
+shot editor
+# GNOME conflicts of the defaults: Super+Alt+Left, Ctrl+Alt+Left, Super+D.
+prefs-focus Previous Tab
+shot conflicts-tabs
+prefs-focus Focus Pane Left
+shot conflicts-panes
+# Capture: a click on the row, then a real key press.
+prefs-row New Tab
+exec sleep 0.3
+shot capture
+exec xdotool key ctrl+alt+n
+exec sleep 0.5
+exec grep -q '^"ctrl+alt+n" = "new_tab"' ~/.config/kukka/config.toml && grep -q '^"ctrl+shift+t" = "unbind"' ~/.config/kukka/config.toml && grep -q '^# my config' ~/.config/kukka/config.toml && echo "shortcuts-check capture: ok" || { echo "shortcuts-check capture: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-focus New Tab
+shot revert
+shortcut-revert new_tab
+exec sleep 0.3
+exec grep -q 'new_tab\|unbind' ~/.config/kukka/config.toml && { echo "shortcuts-check revert: FAIL"; cat ~/.config/kukka/config.toml; } || echo "shortcuts-check revert: ok"
+# Modifier keys alone are ignored; Escape cancels.
+prefs-row Quit
+exec xdotool keydown ctrl && xdotool keydown shift && xdotool keyup shift && xdotool keyup ctrl && sleep 0.3
+exec xdotool key Escape && sleep 0.3
+exec grep -q quit ~/.config/kukka/config.toml && echo "shortcuts-check modifiers-escape: FAIL" || echo "shortcuts-check modifiers-escape: ok"
+# A kukka conflict: Ctrl+Shift+T is New Tab's. The dialog offers "Move Here".
+prefs-row Quit
+exec xdotool key ctrl+shift+t
+exec sleep 0.3
+shot move
+dialog-response set
+exec sleep 0.3
+exec grep -q '^"ctrl+shift+t" = "quit"' ~/.config/kukka/config.toml && echo "shortcuts-check move: ok" || { echo "shortcuts-check move: FAIL"; cat ~/.config/kukka/config.toml; }
+shot moved
+# Backspace removes every shortcut of the action.
+prefs-row Split Down
+exec xdotool key BackSpace && sleep 0.3
+exec grep -q '^"ctrl+shift+e" = "unbind"' ~/.config/kukka/config.toml && grep -q '^"shift+super+d" = "unbind"' ~/.config/kukka/config.toml && echo "shortcuts-check backspace: ok" || { echo "shortcuts-check backspace: FAIL"; cat ~/.config/kukka/config.toml; }
+# A GNOME conflict: remove Super+D from show-desktop, keep Super+H.
+prefs-focus Split Right
+shot remove
+shortcut-conflicts split:right
+exec sleep 0.5 && xwd -root -silent | magick xwd:- png:/src/build/linux/shortcuts-popover-screen.png
+shortcut-remove split:right
+exec sleep 1.5
+exec v=$(gsettings get org.gnome.desktop.wm.keybindings show-desktop); [ "$v" = "['<Super>h']" ] && echo "shortcuts-check remove: ok" || echo "shortcuts-check remove: FAIL ($v)"
+shot removed
+# A GNOME conflict in the capture dialog: Super+H is still show-desktop's, and minimize's by
+# default. "Remove from GNOME" there removes it from both, and with no conflict left the
+# dialog saves the shortcut.
+prefs-row Split Up
+exec xdotool key super+h && sleep 0.5
+shot gnome-conflict
+prefs-row Remove from GNOME
+exec sleep 1.5
+exec v=$(gsettings get org.gnome.desktop.wm.keybindings show-desktop); m=$(gsettings get org.gnome.desktop.wm.keybindings minimize); grep -q '^"super+h" = "split:up"' ~/.config/kukka/config.toml && [ "$v" = "@as []" ] && [ "$m" = "@as []" ] && echo "shortcuts-check dialog-remove: ok" || { echo "shortcuts-check dialog-remove: FAIL ($v)"; cat ~/.config/kukka/config.toml; }
+exec echo "final config:"; cat ~/.config/kukka/config.toml

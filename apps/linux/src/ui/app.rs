@@ -656,7 +656,7 @@ impl KukkaApplication {
         let win = self.window(window).or_else(|| self.main_window());
         match ui {
             AppUi::Preferences => preferences::present(self, win.as_ref()),
-            AppUi::Shortcuts => self.show_shortcuts(),
+            AppUi::Shortcuts => preferences::present_shortcuts(self, win.as_ref()),
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
@@ -1036,35 +1036,6 @@ impl KukkaApplication {
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))
                 .build(),
         ]);
-    }
-
-    fn show_shortcuts(&self) {
-        let Some(win) = self.main_window() else {
-            return;
-        };
-        let Some(pane) = win.focused_pane() else {
-            return;
-        };
-        let actions = with_ws(|ws| ws.actions(pane));
-        let dialog = adw::ShortcutsDialog::new();
-        for (title, ids) in super::menus::SHORTCUT_SECTIONS {
-            let section = adw::ShortcutsSection::new(Some(title));
-            for info in actions
-                .iter()
-                .filter(|a| ids.iter().any(|p| super::menus::id_matches(&a.id, p)))
-            {
-                let accels: Vec<String> = info
-                    .shortcuts
-                    .iter()
-                    .filter_map(super::keys::accel)
-                    .collect();
-                if !accels.is_empty() {
-                    section.add(adw::ShortcutsItem::new(&info.title, &accels.join(" ")));
-                }
-            }
-            dialog.add(section);
-        }
-        dialog.present(Some(&win));
     }
 
     fn show_about(&self) {

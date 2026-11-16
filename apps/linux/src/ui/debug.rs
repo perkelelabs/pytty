@@ -22,6 +22,8 @@
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
 //! | `prefs <page>` / `prefs scheme:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, search results or the narrow layout's page list in the open preferences window |
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
+//! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
+//! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
@@ -248,6 +250,18 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
+            "prefs-focus" => match preferences_row(arg) {
+                Some(row) => {
+                    row.grab_focus();
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+            },
+            "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" => {
+                let what = step.trim_start_matches("shortcut-");
+                if !preferences::debug_shortcut_click(arg, what) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such button");
+                }
+            }
             "prefs-color" => {
                 let (color, title) = arg.split_once(' ').unwrap_or((arg, ""));
                 let button = preferences_row(title)
@@ -273,7 +287,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
 }
 
 /// The mapped row titled `title`, or button labelled `title`, in the open preferences
-/// window.
+/// window (dialogs included).
 fn preferences_row(title: &str) -> Option<gtk::Widget> {
     let window = preferences::debug_window()?;
     let found = find(window.upcast_ref(), &|w| {
@@ -282,7 +296,9 @@ fn preferences_row(title: &str) -> Option<gtk::Widget> {
                 .downcast_ref::<adw::PreferencesRow>()
                 .is_some_and(|row| row.title() == title)
                 || w.downcast_ref::<adw::ButtonContent>()
-                    .is_some_and(|content| content.label() == title))
+                    .is_some_and(|content| content.label() == title)
+                || w.downcast_ref::<gtk::Button>()
+                    .is_some_and(|button| button.label().as_deref() == Some(title)))
     })?;
     match found.downcast_ref::<adw::ButtonContent>() {
         Some(content) => content.parent(),

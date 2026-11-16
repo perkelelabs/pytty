@@ -1,6 +1,7 @@
-//! Keyboard glue: GDK key events -> `kukka_core::KeyEvent`, and core shortcuts -> GTK
-//! accelerator strings for display (menus, shortcuts dialog). Matching shortcuts is the core's
-//! job (`Workspace::key` / `lookup_key`); GTK never gets accelerators of its own.
+//! Keyboard glue: GDK key events -> `kukka_core::KeyEvent`, core shortcuts -> GTK
+//! accelerator strings for display (menus), and key presses -> core shortcuts for the
+//! shortcut editor. Matching shortcuts is the core's job
+//! (`Workspace::key` / `lookup_key`); GTK never gets accelerators of its own.
 
 use gtk::gdk;
 use gtk::prelude::*;
@@ -61,17 +62,25 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
             out.push_str(name);
         }
     }
-    let key = match chord.key {
+    out.push_str(&keyval(chord)?.name()?);
+    Some(out)
+}
+
+/// The GDK keyval of a core shortcut's key.
+pub fn keyval(chord: &KeyChord) -> Option<gdk::Key> {
+    match chord.key {
         Key::Char(c) => {
             // SAFETY: any u32 is a valid keyval; gdk_unicode_to_keyval returns one for every char.
-            let keyval: gdk::Key =
-                unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) };
-            keyval.name()?.to_string()
+            Some(unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) })
         }
-        Key::Code(code) => keyval_name(code.w3c())?.to_owned(),
-    };
-    out.push_str(&key);
-    Some(out)
+        Key::Code(code) => gdk::Key::from_name(keyval_name(code.w3c())?),
+    }
+}
+
+/// The shortcut that a key press makes, for recording a new shortcut (`None` for a
+/// modifier key alone, see `KeyChord::from_key_event`).
+pub fn chord(event: &gdk::KeyEvent) -> Option<KeyChord> {
+    KeyChord::from_key_event(&key_event(event, KeyAction::Press))
 }
 
 /// A core shortcut (`ctrl+grave`) in the XDG shortcuts format the GlobalShortcuts portal
