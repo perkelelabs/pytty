@@ -242,6 +242,14 @@ pub fn search_dialog(
         .child(&toolbar)
         .build();
     entry.set_key_capture_widget(Some(&dialog));
+    // The entry binds Escape to `stop-search`, so the dialog does not get it.
+    entry.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
     dialog
 }
 

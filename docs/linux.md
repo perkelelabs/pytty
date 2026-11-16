@@ -237,7 +237,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   (enabled actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
   `GtkListView`, re-queried on every keystroke. Matched characters (`matched`) are bold,
   shortcuts are keycaps in the core's `shortcut_label` order (Ctrl+Shift+O); Up/Down move
-  the selection from the search field, Enter or a click runs `run_palette_item`.
+  the selection from the search field, Enter or a click runs `run_palette_item`. Escape
+  closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
+  dialog on that signal (Find in All Panes too).
 - **Find in All Panes** (`global_find.rs`): `search_all` on every edit (after the search
   delay), one row per pane with its match count and the newest match in context (bold);
   activating a row calls `reveal_match`. `SearchUpdated` refreshes the rows from
