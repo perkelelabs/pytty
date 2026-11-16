@@ -114,7 +114,7 @@ tab.
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
-| `ClipboardReadRequest` (OSC 52 read) | With `confirm` a Yes/No box asks first; then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
+| `ClipboardReadRequest` (OSC 52 read) | With `confirm` a task dialog asks first (Allow / Deny; Deny is the default, Esc denies); then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
 | `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent; OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |

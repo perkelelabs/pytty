@@ -16,6 +16,8 @@ const ID_CLOSE: i32 = 100;
 const ID_IMPORT: i32 = 101;
 const ID_NOT_NOW: i32 = 102;
 const ID_NEVER: i32 = 103;
+const ID_ALLOW: i32 = 104;
+const ID_DENY: i32 = 105;
 
 /// Shows `config` with the window title "kukka"; the pressed button, or None if the dialog
 /// failed.
@@ -74,6 +76,39 @@ pub fn confirm_close(owner: Option<HWND>, what: &str, count: usize, programs: &[
         ..Default::default()
     });
     pressed == Some(ID_CLOSE)
+}
+
+/// "Allow Reading the Clipboard?" for an OSC 52 read. True when the user chose Allow;
+/// Esc and closing the dialog deny.
+pub fn allow_clipboard_read(owner: Option<HWND>) -> bool {
+    let instruction = wide("Allow Reading the Clipboard?");
+    let content = wide("A program in this terminal asks to read your clipboard (OSC 52).");
+    let allow = wide("Allow");
+    let deny = wide("Deny");
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_ALLOW,
+            pszButtonText: pcwstr(&allow),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_DENY,
+            pszButtonText: pcwstr(&deny),
+        },
+    ];
+    let pressed = show(TASKDIALOGCONFIG {
+        hwndParent: owner.unwrap_or_default(),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Deny is the default: Enter must not give the clipboard away by accident.
+        nDefaultButton: ID_DENY,
+        ..Default::default()
+    });
+    pressed == Some(ID_ALLOW)
 }
 
 /// The answer to an import offer.
