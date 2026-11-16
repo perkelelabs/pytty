@@ -22,9 +22,18 @@ build:
 build:
     scripts/linux.sh build
 
+# Install the Rust part of the Windows cross toolchain: the MSVC target and cargo-xwin
+windows-setup target=windows_target:
+    rustup target add "$1"
+    cargo install --locked cargo-xwin
+
 # Cross-build kukka.exe (release) with cargo-xwin; needs Zig 0.16 and cargo-xwin
 windows target=windows_target:
     CARGO_TARGET_DIR=target/windows cargo xwin build --release -p kukka-windows --target "$1"
+
+# Type-check and lint the Windows app with cargo-xwin
+windows-clippy target=windows_target:
+    CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target "$1"
 
 # Run the tests of this host (macOS: cargo + swift test; Linux: workspace in Docker)
 [macos]

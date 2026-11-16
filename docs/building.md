@@ -6,7 +6,7 @@ Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xco
 | Target | Command |
 |---|---|
 | Core, all crates | `cargo test` |
-| Windows (from macOS) | `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
+| Windows (from macOS or Linux) | `just windows` (see [Windows](#windows) below) |
 | Linux (Docker) | `scripts/linux.sh build` (see [Linux](#linux-docker) below) |
 | macOS app | see `apps/macos` section below |
 
@@ -89,13 +89,18 @@ image_kitty, icons, parity, busy.
 
 ## Windows
 
-Built and type-checked from macOS with `cargo-xwin` (downloads the MSVC CRT and Windows SDK on
-first use, then links with `lld-link`). Use a separate target dir so Windows builds do not
-invalidate the host build cache.
+Built and type-checked from macOS or Linux with `cargo-xwin` (downloads the MSVC CRT and
+Windows SDK on first use, then links with `lld-link`). Use a separate target dir so Windows
+builds do not invalidate the host build cache. Use cargo-xwin 0.23.1 or later: 0.23.0 cannot
+find the headers of Windows SDK 10.0.26100 and stops with "Failed to setup MSVC CRT". A Linux
+host needs no clang or LLVM packages: Zig builds the C code of libghostty-vt. Install Zig 0.16
+from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 
 | Task | Command |
 |---|---|
-| Type check + lints | `CARGO_TARGET_DIR=target/windows cargo clippy -p kukka-windows --target x86_64-pc-windows-msvc` |
+| Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows-setup` |
+| Release build (`target/windows/x86_64-pc-windows-msvc/release/kukka.exe`) | `just windows` |
+| Type check + lints | `just windows-clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
 | Build `kukka.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |
