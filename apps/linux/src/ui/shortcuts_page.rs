@@ -48,10 +48,7 @@ impl ShortcutsPage {
     pub fn new(prefs: Weak<Prefs>) -> Rc<Self> {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let page = adw::PreferencesPage::new();
-            let intro = adw::PreferencesGroup::builder()
-                .description("Click a shortcut to change it. GNOME takes its own shortcuts first: a warning names the GNOME shortcut that has the same keys.")
-                .build();
-            page.add(&intro);
+            page.add(&intro_group());
             let shortcuts = with_ws(|ws| ws.shortcuts());
             let sections = SHORTCUT_SECTIONS
                 .iter()
@@ -290,10 +287,20 @@ struct Capture {
 
 impl Capture {
     fn present(page: Weak<ShortcutsPage>, info: ShortcutInfo, parent: &adw::Window) {
-        let current = if info.chords.is_empty() {
-            "Disabled".to_owned()
-        } else {
-            info.chords.iter().map(label).collect::<Vec<_>>().join(", ")
+        // The dialog replaces only the shown (first) shortcut.
+        let (current, body) = match info.chords.first() {
+            Some(shown) => (
+                label(shown),
+                format!(
+                    "Press the new key combination to replace {}. Press Escape to cancel, or Backspace to remove {}.",
+                    label(shown),
+                    label(shown)
+                ),
+            ),
+            None => (
+                "Disabled".to_owned(),
+                "Press the new key combination. Press Escape to cancel.".to_owned(),
+            ),
         };
         let shortcut = gtk::Label::builder()
             .label(current)
@@ -311,7 +318,7 @@ impl Capture {
         content.append(&gnome_box);
         let dialog = adw::AlertDialog::builder()
             .heading(format!("Set Shortcut for {}", info.title))
-            .body("Press the new key combination. Press Escape to cancel, or Backspace to remove the shortcut.")
+            .body(body)
             .extra_child(&content)
             .close_response("cancel")
             .build();
@@ -406,7 +413,7 @@ impl Capture {
         let gnome = page.gnome.borrow().clone();
         let conflicts = gnome.conflicts(&chord);
         if owner.is_none() && conflicts.is_empty() {
-            if self.info.chords != [chord] {
+            if self.info.chords.first() != Some(&chord) {
                 self.save(Some(chord));
             }
             self.close();
@@ -605,6 +612,50 @@ impl Row {
             popover.set_child(Some(&popover_box));
         }
     }
+}
+
+/// How the page works, and the config file with an open button: more than one shortcut
+/// for an action is written there.
+fn intro_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .description("Click a row to change its first shortcut. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
+        .build();
+    let note = gtk::Label::builder()
+        .label("To give an action more than one shortcut, add it under [keybindings] in this file:")
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let path = gtk::Label::builder()
+        .label(super::preferences::config_file_path().to_string_lossy())
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::Char)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["caption", "dim-label", "monospace"])
+        .build();
+    let open = gtk::Button::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text("Open in Text Editor")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    // The core writes the commented template if the file is missing, then asks to open it.
+    open.connect_clicked(|_| {
+        if let Some(app) = KukkaApplication::get() {
+            app.perform("open_config", None);
+        }
+    });
+    let file = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    file.append(&path);
+    file.append(&open);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    content.set_margin_top(6);
+    content.append(&note);
+    content.append(&file);
+    group.add(&content);
+    group
 }
 
 /// "Super+D is used by GNOME: Hide all normal windows".

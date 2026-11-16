@@ -1075,14 +1075,19 @@ fn suffix_row(option: &ConfigOption, widget: &impl IsA<gtk::Widget>) -> gtk::Wid
     row.upcast()
 }
 
+/// The config file as kukka resolves it (inside Flatpak the host's file).
+pub fn config_file_path() -> PathBuf {
+    with_ws(|ws| ws.config_path().map(std::path::Path::to_path_buf))
+        .or_else(Config::default_path)
+        .unwrap_or_default()
+}
+
 fn config_file_group(app: &KukkaApplication) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Configuration File")
         .description("Everything here is saved to one TOML file, with your comments kept. Profiles, key bindings and colour lists are edited there.")
         .build();
-    let path = with_ws(|ws| ws.config_path().map(std::path::Path::to_path_buf))
-        .or_else(Config::default_path)
-        .unwrap_or_default();
+    let path = config_file_path();
     let open = gtk::Button::builder()
         .icon_name("document-edit-symbolic")
         .tooltip_text("Open in Text Editor")

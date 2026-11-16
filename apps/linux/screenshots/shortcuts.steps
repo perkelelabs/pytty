@@ -26,6 +26,13 @@ shot revert
 shortcut-revert new_tab
 exec sleep 0.3
 exec grep -q 'new_tab\|unbind' ~/.config/kukka/config.toml && { echo "shortcuts-check revert: FAIL"; cat ~/.config/kukka/config.toml; } || echo "shortcuts-check revert: ok"
+# Only the shown (first) shortcut is replaced: Next Tab keeps Ctrl+Page Down and Ctrl+Tab,
+# and shows the new one first.
+prefs-row Next Tab
+exec xdotool key ctrl+alt+j && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^"alt+super+right" = "unbind"' $c && grep -q '^"ctrl+alt+j" = "next_tab"' $c && ! grep -q 'ctrl+tab\|ctrl+page_down' $c && echo "shortcuts-check replace-shown: ok" || { echo "shortcuts-check replace-shown: FAIL"; cat $c; }
+prefs-focus Next Tab
+shot replace-shown
 # Modifier keys alone are ignored; Escape cancels.
 prefs-row Quit
 exec xdotool keydown ctrl && xdotool keydown shift && xdotool keyup shift && xdotool keyup ctrl && sleep 0.3
@@ -40,10 +47,10 @@ dialog-response set
 exec sleep 0.3
 exec grep -q '^"ctrl+shift+t" = "quit"' ~/.config/kukka/config.toml && echo "shortcuts-check move: ok" || { echo "shortcuts-check move: FAIL"; cat ~/.config/kukka/config.toml; }
 shot moved
-# Backspace removes every shortcut of the action.
+# Backspace removes only the shown shortcut: Split Down keeps Ctrl+Shift+E.
 prefs-row Split Down
 exec xdotool key BackSpace && sleep 0.3
-exec grep -q '^"ctrl+shift+e" = "unbind"' ~/.config/kukka/config.toml && grep -q '^"shift+super+d" = "unbind"' ~/.config/kukka/config.toml && echo "shortcuts-check backspace: ok" || { echo "shortcuts-check backspace: FAIL"; cat ~/.config/kukka/config.toml; }
+exec grep -q '^"shift+super+d" = "unbind"' ~/.config/kukka/config.toml && ! grep -q 'ctrl+shift+e' ~/.config/kukka/config.toml && echo "shortcuts-check backspace: ok" || { echo "shortcuts-check backspace: FAIL"; cat ~/.config/kukka/config.toml; }
 # A GNOME conflict: remove Super+D from show-desktop, keep Super+H.
 prefs-focus Split Right
 shot remove
