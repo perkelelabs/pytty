@@ -286,7 +286,8 @@ config. The Swift side mirrors it and does platform work only:
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
   choosing a match calls `kukka_app_reveal_match`, which focuses the pane, selects its tab
-  and scrolls to the line (`ACTIVATE_WINDOW` brings another window front).
+  and scrolls to the line (`ACTIVATE_WINDOW` brings another window front). Escape in the
+  search field closes the panel and ends every search.
 - **Tab status** (`TabIndicator.swift`). `STATUS_CHANGED` carries the pane's `attention()`
   state (working, done, blocked, error, idle, set by OSC 21337 / 7501 and shell
   integration); the tab shows it as a coloured dot or spinner in its `accessoryView`
