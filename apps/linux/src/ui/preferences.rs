@@ -352,13 +352,27 @@ impl Prefs {
                 }
             ));
 
-            // Esc closes the window (the search bar takes it first while it is open).
-            let close = gtk::ShortcutController::new();
-            close.add_shortcut(gtk::Shortcut::new(
+            // Esc goes back from a scheme page, then closes the window (the search bar
+            // takes it first while it is open).
+            let escape = gtk::ShortcutController::new();
+            escape.add_shortcut(gtk::Shortcut::new(
                 gtk::ShortcutTrigger::parse_string("Escape"),
-                Some(gtk::NamedAction::new("window.close")),
+                Some(gtk::CallbackAction::new(glib::clone!(
+                    #[weak]
+                    content,
+                    #[weak]
+                    window,
+                    #[upgrade_or]
+                    glib::Propagation::Proceed,
+                    move |_, _| {
+                        if !content.pop() {
+                            window.close();
+                        }
+                        glib::Propagation::Stop
+                    }
+                ))),
             ));
-            window.add_controller(close);
+            window.add_controller(escape);
             window.connect_close_request(|_| {
                 PREFS.take();
                 glib::Propagation::Proceed

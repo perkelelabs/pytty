@@ -73,6 +73,9 @@ AdwWindow "Preferences"                       one at a time; the action presents
           AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Hotkey Window, Other
 ```
 
+Escape in Preferences closes the search first, then goes back from a scheme page, then
+closes the window.
+
 ## Configuration
 
 - **Preferences are generated from the schema.** `ws.config().options()` lists every option
