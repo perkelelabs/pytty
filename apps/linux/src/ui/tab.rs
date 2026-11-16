@@ -43,8 +43,6 @@ mod imp {
         pub dividers: RefCell<Vec<Divider>>,
         /// Rectangles of the last allocation, for divider drags.
         pub rects: RefCell<Option<LayoutRects>>,
-        /// Divider drag start in tab coordinates.
-        pub drag_start: Cell<(f64, f64)>,
     }
 
     #[glib::object_subclass]
@@ -231,29 +229,21 @@ impl TabContent {
         grip.set_cursor_from_name(Some(cursor));
         grip.set_parent(self);
 
+        // GTK gives the drag offset in the grip's coordinates, and the grip moves with the
+        // divider: convert the pointer to tab coordinates instead, at each event.
         let drag = gtk::GestureDrag::new();
-        drag.connect_drag_begin(glib::clone!(
+        drag.connect_drag_update(glib::clone!(
             #[weak(rename_to = tab)]
             self,
             #[weak]
             grip,
-            move |_, x, y| {
-                let start = grip.compute_point(&tab, &graphene::Point::new(x as f32, y as f32));
-                if let Some(p) = start {
-                    tab.imp()
-                        .drag_start
-                        .set((f64::from(p.x()), f64::from(p.y())));
-                }
-            }
-        ));
-        drag.connect_drag_update(glib::clone!(
-            #[weak(rename_to = tab)]
-            self,
-            move |_, dx, dy| {
-                let (x, y) = tab.imp().drag_start.get();
-                let ratio = tab.imp().rects.borrow().as_ref().and_then(|r| {
-                    let divider = r.dividers.iter().find(|d| d.split == split)?;
-                    Some(divider.ratio_at((x + dx) as f32, (y + dy) as f32))
+            move |drag, dx, dy| {
+                let ratio = drag.start_point().and_then(|(x, y)| {
+                    let pointer = graphene::Point::new((x + dx) as f32, (y + dy) as f32);
+                    let p = grip.compute_point(&tab, &pointer)?;
+                    let rects = tab.imp().rects.borrow();
+                    let divider = rects.as_ref()?.dividers.iter().find(|d| d.split == split)?;
+                    Some(divider.ratio_at(p.x(), p.y()))
                 });
                 if let Some(ratio) = ratio
                     && with_ws(|ws| ws.set_split_ratio(split, ratio))
