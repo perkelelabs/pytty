@@ -87,21 +87,28 @@ impl ConfigFile {
 
     /// Change entries of `[keybindings]` (see [`crate::shortcuts`]) like [`ConfigFile::set`]
     /// changes an option: comments and formatting stay, and the whole file must still load.
-    /// A new entry goes below the comments that end the table.
+    /// A set entry goes to the end of the table (a later entry is shown first), below the
+    /// comments that end the table, and keeps the comment after its value.
     pub fn set_keybindings(&self, edits: &[KeybindingEdit]) -> Result<Config, ConfigError> {
         self.edit_document(|doc| {
             for change in edits {
-                let value = change.action.as_deref().map(toml_edit::Value::from);
                 let keys = ["keybindings", change.chord.as_str()];
-                let new = value.is_some() && !has_keybinding(doc, &change.chord);
-                if value.is_none() {
-                    keep_comments_of(doc, &keys);
-                }
-                edit(doc, &keys, value).map_err(|message| ConfigError::Invalid {
+                let invalid = |message| ConfigError::Invalid {
                     key: "keybindings".to_owned(),
                     message,
-                })?;
-                if new {
+                };
+                // A set entry goes to the end, with the comment after its value.
+                let old_decor = keybinding_decor(doc, &change.chord);
+                if old_decor.is_some() {
+                    keep_comments_of(doc, &keys);
+                    edit(doc, &keys, None).map_err(invalid)?;
+                }
+                if let Some(action) = change.action.as_deref() {
+                    let mut value = toml_edit::Value::from(action);
+                    if let Some(decor) = old_decor {
+                        *value.decor_mut() = decor;
+                    }
+                    edit(doc, &keys, Some(value)).map_err(invalid)?;
                     move_trailing_comments_to(doc, &keys);
                 }
             }
@@ -299,10 +306,13 @@ pub(crate) fn edit(
     Ok(())
 }
 
-fn has_keybinding(doc: &toml_edit::DocumentMut, chord: &str) -> bool {
-    doc.get("keybindings")
-        .and_then(toml_edit::Item::as_table_like)
-        .is_some_and(|table| table.contains_key(chord))
+/// The decor of the value of `[keybindings]` entry `chord`, if the entry exists.
+fn keybinding_decor(doc: &toml_edit::DocumentMut, chord: &str) -> Option<toml_edit::Decor> {
+    doc.get("keybindings")?
+        .as_table_like()?
+        .get(chord)?
+        .as_value()
+        .map(|value| value.decor().clone())
 }
 
 /// Comments at the end of the file belong to the last table (the template ends with the
@@ -508,7 +518,8 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "[font]\nsize = 12.0\n\n[keybindings]\n\"alt+x\" = \"paste\"  # mine\n# actions: copy paste\n\"super+d\" = \"unbind\"\n"
+            "[font]\nsize = 12.0\n\n[keybindings]\n# actions: copy paste\n\"alt+x\" = \"paste\"  # mine\n\"super+d\" = \"unbind\"\n",
+            "a changed entry goes to the end with its comment"
         );
         file.set_keybindings(&[edit("alt+x", None), edit("super+d", None)])
             .unwrap();

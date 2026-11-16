@@ -485,12 +485,25 @@ struct Source {
     path: Option<PathBuf>,
     text: Option<Arc<str>>,
     schemes: BTreeMap<String, Result<ColorScheme, String>>,
+    /// The keys of `[keybindings]` in file order: `Config::keybindings` is sorted.
+    keybinding_order: Vec<String>,
     /// Profile rules, compiled on first use.
     rules: OnceLock<Arc<auto::CompiledRules>>,
     /// Link rules, compiled on first use.
     links: OnceLock<link_rules::CompiledLinks>,
     /// Triggers, compiled on first use.
     triggers: OnceLock<triggers::CompiledTriggers>,
+}
+
+/// The keys of the `[keybindings]` table of `text`, in file order.
+fn keybinding_order(text: &str) -> Vec<String> {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    doc.get("keybindings")
+        .and_then(toml_edit::Item::as_table_like)
+        .map(|table| table.iter().map(|(key, _)| key.to_owned()).collect())
+        .unwrap_or_default()
 }
 
 impl Source {
@@ -623,6 +636,7 @@ impl Config {
             path: path.map(Path::to_path_buf),
             text: Some(text.into()),
             schemes,
+            keybinding_order: keybinding_order(text),
             rules: OnceLock::new(),
             links: OnceLock::new(),
             triggers: OnceLock::new(),
@@ -952,17 +966,36 @@ impl Config {
             .collect()
     }
 
-    /// Shortcuts: platform defaults plus the `[keybindings]` table. Invalid entries are
+    /// Shortcuts: platform defaults plus the `[keybindings]` table, applied in file order,
+    /// so the last entry of an action is the shortcut that menus show. Invalid entries are
     /// reported and skipped.
     pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {
         let mut bindings = KeyBindings::defaults(platform);
         let mut problems = Vec::new();
-        for (chord, action) in &self.keybindings {
-            for message in bindings.apply([(chord.as_str(), action.as_str())]) {
+        for (chord, action) in self.keybinding_entries() {
+            for message in bindings.apply([(chord, action)]) {
                 problems.push(self.diagnostic(&["keybindings", chord], message));
             }
         }
         (bindings, problems)
+    }
+
+    /// `[keybindings]` in file order; entries that the file does not have (a config built
+    /// in code) follow in key order.
+    fn keybinding_entries(&self) -> Vec<(&str, &str)> {
+        let mut entries: Vec<(&str, &str)> = self
+            .source
+            .keybinding_order
+            .iter()
+            .filter_map(|key| self.keybindings.get_key_value(key))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for (key, value) in &self.keybindings {
+            if !entries.iter().any(|(k, _)| k == key) {
+                entries.push((key, value));
+            }
+        }
+        entries
     }
 
     /// Everything wrong with this config that did not stop it from loading: unknown

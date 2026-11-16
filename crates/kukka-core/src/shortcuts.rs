@@ -3,8 +3,6 @@
 //! or bring back its defaults. [`crate::Workspace::set_shortcut`] and
 //! [`crate::Workspace::revert_shortcut`] write these changes to the config file.
 
-use std::collections::BTreeMap;
-
 use crate::action::{Action, KeyBindings, KeyChord, Platform};
 use crate::config::Config;
 
@@ -34,7 +32,8 @@ impl ShortcutInfo {
 }
 
 /// One change of the `[keybindings]` table: the key (a shortcut as written in the file)
-/// gets `action` as its value, or with `None` the entry is removed.
+/// gets `action` as its value, or with `None` the entry is removed. A set entry goes to the
+/// end of the table, because a later entry is shown before an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeybindingEdit {
     pub chord: String,
@@ -59,51 +58,66 @@ impl Config {
     }
 }
 
-/// The changes of `table` (the `[keybindings]` of the config) that give `action` exactly
-/// `chord` as its shortcut, or with `None` no shortcut. Another action that has `chord`
-/// loses it. Defaults of `action` that it must not keep get `"unbind"` entries.
+/// The changes of the config's `[keybindings]` that replace the shortcut that `action`
+/// shows (the first of [`ShortcutInfo::chords`], [`KeyBindings::chord_for`]) with `chord`.
+/// With `None` the shown shortcut goes and nothing replaces it. The other shortcuts of
+/// the action stay. A default chord that goes gets an `"unbind"` entry. The new chord gets
+/// an entry at the end of the table, also when it is a default, so it is the one that the
+/// action shows. Another action that has `chord` loses only that chord.
 pub fn set_shortcut_edits(
-    table: &BTreeMap<String, String>,
+    config: &Config,
     platform: Platform,
     action: Action,
     chord: Option<KeyChord>,
 ) -> Vec<KeybindingEdit> {
-    let defaults = KeyBindings::defaults(platform).chords_for(action);
-    let mut edits = BTreeMap::new();
-    // Chords that keep an entry of their own: their defaults do not apply.
-    let mut kept = Vec::new();
-    for (key, value) in table {
-        let parsed = key.parse::<KeyChord>().ok();
-        let value = value.parse::<Action>().ok();
-        if value == Some(action) || (parsed.is_some() && parsed == chord) {
-            edits.insert(key.clone(), None);
-        } else if let (Some(parsed), Some(_)) = (parsed, value) {
-            kept.push(parsed);
+    let shown = config.keybindings(platform).0.chord_for(action);
+    if shown == chord {
+        return Vec::new();
+    }
+    let defaults = KeyBindings::defaults(platform);
+    // Entries for `wanted` in any spelling (`Control+T` is `ctrl+t`).
+    let remove_entries = |wanted: KeyChord| {
+        config
+            .keybindings
+            .keys()
+            .filter(move |key| key.parse::<KeyChord>().ok() == Some(wanted))
+            .map(|key| KeybindingEdit {
+                chord: key.clone(),
+                action: None,
+            })
+    };
+    let mut edits = Vec::new();
+    if let Some(old) = shown {
+        edits.extend(remove_entries(old));
+        // A default chord would come back to its action: keep it free.
+        if defaults.action_for(&old).is_some() {
+            edits.push(KeybindingEdit {
+                chord: old.to_string(),
+                action: Some(Action::Unbind.id()),
+            });
         }
     }
-    for default in &defaults {
-        if Some(*default) != chord && !kept.contains(default) {
-            edits.insert(default.to_string(), Some(Action::Unbind.id()));
-        }
+    if let Some(new) = chord {
+        edits.extend(remove_entries(new));
+        edits.push(KeybindingEdit {
+            chord: new.to_string(),
+            action: Some(action.id()),
+        });
     }
-    if let Some(chord) = chord
-        && !defaults.contains(&chord)
-    {
-        edits.insert(chord.to_string(), Some(action.id()));
-    }
-    into_edits(edits)
+    edits
 }
 
-/// The changes of `table` that give `action` its default shortcuts again: the entries
-/// that bind a chord to it, and the entries for its default chords (an `"unbind"`, or a
-/// default chord moved to another action), go.
+/// The changes of the config's `[keybindings]` that give `action` its default shortcuts
+/// again: the entries that bind a chord to it, and the entries for its default chords (an
+/// `"unbind"`, or a default chord moved to another action), go.
 pub fn revert_shortcut_edits(
-    table: &BTreeMap<String, String>,
+    config: &Config,
     platform: Platform,
     action: Action,
 ) -> Vec<KeybindingEdit> {
     let defaults = KeyBindings::defaults(platform).chords_for(action);
-    let edits = table
+    config
+        .keybindings
         .iter()
         .filter(|(key, value)| {
             value.parse::<Action>().ok() == Some(action)
@@ -111,15 +125,10 @@ pub fn revert_shortcut_edits(
                     .parse::<KeyChord>()
                     .is_ok_and(|chord| defaults.contains(&chord))
         })
-        .map(|(key, _)| (key.clone(), None))
-        .collect();
-    into_edits(edits)
-}
-
-fn into_edits(edits: BTreeMap<String, Option<String>>) -> Vec<KeybindingEdit> {
-    edits
-        .into_iter()
-        .map(|(chord, action)| KeybindingEdit { chord, action })
+        .map(|(key, _)| KeybindingEdit {
+            chord: key.clone(),
+            action: None,
+        })
         .collect()
 }
 
@@ -130,44 +139,55 @@ mod tests {
 
     const LINUX: Platform = Platform::Linux;
 
-    fn table(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
-        entries
+    /// `[keybindings]` entries in file order.
+    type Entries = Vec<(String, String)>;
+
+    fn entries(pairs: &[(&str, &str)]) -> Entries {
+        pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
     }
 
-    fn apply(table: &mut BTreeMap<String, String>, edits: &[KeybindingEdit]) {
+    fn config(entries: &Entries) -> Config {
+        let mut text = String::from("[keybindings]\n");
+        for (key, value) in entries {
+            text.push_str(&format!("{key:?} = {value:?}\n"));
+        }
+        Config::parse(&text, None).unwrap()
+    }
+
+    /// As `ConfigFile::set_keybindings` writes them: a set entry goes to the end.
+    fn apply(entries: &mut Entries, edits: &[KeybindingEdit]) {
         for edit in edits {
-            match &edit.action {
-                Some(action) => table.insert(edit.chord.clone(), action.clone()),
-                None => table.remove(&edit.chord),
-            };
+            entries.retain(|(key, _)| *key != edit.chord);
+            if let Some(action) = &edit.action {
+                entries.push((edit.chord.clone(), action.clone()));
+            }
         }
     }
 
-    fn info(table: &BTreeMap<String, String>, action: Action) -> ShortcutInfo {
-        let mut config = Config::default();
-        config.keybindings = table.clone();
-        config
+    fn set(entries: &mut Entries, action: Action, chord: Option<&str>) {
+        let chord = chord.map(|c| c.parse().unwrap());
+        let edits = set_shortcut_edits(&config(entries), LINUX, action, chord);
+        apply(entries, &edits);
+    }
+
+    fn info(entries: &Entries, action: Action) -> ShortcutInfo {
+        config(entries)
             .shortcuts(LINUX)
             .into_iter()
             .find(|info| info.action == action)
             .unwrap()
     }
 
-    fn chord(text: &str) -> KeyChord {
-        text.parse().unwrap()
-    }
-
     fn chords(texts: &[&str]) -> Vec<KeyChord> {
-        texts.iter().map(|t| chord(t)).collect()
+        texts.iter().map(|t| t.parse().unwrap()).collect()
     }
 
     #[test]
     fn lists_defaults_and_effective_shortcuts() {
-        let config = Config::default();
-        let all = config.shortcuts(LINUX);
+        let all = Config::default().shortcuts(LINUX);
         assert_eq!(all.len(), Action::all().len());
         let split = all
             .iter()
@@ -183,11 +203,11 @@ mod tests {
 
     #[test]
     fn a_config_entry_overrides_the_defaults() {
-        let unbound = table(&[("super+d", "unbind")]);
+        let unbound = entries(&[("super+d", "unbind")]);
         let split = info(&unbound, Action::Split(Direction::Right));
         assert_eq!(split.chords, chords(&["ctrl+shift+o"]));
         assert!(split.is_overridden());
-        let same = table(&[("ctrl+shift+t", "new_tab")]);
+        let same = entries(&[("ctrl+shift+t", "new_tab")]);
         assert!(
             !info(&same, Action::NewTab).is_overridden(),
             "an entry that repeats a default changes nothing"
@@ -195,126 +215,145 @@ mod tests {
     }
 
     #[test]
-    fn set_replaces_every_shortcut_of_the_action() {
-        let mut t = table(&[("alt+x", "next_tab")]);
-        let edits = set_shortcut_edits(&t, LINUX, Action::NextTab, Some(chord("ctrl+n")));
-        apply(&mut t, &edits);
+    fn set_replaces_only_the_shown_chord() {
+        let mut e = Entries::new();
+        set(&mut e, Action::NextTab, Some("ctrl+alt+n"));
         assert_eq!(
-            t,
-            table(&[
-                ("alt+super+right", "unbind"),
-                ("ctrl+n", "next_tab"),
-                ("ctrl+page_down", "unbind"),
-                ("ctrl+tab", "unbind"),
-            ])
+            e,
+            entries(&[("alt+super+right", "unbind"), ("ctrl+alt+n", "next_tab")])
         );
-        let next = info(&t, Action::NextTab);
-        assert_eq!(next.chords, chords(&["ctrl+n"]));
+        let next = info(&e, Action::NextTab);
+        assert_eq!(
+            next.chords,
+            chords(&["ctrl+alt+n", "ctrl+page_down", "ctrl+tab"])
+        );
         assert!(next.is_overridden());
-    }
 
-    #[test]
-    fn set_to_a_default_chord_writes_no_entry_for_it() {
-        let mut t = table(&[("super+d", "unbind")]);
-        let edits = set_shortcut_edits(
-            &t,
-            LINUX,
-            Action::Split(Direction::Right),
-            Some(chord("super+d")),
-        );
-        apply(&mut t, &edits);
-        assert_eq!(t, table(&[("ctrl+shift+o", "unbind")]));
+        set(&mut e, Action::NextTab, Some("ctrl+alt+m"));
         assert_eq!(
-            info(&t, Action::Split(Direction::Right)).chords,
-            chords(&["super+d"])
+            e,
+            entries(&[("alt+super+right", "unbind"), ("ctrl+alt+m", "next_tab")])
         );
-    }
-
-    #[test]
-    fn set_moves_a_chord_from_another_action() {
-        let mut t = BTreeMap::new();
-        let edits = set_shortcut_edits(&t, LINUX, Action::Quit, Some(chord("ctrl+shift+t")));
-        apply(&mut t, &edits);
-        assert_eq!(t, table(&[("ctrl+shift+t", "quit")]));
-        assert_eq!(info(&t, Action::Quit).chords, chords(&["ctrl+shift+t"]));
-        let new_tab = info(&t, Action::NewTab);
-        assert!(new_tab.chords.is_empty());
-        assert!(new_tab.is_overridden());
-    }
-
-    #[test]
-    fn set_none_removes_every_shortcut() {
-        let mut t = table(&[("alt+x", "split:right"), ("f5", "copy")]);
-        let edits = set_shortcut_edits(&t, LINUX, Action::Split(Direction::Right), None);
-        apply(&mut t, &edits);
         assert_eq!(
-            t,
-            table(&[
-                ("ctrl+shift+o", "unbind"),
-                ("f5", "copy"),
-                ("super+d", "unbind"),
-            ])
+            info(&e, Action::NextTab).chords,
+            chords(&["ctrl+alt+m", "ctrl+page_down", "ctrl+tab"])
         );
-        assert!(info(&t, Action::Split(Direction::Right)).chords.is_empty());
+    }
+
+    #[test]
+    fn the_new_chord_is_shown_also_when_it_sorts_first_or_is_a_default() {
+        let mut e = entries(&[("ctrl+z", "next_tab"), ("ctrl+y", "next_tab")]);
+        assert_eq!(info(&e, Action::NextTab).chords[0], chords(&["ctrl+y"])[0]);
+        set(&mut e, Action::NextTab, Some("alt+a"));
+        assert_eq!(e, entries(&[("ctrl+z", "next_tab"), ("alt+a", "next_tab")]));
+        assert_eq!(
+            info(&e, Action::NextTab).chords,
+            chords(&[
+                "alt+a",
+                "ctrl+z",
+                "super+alt+right",
+                "ctrl+page_down",
+                "ctrl+tab"
+            ]),
+            "the last entry in the file is shown first, whatever the key order"
+        );
+        let mut e = Entries::new();
+        set(&mut e, Action::NextTab, Some("ctrl+tab"));
+        assert_eq!(
+            e,
+            entries(&[("alt+super+right", "unbind"), ("ctrl+tab", "next_tab")])
+        );
+        assert_eq!(
+            info(&e, Action::NextTab).chords,
+            chords(&["ctrl+tab", "ctrl+page_down"])
+        );
+    }
+
+    #[test]
+    fn set_moves_only_the_conflicting_chord() {
+        let mut e = Entries::new();
+        set(&mut e, Action::Quit, Some("ctrl+tab"));
+        assert_eq!(e, entries(&[("ctrl+tab", "quit")]));
+        assert_eq!(info(&e, Action::Quit).chords, chords(&["ctrl+tab"]));
+        assert_eq!(
+            info(&e, Action::NextTab).chords,
+            chords(&["super+alt+right", "ctrl+page_down"])
+        );
+    }
+
+    #[test]
+    fn set_none_removes_only_the_shown_chord() {
+        let mut e = entries(&[("f5", "copy")]);
+        set(&mut e, Action::Split(Direction::Right), None);
+        assert_eq!(e, entries(&[("f5", "copy"), ("super+d", "unbind")]));
+        assert_eq!(
+            info(&e, Action::Split(Direction::Right)).chords,
+            chords(&["ctrl+shift+o"])
+        );
+        set(&mut e, Action::Split(Direction::Right), None);
+        assert!(info(&e, Action::Split(Direction::Right)).chords.is_empty());
+        set(&mut e, Action::Copy, None);
+        assert_eq!(info(&e, Action::Copy).chords, chords(&["ctrl+shift+c"]));
+        assert!(!e.iter().any(|(k, _)| k == "f5"), "f5 was not a default");
+    }
+
+    #[test]
+    fn a_replaced_default_of_another_action_stays_free() {
+        let mut e = entries(&[("ctrl+tab", "copy")]);
+        set(&mut e, Action::Copy, Some("ctrl+alt+c"));
+        assert_eq!(
+            e,
+            entries(&[("ctrl+tab", "unbind"), ("ctrl+alt+c", "copy")])
+        );
+        assert_eq!(
+            info(&e, Action::NextTab).chords,
+            chords(&["super+alt+right", "ctrl+page_down"])
+        );
     }
 
     #[test]
     fn set_finds_entries_in_any_spelling() {
-        let mut t = table(&[("Control+Shift+N", "copy")]);
-        let edits = set_shortcut_edits(&t, LINUX, Action::Paste, Some(chord("ctrl+shift+n")));
-        apply(&mut t, &edits);
+        let mut e = entries(&[("Control+Alt+N", "copy")]);
+        set(&mut e, Action::Paste, Some("ctrl+alt+n"));
         assert_eq!(
-            t,
-            table(&[("ctrl+shift+n", "paste"), ("ctrl+shift+v", "unbind")])
+            e,
+            entries(&[("ctrl+shift+v", "unbind"), ("ctrl+alt+n", "paste")])
         );
     }
 
     #[test]
-    fn set_keeps_a_default_that_another_entry_already_took() {
-        let mut t = table(&[("ctrl+tab", "copy")]);
-        let edits = set_shortcut_edits(&t, LINUX, Action::NextTab, Some(chord("ctrl+n")));
-        apply(&mut t, &edits);
-        assert_eq!(t.get("ctrl+tab").map(String::as_str), Some("copy"));
-        assert_eq!(info(&t, Action::NextTab).chords, chords(&["ctrl+n"]));
-    }
-
-    #[test]
-    fn set_ignores_invalid_entries() {
-        let mut t = table(&[("super+d", "no_such_action"), ("bogus+x", "split:right")]);
+    fn set_to_the_shown_chord_changes_nothing() {
+        let e = Entries::new();
         let edits = set_shortcut_edits(
-            &t,
+            &config(&e),
             LINUX,
             Action::Split(Direction::Right),
-            Some(chord("alt+o")),
+            "super+d".parse().ok(),
         );
-        apply(&mut t, &edits);
-        assert_eq!(
-            info(&t, Action::Split(Direction::Right)).chords,
-            chords(&["alt+o"])
-        );
-        assert!(!t.contains_key("bogus+x"), "its value names the action");
+        assert!(edits.is_empty());
+        assert!(set_shortcut_edits(&config(&e), LINUX, Action::Quit, None).is_empty());
     }
 
     #[test]
-    fn revert_brings_back_the_defaults() {
-        let mut t = table(&[
+    fn revert_brings_back_every_default() {
+        let mut e = entries(&[
             ("ctrl+n", "next_tab"),
             ("Ctrl+Page_Down", "unbind"),
             ("ctrl+tab", "copy"),
             ("f5", "paste"),
             ("bogus+x", "nope"),
         ]);
-        let edits = revert_shortcut_edits(&t, LINUX, Action::NextTab);
-        apply(&mut t, &edits);
-        assert_eq!(t, table(&[("bogus+x", "nope"), ("f5", "paste")]));
-        let next = info(&t, Action::NextTab);
+        let edits = revert_shortcut_edits(&config(&e), LINUX, Action::NextTab);
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("f5", "paste"), ("bogus+x", "nope")]));
+        let next = info(&e, Action::NextTab);
         assert_eq!(next.chords, next.defaults);
         assert!(!next.is_overridden());
     }
 
     #[test]
     fn revert_of_a_default_action_changes_nothing() {
-        let t = table(&[("f5", "paste")]);
-        assert!(revert_shortcut_edits(&t, LINUX, Action::NewTab).is_empty());
+        let e = entries(&[("f5", "paste")]);
+        assert!(revert_shortcut_edits(&config(&e), LINUX, Action::NewTab).is_empty());
     }
 }

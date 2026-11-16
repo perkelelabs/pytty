@@ -395,23 +395,22 @@ impl Workspace {
         self.bindings.action_for(chord)
     }
 
-    /// Give `action` exactly `chord` as its shortcut (`None`: no shortcut) in the config
-    /// file's `[keybindings]`, and apply it now like [`Workspace::set_config`]. Another
-    /// action that has `chord` loses it.
+    /// Replace the shortcut that `action` shows (the first of its chords) with `chord`
+    /// (`None`: remove it) in the config file's `[keybindings]`, and apply it now like
+    /// [`Workspace::set_config`]. The other chords of the action stay; another action that
+    /// has `chord` loses only that chord. See [`shortcuts::set_shortcut_edits`].
     pub fn set_shortcut(
         &mut self,
         action: Action,
         chord: Option<KeyChord>,
     ) -> std::result::Result<(), ConfigError> {
-        let edits =
-            shortcuts::set_shortcut_edits(&self.config.keybindings, self.platform, action, chord);
+        let edits = shortcuts::set_shortcut_edits(&self.config, self.platform, action, chord);
         self.write_keybindings(&edits)
     }
 
     /// Give `action` its default shortcuts again: its entries in `[keybindings]` go.
     pub fn revert_shortcut(&mut self, action: Action) -> std::result::Result<(), ConfigError> {
-        let edits =
-            shortcuts::revert_shortcut_edits(&self.config.keybindings, self.platform, action);
+        let edits = shortcuts::revert_shortcut_edits(&self.config, self.platform, action);
         self.write_keybindings(&edits)
     }
 
@@ -2616,7 +2615,7 @@ mod tests {
         assert!(new_tab(&ws).is_overridden());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "# mine\n[keybindings]\n\"f5\" = \"new_tab\"\n\"ctrl+shift+t\" = \"unbind\"\n"
+            "# mine\n[keybindings]\n\"ctrl+shift+t\" = \"unbind\"\nf5 = \"new_tab\"\n"
         );
         assert!(
             ws.poll_events()

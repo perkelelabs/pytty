@@ -403,3 +403,19 @@ fn user_guide_shortcuts_are_current() {
         "docs/user-guide.md shortcuts are stale: run `KUKKA_BLESS=1 cargo test -p kukka-core user_guide`"
     );
 }
+
+/// `[keybindings]` applies in file order, not in key order: the last entry of an action
+/// is the shortcut that menus show.
+#[test]
+fn keybindings_apply_in_file_order() {
+    let config = Config::parse(
+        "[keybindings]\n\"ctrl+b\" = \"next_tab\"\n\"ctrl+a\" = \"next_tab\"\n",
+        None,
+    )
+    .unwrap();
+    let bindings = config.keybindings(Platform::Linux).0;
+    assert_eq!(
+        bindings.chord_for(Action::NextTab).unwrap().to_string(),
+        "ctrl+a"
+    );
+}

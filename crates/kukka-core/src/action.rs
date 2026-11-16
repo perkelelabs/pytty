@@ -738,8 +738,10 @@ impl KeyBindings {
         }
     }
 
-    /// Apply `chord = "action"` pairs from the config; returns the entries that did not
-    /// parse, as messages.
+    /// Apply `chord = "action"` pairs from the config, in order; returns the entries that
+    /// did not parse, as messages. A chord from the config comes before the defaults in
+    /// [`KeyBindings::chord_for`], and a later entry before an earlier one, so menus show
+    /// the shortcut that the user set last.
     pub fn apply<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -747,7 +749,13 @@ impl KeyBindings {
         let mut errors = Vec::new();
         for (chord, action) in entries {
             match (chord.parse::<KeyChord>(), action.parse::<Action>()) {
-                (Ok(chord), Ok(action)) => self.bind(chord, action),
+                (Ok(chord), Ok(action)) => {
+                    self.bind(chord, action);
+                    if action != Action::Unbind {
+                        self.order.retain(|c| *c != chord);
+                        self.order.insert(0, chord);
+                    }
+                }
                 (Err(e), _) => errors.push(e.to_string()),
                 (_, Err(e)) => errors.push(e.to_string()),
             }
@@ -1228,6 +1236,27 @@ mod tests {
         assert_eq!(bindings.lookup(&event), Some(Action::Quit));
         assert_eq!(bindings.action_for(&chord), Some(Action::Quit));
         assert_eq!(bindings.action_for(&"ctrl+j".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn config_entries_come_first_in_menus_the_last_one_first() {
+        let mut bindings = KeyBindings::defaults(Platform::Linux);
+        let errors = bindings.apply([
+            ("alt+x", "next_tab"),
+            ("alt+y", "next_tab"),
+            ("ctrl+tab", "copy"),
+        ]);
+        assert!(errors.is_empty());
+        let shown = |action| bindings.chords_for(action);
+        assert_eq!(
+            shown(Action::NextTab),
+            ["alt+y", "alt+x", "super+alt+right", "ctrl+page_down"]
+                .map(|c| c.parse::<KeyChord>().unwrap())
+        );
+        assert_eq!(
+            bindings.chord_for(Action::Copy).unwrap().to_string(),
+            "ctrl+tab"
+        );
     }
 
     #[test]
