@@ -17,7 +17,9 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   # Terminals run the user's shell on the host: Development portal (HostCommand),
-  # the same escape Ptyxis, Ghostty and GNOME Builder use
+  # the same escape Ptyxis, Ghostty and GNOME Builder use. The shortcut editor also
+  # uses it to run the host's gsettings: it reads GNOME's shortcuts, and changes one
+  # only when the user clicks "Remove from GNOME" (docs/linux.md#packaging-and-flatpak)
   - --talk-name=org.freedesktop.Flatpak
   # The host's ~/.config/kukka (the core prefers $HOST_XDG_CONFIG_HOME inside Flatpak)
   - --filesystem=xdg-config/kukka:create
