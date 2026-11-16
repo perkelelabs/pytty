@@ -109,9 +109,9 @@ with an estimate (the source pane's size, halved for splits).
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
-| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
+| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
 | `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
@@ -723,9 +723,11 @@ cursor stays on its text as output scrolls it.
 | `y`, Enter | Copy the selection (`CopyToClipboard`, on Linux also the primary selection) and end; Enter without one ends |
 | Escape | Drop the selection, or end; `q` and Ctrl-C end |
 
-Other keys are swallowed. Pasting ends copy mode, as does the program switching between the
-normal and the alternate screen. `Session::copy_mode()` tells whether it is on (also the
-`checked` state of the action); `Vt::copy_mode_cursor()` gives its position.
+Other keys are swallowed. Input that goes to the program while copy mode is on (a key from
+the broadcast group, a reported mouse press) does not clear the selection. Pasting ends
+copy mode, as does the program switching between the normal and the alternate screen.
+`Session::copy_mode()` tells whether it is on (also the `checked` state of the action);
+`Vt::copy_mode_cursor()` gives its position.
 
 ## Timestamps
 

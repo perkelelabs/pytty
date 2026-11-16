@@ -159,11 +159,22 @@ impl Harness {
     }
 
     fn click(&self, action: MouseAction, col: u16, row: u16) -> MouseOutcome {
+        self.mouse(MouseButton::Left, Mods::empty(), action, col, row)
+    }
+
+    fn mouse(
+        &self,
+        button: MouseButton,
+        mods: Mods,
+        action: MouseAction,
+        col: u16,
+        row: u16,
+    ) -> MouseOutcome {
         self.session
             .mouse(&MouseEvent {
                 action,
-                button: Some(MouseButton::Left),
-                mods: Mods::empty(),
+                button: Some(button),
+                mods,
                 // Press on the left part of a cell and drag to the right part, so both
                 // end cells are inside the selection (the threshold is 60% of a cell).
                 x: (f32::from(col)
@@ -365,6 +376,154 @@ fn mouse_selects_text() {
     });
     h.session.clear_selection().unwrap();
     assert_eq!(h.session.selected_text(), None);
+    h.session.write(b"\n");
+}
+
+/// Whether the frame shows its first cell as selected.
+fn first_cell_selected(h: &Harness) -> bool {
+    h.frame.rows[0].cells[0].style.bg == Theme::default().selection_background.unwrap()
+}
+
+#[test]
+fn typed_key_clears_the_selection() {
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'select me please'; read x",
+        "echo select me please& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for_text("select me please");
+    h.session.select_all().unwrap();
+    h.wait_for("the selection to render", first_cell_selected);
+    h.type_text("x");
+    assert_eq!(h.session.selected_text(), None);
+    // The frame without the selection must not wait for the echo.
+    assert!(h.session.needs_render());
+    h.session.write(b"\n");
+}
+
+// The kitty keyboard protocol flags 2 and 8 make a program get each key as an escape code,
+// also a modifier alone and a key release. These are not typing. cmd.exe cannot set the flags.
+
+#[cfg(unix)]
+#[test]
+fn modifier_key_alone_keeps_the_selection() {
+    let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", "printf '\\033[>10u'; echo ready; read x"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.select_all().unwrap();
+    // The start of ctrl+shift+c: the selection must still be there to copy.
+    for (code, mods) in [
+        (KeyCode::ControlLeft, Mods::CTRL),
+        (KeyCode::ShiftLeft, Mods::CTRL | Mods::SHIFT),
+    ] {
+        assert!(h.session.key(&KeyEvent::press(code, mods)).unwrap());
+        assert!(h.session.has_selection());
+    }
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn key_release_keeps_the_selection() {
+    use kukka_core::KeyAction;
+
+    let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", "printf '\\033[>10u'; echo ready; read x"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.select_all().unwrap();
+    let release = KeyEvent {
+        action: KeyAction::Release,
+        ..KeyEvent::press(KeyCode::Enter, Mods::empty())
+    };
+    assert!(h.session.key(&release).unwrap());
+    assert!(h.session.has_selection());
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn reported_mouse_press_clears_the_selection() {
+    // Without the tty echo nothing comes back from the program before a line is complete.
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "stty -echo; printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    h.session.select_all().unwrap();
+    h.wait_for("the selection to render", first_cell_selected);
+    // The wheel is reported as a press, but it is not a button.
+    let wheel = h.mouse(
+        MouseButton::WheelUp,
+        Mods::empty(),
+        MouseAction::Press,
+        4,
+        2,
+    );
+    assert_eq!(wheel, MouseOutcome::Reported);
+    assert!(h.session.has_selection());
+    assert_eq!(h.click(MouseAction::Press, 4, 2), MouseOutcome::Reported);
+    assert_eq!(h.session.selected_text(), None);
+    // The program is silent, so only the session can ask for the frame without the selection.
+    assert!(h.session.needs_render());
+    h.wait_for("the selection to go", |h| !first_cell_selected(h));
+    // Both reports reached the program.
+    h.session.write(b"\n");
+    h.wait_for_text("^[[<64;5;3M^[[<0;5;3M");
+}
+
+#[cfg(unix)]
+#[test]
+fn shift_click_selects_under_mouse_reporting() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("ready");
+    for (action, col) in [
+        (MouseAction::Press, 0),
+        (MouseAction::Motion, 4),
+        (MouseAction::Release, 4),
+    ] {
+        let outcome = h.mouse(MouseButton::Left, Mods::SHIFT, action, col, 0);
+        assert_eq!(outcome, MouseOutcome::Selection);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("ready"));
+    h.session.write(b"\n");
+}
+
+#[test]
+fn copy_mode_selection_survives_a_key_for_the_program() {
+    let Some(mut h) = Harness::spawn(&script(
+        "echo select me please; read x",
+        "echo select me please& set /p x=",
+    )) else {
+        return;
+    };
+    h.wait_for_text("select me please");
+    assert!(h.session.enter_copy_mode());
+    // Up to the output, select its first word.
+    for key in ["k", "0", "v", "e"] {
+        let event = KeyEvent::text(KeyCode::Unidentified, Mods::empty(), key);
+        assert!(h.session.copy_mode_key(&event).is_some());
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("select"));
+    // A key typed into the pane's broadcast group skips copy mode and goes to the program.
+    h.type_text("x");
+    assert_eq!(h.session.selected_text().as_deref(), Some("select"));
+    h.session.exit_copy_mode();
     h.session.write(b"\n");
 }
 

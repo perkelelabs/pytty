@@ -298,7 +298,8 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
   `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
   event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
-  there; asynchronous commits are written as text. Pre-edit is drawn underlined at the
+  there; asynchronous commits go to `Session::key` as text without a key, so they scroll to
+  the bottom and clear the selection as typed keys do. Pre-edit is drawn underlined at the
   core's cursor cell, which is also the IME candidate-window position.
 - **Menus** (`menus.rs`) list core action ids; items activate `win.do('<id>')` with the
   core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt

@@ -981,7 +981,8 @@ impl Session {
     }
 
     /// Encode and send a key event (when no keybinding claimed it). Returns whether
-    /// anything was sent. Typing scrolls the viewport back to the bottom.
+    /// anything was sent. Typing scrolls the viewport back to the bottom and ends the
+    /// selection.
     pub fn key(&self, event: &KeyEvent) -> Result<bool> {
         // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
         if let Some(gateway) = self.tmux_gateway() {
@@ -991,18 +992,24 @@ impl Session {
             return Ok(true);
         }
         let mut bytes = Vec::new();
-        let scrolled = {
+        let changed = {
             let mut vt = self.shared.vt.lock();
             vt.encode_key(event, &mut bytes)?;
-            !bytes.is_empty() && event.action != KeyAction::Release && vt.scroll_to_bottom()
+            let pressed = !bytes.is_empty() && event.action != KeyAction::Release;
+            let scrolled = pressed && vt.scroll_to_bottom();
+            // A modifier alone can send bytes (kitty keyboard protocol), but it also starts
+            // the chord that copies the selection.
+            let deselected = pressed && !event.code.is_modifier() && end_selection(&mut vt);
+            scrolled || deselected
         };
         if bytes.is_empty() {
             return Ok(false);
         }
         self.send(bytes);
         self.shared.update_status(StatusTracker::seen);
-        // The echo renders when it arrives; only a view scrolled back needs a frame now.
-        if scrolled {
+        // The echo renders when it arrives; only a moved view or an ended selection needs a
+        // frame now.
+        if changed {
             self.shared.mark_dirty();
         }
         Ok(true)
@@ -1107,7 +1114,8 @@ impl Session {
     }
 
     /// Route a mouse event: to the program if it enabled mouse reporting (Shift overrides),
-    /// otherwise to selection (left button) and scrollback (wheel).
+    /// otherwise to selection (left button) and scrollback (wheel). A button press that goes
+    /// to the program ends the selection.
     pub fn mouse(&self, event: &MouseEvent) -> Result<MouseOutcome> {
         let mut input = self.pointer.lock();
         input.pointer = (event.x, event.y);
@@ -1119,17 +1127,21 @@ impl Session {
             }
         }
         let mut vt = self.shared.vt.lock();
+        let mut deselected = false;
         let outcome = if vt.mouse_tracking() && !event.mods.contains(Mods::SHIFT) {
             let mut bytes = Vec::new();
             vt.encode_mouse(event, input.buttons_down != 0, &mut bytes)?;
             self.write(&bytes);
+            let button_press =
+                event.action == MouseAction::Press && event.button.and_then(button_bit).is_some();
+            deselected = button_press && end_selection(&mut vt);
             MouseOutcome::Reported
         } else {
             self.local_mouse(&mut vt, &mut input, event)?
         };
         drop(vt);
         drop(input);
-        if matches!(outcome, MouseOutcome::Selection | MouseOutcome::Scrolled) {
+        if deselected || matches!(outcome, MouseOutcome::Selection | MouseOutcome::Scrolled) {
             self.shared.mark_dirty();
         }
         Ok(outcome)
@@ -2615,6 +2627,12 @@ fn cell_at(size: GridSize, x: f32, y: f32) -> CellPoint {
         col: axis(x, size.padding_x, size.cell_width, size.cols),
         row: axis(y, size.padding_y, size.cell_height, size.rows),
     }
+}
+
+/// End the selection because input goes to the program; returns whether there was one.
+/// Copy mode keeps its selection: its own keys end it.
+fn end_selection(vt: &mut Vt) -> bool {
+    !vt.copy_mode() && vt.has_selection() && vt.clear_selection().is_ok()
 }
 
 fn button_bit(button: MouseButton) -> Option<u8> {

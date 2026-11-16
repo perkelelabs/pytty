@@ -442,10 +442,18 @@ impl TerminalWidget {
         self.queue_draw();
     }
 
-    /// Simulates an input method commit (debug hooks) or forwards one from the IM.
+    /// Simulates an input method commit (debug hooks) or forwards one from the IM: typed
+    /// text without a key, so that it scrolls to the bottom and ends the selection as typing.
     pub fn commit_text(&self, text: &str) {
-        if let Some(session) = self.session() {
-            session.write(text.as_bytes());
+        let Some(session) = self.session() else {
+            return;
+        };
+        let event = KeyEvent {
+            text: Some(text.to_owned()),
+            ..KeyEvent::default()
+        };
+        if let Err(err) = session.key(&event) {
+            glib::g_warning!("kukka", "commit: {err}");
         }
     }
 
