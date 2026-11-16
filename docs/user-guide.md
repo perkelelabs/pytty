@@ -28,7 +28,9 @@ macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift 
 tab numbers), so plain Ctrl keys keep reaching the shell. On Linux, Super+D and
 Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
 Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboard-and-menus)
-tells how to free it. Change any shortcut in `[keybindings]`:
+tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
+a shortcut with a key press, shows the GNOME shortcuts that use the same keys and can
+remove them from GNOME. Or change any shortcut in `[keybindings]`:
 
 ```toml
 [keybindings]

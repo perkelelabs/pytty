@@ -34,6 +34,8 @@ config; GTK mirrors it:
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
+| `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts |
+| `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
 | `src/ui/scheme_preview.rs` | Sample session in a scheme's colours, palette swatches, run-time CSS for both |
 | `src/ui/hotkey.rs` | GlobalShortcuts portal client (ashpd) |
@@ -58,9 +60,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
             GtkSeparator + grip                    one per split, drag -> set_split_ratio
 ```
 
-Dialogs are `AdwDialog`s: `AdwShortcutsDialog` (generated from `ws.actions()` and their
-core shortcuts) and `AdwAboutDialog`. Preferences are a separate window, so the terminal
-stays in view and shows each change:
+Dialogs are `AdwDialog`s (`AdwAboutDialog`, the command palette, Find in All Panes).
+Preferences are a separate window, so the terminal stays in view and shows each change:
 
 ```
 AdwWindow "Preferences"                       one at a time; the action presents the open one
@@ -70,7 +71,8 @@ AdwWindow "Preferences"                       one at a time; the action presents
         AdwViewSwitcherSidebar                 the pages of the AdwViewStack; page mode when collapsed
       content: AdwNavigationView               scheme pages are pushed here
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
-          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Hotkey Window, Other
+          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Hotkey Window,
+                                               Keyboard Shortcuts, Other
 ```
 
 Escape in Preferences closes the search first, then goes back from a scheme page, then
@@ -231,10 +233,57 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   chords (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab) also stay. Menus, the palette and
   Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so kukka never gets it:
   - Ubuntu: the `ubuntu-settings` package binds Super+D, Ctrl+Super+D and Ctrl+Alt+D to
-    "Hide all normal windows" (`show-desktop`). Remove `<Super>d` from it:
+    "Hide all normal windows" (`show-desktop`). The Keyboard Shortcuts page shows this on
+    the Split Right row, and its "Remove from GNOME" button removes `<Super>d` only. The
+    same with a command:
     `gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Primary><Super>d', '<Primary><Alt>d']"`
   - KDE Plasma: Meta+D is "Peek at Desktop". Remove it in System Settings, Shortcuts.
   - Upstream GNOME (for example Fedora) does not bind Super+D.
+- **Keyboard Shortcuts page** (`shortcuts_page.rs`; the `show_shortcuts` action,
+  Ctrl+Shift+/, opens the preferences on it). It replaces the read-only
+  `AdwShortcutsDialog`, which cannot hold buttons. One `AdwActionRow` per action of
+  `ws.shortcuts()` (grouped as `menus::SHORTCUT_SECTIONS`, the rest under "Other"), with
+  the shortcuts in effect as keycaps in the core's `shortcut_label` order, or "Disabled".
+  Preferences search finds the rows by action title.
+  - **Record.** A click on a row opens an `AdwAlertDialog` that records the next key
+    press: Escape cancels, Backspace removes the shortcut (`set_shortcut(action, None)`),
+    a modifier key alone is ignored. A key controller in the capture phase gets the keys
+    first; `keys::chord` turns the GDK event into a core chord with
+    `KeyChord::from_key_event`. While the dialog is open it asks the compositor to pause
+    the system shortcuts (`gdk::Toplevel::inhibit_system_shortcuts`), else GNOME Shell
+    takes Super+D before kukka sees it; GNOME can ask the user first. A shortcut that
+    `KeyChord::blocks_typing` (a letter without Ctrl, Alt or Super, a plain Enter or
+    arrow) is refused. Without a conflict the dialog calls `ws.set_shortcut` and closes.
+    When another action has the chord (`ws.shortcut_owner`), the dialog names it and
+    offers "Move Here". When GNOME uses the chord, it names the GNOME shortcuts and offers
+    "Remove from GNOME" (all of them) and "Set Anyway".
+  - **Revert.** A row whose shortcuts differ from the defaults
+    (`ShortcutInfo::is_overridden`) has a Revert button (`edit-undo-symbolic`):
+    `ws.revert_shortcut(action)` removes the action's entries from `[keybindings]`,
+    `"unbind"` entries too. All writes keep the comments of the file (see
+    [config.md](config.md#keybindings)).
+  - **GNOME conflicts** (`gnome_keys.rs`). When the window opens, when the page is shown
+    and after a change, a worker thread (`gio::spawn_blocking`) runs the host's
+    `gsettings list-recursively` for the schemas that the Rektangel extension reads:
+    `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`,
+    `org.gnome.mutter.wayland.keybindings`, `org.gnome.shell.keybindings`,
+    `org.gnome.settings-daemon.plugins.media-keys` (also its custom shortcuts) and
+    `org.freedesktop.ibus.panel.emoji`. A schema that the host does not have is left out,
+    so other desktops show no conflicts. Accelerators compare by modifiers and lowercase
+    keyval; `Above_Tab` is the key above Tab in the current layout. The GNOME name is the
+    schema key's summary when this process has the schema ("Hide all normal windows"),
+    else the key name ("Switch to workspace left"). A row with a conflict shows it as
+    its subtitle ("Super+D is used by GNOME: Hide all normal windows") and gets a warning
+    button whose popover has a "Remove from GNOME" button per GNOME setting. So the
+    defaults that GNOME takes are visible: on stock GNOME Ctrl+Alt+Left/Right and
+    Super+Alt+Left/Right switch workspaces, on Ubuntu Super+D shows the desktop.
+  - **Remove from GNOME** writes the host's settings, only after that click: `gsettings
+    get`, then `gsettings set` of the same list without the accelerator, so the other
+    accelerators of that GNOME shortcut stay. For a media-keys `<name>-static` key the
+    `<name>` key is written again, because gnome-settings-daemon applies a change only
+    when `<name>` changes. A toast names what was removed and offers Undo (writes the old
+    list back). Custom shortcuts of GNOME Settings are shown but not changed: the user
+    knows them by name in Settings > Keyboard.
 - **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
   `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
   event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
@@ -416,7 +465,24 @@ sandbox. The agent is a static musl binary, so it runs against any host's libc. 
 not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=dri`,
 `--device=all` (host PTYs), Wayland/X11, `--talk-name=org.freedesktop.Flatpak`
 (`flatpak-spawn --host`) and `--filesystem=xdg-config/kukka:create` (the host's config; the
-core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak). `KUKKA_PTY_NATIVE=1` forces in-sandbox
+core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak).
+
+**GNOME shortcuts from the Flatpak.** The Keyboard Shortcuts page runs
+`flatpak-spawn --host gsettings ...` (plain `gsettings` outside Flatpak). This needs no new
+permission: `--talk-name=org.freedesktop.Flatpak` is there for the host shells, and with it
+the app can already run any command on the host as the user. The page reads GNOME's
+shortcuts with it, and writes one GNOME setting only when the user clicks "Remove from
+GNOME" (or Undo). The other way, dconf access (`--filesystem=xdg-run/dconf`,
+`--filesystem=~/.config/dconf`, `--talk-name=ca.desrt.dconf`,
+`--env=DCONF_USER_CONFIG_DIR=.config/dconf`), is a new and wide permission (write access to
+every desktop setting) and does not work alone: the GNOME runtime has no mutter,
+gnome-shell and gnome-settings-daemon schemas, and the distribution's defaults (Ubuntu's
+Super+D) are in the host's schemas, not in the dconf database. If kukka ever drops the
+host permission, the page can still show kukka's own conflicts, but not GNOME's.
+Verified (2026-11-16) with the installed bundle in the `kukka-linux` container (the
+container is the "host"): the page names `show-desktop` as "Hide all normal windows" (the
+runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
+`['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
@@ -432,8 +498,9 @@ them, everything else lints clean. Deferred while the repository is private.
 - **App id domain**: `dev.kukka.Kukka` implies `kukka.dev`, which must be reachable and
   verifiable by Flathub; otherwise the id becomes `io.github.matti.kukka` (and the macOS
   bundle id, desktop file, D-Bus names and icons follow).
-- **Flathub exceptions**: `--talk-name=org.freedesktop.Flatpak` (shells on the host; Ptyxis
-  and Ghostty have the same exception) and `--filesystem=xdg-config/kukka:create` (the host's
+- **Flathub exceptions**: `--talk-name=org.freedesktop.Flatpak` (shells on the host, and
+  the host's `gsettings` for the shortcut editor; Ptyxis and Ghostty have the same
+  exception) and `--filesystem=xdg-config/kukka:create` (the host's
   config file).
 - **Screenshots**: the AppStream metainfo needs `<screenshots>` with publicly hosted images.
 - **Release metadata**: maintainer contact for the deb (left out on purpose so far).
@@ -464,6 +531,10 @@ COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
 COMPOSITOR=sway KUKKA_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see below
 COMPOSITOR=x11 scripts/linux.sh screenshot x11  # Xvfb + openbox: keys, X selections, ibus, hotkey (## X11)
+COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page: xdotool keys into the
+                                             # record dialog, Revert, Move Here, Backspace, Remove from
+                                             # GNOME (gsettings + dconf in the container); prints
+                                             # "shortcuts-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 
@@ -505,6 +576,14 @@ tab, and a window resize with reflow.
 - Session restore cannot place windows: Wayland lets clients choose only their size.
 - Scaling has been verified on headless sway with the software renderer only; real GPUs
   and GNOME's fractional scaling remain to be checked.
+- The shortcut editor gives an action one shortcut: recording replaces all its shortcuts
+  (Next Tab has three by default). A second shortcut for one action is written in the
+  file. Keypad keys cannot be recorded (the shortcut syntax has no names for them).
+- GNOME conflicts are read when the page opens or is shown, and after a removal; a change
+  in GNOME Settings while the page is open shows after the next of these. Only GNOME
+  schemas are read: KDE, Sway and others show kukka's own conflicts only.
+- The GNOME check compares accelerators by keyval: a GNOME accelerator written with a
+  shifted symbol (`<Control>question`) does not match kukka's `ctrl+shift+/`.
 - The Flatpak shows a pointer that is too large (2x at scale 2) on GNOME 46, for example
   Ubuntu 24.04, when a monitor scale is more than 1. Mutter 46 does not have the cursor-shape
   protocol, and it ignores `wp_viewporter` on cursor surfaces. GTK 4.16 and later load the

@@ -316,6 +316,13 @@ imported: a scheme or quake key you never set stays kukka's default.
 macOS, Ctrl+Shift elsewhere); `"unbind"` removes a default. Shortcut syntax and the action
 list are in [core-api.md](core-api.md#actions).
 
+The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut for
+an action replaces all its shortcuts: it writes `"<shortcut>" = "<action>"` and an
+`"unbind"` entry for each default shortcut that the action does not keep. A shortcut that
+another action has moves to the new action. Revert removes the entries of the action, so
+its defaults apply again. Comments in the file stay: new entries go below the comments at
+the end of the table.
+
 ```toml
 [keybindings]
 "cmd+alt+t" = "new_tab"

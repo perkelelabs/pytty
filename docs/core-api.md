@@ -156,6 +156,28 @@ ws.perform_id("split:right", target_pane) -> Result<bool>   // or perform(Action
 ```
 
 `perform` returns whether it did anything; results that need platform UI arrive as events.
+
+Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspace:
+
+```rust
+ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
+ws.set_shortcut(action, Some(chord))?   // exactly this shortcut; None: no shortcut
+ws.revert_shortcut(action)?             // the defaults again
+ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
+KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
+chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
+```
+
+`set_shortcut` writes `"<chord>" = "<action>"` (not for a default chord of the action) and
+`"unbind"` for each default chord that the action does not keep; an action that had the
+chord loses it (a move). `revert_shortcut` removes the entries whose value is the action
+and the entries of its default chords. Entries are found in any spelling (`Control+T` is
+`ctrl+t`). Both write like `set_config` (comments kept, applied at once,
+`ConfigReloaded`); `ConfigFile::set_keybindings(&[KeybindingEdit])` does the same without
+a workspace, and `shortcuts::set_shortcut_edits` / `revert_shortcut_edits` compute the
+edits. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
+letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
 `KeyChord::key_name()` and `KeyChord::mods` give the parts for native menu key equivalents
 (the key is the character it types, or a W3C code name such as `ArrowLeft` or `F11`).
@@ -194,7 +216,7 @@ tab for `select_tab:N`).
 | `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
-| `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)`; `cmd+/` / `ctrl+shift+/` |
+| `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
 | `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: search `actions(pane)` by title, run with `perform_id`; `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
