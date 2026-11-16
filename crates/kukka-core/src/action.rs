@@ -660,12 +660,8 @@ impl KeyBindings {
     /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere
     /// so plain Ctrl combinations keep reaching the shell.
     pub fn defaults(platform: Platform) -> Self {
-        let table: &[(&str, Action)] = match platform {
-            Platform::MacOs => MAC_DEFAULTS,
-            Platform::Windows | Platform::Linux => PC_DEFAULTS,
-        };
         let mut bindings = Self::default();
-        for (chord, action) in table {
+        for (chord, action) in default_tables(platform).iter().copied().flatten() {
             let chord = chord.parse().expect("default shortcuts parse");
             bindings.bind(chord, *action);
         }
@@ -739,6 +735,16 @@ impl KeyBindings {
     }
 }
 
+/// The default shortcut tables for `platform`, in order. An earlier table wins in menus,
+/// because [`KeyBindings::chord_for`] shows the first chord bound to an action.
+fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Action)]] {
+    match platform {
+        Platform::MacOs => &[MAC_DEFAULTS],
+        Platform::Windows => &[PC_DEFAULTS],
+        Platform::Linux => &[LINUX_DEFAULTS, PC_DEFAULTS],
+    }
+}
+
 const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+n", Action::NewWindow),
     ("cmd+t", Action::NewTab),
@@ -808,6 +814,15 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+f", Action::FindGlobally),
     ("cmd+/", Action::ShowShortcuts),
     ("cmd+q", Action::Quit),
+];
+
+/// Linux only: Super is Cmd on an Apple keyboard, so the splits match macOS. Windows
+/// reserves Win+D for the shell.
+const LINUX_DEFAULTS: &[(&str, Action)] = &[
+    ("super+d", Action::Split(Direction::Right)),
+    ("super+shift+d", Action::Split(Direction::Down)),
+    ("super+alt+right", Action::NextTab),
+    ("super+alt+left", Action::PreviousTab),
 ];
 
 const PC_DEFAULTS: &[(&str, Action)] = &[
@@ -950,16 +965,12 @@ mod tests {
 
     #[test]
     fn every_default_parses_and_is_unique() {
-        for platform in [Platform::MacOs, Platform::Linux] {
-            let table = if platform == Platform::MacOs {
-                MAC_DEFAULTS
-            } else {
-                PC_DEFAULTS
-            };
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let count: usize = default_tables(platform).iter().map(|t| t.len()).sum();
             let bindings = KeyBindings::defaults(platform);
             assert_eq!(
                 bindings.iter().count(),
-                table.len(),
+                count,
                 "{platform:?} has duplicate chords"
             );
         }
@@ -990,6 +1001,78 @@ mod tests {
         assert_eq!(bindings.lookup(&caps), Some(Action::NewTab));
         let plain = KeyEvent::text(KeyCode::KeyT, Mods::empty(), "t");
         assert_eq!(bindings.lookup(&plain), None);
+    }
+
+    #[test]
+    fn super_alt_arrows_switch_tabs_on_linux_only() {
+        let super_alt = Mods::SUPER | Mods::ALT;
+        let ctrl_alt = Mods::CTRL | Mods::ALT;
+        let press =
+            |bindings: &KeyBindings, code, mods| bindings.lookup(&KeyEvent::press(code, mods));
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        assert_eq!(
+            press(&linux, KeyCode::ArrowLeft, super_alt),
+            Some(Action::PreviousTab)
+        );
+        assert_eq!(
+            press(&linux, KeyCode::ArrowRight, super_alt),
+            Some(Action::NextTab)
+        );
+        let shown = |action| linux.chord_for(action).unwrap().label(Platform::Linux);
+        assert_eq!(shown(Action::NextTab), "Alt+Super+Right");
+        assert_eq!(shown(Action::PreviousTab), "Alt+Super+Left");
+
+        let windows = KeyBindings::defaults(Platform::Windows);
+        assert_eq!(press(&windows, KeyCode::ArrowLeft, super_alt), None);
+        assert_eq!(press(&windows, KeyCode::ArrowRight, super_alt), None);
+        let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
+        assert_eq!(shown(Action::NextTab), "Ctrl+Page Down");
+        assert_eq!(shown(Action::PreviousTab), "Ctrl+Page Up");
+
+        for bindings in [&linux, &windows] {
+            assert_eq!(
+                press(bindings, KeyCode::ArrowUp, ctrl_alt),
+                Some(Action::FocusPane(Direction::Up))
+            );
+            assert_eq!(
+                press(bindings, KeyCode::ArrowDown, ctrl_alt),
+                Some(Action::FocusPane(Direction::Down))
+            );
+        }
+        // On macOS, super+alt+arrows (cmd+alt) focus panes, as in iTerm2.
+        let mac = KeyBindings::defaults(Platform::MacOs);
+        let left = KeyEvent::press(KeyCode::ArrowLeft, super_alt);
+        assert_eq!(mac.lookup(&left), Some(Action::FocusPane(Direction::Left)));
+    }
+
+    #[test]
+    fn super_d_splits_on_linux_only() {
+        let right = Action::Split(Direction::Right);
+        let down = Action::Split(Direction::Down);
+        let super_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d");
+        let super_shift_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER | Mods::SHIFT, "d");
+        let ctrl_shift_o = KeyEvent::text(KeyCode::KeyO, Mods::CTRL | Mods::SHIFT, "o");
+        let ctrl_shift_e = KeyEvent::text(KeyCode::KeyE, Mods::CTRL | Mods::SHIFT, "e");
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        assert_eq!(linux.lookup(&super_d), Some(right));
+        assert_eq!(linux.lookup(&super_shift_d), Some(down));
+        assert_eq!(linux.lookup(&ctrl_shift_o), Some(right));
+        assert_eq!(linux.lookup(&ctrl_shift_e), Some(down));
+        let shown = |action| linux.chord_for(action).unwrap().label(Platform::Linux);
+        assert_eq!(shown(right), "Super+D");
+        assert_eq!(shown(down), "Shift+Super+D");
+
+        // Windows keeps Win+D for the shell.
+        let windows = KeyBindings::defaults(Platform::Windows);
+        assert_eq!(windows.lookup(&super_d), None);
+        assert_eq!(windows.lookup(&super_shift_d), None);
+        assert_eq!(windows.lookup(&ctrl_shift_o), Some(right));
+        assert_eq!(windows.lookup(&ctrl_shift_e), Some(down));
+        let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
+        assert_eq!(shown(right), "Ctrl+Shift+O");
+        assert_eq!(shown(down), "Ctrl+Shift+E");
     }
 
     #[test]

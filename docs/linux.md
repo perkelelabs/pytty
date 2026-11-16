@@ -225,6 +225,16 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
   accelerators; a window-level key controller does the same lookup when focus is outside a
   terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
+- **Super shortcuts.** Only on Linux, Super+D splits right and Super+Shift+D splits down,
+  as Cmd+D and Cmd+Shift+D do on macOS (Super is the Cmd key on an Apple keyboard).
+  Super+Alt+Right and Super+Alt+Left select the next and previous tab. The Ctrl-based
+  chords (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab) also stay. Menus, the palette and
+  Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so kukka never gets it:
+  - Ubuntu: the `ubuntu-settings` package binds Super+D, Ctrl+Super+D and Ctrl+Alt+D to
+    "Hide all normal windows" (`show-desktop`). Remove `<Super>d` from it:
+    `gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Primary><Super>d', '<Primary><Alt>d']"`
+  - KDE Plasma: Meta+D is "Peek at Desktop". Remove it in System Settings, Shortcuts.
+  - Upstream GNOME (for example Fedora) does not bind Super+D.
 - **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
   `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
   event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
