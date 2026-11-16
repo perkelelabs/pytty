@@ -15,6 +15,7 @@ pub mod links;
 pub mod palette;
 pub mod session;
 pub mod shell_integration;
+pub mod shortcuts;
 pub mod status;
 pub mod theme;
 mod timestamps;
@@ -46,6 +47,7 @@ pub use session::{
     Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result, SelectionRange, Session,
     SessionConfig, Wakeup,
 };
+pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{

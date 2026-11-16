@@ -605,6 +605,44 @@ impl KeyChord {
         }
     }
 
+    /// True when the shortcut takes a key that programs in the terminal need: a key that
+    /// types text without Ctrl, Alt or Super (`a`, `shift+a`, `space`), or a plain Enter,
+    /// Tab, arrow or other named key. Function keys and Shift with a named key
+    /// (`shift+page_up`) do not block typing. A settings window refuses these shortcuts.
+    pub fn blocks_typing(&self) -> bool {
+        if self.mods.intersects(Mods::CTRL | Mods::ALT | Mods::SUPER) {
+            return false;
+        }
+        match self.key {
+            Key::Char(_) => true,
+            Key::Code(code) => self.mods.is_empty() && !is_function_key(code),
+        }
+    }
+
+    /// The shortcut a key press makes, for recording a new shortcut in a settings window.
+    /// `None` for a modifier key alone, a release, a key that composes text with the input
+    /// method, and a key that the shortcut syntax cannot write (keypad keys). A letter of a
+    /// non-Latin layout gives the US letter of its key, as [`KeyBindings::lookup`] matches it.
+    pub fn from_key_event(event: &KeyEvent) -> Option<KeyChord> {
+        if event.action == KeyAction::Release || event.composing || is_modifier(event.code) {
+            return None;
+        }
+        let typed = event
+            .unshifted
+            .filter(|c| !c.is_control())
+            .map(|c| c.to_lowercase().next().unwrap_or(c));
+        let key = match typed {
+            Some(c) if c.is_ascii() => Key::Char(c),
+            Some(c) => Key::Char(latin_fallback(event.code).unwrap_or(c)),
+            None => Key::Code(event.code),
+        };
+        let chord = KeyChord {
+            mods: event.mods.binding_mods(),
+            key,
+        };
+        (chord.to_string().parse() == Ok(chord)).then_some(chord)
+    }
+
     /// The key as plain data: the character it types, or its W3C code name for named keys
     /// (`"ArrowLeft"`, `"F11"`). For building native menu key equivalents.
     pub fn key_name(&self) -> String {
@@ -613,6 +651,28 @@ impl KeyChord {
             Key::Code(code) => code.w3c().to_owned(),
         }
     }
+}
+
+fn is_function_key(code: KeyCode) -> bool {
+    code.w3c()
+        .strip_prefix('F')
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+fn is_modifier(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::ShiftLeft
+            | KeyCode::ShiftRight
+            | KeyCode::ControlLeft
+            | KeyCode::ControlRight
+            | KeyCode::AltLeft
+            | KeyCode::AltRight
+            | KeyCode::MetaLeft
+            | KeyCode::MetaRight
+            | KeyCode::CapsLock
+            | KeyCode::Fn
+    )
 }
 
 /// The ASCII character a letter or digit key types on a US layout, so shortcuts keep
@@ -711,6 +771,11 @@ impl KeyBindings {
             .into_iter()
             .flatten()
             .find_map(|key| self.map.get(&KeyChord { mods, key }).copied())
+    }
+
+    /// The action bound to `chord`, if any.
+    pub fn action_for(&self, chord: &KeyChord) -> Option<Action> {
+        self.map.get(chord).copied()
     }
 
     /// Every chord bound to `action`, in definition order.
@@ -1073,6 +1138,96 @@ mod tests {
         let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
         assert_eq!(shown(right), "Ctrl+Shift+O");
         assert_eq!(shown(down), "Ctrl+Shift+E");
+    }
+
+    #[test]
+    fn chords_from_key_presses() {
+        let chord = |event: &KeyEvent| KeyChord::from_key_event(event).map(|c| c.to_string());
+        let press = |code, mods, unshifted| KeyEvent {
+            unshifted,
+            ..KeyEvent::press(code, mods)
+        };
+        assert_eq!(
+            chord(&KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d")).as_deref(),
+            Some("super+d")
+        );
+        assert_eq!(
+            chord(&press(
+                KeyCode::KeyD,
+                Mods::SUPER | Mods::SHIFT | Mods::CAPS_LOCK,
+                Some('d')
+            ))
+            .as_deref(),
+            Some("shift+super+d"),
+            "Shift stays a modifier and Caps Lock is dropped"
+        );
+        assert_eq!(
+            chord(&KeyEvent::press(KeyCode::Enter, Mods::CTRL)).as_deref(),
+            Some("ctrl+enter")
+        );
+        assert_eq!(
+            chord(&press(KeyCode::KeyD, Mods::CTRL, Some('\u{432}'))).as_deref(),
+            Some("ctrl+d"),
+            "a Cyrillic layout records the US letter"
+        );
+        assert_eq!(
+            chord(&press(KeyCode::Quote, Mods::CTRL, Some('\u{e4}'))).as_deref(),
+            Some("ctrl+\u{e4}")
+        );
+        assert_eq!(
+            chord(&press(KeyCode::Space, Mods::CTRL | Mods::SHIFT, Some(' '))).as_deref(),
+            Some("ctrl+shift+space")
+        );
+        for modifier in [KeyCode::ShiftLeft, KeyCode::MetaLeft, KeyCode::ControlRight] {
+            assert_eq!(chord(&KeyEvent::press(modifier, Mods::SHIFT)), None);
+        }
+        assert_eq!(
+            chord(&KeyEvent::press(KeyCode::Numpad1, Mods::CTRL)),
+            None,
+            "the syntax has no keypad keys"
+        );
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d")
+        };
+        assert_eq!(chord(&release), None);
+    }
+
+    #[test]
+    fn shortcuts_that_take_keys_from_the_terminal() {
+        let blocks = |text: &str| text.parse::<KeyChord>().unwrap().blocks_typing();
+        for text in ["a", "shift+a", "space", "shift+space", "enter", "tab", "up"] {
+            assert!(blocks(text), "{text}");
+        }
+        for text in [
+            "f3",
+            "shift+f3",
+            "shift+page_up",
+            "shift+insert",
+            "ctrl+a",
+            "alt+1",
+            "super+d",
+            "ctrl+enter",
+        ] {
+            assert!(!blocks(text), "{text}");
+        }
+        assert!(
+            KeyBindings::defaults(Platform::Linux)
+                .iter()
+                .chain(KeyBindings::defaults(Platform::MacOs).iter())
+                .all(|(chord, _)| !chord.blocks_typing())
+        );
+    }
+
+    #[test]
+    fn a_recorded_chord_matches_its_key_press() {
+        let event = KeyEvent::text(KeyCode::KeyK, Mods::CTRL | Mods::ALT, "k");
+        let chord = KeyChord::from_key_event(&event).unwrap();
+        let mut bindings = KeyBindings::default();
+        bindings.bind(chord, Action::Quit);
+        assert_eq!(bindings.lookup(&event), Some(Action::Quit));
+        assert_eq!(bindings.action_for(&chord), Some(Action::Quit));
+        assert_eq!(bindings.action_for(&"ctrl+j".parse().unwrap()), None);
     }
 
     #[test]

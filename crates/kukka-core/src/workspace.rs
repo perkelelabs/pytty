@@ -34,6 +34,7 @@ use crate::layout::{
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::shortcuts::{self, ShortcutInfo};
 
 /// What a notification is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -379,6 +380,50 @@ impl Workspace {
     ) -> std::result::Result<(), ConfigError> {
         let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
         let config = file.set(key, value)?;
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// Every action with its shortcuts in effect and its platform defaults, for a shortcut
+    /// editor.
+    pub fn shortcuts(&self) -> Vec<ShortcutInfo> {
+        self.config.shortcuts(self.platform)
+    }
+
+    /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.
+    pub fn shortcut_owner(&self, chord: &KeyChord) -> Option<Action> {
+        self.bindings.action_for(chord)
+    }
+
+    /// Give `action` exactly `chord` as its shortcut (`None`: no shortcut) in the config
+    /// file's `[keybindings]`, and apply it now like [`Workspace::set_config`]. Another
+    /// action that has `chord` loses it.
+    pub fn set_shortcut(
+        &mut self,
+        action: Action,
+        chord: Option<KeyChord>,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits =
+            shortcuts::set_shortcut_edits(&self.config.keybindings, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Give `action` its default shortcuts again: its entries in `[keybindings]` go.
+    pub fn revert_shortcut(&mut self, action: Action) -> std::result::Result<(), ConfigError> {
+        let edits =
+            shortcuts::revert_shortcut_edits(&self.config.keybindings, self.platform, action);
+        self.write_keybindings(&edits)
+    }
+
+    fn write_keybindings(
+        &mut self,
+        edits: &[shortcuts::KeybindingEdit],
+    ) -> std::result::Result<(), ConfigError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = file.set_keybindings(edits)?;
         self.apply_config(Ok(config));
         Ok(())
     }
@@ -2542,6 +2587,50 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. })),
             "{events:?}"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_and_revert_a_shortcut_in_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("kukka-set-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "# mine\n[keybindings]\n\"f5\" = \"copy\"\n").unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let new_tab = |ws: &Workspace| {
+            ws.shortcuts()
+                .into_iter()
+                .find(|s| s.action == Action::NewTab)
+                .unwrap()
+        };
+        let chord: KeyChord = "f5".parse().unwrap();
+        assert_eq!(ws.shortcut_owner(&chord), Some(Action::Copy));
+
+        ws.set_shortcut(Action::NewTab, Some(chord)).unwrap();
+
+        assert_eq!(ws.shortcut_owner(&chord), Some(Action::NewTab));
+        assert_eq!(new_tab(&ws).chords, vec![chord]);
+        assert!(new_tab(&ws).is_overridden());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mine\n[keybindings]\n\"f5\" = \"new_tab\"\n\"ctrl+shift+t\" = \"unbind\"\n"
+        );
+        assert!(
+            ws.poll_events()
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. }))
+        );
+
+        ws.revert_shortcut(Action::NewTab).unwrap();
+
+        assert!(!new_tab(&ws).is_overridden());
+        assert_eq!(ws.shortcut_owner(&chord), None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mine\n[keybindings]\n"
         );
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);

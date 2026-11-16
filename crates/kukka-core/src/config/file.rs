@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 use super::schema::validate;
 use super::{Config, ConfigError, ConfigValue, OptionKind, TEMPLATE, schemes};
+use crate::shortcuts::KeybindingEdit;
 
 /// The config file. Cheap to clone; clones share what was last read or written, which is
 /// how the watcher skips changes that leave the text as it was, including kukka's own
@@ -80,6 +81,40 @@ impl ConfigFile {
             schemes::find_scheme(name, Some(&self.themes_dir())).map_err(invalid)?;
         }
 
+        let keys: Vec<&str> = key.split('.').collect();
+        self.edit_document(|doc| edit(doc, &keys, value.to_toml()).map_err(invalid))
+    }
+
+    /// Change entries of `[keybindings]` (see [`crate::shortcuts`]) like [`ConfigFile::set`]
+    /// changes an option: comments and formatting stay, and the whole file must still load.
+    /// A new entry goes below the comments that end the table.
+    pub fn set_keybindings(&self, edits: &[KeybindingEdit]) -> Result<Config, ConfigError> {
+        self.edit_document(|doc| {
+            for change in edits {
+                let value = change.action.as_deref().map(toml_edit::Value::from);
+                let keys = ["keybindings", change.chord.as_str()];
+                let new = value.is_some() && !has_keybinding(doc, &change.chord);
+                if value.is_none() {
+                    keep_comments_of(doc, &keys);
+                }
+                edit(doc, &keys, value).map_err(|message| ConfigError::Invalid {
+                    key: "keybindings".to_owned(),
+                    message,
+                })?;
+                if new {
+                    move_trailing_comments_to(doc, &keys);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Read the file (the template when it is missing), change it with `change`, check that
+    /// it loads, and write it.
+    fn edit_document(
+        &self,
+        change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError>,
+    ) -> Result<Config, ConfigError> {
         let mut seen = self.seen.lock();
         let current = self.read()?;
         let original = current.as_deref().unwrap_or(TEMPLATE);
@@ -90,8 +125,7 @@ impl ConfigFile {
                         .in_file(Some(&self.path)),
                 )
             })?;
-        let keys: Vec<&str> = key.split('.').collect();
-        edit(&mut doc, &keys, value.to_toml()).map_err(invalid)?;
+        change(&mut doc)?;
         let text = doc.to_string();
         let config = self.parse(Some(&text))?;
         write_atomically(&self.path, &text)?;
@@ -265,6 +299,97 @@ pub(crate) fn edit(
     Ok(())
 }
 
+fn has_keybinding(doc: &toml_edit::DocumentMut, chord: &str) -> bool {
+    doc.get("keybindings")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|table| table.contains_key(chord))
+}
+
+/// Comments at the end of the file belong to the last table (the template ends with the
+/// commented `[keybindings]`). A key added to that table goes below them, not above.
+fn move_trailing_comments_to(doc: &mut toml_edit::DocumentMut, keys: &[&str; 2]) {
+    let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+    if trailing.trim().is_empty() {
+        return;
+    }
+    let last = doc
+        .as_table()
+        .iter()
+        .filter_map(|(name, item)| Some((name, item.as_table()?.position()?)))
+        .max_by_key(|(_, position)| *position)
+        .map(|(name, _)| name.to_owned());
+    if last.as_deref() != Some(keys[0]) {
+        return;
+    }
+    let Some(table) = doc.get_mut(keys[0]).and_then(toml_edit::Item::as_table_mut) else {
+        return;
+    };
+    let Some(mut key) = table.key_mut(keys[1]) else {
+        return;
+    };
+    key.leaf_decor_mut().set_prefix(trailing);
+    doc.set_trailing("");
+}
+
+/// Before the key `keys` goes: the comments above it go above the key after it, or above
+/// the next table, or to the end of the file when its table is the last one.
+fn keep_comments_of(doc: &mut toml_edit::DocumentMut, keys: &[&str; 2]) {
+    let [table_name, key] = *keys;
+    let next_table = following_table(doc, table_name);
+    let Some(table) = doc
+        .get_mut(table_name)
+        .and_then(toml_edit::Item::as_table_mut)
+    else {
+        return;
+    };
+    let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
+    let Some(index) = names.iter().position(|name| name == key) else {
+        return;
+    };
+    let comments = table
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .filter(|p| p.contains('#'))
+        .map(str::to_owned);
+    let Some(comments) = comments else { return };
+    let prepend = |old: Option<&toml_edit::RawString>| {
+        format!(
+            "{comments}{}",
+            old.and_then(|o| o.as_str()).unwrap_or_default()
+        )
+    };
+    if let Some(next) = names.get(index + 1) {
+        if let Some(mut next) = table.key_mut(next) {
+            let prefix = prepend(next.leaf_decor().prefix());
+            next.leaf_decor_mut().set_prefix(prefix);
+        }
+    } else if let Some(next_table) = next_table {
+        if let Some(next) = doc
+            .get_mut(&next_table)
+            .and_then(toml_edit::Item::as_table_mut)
+        {
+            let prefix = prepend(next.decor().prefix());
+            next.decor_mut().set_prefix(prefix);
+        }
+    } else {
+        let trailing = prepend(Some(doc.trailing()));
+        doc.set_trailing(trailing);
+    }
+}
+
+/// The name of the table after table `name` in the file.
+fn following_table(doc: &toml_edit::DocumentMut, name: &str) -> Option<String> {
+    let mut tables: Vec<(isize, &str)> = doc
+        .as_table()
+        .iter()
+        .filter_map(|(n, item)| Some((item.as_table()?.position()?, n)))
+        .collect();
+    tables.sort();
+    let index = tables.iter().position(|(_, n)| *n == name)?;
+    tables.get(index + 1).map(|(_, n)| (*n).to_owned())
+}
+
 /// A top-level key is written above the first table. When it is the only one, move the
 /// comments that open the file (they sat above that table) above the key, so the file
 /// still starts with them.
@@ -353,6 +478,43 @@ mod tests {
             text,
             "# mine\n[font]\nsize = 14.5   # small\n\n[window]\nblur = true\n\n[hotkey]\nposition = \"bottom\"\n",
             "a removed key takes its comment along"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_keybindings_keeps_comments_and_adds_below_them() {
+        let dir = temp_dir("set-keybindings");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[font]\nsize = 12.0\n\n[keybindings]\n\"alt+x\" = \"copy\"  # mine\n# actions: copy paste\n",
+        )
+        .unwrap();
+        let file = ConfigFile::new(path.clone());
+        let edit = |chord: &str, action: Option<&str>| KeybindingEdit {
+            chord: chord.to_owned(),
+            action: action.map(str::to_owned),
+        };
+        let config = file
+            .set_keybindings(&[
+                edit("alt+x", Some("paste")),
+                edit("super+d", Some("unbind")),
+            ])
+            .unwrap();
+        assert_eq!(
+            config.keybindings.get("super+d").map(String::as_str),
+            Some("unbind")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[font]\nsize = 12.0\n\n[keybindings]\n\"alt+x\" = \"paste\"  # mine\n# actions: copy paste\n\"super+d\" = \"unbind\"\n"
+        );
+        file.set_keybindings(&[edit("alt+x", None), edit("super+d", None)])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[font]\nsize = 12.0\n\n[keybindings]\n# actions: copy paste\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
