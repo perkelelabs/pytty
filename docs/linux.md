@@ -244,9 +244,14 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `AdwShortcutsDialog`, which cannot hold buttons. One `AdwActionRow` per action of
   `ws.shortcuts()` (grouped as `menus::SHORTCUT_SECTIONS`, the rest under "Other"), with
   the shortcuts in effect as keycaps in the core's `shortcut_label` order, or "Disabled".
-  Preferences search finds the rows by action title.
+  The first one is the shown shortcut (the one that menus show). Preferences search finds
+  the rows by action title. At the top, a small selectable label gives the config file
+  path (`ws.config_path()`, inside Flatpak the host's file) with a button that runs
+  `open_config`, and tells that more than one shortcut for an action goes in
+  `[keybindings]` there.
   - **Record.** A click on a row opens an `AdwAlertDialog` that records the next key
-    press: Escape cancels, Backspace removes the shortcut (`set_shortcut(action, None)`),
+    press and replaces only the shown shortcut; the other shortcuts of the action stay.
+    Escape cancels, Backspace removes the shown shortcut (`set_shortcut(action, None)`),
     a modifier key alone is ignored. A key controller in the capture phase gets the keys
     first; `keys::chord` turns the GDK event into a core chord with
     `KeyChord::from_key_event`. While the dialog is open it asks the compositor to pause
@@ -255,12 +260,12 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
     `KeyChord::blocks_typing` (a letter without Ctrl, Alt or Super, a plain Enter or
     arrow) is refused. Without a conflict the dialog calls `ws.set_shortcut` and closes.
     When another action has the chord (`ws.shortcut_owner`), the dialog names it and
-    offers "Move Here". When GNOME uses the chord, it names the GNOME shortcuts and offers
+    offers "Move Here", which moves only that chord. When GNOME uses the chord, it names the GNOME shortcuts and offers
     "Remove from GNOME" (all of them) and "Set Anyway".
   - **Revert.** A row whose shortcuts differ from the defaults
     (`ShortcutInfo::is_overridden`) has a Revert button (`edit-undo-symbolic`):
     `ws.revert_shortcut(action)` removes the action's entries from `[keybindings]`,
-    `"unbind"` entries too. All writes keep the comments of the file (see
+    `"unbind"` entries too, so all its defaults come back. All writes keep the comments of the file (see
     [config.md](config.md#keybindings)).
   - **GNOME conflicts** (`gnome_keys.rs`). When the window opens, when the page is shown
     and after a change, a worker thread (`gio::spawn_blocking`) runs the host's
@@ -576,9 +581,9 @@ tab, and a window resize with reflow.
 - Session restore cannot place windows: Wayland lets clients choose only their size.
 - Scaling has been verified on headless sway with the software renderer only; real GPUs
   and GNOME's fractional scaling remain to be checked.
-- The shortcut editor gives an action one shortcut: recording replaces all its shortcuts
-  (Next Tab has three by default). A second shortcut for one action is written in the
-  file. Keypad keys cannot be recorded (the shortcut syntax has no names for them).
+- The shortcut editor changes only the shown (first) shortcut of an action. A second
+  shortcut for one action is written in the file. Keypad keys cannot be recorded (the
+  shortcut syntax has no names for them).
 - GNOME conflicts are read when the page opens or is shown, and after a removal; a change
   in GNOME Settings while the page is open shows after the next of these. Only GNOME
   schemas are read: KDE, Sway and others show kukka's own conflicts only.

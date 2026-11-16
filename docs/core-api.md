@@ -161,17 +161,21 @@ Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspa
 
 ```rust
 ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
-ws.set_shortcut(action, Some(chord))?   // exactly this shortcut; None: no shortcut
+ws.set_shortcut(action, Some(chord))?   // replace the shown chord; None: remove it
 ws.revert_shortcut(action)?             // the defaults again
 ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
 KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
 chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
 ```
 
-`set_shortcut` writes `"<chord>" = "<action>"` (not for a default chord of the action) and
-`"unbind"` for each default chord that the action does not keep; an action that had the
-chord loses it (a move). `revert_shortcut` removes the entries whose value is the action
-and the entries of its default chords. Entries are found in any spelling (`Control+T` is
+The shown chord is the first of `chords` (`KeyBindings::chord_for`, what menus show).
+`[keybindings]` applies in file order, and a chord from the config comes before the
+defaults, a later entry before an earlier one. `set_shortcut` replaces only the shown
+chord: it removes the entries for it, writes `"unbind"` when it is a default chord, and
+writes `"<chord>" = "<action>"` at the end of the table (also for a default chord of the
+action), so the new chord is shown. The other chords of the action stay; an action that
+had the chord loses only that chord (a move). `revert_shortcut` removes the entries whose
+value is the action and the entries of its default chords, so all defaults come back. Entries are found in any spelling (`Control+T` is
 `ctrl+t`). Both write like `set_config` (comments kept, applied at once,
 `ConfigReloaded`); `ConfigFile::set_keybindings(&[KeybindingEdit])` does the same without
 a workspace, and `shortcuts::set_shortcut_edits` / `revert_shortcut_edits` compute the
