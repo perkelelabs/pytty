@@ -79,6 +79,15 @@ AdwWindow "Preferences"                       one at a time; the action presents
 Escape in Preferences closes the search first, then goes back from a scheme page, then
 closes the window.
 
+Search in Preferences finds the option rows and the rows of the Keyboard Shortcuts page by
+title, page and section. A click on a result (`Prefs::reveal`) closes the search, shows the
+page of the row and gives the focus to the row, and the page scrolls to the focus row. The
+scroll uses the position of the row, which the page gets in its layout: a page that was
+never shown in this window has no position yet, and a hidden page keeps its old positions
+when the window size changes. Thus the row gets the focus after the next frame
+(`after-paint` of the frame clock), not at once. For a list option (an expander row) the
+page scrolls to its header, so its items can be below the visible part.
+
 ## Configuration
 
 - **Preferences are generated from the schema.** `ws.config().options()` lists every option
@@ -607,6 +616,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot lists  # list options of the preferen
                                              # items, Enter, Tab to Remove, a reload while an
                                              # item is typed, all Features removed;
                                              # prints "lists-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
+                                             # result scrolls the row into view (a new window,
+                                             # a shown page, Keyboard Shortcuts, a list option,
+                                             # a resized window, the narrow layout); prints
+                                             # "search-scroll-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 

@@ -23,9 +23,11 @@
 //! | `prefs <page>` / `prefs scheme:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, search results or the narrow layout's page list in the open preferences window |
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
+//! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
@@ -240,6 +242,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "prefs" => preferences::debug_show(arg),
+            "prefs-close" => preferences::debug_window().iter().for_each(|p| p.close()),
             "prefs-row" => match preferences_row(arg) {
                 Some(row) => {
                     if let Some(row) = row.downcast_ref::<adw::ButtonRow>() {
@@ -256,6 +259,21 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
+            "prefs-in-view" => {
+                let (what, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let stem = screenshot
+                    .and_then(|path| path.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let result = match preferences_row(title) {
+                    Some(row) => in_view(&row),
+                    None => Err("no mapped row".into()),
+                };
+                match result {
+                    Ok(detail) => eprintln!("{stem}-check {what}: ok ({detail})"),
+                    Err(detail) => eprintln!("{stem}-check {what}: FAIL ({detail})"),
+                }
+            }
             "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" => {
                 let what = step.trim_start_matches("shortcut-");
                 if !preferences::debug_shortcut_click(arg, what) {
@@ -305,6 +323,35 @@ fn preferences_row(title: &str) -> Option<gtk::Widget> {
     match found.downcast_ref::<adw::ButtonContent>() {
         Some(content) => content.parent(),
         None => Some(found),
+    }
+}
+
+/// Whether `row` is in the visible part of its scrolled window. When the focus is in the
+/// row, the focus widget is measured (the header of an expander row, which is what the
+/// page scrolls to). A widget taller than the view needs only its top part in view. The
+/// text gives the positions in the view.
+fn in_view(row: &gtk::Widget) -> Result<String, String> {
+    let scrolled = row
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .ok_or("no scrolled window")?;
+    let focus = gtk::prelude::RootExt::focus(&row.root().ok_or("no root")?)
+        .filter(|focus| focus == row || focus.is_ancestor(row));
+    let bounds = focus
+        .as_ref()
+        .unwrap_or(row)
+        .compute_bounds(&scrolled)
+        .ok_or("no bounds in the scrolled window")?;
+    let view = scrolled.height() as f32;
+    let (top, height) = (bounds.y(), bounds.height());
+    let measured = if focus.is_some() { "focus" } else { "row" };
+    let detail = format!(
+        "{measured} {top:.0}..{:.0}, view 0..{view:.0}",
+        top + height
+    );
+    if height > 0.0 && top >= 0.0 && top + height.min(view) <= view {
+        Ok(detail)
+    } else {
+        Err(detail)
     }
 }
 
