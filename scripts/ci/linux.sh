@@ -92,7 +92,7 @@ step_screenshots() {
     case $name in
       quick | download) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
-      x11) vars=(COMPOSITOR=x11) ;;
+      x11 | lists) vars=(COMPOSITOR=x11) ;;
       a11y) vars+=(GTK_A11Y=atspi) ;;
       prefs) style=light ;;
     esac
