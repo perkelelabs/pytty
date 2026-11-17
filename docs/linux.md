@@ -103,8 +103,11 @@ closes the window.
   item of the file: a comma or a space does not divide it. The list is written when an item
   is applied (Enter or the apply button) and when an item is removed, not while the user
   types, because a write is applied at once. Items are trimmed, an item without text is
-  removed, and an empty list removes the key (`ConfigValue::Unset`), so the option has its
-  default again. An item that is not applied is not written when another item is applied.
+  removed. An empty list removes the key (`ConfigValue::Unset`) when the default of the
+  option is an empty list. When the default has items (`shell_integration.features`), an
+  empty list writes `[]`, because without the key the default items apply again. A `[]` in
+  the file shows as an empty list, not as the default items. An item that is not applied
+  is not written when another item is applied.
   On a refresh the editor compares the list of the config with the list that it shows, and
   it builds the item rows again only when the two are different. Thus its own writes and
   changes of other options keep the focus and a half-typed item. A change of the same list
@@ -567,7 +570,8 @@ COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page:
                                              # "shortcuts-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot lists  # list options of the preferences: xdotool types
                                              # items, Enter, Tab to Remove, a reload while an
-                                             # item is typed; prints "lists-check <name>: ok|FAIL"
+                                             # item is typed, all Features removed;
+                                             # prints "lists-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 

@@ -58,4 +58,19 @@ exec sleep 0.5
 prefs-row Command
 exec sleep 0.3
 shot search-jump
+# A list whose default has items (Features): the removal of all items writes `[]`, because
+# without the key the default items apply again.
+prefs other
+prefs-focus Item 4
+shot features-default
+prefs-focus Item 1
+exec for i in 1 2 3 4; do xdotool key Tab && xdotool key space && sleep 0.3; done
+exec c=~/.config/kukka/config.toml; sed -n '/^\[shell_integration\]/,/^\[/p' $c | grep -q '^features = \[\]$' && echo "lists-check remove-all-default: ok" || { echo "lists-check remove-all-default: FAIL"; cat $c; }
+do reload_config
+prefs-focus Features
+shot features-empty
+# The rows are empty after the reload: a new item is the only item.
+prefs-row Add
+exec xdotool type --delay 5 'cwd' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; sed -n '/^\[shell_integration\]/,/^\[/p' $c | grep -q '^features = \["cwd"\]$' && echo "lists-check empty-default-shown: ok" || { echo "lists-check empty-default-shown: FAIL"; cat $c; }
 exec echo "final config:"; cat ~/.config/kukka/config.toml

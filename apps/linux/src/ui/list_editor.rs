@@ -22,6 +22,7 @@ struct Item {
 pub struct ListEditor {
     pub row: adw::ExpanderRow,
     key: String,
+    default: ConfigValue,
     count: gtk::Label,
     add: adw::ButtonRow,
     items: RefCell<Vec<Item>>,
@@ -47,6 +48,7 @@ impl ListEditor {
         let editor = Rc::new(Self {
             row,
             key: option.key.clone(),
+            default: option.default.clone(),
             count,
             add,
             items: RefCell::default(),
@@ -167,7 +169,7 @@ impl ListEditor {
             .iter()
             .map(|i| i.applied.clone())
             .collect();
-        let value = list_value(&applied);
+        let value = list_value(&applied, &self.default);
         let items = list_items(&value);
         if items != *self.shown.borrow() {
             self.set_shown(items);
@@ -189,14 +191,15 @@ fn list_items(value: &ConfigValue) -> Vec<String> {
 }
 
 /// The value to write for `items`: each item trimmed, empty items left out. An empty list
-/// removes the option from the file.
-fn list_value(items: &[String]) -> ConfigValue {
+/// removes the option from the file, unless the `default` of the option has items: the
+/// file then gets `[]`, because without the key the default items apply again.
+fn list_value(items: &[String], default: &ConfigValue) -> ConfigValue {
     let items: Vec<String> = items
         .iter()
         .map(|item| item.trim().to_owned())
         .filter(|item| !item.is_empty())
         .collect();
-    if items.is_empty() {
+    if items.is_empty() && list_items(default).is_empty() {
         ConfigValue::Unset
     } else {
         ConfigValue::List(items)
@@ -218,6 +221,9 @@ mod tests {
 
     use super::*;
 
+    /// The default of an option such as `terminal.command`.
+    const NO_ITEMS: ConfigValue = ConfigValue::List(Vec::new());
+
     fn items(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -225,7 +231,7 @@ mod tests {
     #[test]
     fn keeps_the_items_in_order() {
         assert_eq!(
-            list_value(&items(&["/bin/zsh", "-l"])),
+            list_value(&items(&["/bin/zsh", "-l"]), &NO_ITEMS),
             ConfigValue::List(items(&["/bin/zsh", "-l"]))
         );
     }
@@ -233,7 +239,7 @@ mod tests {
     #[test]
     fn keeps_an_item_with_a_comma_or_a_space_as_one_item() {
         assert_eq!(
-            list_value(&items(&["a, b", "My Font"])),
+            list_value(&items(&["a, b", "My Font"]), &NO_ITEMS),
             ConfigValue::List(items(&["a, b", "My Font"]))
         );
     }
@@ -241,15 +247,27 @@ mod tests {
     #[test]
     fn trims_items_and_drops_empty_items() {
         assert_eq!(
-            list_value(&items(&["  /bin/zsh ", "", "   ", "-l"])),
+            list_value(&items(&["  /bin/zsh ", "", "   ", "-l"]), &NO_ITEMS),
             ConfigValue::List(items(&["/bin/zsh", "-l"]))
         );
     }
 
     #[test]
-    fn writes_unset_for_a_list_without_items() {
-        assert_eq!(list_value(&[]), ConfigValue::Unset);
-        assert_eq!(list_value(&items(&["", " "])), ConfigValue::Unset);
+    fn writes_unset_for_a_list_without_items_when_the_default_is_empty() {
+        assert_eq!(list_value(&[], &NO_ITEMS), ConfigValue::Unset);
+        assert_eq!(
+            list_value(&items(&["", " "]), &NO_ITEMS),
+            ConfigValue::Unset
+        );
+        assert_eq!(list_value(&[], &ConfigValue::Unset), ConfigValue::Unset);
+    }
+
+    #[test]
+    fn writes_an_empty_list_for_a_list_without_items_when_the_default_has_items() {
+        let default = ConfigValue::List(items(&["marks", "cwd"]));
+
+        assert_eq!(list_value(&[], &default), NO_ITEMS);
+        assert_eq!(list_value(&items(&[" "]), &default), NO_ITEMS);
     }
 
     #[test]
@@ -267,5 +285,13 @@ mod tests {
 
         assert_eq!(items_of(&command), Vec::<String>::new());
         assert_eq!(items_of(&features), kukka_core::shell_integration::FEATURES);
+    }
+
+    #[test]
+    fn shows_an_empty_list_of_the_config_and_not_the_default_items() {
+        let config = Config::from_toml("[shell_integration]\nfeatures = []\n").unwrap();
+        let features = config.option("shell_integration.features").unwrap();
+
+        assert_eq!(items_of(&features), Vec::<String>::new());
     }
 }
