@@ -1131,6 +1131,11 @@ fn config_file_group(app: &KukkaApplication) -> adw::PreferencesGroup {
     group
 }
 
+/// Shows `message` in the open preferences window; false when no window is open.
+pub fn toast(message: &str) -> bool {
+    current().inspect(|prefs| prefs.toast(message)).is_some()
+}
+
 /// Portal status and the desktop-shortcut fallback, above the `[hotkey]` options.
 fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()

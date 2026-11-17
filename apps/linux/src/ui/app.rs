@@ -406,6 +406,29 @@ impl KukkaApplication {
         self.window(with_ws(|ws| ws.window_of(pane))?)
     }
 
+    /// Opens the config file with the default app. A failure shows as a toast in the
+    /// preferences window if it is open, else in a terminal window.
+    fn open_config(&self, path: std::path::PathBuf) {
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+        let app = self.downgrade();
+        launcher.launch(
+            self.main_window().as_ref(),
+            gio::Cancellable::NONE,
+            move |result| {
+                let Err(err) = result else { return };
+                if err.matches(gtk::DialogError::Dismissed) {
+                    return;
+                }
+                let message = format!("Cannot open {}: {err}", path.display());
+                if !preferences::toast(&message)
+                    && let Some(win) = app.upgrade().and_then(|app| app.main_window())
+                {
+                    win.toast(&message);
+                }
+            },
+        );
+    }
+
     /// The active window, or any window (headless sessions never activate one).
     pub fn main_window(&self) -> Option<KukkaWindow> {
         self.active_window()
@@ -469,10 +492,7 @@ impl KukkaApplication {
                     win.set_fullscreened(!win.is_fullscreen());
                 }
             }
-            WorkspaceEvent::OpenConfig(path) => {
-                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
-                launcher.launch(self.main_window().as_ref(), gio::Cancellable::NONE, |_| {});
-            }
+            WorkspaceEvent::OpenConfig(path) => self.open_config(path),
             WorkspaceEvent::ConfigReloaded { warnings } => {
                 self.apply_config();
                 for win in self.kukka_windows() {
