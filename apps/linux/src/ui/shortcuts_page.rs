@@ -614,8 +614,8 @@ impl Row {
     }
 }
 
-/// How the page works, and the config file with an open button: more than one shortcut
-/// for an action is written there.
+/// How the page works, and the config file with its copy and open buttons: more than one
+/// shortcut for an action is written there.
 fn intro_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .description("Click a row to change its first shortcut. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
@@ -626,8 +626,9 @@ fn intro_group() -> adw::PreferencesGroup {
         .xalign(0.0)
         .css_classes(["caption", "dim-label"])
         .build();
+    let config_file = super::preferences::config_file_path();
     let path = gtk::Label::builder()
-        .label(super::preferences::config_file_path().to_string_lossy())
+        .label(config_file.to_string_lossy())
         .selectable(true)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::Char)
@@ -635,21 +636,11 @@ fn intro_group() -> adw::PreferencesGroup {
         .hexpand(true)
         .css_classes(["caption", "dim-label", "monospace"])
         .build();
-    let open = gtk::Button::builder()
-        .icon_name("document-edit-symbolic")
-        .tooltip_text("Open in Text Editor")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    // The core writes the commented template if the file is missing, then asks to open it.
-    open.connect_clicked(|_| {
-        if let Some(app) = KukkaApplication::get() {
-            app.perform("open_config", None);
-        }
-    });
     let file = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     file.append(&path);
-    file.append(&open);
+    for button in super::preferences::config_file_buttons(&config_file) {
+        file.append(&button);
+    }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.set_margin_top(6);
     content.append(&note);

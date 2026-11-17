@@ -286,8 +286,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
     }
 }
 
-/// The mapped row titled `title`, or button labelled `title`, in the open preferences
-/// window (dialogs included).
+/// The mapped row titled `title`, or button labelled `title` (an icon button: with that
+/// tooltip), in the open preferences window (dialogs included).
 fn preferences_row(title: &str) -> Option<gtk::Widget> {
     let window = preferences::debug_window()?;
     let found = find(window.upcast_ref(), &|w| {
@@ -297,8 +297,10 @@ fn preferences_row(title: &str) -> Option<gtk::Widget> {
                 .is_some_and(|row| row.title() == title)
                 || w.downcast_ref::<adw::ButtonContent>()
                     .is_some_and(|content| content.label() == title)
-                || w.downcast_ref::<gtk::Button>()
-                    .is_some_and(|button| button.label().as_deref() == Some(title)))
+                || w.downcast_ref::<gtk::Button>().is_some_and(|button| {
+                    button.label().as_deref() == Some(title)
+                        || button.tooltip_text().as_deref() == Some(title)
+                }))
     })?;
     match found.downcast_ref::<adw::ButtonContent>() {
         Some(content) => content.parent(),

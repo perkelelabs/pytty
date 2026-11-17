@@ -637,7 +637,7 @@ fn add_pages(
             });
         }
         if name == "terminal" {
-            page.add(&config_file_group(app));
+            page.add(&config_file_group());
         }
         if !groups.is_empty() {
             stack.add_titled_with_icon(&page, Some(name), title, icon);
@@ -1102,33 +1102,53 @@ pub fn config_file_path() -> PathBuf {
         .unwrap_or_default()
 }
 
-fn config_file_group(app: &KukkaApplication) -> adw::PreferencesGroup {
+fn config_file_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Configuration File")
         .description("Everything here is saved to one TOML file, with your comments kept. Profiles, key bindings and colour lists are edited there.")
         .build();
     let path = config_file_path();
-    let open = gtk::Button::builder()
-        .icon_name("document-edit-symbolic")
-        .tooltip_text("Open in Text Editor")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
+    let [copy, open] = config_file_buttons(&path);
     let row = adw::ActionRow::builder()
         .title("config.toml")
         .subtitle(glib::markup_escape_text(&path.to_string_lossy()))
         .subtitle_selectable(true)
         .activatable_widget(&open)
         .build();
-    // The core writes the commented template if the file is missing, then asks us to open it.
-    open.connect_clicked(glib::clone!(
-        #[weak]
-        app,
-        move |_| app.perform("open_config", None)
-    ));
+    row.add_suffix(&copy);
     row.add_suffix(&open);
     group.add(&row);
     group
+}
+
+/// "Copy Path" and "Open in Text Editor" for the config file at `path`.
+pub fn config_file_buttons(path: &std::path::Path) -> [gtk::Button; 2] {
+    let button = |icon, title| {
+        let button = gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(title)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(title)]);
+        button
+    };
+    let copy = button("edit-copy-symbolic", "Copy Path");
+    let text = path.to_string_lossy().into_owned();
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(&text);
+        if let Some(prefs) = current() {
+            prefs.toast("Path copied");
+        }
+    });
+    let open = button("document-edit-symbolic", "Open in Text Editor");
+    // The core writes the commented template if the file is missing, then asks to open it.
+    open.connect_clicked(|_| {
+        if let Some(app) = KukkaApplication::get() {
+            app.perform("open_config", None);
+        }
+    });
+    [copy, open]
 }
 
 /// Shows `message` in the open preferences window; false when no window is open.

@@ -160,6 +160,13 @@ closes the window.
   now belongs to another file (for example a built-in scheme after the delete of a user
   file of the same name). A scheme picker whose scheme is gone shows it as "(Missing)" and
   writes nothing for it.
+- **Config file row**: the Terminal page ends with the path of the config file
+  (`ws.config_path()`) and two buttons (`preferences::config_file_buttons`): "Copy Path"
+  puts the path on the clipboard (toast "Path copied"), "Open in Text Editor" runs
+  `open_config`. The core writes the commented template if the file is missing, and the
+  frontend opens the file with `GtkFileLauncher`. If that fails, a toast gives the path and
+  the error (in Preferences if the window is open, else in a terminal window). The Keyboard
+  Shortcuts page shows the same path and buttons.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
@@ -264,8 +271,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   the shortcuts in effect as keycaps in the core's `shortcut_label` order, or "Disabled".
   The first one is the shown shortcut (the one that menus show). Preferences search finds
   the rows by action title. At the top, a small selectable label gives the config file
-  path (`ws.config_path()`, inside Flatpak the host's file) with a button that runs
-  `open_config`, and tells that more than one shortcut for an action goes in
+  path (`ws.config_path()`, inside Flatpak the host's file) with the buttons of the config
+  file row ("Copy Path", "Open in Text Editor"), and tells that more than one shortcut for
+  an action goes in
   `[keybindings]` there.
   - **Record.** A click on a row opens an `AdwAlertDialog` that records the next key
     press and replaces only the shown shortcut; the other shortcuts of the action stay.
@@ -571,6 +579,9 @@ scripts/linux.sh screenshot find             # regex search with highlights and 
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
                                              # (build/linux/prefs-*-preferences.png)
 scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
+scripts/linux.sh screenshot config-file      # config file row: Copy Path (pasted into the
+                                             # terminal), Open in Text Editor (no editor in the
+                                             # container: the toast gives the error), Shortcuts page
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
