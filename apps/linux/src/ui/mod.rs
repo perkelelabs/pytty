@@ -7,6 +7,7 @@ mod global_find;
 mod gnome_keys;
 mod hotkey;
 mod keys;
+mod list_editor;
 mod menus;
 mod palette;
 mod preferences;

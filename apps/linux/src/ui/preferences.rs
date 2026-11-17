@@ -20,6 +20,7 @@ use kukka_core::{Appearance, Config, Theme};
 
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
+use super::list_editor::ListEditor;
 use super::scheme_preview::{SchemePreview, swatch_factory};
 use super::shortcuts_page::ShortcutsPage;
 
@@ -85,7 +86,7 @@ pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
 }
 
 /// The config was applied (`ConfigReloaded`) or did not load (`ConfigFailed`): show the
-/// scheme choices in effect and the colours of the scheme files.
+/// scheme choices and the lists in effect, and the colours of the scheme files.
 pub fn config_changed() {
     if let Some(prefs) = current() {
         prefs.refresh();
@@ -216,6 +217,7 @@ pub struct Prefs {
     preview: Rc<SchemePreview>,
     overrides: ColorOverrides,
     pickers: Vec<SchemePicker>,
+    lists: Vec<Rc<ListEditor>>,
     schemes_page: SchemesPage,
     shortcuts: Rc<ShortcutsPage>,
     search: Vec<SearchItem>,
@@ -240,7 +242,7 @@ impl Prefs {
             let schemes_page = SchemesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone());
             let shortcuts = ShortcutsPage::new(weak.clone());
-            let (preview, pickers, search) =
+            let (preview, pickers, lists, search) =
                 add_pages(app, weak, &stack, &schemes_page, &shortcuts, &overrides);
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
@@ -409,6 +411,7 @@ impl Prefs {
                 preview,
                 overrides,
                 pickers,
+                lists,
                 schemes_page,
                 shortcuts,
                 search,
@@ -466,7 +469,8 @@ impl Prefs {
     }
 
     /// Shows the current config and schemes. The scheme pickers and cards are rebuilt
-    /// only when a scheme, its colours or the schemes in use changed.
+    /// only when a scheme, its colours or the schemes in use changed, and the rows of a
+    /// list editor only when its list changed.
     pub fn refresh(&self) {
         let shown = self.shown.borrow().clone();
         let list = match &shown {
@@ -495,6 +499,9 @@ impl Prefs {
         self.schemes_page.update_detail(&list);
         self.preview.refresh();
         self.overrides.update();
+        for list in &self.lists {
+            list.update();
+        }
         self.shortcuts.update();
     }
 
@@ -549,9 +556,15 @@ fn add_pages(
     schemes_page: &SchemesPage,
     shortcuts: &ShortcutsPage,
     overrides: &ColorOverrides,
-) -> (Rc<SchemePreview>, Vec<SchemePicker>, Vec<SearchItem>) {
+) -> (
+    Rc<SchemePreview>,
+    Vec<SchemePicker>,
+    Vec<Rc<ListEditor>>,
+    Vec<SearchItem>,
+) {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
+    let mut lists = Vec::new();
     let mut search = Vec::new();
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
@@ -600,13 +613,20 @@ fn add_pages(
                     group
                 }
             };
-            let row = if option.kind == OptionKind::ColorScheme {
-                let picker = SchemePicker::new(option, weak.clone());
-                let row = picker.row.clone().upcast();
-                pickers.push(picker);
-                row
-            } else {
-                row(option, weak.clone())
+            let row = match option.kind {
+                OptionKind::ColorScheme => {
+                    let picker = SchemePicker::new(option, weak.clone());
+                    let row = picker.row.clone().upcast();
+                    pickers.push(picker);
+                    row
+                }
+                OptionKind::TextList => {
+                    let list = ListEditor::new(option, committer(option, weak.clone()));
+                    let row = list.row.clone().upcast();
+                    lists.push(list);
+                    row
+                }
+                _ => row(option, weak.clone()),
             };
             group.add(&row);
             search.push(SearchItem {
@@ -647,7 +667,7 @@ fn add_pages(
             }
         }
     }
-    (preview, pickers, search)
+    (preview, pickers, lists, search)
 }
 
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
@@ -901,7 +921,7 @@ fn section_title(option: &ConfigOption) -> &'static str {
     }
 }
 
-fn current_value(option: &ConfigOption) -> &ConfigValue {
+pub fn current_value(option: &ConfigOption) -> &ConfigValue {
     match &option.value {
         ConfigValue::Unset => &option.default,
         value => value,
@@ -911,11 +931,10 @@ fn current_value(option: &ConfigOption) -> &ConfigValue {
 fn text_of(value: &ConfigValue) -> String {
     match value {
         ConfigValue::Text(s) => s.clone(),
-        ConfigValue::List(items) => items.join(", "),
         ConfigValue::Integer(i) => i.to_string(),
         ConfigValue::Float(f) => f.to_string(),
         ConfigValue::Bool(b) => b.to_string(),
-        ConfigValue::Unset | ConfigValue::Table(_) => String::new(),
+        ConfigValue::Unset | ConfigValue::List(_) | ConfigValue::Table(_) => String::new(),
     }
 }
 
@@ -930,13 +949,18 @@ pub fn rgba_of(c: Rgb) -> gtk::gdk::RGBA {
     gtk::gdk::RGBA::new(unit(c.r), unit(c.g), unit(c.b), 1.0)
 }
 
-fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
+/// Writes a value of `option` through [`Prefs::set`].
+fn committer(option: &ConfigOption, prefs: Weak<Prefs>) -> impl Fn(ConfigValue) + 'static {
     let key = option.key.clone();
-    let commit = move |value: ConfigValue| {
+    move |value| {
         if let Some(prefs) = prefs.upgrade() {
             prefs.set(&key, value);
         }
-    };
+    }
+}
+
+fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
+    let commit = committer(option, prefs);
     let value = current_value(option);
     match &option.kind {
         OptionKind::Bool => {
@@ -1032,8 +1056,7 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
             });
             suffix_row(option, &button)
         }
-        OptionKind::Text | OptionKind::Shortcut | OptionKind::TextList => {
-            let list = matches!(option.kind, OptionKind::TextList);
+        OptionKind::Text | OptionKind::Shortcut => {
             let row = adw::EntryRow::builder()
                 .title(option.title)
                 .text(text_of(value))
@@ -1042,21 +1065,18 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
                 .build();
             row.connect_apply(move |row| {
                 let text = row.text().trim().to_owned();
-                commit(match (text.is_empty(), list) {
-                    (true, _) => ConfigValue::Unset,
-                    (false, true) => ConfigValue::List(
-                        text.split(',')
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                            .collect(),
-                    ),
-                    (false, false) => ConfigValue::Text(text),
+                commit(if text.is_empty() {
+                    ConfigValue::Unset
+                } else {
+                    ConfigValue::Text(text)
                 });
             });
             row.upcast()
         }
-        // Handled by `SchemePicker`.
-        OptionKind::ColorScheme => unreachable!("scheme pickers are built separately"),
+        // Handled by `SchemePicker` and `ListEditor`.
+        OptionKind::ColorScheme | OptionKind::TextList => {
+            unreachable!("scheme pickers and list editors are built separately")
+        }
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
             .title(option.title)
             .subtitle(format!("{} Edit in the configuration file.", option.help))
