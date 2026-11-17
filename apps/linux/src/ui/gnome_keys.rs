@@ -158,15 +158,27 @@ fn summary(schema: &str, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+/// The directories of the desktop's own `gsettings` (the last one is for NixOS). The
+/// user's `PATH` can have another one first. Homebrew's has no dconf: it shows the schema
+/// defaults and writes a keyfile that GNOME does not read.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/run/current-system/sw/bin";
+
 /// `gsettings` on the host.
 fn gsettings(args: &[&str]) -> Command {
-    let mut command = if std::path::Path::new("/.flatpak-info").exists() {
+    command(std::path::Path::new("/.flatpak-info").exists(), args)
+}
+
+/// `env PATH=... gsettings`, because `flatpak-spawn --env=PATH=...` does not change where
+/// the Flatpak session helper finds the program.
+fn command(flatpak: bool, args: &[&str]) -> Command {
+    let mut command = if flatpak {
         let mut command = Command::new("flatpak-spawn");
-        command.args(["--host", "gsettings"]);
+        command.args(["--host", "env"]);
         command
     } else {
-        Command::new("gsettings")
+        Command::new("env")
     };
+    command.arg(format!("PATH={SYSTEM_PATH}")).arg("gsettings");
     command.args(args);
     command
 }
@@ -346,6 +358,23 @@ mod tests {
             ["<Super>Page_Up", "<Super><Alt>Left"]
         );
         assert_eq!(without(&accels, &chord("ctrl+x"), None), accels);
+    }
+
+    #[test]
+    fn runs_gsettings_from_the_system_directories() {
+        let argv = |flatpak: bool| -> Vec<String> {
+            let command = command(flatpak, &["get", "schema", "key"]);
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let system = "env PATH=/usr/bin:/bin:/run/current-system/sw/bin gsettings get schema key";
+        assert_eq!(argv(false).join(" "), system);
+        assert_eq!(
+            argv(true).join(" "),
+            format!("flatpak-spawn --host {system}")
+        );
     }
 
     #[test]

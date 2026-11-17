@@ -274,8 +274,14 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
     `org.gnome.mutter.wayland.keybindings`, `org.gnome.shell.keybindings`,
     `org.gnome.settings-daemon.plugins.media-keys` (also its custom shortcuts) and
     `org.freedesktop.ibus.panel.emoji`. A schema that the host does not have is left out,
-    so other desktops show no conflicts. Accelerators compare by modifiers and lowercase
-    keyval; `Above_Tab` is the key above Tab in the current layout. The GNOME name is the
+    so other desktops show no conflicts. The command is `env
+    PATH=/usr/bin:/bin:/run/current-system/sw/bin gsettings`, so it is the desktop's own
+    `gsettings`. Another one that comes first in the user's `PATH` can have no dconf:
+    Homebrew's shows the schema defaults and writes
+    `~/.config/glib-2.0/settings/keyfile`, which GNOME does not read (found 2026-11-17:
+    "Remove from GNOME" had no effect on a host with Homebrew's GLib). Accelerators
+    compare by modifiers and lowercase keyval; `Above_Tab` is the key above Tab in the
+    current layout. The GNOME name is the
     schema key's summary when this process has the schema ("Hide all normal windows"),
     else the key name ("Switch to workspace left"). A row with a conflict shows it as
     its subtitle ("Super+D is used by GNOME: Hide all normal windows") and gets a warning
@@ -473,7 +479,9 @@ not say hello within 3 s, terminals run inside the sandbox. Finish args: `--devi
 core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak).
 
 **GNOME shortcuts from the Flatpak.** The Keyboard Shortcuts page runs
-`flatpak-spawn --host gsettings ...` (plain `gsettings` outside Flatpak). This needs no new
+`flatpak-spawn --host env PATH=<system directories> gsettings ...` (the same without
+`flatpak-spawn --host` outside Flatpak). `flatpak-spawn --env=PATH=...` is not sufficient:
+the Flatpak session helper finds the program with its own `PATH`. This needs no new
 permission: `--talk-name=org.freedesktop.Flatpak` is there for the host shells, and with it
 the app can already run any command on the host as the user. The page reads GNOME's
 shortcuts with it, and writes one GNOME setting only when the user clicks "Remove from
@@ -538,7 +546,8 @@ COMPOSITOR=sway KUKKA_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see
 COMPOSITOR=x11 scripts/linux.sh screenshot x11  # Xvfb + openbox: keys, X selections, ibus, hotkey (## X11)
 COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page: xdotool keys into the
                                              # record dialog, Revert, Move Here, Backspace, Remove from
-                                             # GNOME (gsettings + dconf in the container); prints
+                                             # GNOME (gsettings + dconf in the container, and a
+                                             # no-op gsettings first in PATH); prints
                                              # "shortcuts-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```

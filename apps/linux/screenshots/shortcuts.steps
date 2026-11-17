@@ -4,6 +4,9 @@
 # shortcuts by default, and show-desktop gets Super+D (as on stock Ubuntu). Checks print
 # "shortcuts-check <name>: ok|FAIL".
 exec gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d', '<Super>h']"
+# A `gsettings` that comes first in PATH and does nothing, as Homebrew's without dconf does
+# for GNOME: kukka must run the system one.
+exec printf '#!/bin/sh\n' > /usr/local/bin/gsettings && chmod +x /usr/local/bin/gsettings && echo "gsettings in PATH: $(command -v gsettings)"
 exec mkdir -p ~/.config/kukka && printf '# my config\n[font]\nsize = 11\n' > ~/.config/kukka/config.toml
 do reload_config
 do show_shortcuts
@@ -58,7 +61,7 @@ shortcut-conflicts split:right
 exec sleep 0.5 && xwd -root -silent | magick xwd:- png:/src/build/linux/shortcuts-popover-screen.png
 shortcut-remove split:right
 exec sleep 1.5
-exec v=$(gsettings get org.gnome.desktop.wm.keybindings show-desktop); [ "$v" = "['<Super>h']" ] && echo "shortcuts-check remove: ok" || echo "shortcuts-check remove: FAIL ($v)"
+exec v=$(/usr/bin/gsettings get org.gnome.desktop.wm.keybindings show-desktop); [ "$v" = "['<Super>h']" ] && echo "shortcuts-check remove: ok" || echo "shortcuts-check remove: FAIL ($v)"
 shot removed
 # A GNOME conflict in the capture dialog: Super+H is still show-desktop's, and minimize's by
 # default. "Remove from GNOME" there removes it from both, and with no conflict left the
@@ -68,5 +71,5 @@ exec xdotool key super+h && sleep 0.5
 shot gnome-conflict
 prefs-row Remove from GNOME
 exec sleep 1.5
-exec v=$(gsettings get org.gnome.desktop.wm.keybindings show-desktop); m=$(gsettings get org.gnome.desktop.wm.keybindings minimize); grep -q '^"super+h" = "split:up"' ~/.config/kukka/config.toml && [ "$v" = "@as []" ] && [ "$m" = "@as []" ] && echo "shortcuts-check dialog-remove: ok" || { echo "shortcuts-check dialog-remove: FAIL ($v)"; cat ~/.config/kukka/config.toml; }
+exec v=$(/usr/bin/gsettings get org.gnome.desktop.wm.keybindings show-desktop); m=$(/usr/bin/gsettings get org.gnome.desktop.wm.keybindings minimize); grep -q '^"super+h" = "split:up"' ~/.config/kukka/config.toml && [ "$v" = "@as []" ] && [ "$m" = "@as []" ] && echo "shortcuts-check dialog-remove: ok" || { echo "shortcuts-check dialog-remove: FAIL ($v)"; cat ~/.config/kukka/config.toml; }
 exec echo "final config:"; cat ~/.config/kukka/config.toml
