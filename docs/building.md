@@ -3,6 +3,9 @@
 Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xcode 26,
 `cargo-xwin` and `cbindgen` (`cargo install cargo-xwin cbindgen`), Docker (colima) for Linux.
 
+Prerequisites (Linux dev machine): see [Linux dev machine](#linux-dev-machine) below. It
+lists each package and tool, so one pass sets up a new host.
+
 | Target | Command |
 |---|---|
 | Core, all crates | `cargo test` |
@@ -19,6 +22,59 @@ lists the files `cargo fmt` would change. Recipes run in bash whatever your shel
 later); on older distributions use the Flatpak, which brings them in the GNOME runtime.
 
 Sections below are filled in as each part lands.
+
+## Linux dev machine
+
+These steps set up an Ubuntu 24.04 host or a later release. The Linux app, its tests, the
+screenshots and the packages build in Docker ([Linux (Docker)](#linux-docker)), so the host
+needs no GTK packages. The host toolchain is for `just lint`, `just windows` and `cargo`
+commands on the core crates.
+
+1. Install the system packages:
+
+   ```sh
+   sudo apt-get install -y --no-install-recommends \
+       build-essential pkg-config git curl ca-certificates xz-utils perl \
+       libfontconfig-dev shellcheck just flatpak podman-docker
+   ```
+
+   | Package | Used by |
+   |---|---|
+   | `libfontconfig-dev`, `pkg-config` | `kukka-text` links fontconfig. Without them `just lint generated`, `just lint clippy` and each `cargo` build on the host stop in `yeslogic-fontconfig-sys` ("The system library `fontconfig` ... was not found"). |
+   | `build-essential` | The C compiler and the linker that cargo uses. |
+   | `curl`, `perl`, `xz-utils` | `scripts/ci/lib.sh` downloads tools with `curl` and checks them with `shasum`, which is in `perl`. The Zig archive is a `.tar.xz` file. |
+   | `shellcheck` | `just lint workflows`. |
+   | `just` | The recipes of the `justfile`. |
+   | `flatpak` | `just install`, which installs the Flatpak for the current user. |
+   | `podman-docker` | The `docker` command that `scripts/linux.sh` calls. Docker Engine (`docker.io`) is an alternative. |
+
+2. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
+
+   ```sh
+   curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+       --default-toolchain stable --component clippy,rustfmt
+   ```
+
+3. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
+   version):
+
+   ```sh
+   arch=$(uname -m)
+   curl -fsSL "https://ziglang.org/download/0.16.0/zig-${arch}-linux-0.16.0.tar.xz" \
+       | sudo tar -xJ -C /opt
+   sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
+   ```
+
+4. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
+   `just windows-setup`.
+
+5. Do a check of the host: `just lint` and `just test`.
+
+`just lint` downloads the pinned versions of actionlint and cbindgen into `target/ci-tools`
+when they are not on `PATH`. No step installs them.
+
+When a build on the host stops because a system library or a tool is missing, add the package
+to the command and the table in step 1.
 
 ## Core crates
 
