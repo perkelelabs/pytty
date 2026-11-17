@@ -34,6 +34,7 @@ config; GTK mirrors it:
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
+| `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
@@ -87,13 +88,27 @@ closes the window.
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
   `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
   `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
-  `GtkFontDialogButton`, `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and
-  tables are edited in the file. Every edit is `ws.set_config(key, value)`: validated,
-  written with the user's comments kept, applied at once (`ConfigReloaded`). Errors show as
-  a toast in the window. On `ConfigReloaded` and `ConfigFailed` the window updates the scheme
-  pickers, the scheme cards, the open scheme page, the preview and the colour override row;
-  the other rows keep what they showed. After a rejected edit, a scheme picker shows the
-  scheme in use again.
+  `GtkFontDialogButton`, `Text`/`Shortcut` to `AdwEntryRow`, `TextList` to a list editor
+  (see below); colour lists and tables are edited in the file. Every edit is
+  `ws.set_config(key, value)`: validated, written with the user's comments kept, applied at
+  once (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
+  `ConfigFailed` the window updates the scheme pickers, the scheme cards, the open scheme
+  page, the preview, the colour override row and the list editors; the other rows keep what
+  they showed. After a rejected edit, a scheme picker shows the scheme in use again.
+- **List editor** (`list_editor.rs`): a `TextList` option (`terminal.command`, the font
+  lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
+  suffix. It has one `AdwEntryRow` for each item ("Item 1", "Item 2", in list order) with a
+  Remove button, and an "Add" row at the end, which adds an empty item and gives it the
+  focus. The row starts open when the list has items. The text of an item is one array
+  item of the file: a comma or a space does not divide it. The list is written when an item
+  is applied (Enter or the apply button) and when an item is removed, not while the user
+  types, because a write is applied at once. Items are trimmed, an item without text is
+  removed, and an empty list removes the key (`ConfigValue::Unset`), so the option has its
+  default again. An item that is not applied is not written when another item is applied.
+  On a refresh the editor compares the list of the config with the list that it shows, and
+  it builds the item rows again only when the two are different. Thus its own writes and
+  changes of other options keep the focus and a half-typed item. A change of the same list
+  in the file replaces the rows, and an item that is not applied is lost.
 - **Scheme list**: the window keeps one list of the schemes with their parsed colours
   (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
   it. An edit through `set_config` changes no scheme file, so the refreshes that follow
@@ -550,6 +565,9 @@ COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page:
                                              # GNOME (gsettings + dconf in the container, and a
                                              # no-op gsettings first in PATH); prints
                                              # "shortcuts-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot lists  # list options of the preferences: xdotool types
+                                             # items, Enter, Tab to Remove, a reload while an
+                                             # item is typed; prints "lists-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 
