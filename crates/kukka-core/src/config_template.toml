@@ -104,7 +104,7 @@
 
 [clipboard]
 # copy_on_select = false      # Linux always fills the primary selection too
-# confirm_paste = true        # ask before pasting text that could run commands
+# confirm_paste = true        # ask before a multi-line paste that would run at once (zsh and fish wait for Enter)
 # osc52_read = "ask"          # programs reading the clipboard: ask, deny, allow
 # osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
 

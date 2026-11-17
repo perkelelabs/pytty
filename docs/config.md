@@ -168,7 +168,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
-| `confirm_paste` | bool | `true` | Ask before pasting text that could run commands (several lines, control characters). |
+| `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so kukka does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
 

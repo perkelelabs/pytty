@@ -312,7 +312,9 @@ it on disk is your choice. Restored state lives in a directory only your user ca
 
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default
-(`clipboard.osc52_write`). Pasting text that could run commands asks first
-(`clipboard.confirm_paste`). Files a program sends for download (iTerm2's `it2dl`) are
-never saved without asking (`images.downloads`). The config warns about environment
-variables that look like secrets: keep tokens in your shell profile or a keychain instead.
+(`clipboard.osc52_write`). kukka asks before it pastes text with line breaks into a
+program that would run each line at once (`clipboard.confirm_paste`). zsh, fish and most
+editors turn on bracketed paste and take the text without running it, so kukka does not
+ask there. Files a program sends for download (iTerm2's `it2dl`) are never saved without
+asking (`images.downloads`). The config warns about environment variables that look like
+secrets: keep tokens in your shell profile or a keychain instead.

@@ -15,8 +15,9 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   select command output, exit status marks; OSC 7 and OSC 1337 CurrentDir/RemoteHost
 - Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress
 - Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours
-- Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste with
-  warnings on multi-line/risky paste, OSC 52 clipboard (write allowed, read asks)
+- Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste, and a
+  warning before a multi-line paste into a program that has not turned it on, OSC 52
+  clipboard (write allowed, read asks)
 - Window/session restore
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
