@@ -361,8 +361,9 @@ impl SchemeColor {
                 let index = usize::from(index);
                 let mut theme = Theme::default();
                 colors.apply(&mut theme, &mut Vec::new());
-                for i in 0..colors.palette.len().min(16).max(index + 1) {
-                    let effective = theme.palette[i].to_hex();
+                let count = colors.palette.len().min(16).max(index + 1);
+                for (i, effective) in theme.palette.iter().enumerate().take(count) {
+                    let effective = effective.to_hex();
                     let overridden = colors.palette_overrides.remove(&(i as u8)).is_some();
                     match colors.palette.get_mut(i) {
                         Some(entry) if overridden => *entry = effective,
