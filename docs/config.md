@@ -15,7 +15,9 @@ keeping your comments and formatting.
 | Windows | `%APPDATA%\kukka\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\kukka` |
 
 `KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
-(`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native install's.
+(`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and its path are the same
+as a native install's. `~/.var/app/dev.kukka.Kukka` holds only the private state and cache
+of the Flatpak app, not the config.
 
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).

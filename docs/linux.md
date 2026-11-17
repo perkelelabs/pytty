@@ -517,6 +517,30 @@ runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
 `['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
+**The config file in the Flatpak.** Inside the sandbox, `XDG_CONFIG_HOME` is
+`~/.var/app/dev.kukka.Kukka/config`. Flatpak mounts the host directory of
+`xdg-config/kukka` two times: at its host path (`~/.config/kukka`) and at `kukka` in that
+private directory. Both mounts show the same files, but on the host the private
+`~/.var/app/dev.kukka.Kukka/config/kukka` is empty. Thus kukka uses the host path to load,
+watch, show and open the file, and for the `themes/` directory next to it
+(`Config::default_path`): `$HOST_XDG_CONFIG_HOME/kukka`, else `$HOME/.config/kukka`.
+Flatpak finds the `xdg-config` directory with the host's `XDG_CONFIG_HOME` (else
+`~/.config`), and it sets `HOST_XDG_CONFIG_HOME` only when the host sets
+`XDG_CONFIG_HOME`. Thus the two always agree, also for a custom host config directory. If
+that directory is not in the sandbox (the permission was removed), kukka uses the private
+directory: then it is a plain directory of the app, at the same path on the host.
+"Open in Text Editor" needs the host path: `GtkFileLauncher` sends a file descriptor to
+the OpenURI portal, and the portal refuses the file if the path of the descriptor does
+not show the same file on the host. `~/.var/app/dev.kukka.Kukka` holds only the private
+data of the app: state (`.local/state/kukka`: session restore, recent searches), cache
+and GTK settings. It does not hold the config. Verified (2026-11-17) with the installed
+bundle in the `kukka-linux` container, with `xdg-desktop-portal-gtk` and one text editor
+added: the Terminal page shows `/root/.config/kukka/config.toml` and the portal gives that
+path to the editor. With `KUKKA_CONFIG` set to the private path (the earlier behaviour),
+the portal refuses the file and the toast says "The application launch failed". With
+`XDG_CONFIG_HOME=/root/dots` on the host, the page shows and opens
+`/root/dots/kukka/config.toml`.
+
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
 bump it with the extension) as the agent's sysroot; the app itself builds with the plain

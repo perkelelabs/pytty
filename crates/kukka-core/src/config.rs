@@ -586,13 +586,14 @@ const GENERAL: SectionInfo = SectionInfo {
 impl Config {
     /// The config file location: `$KUKKA_CONFIG` if set, else `kukka/config.toml` in the
     /// platform's config directory. Inside Flatpak, whose `XDG_CONFIG_HOME` is private to the
-    /// app, the host's (`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native
-    /// install's.
+    /// app, the host's (`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and
+    /// the path that kukka shows are the same as a native install's.
     pub fn default_path() -> Option<PathBuf> {
         resolve_default_path(
             |key| std::env::var_os(key),
             Path::new("/.flatpak-info").exists(),
             || Some(etcetera::choose_base_strategy().ok()?.config_dir()),
+            Path::is_dir,
         )
     }
 
@@ -1165,6 +1166,7 @@ fn resolve_default_path(
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
     in_flatpak: bool,
     config_dir: impl FnOnce() -> Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let set = |key: &str| {
         env(key)
@@ -1174,10 +1176,16 @@ fn resolve_default_path(
     if let Some(path) = set("KUKKA_CONFIG") {
         return Some(path);
     }
-    let dir = in_flatpak
-        .then(|| set("HOST_XDG_CONFIG_HOME"))
+    // Flatpak sets HOST_XDG_CONFIG_HOME when the host sets XDG_CONFIG_HOME, and resolves
+    // `--filesystem=xdg-config/kukka` the same way (else `~/.config`). It mounts that
+    // directory at its host path and also in the private XDG_CONFIG_HOME; the private path
+    // does not exist on the host. Without the permission the private directory is the
+    // app's own, at the same path on the host.
+    let host = in_flatpak
+        .then(|| set("HOST_XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config"))))
         .flatten()
-        .or_else(config_dir)?;
+        .filter(|dir| is_dir(&dir.join("kukka")));
+    let dir = host.or_else(config_dir)?;
     Some(dir.join("kukka").join("config.toml"))
 }
 

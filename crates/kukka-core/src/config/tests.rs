@@ -348,34 +348,49 @@ fn default_path_honours_overrides_and_flatpak() {
                 .map(|(_, v)| std::ffi::OsString::from(v))
         }
     };
-    let host = &[("HOST_XDG_CONFIG_HOME", "/home/me/.config")];
+    // The directories that `--filesystem=xdg-config/kukka` mounts at their host path.
+    let mounted = |dir: &Path| {
+        dir == Path::new("/home/me/.config/kukka") || dir == Path::new("/home/me/dots/kukka")
+    };
+    let not_mounted = |_: &Path| false;
+    let home = &[("HOME", "/home/me")];
     assert_eq!(
-        resolve_default_path(env(&[]), false, native),
+        resolve_default_path(env(home), false, native, not_mounted),
         Some(PathBuf::from("/home/me/.config/kukka/config.toml"))
     );
     let flatpak_private = || Some(PathBuf::from("/home/me/.var/app/dev.kukka.Kukka/config"));
     assert_eq!(
-        resolve_default_path(env(host), true, flatpak_private),
+        resolve_default_path(env(home), true, flatpak_private, mounted),
         Some(PathBuf::from("/home/me/.config/kukka/config.toml")),
-        "the host's config inside Flatpak"
+        "inside Flatpak the host path, not the private alias of the same directory"
+    );
+    let custom = &[
+        ("HOME", "/home/me"),
+        ("HOST_XDG_CONFIG_HOME", "/home/me/dots"),
+    ];
+    assert_eq!(
+        resolve_default_path(env(custom), true, flatpak_private, mounted),
+        Some(PathBuf::from("/home/me/dots/kukka/config.toml")),
+        "the host's own XDG_CONFIG_HOME"
     );
     assert_eq!(
-        resolve_default_path(env(host), false, || Some(PathBuf::from("/x"))),
+        resolve_default_path(env(custom), false, || Some(PathBuf::from("/x")), mounted),
         Some(PathBuf::from("/x/kukka/config.toml")),
         "HOST_XDG_CONFIG_HOME only counts inside Flatpak"
     );
     assert_eq!(
-        resolve_default_path(env(&[]), true, flatpak_private),
+        resolve_default_path(env(home), true, flatpak_private, not_mounted),
         Some(PathBuf::from(
             "/home/me/.var/app/dev.kukka.Kukka/config/kukka/config.toml"
-        ))
+        )),
+        "without the permission, the private directory is the config directory"
     );
     let both = &[
         ("KUKKA_CONFIG", "/tmp/k.toml"),
         ("HOST_XDG_CONFIG_HOME", "/h"),
     ];
     assert_eq!(
-        resolve_default_path(env(both), true, native),
+        resolve_default_path(env(both), true, native, mounted),
         Some(PathBuf::from("/tmp/k.toml"))
     );
 }
