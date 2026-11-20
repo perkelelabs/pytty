@@ -345,10 +345,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `WorkspaceEvent::Ui`; the frontend only shows the UI. Frontend-only items: About, Move to
   New Window, the tab overview button.
 - **Command palette** (`palette.rs`, Ctrl+Shift+P): the core's `palette_items(query)`
-  (enabled actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
+  (actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
   `GtkListView`, re-queried on every keystroke. Matched characters (`matched`) are bold,
   shortcuts are keycaps in the core's `shortcut_label` order (Ctrl+Shift+O); Up/Down move
-  the selection from the search field, Enter or a click runs `run_palette_item`. Escape
+  the selection from the search field, Enter or a click runs `run_palette_item`. A disabled
+  action (`enabled` false, last in the list) has its title and keycaps in `dim-label` and
+  the reason in its subtitle; it is not insensitive, so the selection can move onto it,
+  and Enter or a click on it does nothing and keeps the dialog open. Escape
   closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
   dialog on that signal (Find in All Panes too).
 - **Find in All Panes** (`global_find.rs`): `search_all` on every edit (after the search
@@ -602,7 +605,9 @@ scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
-scripts/linux.sh screenshot palette          # command palette filtered by "split"
+COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
+                                             # "pane" (disabled actions dimmed, last), the
+                                             # end of the full list, Enter on a disabled row
 scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
 scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask.png, then closed
 scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation

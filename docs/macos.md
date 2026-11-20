@@ -277,7 +277,10 @@ config. The Swift side mirrors it and does platform work only:
   Spotlight-style floating panel near the top of the window. Every keystroke asks
   `kukka_app_palette_items` (the core ranks actions, tabs, profiles and colour schemes and
   returns the matched character positions, drawn bold, plus the shortcut); the arrows move,
-  Return runs `kukka_app_run_palette_item`, Escape or losing focus closes it.
+  Return runs `kukka_app_run_palette_item`, Escape or losing focus closes it. A disabled
+  action (`enabled` false, last in the list) has its title in `disabledControlTextColor`
+  and the reason in its subtitle; the arrows can select it, and Return or a click does
+  nothing and keeps the panel open.
 - **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);

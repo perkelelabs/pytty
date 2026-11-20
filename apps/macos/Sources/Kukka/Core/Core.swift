@@ -538,6 +538,9 @@ struct PaletteItem: Identifiable, Equatable {
     var kind: KukkaPaletteKind
     /// Character offsets of `title` to embolden.
     var matched: [Int]
+    /// False for an action that cannot run now: `subtitle` tells why. Drawn dimmed;
+    /// choosing it does nothing and the palette stays open.
+    var enabled: Bool
 }
 
 extension Core {
@@ -549,7 +552,8 @@ extension Core {
                 userdata.assumingMemoryBound(to: [PaletteItem].self).pointee.append(PaletteItem(
                     id: String(cString: i.id), title: String(cString: i.title), subtitle: String(cString: i.subtitle),
                     shortcut: i.shortcut.map { String(cString: $0) }, kind: i.kind,
-                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) }))
+                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) },
+                    enabled: i.enabled))
             }, sink)
         }
         return items

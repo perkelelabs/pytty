@@ -510,13 +510,17 @@ pub struct KukkaPaletteItem {
     /// Character (Unicode scalar) indices of `title` that matched, ascending.
     pub matched: *const u32,
     pub matched_count: usize,
+    /// False for an action that cannot run now (`subtitle` tells why): draw it dimmed, and
+    /// keep the palette open when it is chosen (`kukka_app_run_palette_item` does nothing).
+    pub enabled: bool,
 }
 
 pub type KukkaPaletteCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaPaletteItem)>;
 
-/// Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
-/// best first; empty lists everything). Cheap: call it on every keystroke.
+/// Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
+/// empty lists everything). Disabled actions come after every enabled item. Cheap: call it
+/// on every keystroke.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
@@ -550,13 +554,15 @@ pub unsafe extern "C" fn kukka_app_palette_items(
             },
             matched: item.matched.as_ptr(),
             matched_count: item.matched.len(),
+            enabled: item.enabled,
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
     }
 }
 
-/// Runs a palette item on the focused pane. False (logged) for an unknown id.
+/// Runs a palette item on the focused pane. False (logged) for an unknown id, and false
+/// for a disabled action, which does nothing.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `id` is a valid string.

@@ -36,6 +36,11 @@ pub struct PaletteItem {
     pub kind: PaletteKind,
     /// Character indices into `title` that matched the query, ascending (to embolden).
     pub matched: Vec<u32>,
+    /// False for an action that cannot run now: `subtitle` tells why, the item comes after
+    /// every enabled item, and [`Workspace::run_palette_item`] does nothing for it. Draw it
+    /// dimmed and keep the palette open when it is chosen. Tabs, profiles and colour
+    /// schemes are always enabled.
+    pub enabled: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,10 +65,11 @@ impl fmt::Display for PaletteKind {
 }
 
 impl Workspace {
-    /// Palette rows for `query`, best match first; an empty query lists everything (actions,
-    /// then tabs, profiles and colour schemes). Space-separated words must all match
-    /// (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Titles are searched; typo-tolerant
-    /// matches are added below the others only when there are fewer than three. `matched`
+    /// Palette rows for `query`, best match first; an empty query lists everything (enabled
+    /// actions, then tabs, profiles and colour schemes, then disabled actions). Space-separated
+    /// words must all match (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Titles are
+    /// searched; typo-tolerant matches are added below the others only when fewer than three
+    /// enabled items match. Disabled actions always come after the enabled items. `matched`
     /// marks the title's characters (never empty for a non-empty query).
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
         let items = self.all_palette_items();
@@ -75,7 +81,13 @@ impl Workspace {
         let patterns = Pattern::parse_query(query);
         let mut found = match_titles(&titles, patterns.iter().cloned());
         // Typo-tolerant matches only when exact ones are scarce, and always below them.
-        if found.len() < MIN_EXACT_MATCHES {
+        // Disabled matches do not count, so the enabled results are the same as when the
+        // palette did not list disabled actions.
+        let enabled = found
+            .iter()
+            .filter(|(i, _)| items.get(*i).is_some_and(|item| item.enabled))
+            .count();
+        if enabled < MIN_EXACT_MATCHES {
             let typo_tolerant = patterns.into_iter().map(|pattern| {
                 // One typo per four characters, so short queries stay exact.
                 let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
@@ -88,17 +100,20 @@ impl Workspace {
             }
         }
         let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
-        found
+        let mut ranked: Vec<PaletteItem> = found
             .into_iter()
             .filter_map(|(index, matched)| {
                 let mut item = slots.get_mut(index)?.take()?;
                 item.matched = matched;
                 Some(item)
             })
-            .collect()
+            .collect();
+        disabled_last(&mut ranked);
+        ranked
     }
 
-    /// Run a palette item by its id. Returns whether it did anything.
+    /// Run a palette item by its id. Returns whether it did anything; a disabled action
+    /// does nothing.
     pub fn run_palette_item(&mut self, id: &str) -> Result<bool, PaletteError> {
         let unknown = || PaletteError::Unknown(id.to_owned());
         let (kind, rest) = id.split_once(':').ok_or_else(unknown)?;
@@ -107,6 +122,7 @@ impl Workspace {
             "action" => {
                 let action: Action = rest.parse().map_err(|_| unknown())?;
                 match target {
+                    Some(pane) if !self.action_info(action, pane).enabled => Ok(false),
                     Some(pane) => Ok(self.perform(action, pane)?),
                     None if action == Action::NewWindow => {
                         self.open_window(None)?;
@@ -181,18 +197,24 @@ impl Workspace {
             shortcut_label: None,
             kind,
             matched: Vec::new(),
+            enabled: true,
         };
         if let Some(target) = self.palette_target() {
             let platform = self.platform();
-            for info in self.actions(target).into_iter().filter(|a| a.enabled) {
-                let category = action_category(&info.id).to_owned();
+            for info in self.actions(target) {
+                let category = action_category(&info.id);
+                let subtitle = match info.unavailable {
+                    Some(why) => format!("{category} \u{b7} {why}"),
+                    None => category.to_owned(),
+                };
                 let mut row = item(
                     format!("action:{}", info.id),
                     info.title,
-                    category,
+                    subtitle,
                     PaletteKind::Action,
                 );
                 row.shortcut_label = info.shortcuts.first().map(|c| c.label(platform));
+                row.enabled = info.enabled;
                 items.push(row);
             }
         }
@@ -244,12 +266,19 @@ impl Workspace {
                 PaletteKind::ColorScheme,
             ));
         }
+        disabled_last(&mut items);
         items
     }
 }
 
-/// Below this many exact matches, typo-tolerant ones are added after them.
+/// Below this many exact matches of enabled items, typo-tolerant ones are added after them.
 const MIN_EXACT_MATCHES: usize = 3;
+
+/// Move the disabled items after the enabled ones; each part keeps its order.
+fn disabled_last(items: &mut [PaletteItem]) {
+    // A stable sort, and `false` (enabled) sorts first.
+    items.sort_by_key(|item| !item.enabled);
+}
 
 /// Rank `titles` against `patterns`, best first: `(index, matched character indices)`.
 /// Matches that highlight nothing (only negated words) are left out.
@@ -334,6 +363,7 @@ mod tests {
         let ws = workspace("[profiles.work]\n");
         // No window: no actions or tabs, but profiles and schemes.
         let all = ws.palette_items("");
+        assert!(all.iter().all(|i| i.enabled));
         assert!(all.iter().any(|i| i.id == "profile:work"));
         assert!(
             all.iter()
@@ -444,7 +474,7 @@ mod tests {
     fn finds_pane_resizing_with_resize() {
         let mut ws = workspace("");
         ws.open_window(None).unwrap();
-        // The palette lists enabled actions only, and resizing needs a split.
+        // Resizing needs a split: without one, the actions are disabled and come last.
         assert!(ws.run_palette_item("action:split:right").unwrap());
         let found = ws.palette_items("resize");
         let ids: Vec<&str> = found.iter().map(|i| i.id.as_str()).collect();
@@ -472,6 +502,122 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
+    }
+
+    /// Every enabled item comes before every disabled one.
+    fn assert_disabled_last(items: &[PaletteItem]) {
+        let titles: Vec<(&str, bool)> = items
+            .iter()
+            .map(|i| (i.title.as_str(), i.enabled))
+            .collect();
+        let first_disabled = items.iter().position(|i| !i.enabled).unwrap_or(items.len());
+        assert!(
+            items[first_disabled..].iter().all(|i| !i.enabled),
+            "{titles:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lists_disabled_actions_last_with_the_reason() {
+        let mut ws = workspace("[profiles.work]\n");
+        ws.open_window(None).unwrap();
+        let all = ws.palette_items("");
+        assert_disabled_last(&all);
+        let first_disabled = all.iter().position(|i| !i.enabled).expect("disabled");
+        for kind in [
+            PaletteKind::Action,
+            PaletteKind::Tab,
+            PaletteKind::Profile,
+            PaletteKind::ColorScheme,
+        ] {
+            assert!(
+                all[..first_disabled].iter().any(|i| i.kind == kind),
+                "{kind}"
+            );
+        }
+        assert!(
+            all.iter()
+                .filter(|i| i.kind != PaletteKind::Action)
+                .all(|i| i.enabled),
+            "tabs, profiles and schemes are enabled"
+        );
+        let subtitle = |id: &str| {
+            let item = all.iter().find(|i| i.id == id).unwrap();
+            assert!(!item.enabled, "{id}");
+            item.subtitle.clone()
+        };
+        assert_eq!(
+            subtitle("action:toggle_zoom"),
+            "Pane \u{b7} Needs two or more panes"
+        );
+        assert_eq!(
+            subtitle("action:next_tab"),
+            "Tab \u{b7} Needs two or more tabs"
+        );
+        assert_eq!(
+            subtitle("action:select_tab:3"),
+            "Tab \u{b7} Needs 3 or more tabs"
+        );
+        assert_eq!(subtitle("action:copy"), "Edit \u{b7} Needs a selection");
+        assert_eq!(
+            subtitle("action:find_next"),
+            "Find \u{b7} Needs an active search"
+        );
+        assert_eq!(
+            subtitle("action:open_link"),
+            "Edit \u{b7} Needs a hovered or selected link"
+        );
+        assert_eq!(
+            subtitle("action:broadcast_off"),
+            "Input \u{b7} Needs an active broadcast"
+        );
+        assert_eq!(
+            subtitle("action:reload_config"),
+            "Configuration \u{b7} Needs a configuration file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_search_puts_disabled_matches_after_enabled_ones() {
+        let mut ws = workspace("");
+        ws.open_window(None).unwrap();
+        // Split and Close Pane are enabled, Zoom Pane and Next Pane are not.
+        let pane = ws.palette_items("pane");
+        assert!(pane.iter().any(|i| i.enabled) && pane.iter().any(|i| !i.enabled));
+        assert_disabled_last(&pane);
+
+        // One pane: Zoom Pane is there, disabled, with the reason.
+        let zoom = ws.palette_items("zoom");
+        assert_disabled_last(&zoom);
+        let item = zoom.iter().find(|i| i.id == "action:toggle_zoom").unwrap();
+        assert!(!item.enabled);
+        assert_eq!(item.subtitle, "Pane \u{b7} Needs two or more panes");
+
+        assert!(ws.run_palette_item("action:split:right").unwrap());
+        let zoom = ws.palette_items("zoom");
+        assert_eq!(zoom[0].id, "action:toggle_zoom");
+        assert!(zoom[0].enabled);
+        assert_eq!(zoom[0].subtitle, "Pane");
+        // Side by side: no pane above.
+        let up = ws.palette_items("focus pane up");
+        let up = up.iter().find(|i| i.id == "action:focus_pane:up").unwrap();
+        assert!(!up.enabled);
+        assert_eq!(up.subtitle, "Pane \u{b7} Needs a pane above");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_run_a_disabled_action() {
+        let mut ws = workspace("");
+        let window = ws.open_window(None).unwrap();
+        for id in ["action:toggle_zoom", "action:next_tab", "action:copy"] {
+            assert!(!ws.run_palette_item(id).unwrap(), "{id}");
+        }
+        let snapshot = ws.snapshot(window).unwrap();
+        assert_eq!(snapshot.tabs.len(), 1);
+        assert!(!snapshot.tabs[0].zoomed);
     }
 
     #[test]

@@ -38,7 +38,9 @@ remove them from GNOME. Or change any shortcut in `[keybindings]`:
 "cmd+k" = "unbind"        # remove a default
 ```
 
-The command palette lists every action with its shortcut and finds them by name.
+The command palette lists every action with its shortcut and finds them by name. An action
+that cannot run now (for example Zoom Pane in a tab with one pane) is dimmed, comes after
+the other results and tells what it needs ("Needs two or more panes").
 
 `Ctrl++` (`⌘+` on macOS) is Ctrl with the key that types `+`. On Finnish, Swedish,
 Norwegian, Danish and German keyboards that key needs no Shift. On a US keyboard it is

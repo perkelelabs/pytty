@@ -12,6 +12,9 @@ do reload_config
 do show_shortcuts
 exec sleep 1
 shot editor
+# Make Text Bigger has three default shortcuts: Ctrl++ (shown first), Ctrl+= and Ctrl+Shift+=.
+prefs-focus Make Text Bigger
+shot font-size
 # GNOME conflicts of the defaults: Super+Alt+Left, Ctrl+Alt+Left, Super+D.
 prefs-focus Previous Tab
 shot conflicts-tabs

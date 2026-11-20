@@ -75,6 +75,9 @@ pub struct Entry {
     /// Right of the title (shortcuts), or the second line (a match preview).
     pub detail: String,
     pub action: EntryAction,
+    /// False for a palette action that cannot run now: drawn in the disabled text colour,
+    /// and Enter or a double-click does nothing (the popup stays open).
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -442,6 +445,15 @@ impl Palette {
         }
     }
 
+    /// Fluent's disabled text colour (TextFillColorDisabled) over the popup background.
+    fn disabled_color(&self) -> COLORREF {
+        if self.dark.get() {
+            rgb(0x78, 0x78, 0x78)
+        } else {
+            rgb(0x9F, 0x9F, 0x9F)
+        }
+    }
+
     fn draw_item(&self, item: &DRAWITEMSTRUCT) {
         let gdi = self.gdi.borrow();
         let Some(gdi) = gdi.as_ref() else { return };
@@ -453,7 +465,10 @@ impl Palette {
         else {
             return;
         };
-        let (text, dim) = self.colors();
+        let (mut text, dim) = self.colors();
+        if !entry.enabled {
+            text = self.disabled_color();
+        }
         let r = item.rcItem;
         let pad = self.px(10.0);
         // SAFETY: drawing into the DC the list box handed us for this item.
@@ -653,6 +668,10 @@ impl Palette {
 
     fn choose(&self) {
         let entry = self.selected_entry();
+        // A disabled action does nothing; the popup stays open and its row tells why.
+        if entry.as_ref().is_some_and(|e| !e.enabled) {
+            return;
+        }
         self.close();
         if let (Some(entry), Some(owner)) = (entry, self.owner.upgrade()) {
             owner.palette_chose(self.mode.get(), entry.action);

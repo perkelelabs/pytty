@@ -1560,6 +1560,7 @@ impl Window {
                     matched: Vec::new(),
                     detail,
                     action: EntryAction::Perform(a.id),
+                    enabled: true,
                 }
             })
             .collect();
@@ -1570,20 +1571,23 @@ impl Window {
     }
 
     /// The core's command palette: actions, open tabs, profiles and colour schemes, ranked
-    /// by its fuzzy matcher, with the matched characters to embolden.
+    /// by its fuzzy matcher, with the matched characters to embolden. Disabled actions come
+    /// last; their detail tells why (the subtitle) before the shortcut.
     fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
         self.app
             .ws()
             .palette_items(query)
             .into_iter()
             .map(|item| PaletteEntry {
-                detail: item
-                    .shortcut_label
-                    .clone()
-                    .unwrap_or_else(|| item.subtitle.clone()),
+                detail: match item.shortcut_label {
+                    Some(shortcut) if item.enabled => shortcut,
+                    Some(shortcut) => format!("{} \u{b7} {shortcut}", item.subtitle),
+                    None => item.subtitle,
+                },
                 title: item.title,
                 matched: item.matched,
                 action: EntryAction::PaletteItem(item.id),
+                enabled: item.enabled,
             })
             .collect()
     }
@@ -1641,6 +1645,7 @@ impl Window {
                         matched: Vec::new(),
                         detail: m.first_match_preview.map(|p| p.text).unwrap_or_default(),
                         action: EntryAction::Reveal(m.pane),
+                        enabled: true,
                     }
                 })
                 .collect()

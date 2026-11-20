@@ -603,6 +603,11 @@ typedef struct {
    */
   const uint32_t *matched;
   size_t matched_count;
+  /**
+   * False for an action that cannot run now (`subtitle` tells why): draw it dimmed, and
+   * keep the palette open when it is chosen (`kukka_app_run_palette_item` does nothing).
+   */
+  bool enabled;
 } KukkaPaletteItem;
 
 typedef void (*KukkaPaletteCallback)(void *userdata, const KukkaPaletteItem *item);
@@ -1310,8 +1315,9 @@ void kukka_app_search_results(KukkaApp *app, KukkaPaneMatchesCallback callback, 
 bool kukka_app_reveal_match(KukkaApp *app, uint64_t pane, size_t index);
 
 /**
- * Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
- * best first; empty lists everything). Cheap: call it on every keystroke.
+ * Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
+ * empty lists everything). Disabled actions come after every enabled item. Cheap: call it
+ * on every keystroke.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
@@ -1322,7 +1328,8 @@ void kukka_app_palette_items(KukkaApp *app,
                              void *userdata);
 
 /**
- * Runs a palette item on the focused pane. False (logged) for an unknown id.
+ * Runs a palette item on the focused pane. False (logged) for an unknown id, and false
+ * for a disabled action, which does nothing.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `id` is a valid string.

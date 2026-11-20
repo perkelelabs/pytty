@@ -245,7 +245,10 @@ elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it
 - **Command palette** (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`,
   re-queried on every keystroke (actions with their shortcut labels, open tabs, profiles,
   colour schemes, ranked by the core's fuzzy matcher); the `matched` characters of each title
-  are drawn bold; Enter runs `run_palette_item(id)`.
+  are drawn bold; Enter runs `run_palette_item(id)`. A disabled action (`enabled` false, last
+  in the list) has its title in Fluent's disabled text colour and the reason (its subtitle)
+  before its shortcut; the selection can move onto it, and Enter or a double-click does
+  nothing and keeps the popup open.
 - **Keyboard shortcuts** (`show_shortcuts`): every bound action with all its shortcuts, sorted,
   filtered locally by a fuzzy subsequence match that prefers word starts (`palette_model.rs`).
 - **Find in All Panes** (`find_globally`): each edit calls `search_all` (literal, smart case);

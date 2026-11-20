@@ -150,7 +150,7 @@ Every action has a stable id (the config-file spelling), an English title, its s
 and a state:
 
 ```rust
-ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, enabled, checked }>
+ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, enabled, unavailable, checked }>
 ws.action_info(action, target_pane) -> ActionInfo
 ws.perform_id("split:right", target_pane) -> Result<bool>   // or perform(Action, pane)
 ```
@@ -187,7 +187,9 @@ letter of its key.
 (the key is the character it types, or a W3C code name such as `ArrowLeft` or `F11`).
 `enabled` and `checked` reflect the target pane's state (a selection for `copy`, an open
 search for `find_next`, a split tab for pane navigation, the zoom toggle, the selected
-tab for `select_tab:N`).
+tab for `select_tab:N`). When `enabled` is false, `unavailable: Option<Unavailable>` tells
+why (`OnePane`, `OneTab`, `NoSelection`...); its `to_string()` is a short English reason,
+for example "Needs two or more panes".
 
 | Id | Title | What happens |
 |---|---|---|
@@ -221,7 +223,7 @@ tab for `select_tab:N`).
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
-| `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: search `actions(pane)` by title, run with `perform_id`; `cmd+shift+p` / `ctrl+shift+p` |
+| `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: list `palette_items(query)`, run with `run_palette_item` (see [Command palette](#command-palette)); `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
@@ -368,19 +370,27 @@ trigger.
 ## Command palette
 
 ```rust
-ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label, kind, matched }>
+ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label, kind, matched, enabled }>
 ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
 ```
 
-One flat list of every enabled action (with its shortcut label), open tab, profile (opens a
-new tab with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
+One flat list of every action (with its shortcut label), open tab, profile (opens a new tab
+with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
-An empty query lists everything in that order; otherwise titles are ranked by the frizbee
-fuzzy matcher (fzf-like scoring; space-separated words must all match; `'exact`, `^prefix`,
-`suffix$`, `!not`). Typo-tolerant matches (one typo per four query characters) are added,
-below the others, only when fewer than three items match exactly. `matched` holds the
+The palette also lists the actions that cannot run now, so that users see that they exist:
+`enabled` is false, the subtitle adds the reason (`Pane · Needs two or more panes`, from
+`ActionInfo::unavailable`), and `run_palette_item` does nothing for them (`Ok(false)`).
+Frontends draw these rows dimmed, let the selection move onto them, and keep the palette
+open when one is chosen. Tabs, profiles and colour schemes are always enabled.
+An empty query lists enabled actions, tabs, profiles and colour schemes in that order, then
+the disabled actions; otherwise titles are ranked by the frizbee fuzzy matcher (fzf-like
+scoring; space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+Typo-tolerant matches (one typo per four query characters) are added, below the others,
+only when fewer than three enabled items match exactly; disabled matches do not count, so
+the enabled results are the same as without them. In every result, the enabled items come
+first (in rank order) and the disabled ones after them (in rank order). `matched` holds the
 character indices of `title` to embolden and is never empty for a non-empty query. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.

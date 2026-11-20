@@ -14,6 +14,7 @@ mod restore;
 mod tmux;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -216,8 +217,63 @@ pub struct ActionInfo {
     /// Bound shortcuts; render with [`KeyChord::label`] and [`KeyChord::key_name`].
     pub shortcuts: Vec<KeyChord>,
     pub enabled: bool,
+    /// Why `enabled` is false; `None` when it is true.
+    pub unavailable: Option<Unavailable>,
     /// For toggles (zoom) and radio items (the selected tab).
     pub checked: bool,
+}
+
+/// Why an action cannot run now. `to_string` tells the user what it needs, for example
+/// "Needs two or more panes".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// Copy: nothing is selected.
+    NoSelection,
+    /// Find Next and Find Previous: no search is active.
+    NoSearch,
+    /// Open Link: no link under the pointer, and the selection is no link.
+    NoLink,
+    /// The tab has one pane.
+    OnePane,
+    /// The tab has no pane next to the focused one in this direction.
+    NoPaneTowards(Direction),
+    /// The window has one tab.
+    OneTab,
+    /// Select Tab n: the window has fewer than n tabs.
+    FewerTabs(u8),
+    /// kukka runs without a configuration file.
+    NoConfigFile,
+    /// No settings of another terminal to import.
+    NothingToImport,
+    /// No pane of the window broadcasts its input.
+    NoBroadcast,
+    /// The pane has no terminal, or the action never runs (`unbind`).
+    NotNow,
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::NoSelection => "Needs a selection",
+            Self::NoSearch => "Needs an active search",
+            Self::NoLink => "Needs a hovered or selected link",
+            Self::OnePane => "Needs two or more panes",
+            Self::NoPaneTowards(Direction::Left) => "Needs a pane to the left",
+            Self::NoPaneTowards(Direction::Right) => "Needs a pane to the right",
+            Self::NoPaneTowards(Direction::Up) => "Needs a pane above",
+            Self::NoPaneTowards(Direction::Down) => "Needs a pane below",
+            Self::OneTab => "Needs two or more tabs",
+            Self::FewerTabs(n) => return write!(f, "Needs {n} or more tabs"),
+            Self::NoConfigFile => "Needs a configuration file",
+            // As `import_available` decides.
+            Self::NothingToImport if cfg!(target_os = "macos") => "Needs iTerm2 settings",
+            Self::NothingToImport if cfg!(windows) => "Needs Windows Terminal settings",
+            Self::NothingToImport => "Not available on this system",
+            Self::NoBroadcast => "Needs an active broadcast",
+            Self::NotNow => "Not available now",
+        };
+        f.write_str(text)
+    }
 }
 
 struct Pane {
@@ -1217,39 +1273,71 @@ impl Workspace {
     }
 
     pub fn action_info(&self, action: Action, target: PaneId) -> ActionInfo {
-        let (enabled, checked) = self.action_state(action, target);
+        let (unavailable, checked) = self.action_state(action, target);
         ActionInfo {
             action,
             id: action.id(),
             title: action.title(),
             shortcuts: self.bindings.chords_for(action),
-            enabled,
+            enabled: unavailable.is_none(),
+            unavailable,
             checked,
         }
     }
 
-    fn action_state(&self, action: Action, target: PaneId) -> (bool, bool) {
+    /// Why `action` cannot run on `target` (`None`: it can), and whether it is checked.
+    fn action_state(&self, action: Action, target: PaneId) -> (Option<Unavailable>, bool) {
         let session = self.session(target);
         let window = self.window_of(target).and_then(|w| self.window(w));
         let tab = window.and_then(|w| w.layout.tab_of(target).map(|i| &w.layout.tabs()[i]));
         let tabs = window.map_or(0, |w| w.layout.tabs().len());
         let split = tab.is_some_and(Tab::is_split);
+        let need = |ok: bool, why: Unavailable| (!ok).then_some(why);
+        let has_session = need(session.is_some(), Unavailable::NotNow);
         match action {
-            Action::Copy => (session.is_some_and(Session::has_selection), false),
-            Action::FindNext | Action::FindPrevious => {
-                (session.is_some_and(Session::search_active), false)
-            }
-            Action::OpenLink => (
-                session.is_some_and(|s| s.link_target(None).is_some()),
+            Action::Copy => (
+                need(
+                    session.is_some_and(Session::has_selection),
+                    Unavailable::NoSelection,
+                ),
                 false,
             ),
-            Action::ToggleZoom => (split, tab.is_some_and(Tab::is_zoomed)),
-            Action::FocusPane(dir) => (tab.is_some_and(|t| t.neighbor(dir).is_some()), false),
+            Action::FindNext | Action::FindPrevious => (
+                need(
+                    session.is_some_and(Session::search_active),
+                    Unavailable::NoSearch,
+                ),
+                false,
+            ),
+            Action::OpenLink => (
+                need(
+                    session.is_some_and(|s| s.link_target(None).is_some()),
+                    Unavailable::NoLink,
+                ),
+                false,
+            ),
+            Action::ToggleZoom => (
+                need(split, Unavailable::OnePane),
+                tab.is_some_and(Tab::is_zoomed),
+            ),
+            Action::FocusPane(dir) => {
+                let why = if split {
+                    Unavailable::NoPaneTowards(dir)
+                } else {
+                    Unavailable::OnePane
+                };
+                (
+                    need(tab.is_some_and(|t| t.neighbor(dir).is_some()), why),
+                    false,
+                )
+            }
             Action::FocusNextPane
             | Action::FocusPreviousPane
             | Action::ResizePane(_)
-            | Action::EqualizePanes => (split, false),
-            Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => (tabs > 1, false),
+            | Action::EqualizePanes => (need(split, Unavailable::OnePane), false),
+            Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => {
+                (need(tabs > 1, Unavailable::OneTab), false)
+            }
             Action::SelectTab(n) => {
                 let index = if n == 0 {
                     tabs.checked_sub(1)
@@ -1258,24 +1346,28 @@ impl Workspace {
                 };
                 let active = window.map(|w| w.layout.active_index());
                 (
-                    index.is_some_and(|i| i < tabs),
+                    need(index.is_some_and(|i| i < tabs), Unavailable::FewerTabs(n)),
                     index.is_some() && index == active,
                 )
             }
-            Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
-            Action::ImportSettings => (import_available(), false),
-            Action::CopyMode => (session.is_some(), session.is_some_and(Session::copy_mode)),
-            Action::ToggleTimestamps => {
-                (session.is_some(), session.is_some_and(Session::timestamps))
-            }
+            Action::OpenConfig | Action::ReloadConfig => (
+                need(self.config_file.is_some(), Unavailable::NoConfigFile),
+                false,
+            ),
+            Action::ImportSettings => (
+                need(import_available(), Unavailable::NothingToImport),
+                false,
+            ),
+            Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
+            Action::ToggleTimestamps => (has_session, session.is_some_and(Session::timestamps)),
             Action::BroadcastAll
             | Action::BroadcastWindow
             | Action::BroadcastTab
             | Action::BroadcastPane
             | Action::BroadcastSource
             | Action::BroadcastOff => self.broadcast_action_state(action, target),
-            Action::Unbind => (false, false),
-            _ => (session.is_some(), false),
+            Action::Unbind => (Some(Unavailable::NotNow), false),
+            _ => (has_session, false),
         }
     }
 
