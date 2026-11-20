@@ -873,6 +873,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+i", Action::BroadcastWindow),
     ("cmd+alt+i", Action::BroadcastTab),
     ("cmd+k", Action::ClearScrollback),
+    ("cmd+plus", Action::IncreaseFontSize),
     ("cmd+=", Action::IncreaseFontSize),
     ("cmd+shift+=", Action::IncreaseFontSize),
     ("cmd+-", Action::DecreaseFontSize),
@@ -953,6 +954,9 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+z", Action::ScrollToPrompt(-1)),
     ("ctrl+shift+x", Action::ScrollToPrompt(1)),
     ("ctrl+shift+k", Action::ClearScrollback),
+    // The plus key: unshifted on Nordic and German layouts. US layouts type "+" with
+    // Shift+=, which the two chords after it take.
+    ("ctrl+plus", Action::IncreaseFontSize),
     ("ctrl+=", Action::IncreaseFontSize),
     ("ctrl+shift+=", Action::IncreaseFontSize),
     ("ctrl+-", Action::DecreaseFontSize),
@@ -1013,7 +1017,46 @@ mod tests {
         let chord: KeyChord = "f11".parse().unwrap();
         assert_eq!(chord.label(Platform::Windows), "F11");
         let bindings = KeyBindings::defaults(Platform::MacOs);
-        assert_eq!(bindings.chords_for(Action::IncreaseFontSize).len(), 2);
+        assert_eq!(bindings.chords_for(Action::IncreaseFontSize).len(), 3);
+    }
+
+    #[test]
+    fn the_plus_key_makes_text_bigger_on_every_layout() {
+        let key = |code, mods, unshifted| KeyEvent {
+            unshifted: Some(unshifted),
+            ..KeyEvent::press(code, mods)
+        };
+        for (platform, cmd, shown) in [
+            (Platform::Linux, Mods::CTRL, "Ctrl++"),
+            (Platform::Windows, Mods::CTRL, "Ctrl++"),
+            (Platform::MacOs, Mods::SUPER, "\u{2318}+"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let lookup = |code, mods, unshifted| bindings.lookup(&key(code, mods, unshifted));
+            let bigger = Some(Action::IncreaseFontSize);
+            let smaller = Some(Action::DecreaseFontSize);
+            // Finnish, Swedish, Norwegian, Danish: "+" is the key right of 0 (where US has
+            // "-") and needs no Shift. German: "+" is right of Ü (where US has "]").
+            assert_eq!(lookup(KeyCode::Minus, cmd, '+'), bigger, "{platform:?}");
+            assert_eq!(
+                lookup(KeyCode::BracketRight, cmd, '+'),
+                bigger,
+                "{platform:?}"
+            );
+            // US: the "=" key, alone or with Shift (which types "+").
+            assert_eq!(lookup(KeyCode::Equal, cmd, '='), bigger, "{platform:?}");
+            assert_eq!(
+                lookup(KeyCode::Equal, cmd | Mods::SHIFT, '='),
+                bigger,
+                "{platform:?}"
+            );
+            // "-" is right of "." on the Nordic layouts and right of 0 on US.
+            assert_eq!(lookup(KeyCode::Slash, cmd, '-'), smaller, "{platform:?}");
+            assert_eq!(lookup(KeyCode::Minus, cmd, '-'), smaller, "{platform:?}");
+            // Menus show the plus key, which works on both kinds of layout.
+            let first = bindings.chord_for(Action::IncreaseFontSize).unwrap();
+            assert_eq!(first.label(platform), shown);
+        }
     }
 
     #[test]

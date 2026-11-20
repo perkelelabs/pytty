@@ -40,6 +40,10 @@ remove them from GNOME. Or change any shortcut in `[keybindings]`:
 
 The command palette lists every action with its shortcut and finds them by name.
 
+`Ctrl++` (`⌘+` on macOS) is Ctrl with the key that types `+`. On Finnish, Swedish,
+Norwegian, Danish and German keyboards that key needs no Shift. On a US keyboard it is
+Shift+=, thus `Ctrl+=` and `Ctrl+Shift+=` also make the text bigger.
+
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
 | Action | macOS | Windows | Linux |
 |---|---|---|---|
@@ -96,7 +100,7 @@ The command palette lists every action with its shortcut and finds them by name.
 | Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` |
 | Select Output of Last Command | `⇧⌘A` | - | - |
 | Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
-| Bigger | `⌘=`, `⇧⌘=` | `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl+=`, `Ctrl+Shift+=` |
+| Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` |
 | Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` |
 | Actual Size | `⌘0` | `Ctrl+0` | `Ctrl+0` |
 | Show Timestamps | `⇧⌘E` | - | - |

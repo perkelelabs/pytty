@@ -133,7 +133,8 @@ config. The Swift side mirrors it and does platform work only:
   bindings and encodes. Keys that only committed a composition are not sent;
   `doCommand(by:)` is swallowed (no beeps); ctrl+Return and ctrl+/ are rescued in
   `performKeyEquivalent`. Command shortcuts go to the menu first; whatever it does not claim
-  arrives in keyDown, where the core may still bind it (second chords such as cmd+shift+=).
+  arrives in keyDown, where the core may still bind it (second chords such as cmd+=, next
+  to the menu's ⌘+).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
 - **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
   and the renderer draws it over the grid in the terminal font; the candidate window is
