@@ -100,9 +100,9 @@ Shift+=, thus `Ctrl+=` and `Ctrl+Shift+=` also make the text bigger.
 | Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` |
 | Select Output of Last Command | `⇧⌘A` | - | - |
 | Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
-| Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` |
-| Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` |
-| Actual Size | `⌘0` | `Ctrl+0` | `Ctrl+0` |
+| Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` |
+| Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` |
+| Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` |
 | Show Timestamps | `⇧⌘E` | - | - |
 | Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` | `F11` |
 | Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |

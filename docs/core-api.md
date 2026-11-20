@@ -214,7 +214,7 @@ tab for `select_tab:N`).
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
-| `increase_font_size` `decrease_font_size` `reset_font_size` | Bigger... | `FontSizeChanged { window, points }` (per window, 6..72) |
+| `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
 | `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |

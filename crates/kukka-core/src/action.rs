@@ -174,9 +174,22 @@ impl Action {
             "Clear Scrollback",
         ),
         ("reset_terminal", Action::ResetTerminal, "Reset Terminal"),
-        ("increase_font_size", Action::IncreaseFontSize, "Bigger"),
-        ("decrease_font_size", Action::DecreaseFontSize, "Smaller"),
-        ("reset_font_size", Action::ResetFontSize, "Actual Size"),
+        // iTerm2's names: a verb tells what the item does.
+        (
+            "increase_font_size",
+            Action::IncreaseFontSize,
+            "Make Text Bigger",
+        ),
+        (
+            "decrease_font_size",
+            Action::DecreaseFontSize,
+            "Make Text Smaller",
+        ),
+        (
+            "reset_font_size",
+            Action::ResetFontSize,
+            "Make Text Normal Size",
+        ),
         (
             "toggle_timestamps",
             Action::ToggleTimestamps,

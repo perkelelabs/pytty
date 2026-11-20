@@ -454,6 +454,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_font_size_actions_by_their_old_words_and_by_text() {
+        let mut ws = workspace("");
+        ws.open_window(None).unwrap();
+        let first = |query: &str| ws.palette_items(query)[0].id.clone();
+        assert_eq!(first("bigger"), "action:increase_font_size");
+        assert_eq!(first("smaller"), "action:decrease_font_size");
+        assert_eq!(first("normal size"), "action:reset_font_size");
+        let found = ws.palette_items("make text");
+        let ids: Vec<&str> = found.iter().take(3).map(|i| i.id.as_str()).collect();
+        for id in [
+            "action:increase_font_size",
+            "action:decrease_font_size",
+            "action:reset_font_size",
+        ] {
+            assert!(ids.contains(&id), "{id} in {ids:?}");
+        }
+    }
+
     #[test]
     fn maps_byte_offsets_to_characters() {
         assert_eq!(char_index("Größe x", 4), Some(3));
