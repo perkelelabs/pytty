@@ -519,10 +519,11 @@ code and passes each PTY master back with `SCM_RIGHTS`. Reading, writing and res
 use the descriptor directly; foreground process, process working directory, the default
 shell and exit statuses come from the agent, because host PIDs are invisible in the
 sandbox. The agent is a static musl binary, so it runs against any host's libc. If it does
-not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=dri`,
-`--device=all` (host PTYs), Wayland/X11, `--talk-name=org.freedesktop.Flatpak`
-(`flatpak-spawn --host`) and `--filesystem=xdg-config/kukka:create` (the host's config; the
-core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak).
+not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=all`
+(GPU rendering and host PTYs; it includes `dri`), Wayland/X11,
+`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`) and
+`--filesystem=xdg-config/kukka:create` (the host's config; the core prefers
+`$HOST_XDG_CONFIG_HOME` in Flatpak).
 
 **GNOME shortcuts from the Flatpak.** The Keyboard Shortcuts page runs
 `flatpak-spawn --host env PATH=<system directories> gsettings ...` (the same without
@@ -575,17 +576,22 @@ extension.
 
 ### Before publishing
 
-Open items for a Flathub (or other public) release; `flatpak-builder-lint` reports all of
-them, everything else lints clean. Deferred while the repository is private.
+Open items for a Flathub (or other public) release. Deferred while the repository is
+private. `flatpak-builder-lint` finds three of them; the check names are in parentheses.
+`apps/linux/flatpak/lint-exceptions.json` excepts these checks, thus the build shows
+only new findings. When you fix an item, remove its checks from that file.
 
-- **App id domain**: `dev.kukka.Kukka` implies `kukka.dev`, which must be reachable and
-  verifiable by Flathub; otherwise the id becomes `io.github.matti.kukka` (and the macOS
-  bundle id, desktop file, D-Bus names and icons follow).
-- **Flathub exceptions**: `--talk-name=org.freedesktop.Flatpak` (shells on the host, and
-  the host's `gsettings` for the shortcut editor; Ptyxis and Ghostty have the same
-  exception) and `--filesystem=xdg-config/kukka:create` (the host's
-  config file).
-- **Screenshots**: the AppStream metainfo needs `<screenshots>` with publicly hosted images.
+- **App id domain** (`appid-url-not-reachable`): `dev.kukka.Kukka` implies `kukka.dev`,
+  which must be reachable and verifiable by Flathub; otherwise the id becomes
+  `io.github.matti.kukka` (and the macOS bundle id, desktop file, D-Bus names and icons
+  follow).
+- **Flathub exceptions** (`finish-args-flatpak-spawn-access`):
+  `--talk-name=org.freedesktop.Flatpak` (shells on the host, and the host's `gsettings`
+  for the shortcut editor; Ptyxis and Ghostty have the same exception) and
+  `--filesystem=xdg-config/kukka:create` (the host's config file).
+- **Screenshots** (`metainfo-missing-screenshots`,
+  `appstream-screenshots-not-mirrored-in-ostree`): the AppStream metainfo needs
+  `<screenshots>` with publicly hosted images.
 - **Release metadata**: maintainer contact for the deb (left out on purpose so far).
 
 ## Verification

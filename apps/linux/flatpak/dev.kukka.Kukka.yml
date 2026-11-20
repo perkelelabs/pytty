@@ -9,9 +9,8 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: kukka
 finish-args:
-  # GPU rendering (Vulkan, dmabuf textures)
-  - --device=dri
-  # Host PTYs for shells started on the host (as Ghostty's Flatpak does)
+  # GPU rendering (Vulkan, dmabuf textures) and host PTYs for shells started on the
+  # host (as Ghostty's Flatpak does). `all` includes `dri`.
   - --device=all
   - --share=ipc
   - --socket=wayland

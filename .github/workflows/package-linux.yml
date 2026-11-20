@@ -66,6 +66,8 @@ jobs:
         if: always()
         with:
           name: package-test-${{ matrix.kind }}-${{ matrix.arch }}
-          path: build/linux/package-*.png
+          path: |
+            build/linux/package-*.png
+            build/linux/package-*.log
           retention-days: 14
           if-no-files-found: ignore
