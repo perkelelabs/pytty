@@ -344,7 +344,7 @@ impl Action {
         match self {
             Action::Split(d) => format!("Split {}", dir(d)),
             Action::FocusPane(d) => format!("Focus Pane {}", dir(d)),
-            Action::ResizePane(d) => format!("Move Divider {}", dir(d)),
+            Action::ResizePane(d) => format!("Resize Pane {}", dir(d)),
             Action::SelectTab(0) => "Select Last Tab".to_owned(),
             Action::SelectTab(n) => format!("Select Tab {n}"),
             Action::MoveTab(n) if n < 0 => "Move Tab Left".to_owned(),
@@ -890,12 +890,16 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
 ];
 
 /// Linux only: Super is Cmd on an Apple keyboard, so the splits match macOS. Windows
-/// reserves Win+D for the shell.
+/// reserves Win+D for the shell and Ctrl+Win+arrows for its virtual desktops.
 const LINUX_DEFAULTS: &[(&str, Action)] = &[
     ("super+d", Action::Split(Direction::Right)),
     ("super+shift+d", Action::Split(Direction::Down)),
     ("super+alt+right", Action::NextTab),
     ("super+alt+left", Action::PreviousTab),
+    ("ctrl+super+left", Action::ResizePane(Direction::Left)),
+    ("ctrl+super+right", Action::ResizePane(Direction::Right)),
+    ("ctrl+super+up", Action::ResizePane(Direction::Up)),
+    ("ctrl+super+down", Action::ResizePane(Direction::Down)),
 ];
 
 const PC_DEFAULTS: &[(&str, Action)] = &[
@@ -1117,6 +1121,36 @@ mod tests {
         let mac = KeyBindings::defaults(Platform::MacOs);
         let left = KeyEvent::press(KeyCode::ArrowLeft, super_alt);
         assert_eq!(mac.lookup(&left), Some(Action::FocusPane(Direction::Left)));
+    }
+
+    #[test]
+    fn ctrl_super_arrows_resize_panes_on_linux_only() {
+        let ctrl_super = Mods::CTRL | Mods::SUPER;
+        let ctrl_shift_alt = Mods::CTRL | Mods::SHIFT | Mods::ALT;
+        let press =
+            |bindings: &KeyBindings, code, mods| bindings.lookup(&KeyEvent::press(code, mods));
+        let arrows = [
+            (KeyCode::ArrowLeft, Direction::Left),
+            (KeyCode::ArrowRight, Direction::Right),
+            (KeyCode::ArrowUp, Direction::Up),
+            (KeyCode::ArrowDown, Direction::Down),
+        ];
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        let windows = KeyBindings::defaults(Platform::Windows);
+        for (code, dir) in arrows {
+            let resize = Some(Action::ResizePane(dir));
+            assert_eq!(press(&linux, code, ctrl_super), resize);
+            assert_eq!(press(&linux, code, ctrl_shift_alt), resize, "old chord");
+            assert_eq!(press(&windows, code, ctrl_super), None);
+            assert_eq!(press(&windows, code, ctrl_shift_alt), resize);
+        }
+        let shown = |bindings: &KeyBindings, platform| {
+            let chord = bindings.chord_for(Action::ResizePane(Direction::Left));
+            chord.unwrap().label(platform)
+        };
+        assert_eq!(shown(&linux, Platform::Linux), "Ctrl+Super+Left");
+        assert_eq!(shown(&windows, Platform::Windows), "Ctrl+Alt+Shift+Left");
     }
 
     #[test]

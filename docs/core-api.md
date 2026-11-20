@@ -199,7 +199,7 @@ tab for `select_tab:N`).
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:8`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
-| `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Move Divider Left... | `LayoutChanged` |
+| `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
 | `select_all` | Select All | in the core |
@@ -232,8 +232,9 @@ Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+s
 `cmd+1..9`) and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`,
 `ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so plain Ctrl
 keys keep reaching the shell. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on an
-Apple keyboard) and `super+alt+left/right` for tabs; menus show these first. Windows does
-not, because the shell owns Win+D. The full tables are `MAC_DEFAULTS`,
+Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
+panes; menus show these first. Windows does not, because the shell owns Win+D and
+Ctrl+Win+arrows (virtual desktops). The full tables are `MAC_DEFAULTS`,
 `PC_DEFAULTS` and `LINUX_DEFAULTS` (Linux uses it before `PC_DEFAULTS`) in
 `crates/kukka-core/src/action.rs`; `[keybindings]` in the config overrides them.
 

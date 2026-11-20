@@ -263,8 +263,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
 - **Super shortcuts.** Only on Linux, Super+D splits right and Super+Shift+D splits down,
   as Cmd+D and Cmd+Shift+D do on macOS (Super is the Cmd key on an Apple keyboard).
-  Super+Alt+Right and Super+Alt+Left select the next and previous tab. The Ctrl-based
-  chords (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab) also stay. Menus, the palette and
+  Super+Alt+Right and Super+Alt+Left select the next and previous tab. Ctrl+Super+arrows
+  resize the focused pane: GNOME on Ubuntu 24.04 binds Ctrl+Shift+Alt+Down (move the
+  window one workspace down), and it binds no Ctrl+Super+arrow. The Ctrl-based chords
+  (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab, Ctrl+Shift+Alt+arrows) also stay. Menus, the palette and
   Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so kukka never gets it:
   - Ubuntu: the `ubuntu-settings` package binds Super+D, Ctrl+Super+D and Ctrl+Alt+D to
     "Hide all normal windows" (`show-desktop`). The Keyboard Shortcuts page shows this on

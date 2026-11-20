@@ -88,7 +88,7 @@ enum MainMenu {
             .separator(),
             action("toggle_zoom"),
             action("equalize_panes"),
-            submenuItem("Move Divider", menu("Move Divider", [
+            submenuItem("Resize Pane", menu("Resize Pane", [
                 action("resize_pane:left"), action("resize_pane:right"),
                 action("resize_pane:up"), action("resize_pane:down"),
             ])),

@@ -439,6 +439,21 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn finds_pane_resizing_with_resize() {
+        let mut ws = workspace("");
+        ws.open_window(None).unwrap();
+        // The palette lists enabled actions only, and resizing needs a split.
+        assert!(ws.run_palette_item("action:split:right").unwrap());
+        let found = ws.palette_items("resize");
+        let ids: Vec<&str> = found.iter().map(|i| i.id.as_str()).collect();
+        for dir in ["left", "right", "up", "down"] {
+            let id = format!("action:resize_pane:{dir}");
+            assert!(ids[..4].contains(&id.as_str()), "{ids:?}");
+        }
+    }
+
     #[test]
     fn maps_byte_offsets_to_characters() {
         assert_eq!(char_index("Größe x", 4), Some(3));

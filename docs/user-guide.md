@@ -70,10 +70,10 @@ The command palette lists every action with its shortcut and finds them by name.
 | Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` |
 | Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` |
 | Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` |
-| Move Divider Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Alt+Shift+Left` |
-| Move Divider Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Alt+Shift+Right` |
-| Move Divider Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Alt+Shift+Up` |
-| Move Divider Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Alt+Shift+Down` |
+| Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` |
+| Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` |
+| Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` |
+| Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` |
 | Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` |
 | Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` |
 | Broadcast Input to All Panes in Window | `⇧⌘I` | - | - |
