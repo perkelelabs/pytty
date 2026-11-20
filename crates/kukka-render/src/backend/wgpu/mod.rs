@@ -333,6 +333,10 @@ impl Backend for WgpuBackend {
 
     fn trim(&mut self) {
         self.staging.trim();
+        #[cfg(target_os = "linux")]
+        if let Output::Dmabuf(exporter) = &mut self.output {
+            exporter.trim();
+        }
     }
 
     fn resize(&mut self, width: u32, height: u32) {

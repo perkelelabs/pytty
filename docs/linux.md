@@ -364,9 +364,14 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `PaneRenderer`. `Notify::Pane` calls `queue_frame()`, which installs a one-shot frame
   clock tick; the tick resizes if needed, calls `fill_frame` only when `needs_render()`,
   renders, and swaps the texture. Idle panes cost nothing.
+- **Trim.** Each render restarts a one-shot timer (`TRIM_DELAY_MS`, 1 s). When a pane has
+  not rendered for that long, the timer returns the released dmabufs to the renderer and
+  calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
+  old frames within about 0.4 s, so after 1 s only the shown frame is held. The timer holds
+  the pane weakly, does not render or draw, and does not run again until the next render.
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
-  drained before the next render; the pane sits in `GtkGraphicsOffload`. Fallback
+  drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
   (`KUKKA_RENDER=offscreen`, or the driver cannot export, e.g. no `/dev/udmabuf`):
   offscreen render + `read_pixels` into a `GdkMemoryTexture`.
 - **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,

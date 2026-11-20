@@ -3,8 +3,9 @@
 //!
 //! Redraws are frame-clock driven: the core's pane notification calls `queue_frame`, which
 //! installs a one-shot tick callback; the tick fills the pane's `Frame`, renders it and swaps
-//! the texture. An idle terminal costs nothing. Panes sit inside a `GtkGraphicsOffload`, so
-//! dmabuf textures can go straight to a compositor subsurface.
+//! the texture. An idle terminal costs nothing: once, `TRIM_DELAY_MS` after its last frame,
+//! a pane trims its renderer, and then no timer runs. Panes sit inside a
+//! `GtkGraphicsOffload`, so dmabuf textures can go straight to a compositor subsurface.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -28,6 +29,12 @@ use crate::shell;
 const A11Y_THROTTLE_MS: u64 = 250;
 
 const BLINK_INTERVAL_MS: u64 = 600;
+
+/// A pane that has not rendered for this long trims its renderer (`PaneRenderer::trim`).
+/// GTK releases the frames it no longer shows within about 0.4 s, so by then only the shown
+/// frame is held; a pause in typing shorter than this trims nothing.
+const TRIM_DELAY_MS: u64 = 1000;
+
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 mod imp {
@@ -54,6 +61,8 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
+        /// Runs `TRIM_DELAY_MS` after the last render.
+        pub trim: RefCell<Option<glib::SourceId>>,
         /// Renderer panics so far (see `recover_renderer`).
         pub renderer_failures: Cell<u32>,
         /// `window.dim_inactive_panes`: veil opacity over inactive panes (0 is off).
@@ -114,6 +123,9 @@ mod imp {
                 menu.unparent();
             }
             if let Some(source) = self.blink.take() {
+                source.remove();
+            }
+            if let Some(source) = self.trim.take() {
                 source.remove();
             }
             if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
@@ -664,11 +676,36 @@ impl TerminalWidget {
                 Ok(texture) => {
                     imp.texture.replace(Some(texture));
                     self.queue_draw();
+                    self.schedule_trim();
                 }
                 Err(err) => glib::g_warning!("kukka", "render: {err}"),
             }
         }
         changed
+    }
+
+    /// Restarts the one-shot timer that trims the renderer once the pane stops rendering. It
+    /// holds the pane weakly and neither renders nor draws.
+    fn schedule_trim(&self) {
+        let imp = self.imp();
+        if let Some(source) = imp.trim.take() {
+            source.remove();
+        }
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(TRIM_DELAY_MS),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || {
+                    let imp = term.imp();
+                    imp.trim.take();
+                    if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
+                        renderer.trim();
+                    }
+                }
+            ),
+        );
+        imp.trim.replace(Some(source));
     }
 
     /// Runs the blink timer only while the cursor blinks and the window has focus.

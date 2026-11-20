@@ -533,9 +533,12 @@ impl Renderer {
         self.backend.gpu_allocations() + atlas
     }
 
-    /// Lets go of the memory a pane keeps for bursts of output (upload buffers): for a pane
-    /// that went idle or is hidden. Frames after it allocate what they need again. Small
-    /// frames (typing, cursor blinks, scrolling) also let go of what a burst grew.
+    /// Lets go of the memory a pane keeps for bursts of output: for a pane that went idle or
+    /// is hidden. That is the upload buffers and, for a dmabuf target, the free dmabufs but
+    /// one spare (call `release_dmabuf` for what GTK released first). Frames after it
+    /// allocate what they need again. Small frames (typing, cursor blinks, scrolling) also
+    /// let go of upload buffers a burst grew, and dmabufs not rendered into for a while go by
+    /// themselves.
     pub fn trim(&mut self) {
         self.backend.trim();
     }

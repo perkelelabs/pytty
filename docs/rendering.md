@@ -33,8 +33,8 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
 | `render(&Frame)` | Rebuilds and uploads only changed rows; rows that moved (scrolling) are drawn from what they were built into. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second). |
 | `stats() -> FrameStats` | What the last frame did: rows built, rows moved, glyphs rasterized. |
-| `trim()` | Lets go of the upload buffers a burst of output grew, for a pane that went idle or is hidden. Frames uploading little (typing, cursor blinks, scrolling) do the same by themselves. |
-| `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. |
+| `trim()` | Lets go of the memory a burst of output grew, for a pane that went idle or is hidden: the upload buffers and, for dmabufs, the free buffers but one spare. Frames uploading little (typing, cursor blinks, scrolling) let go of upload buffers by themselves. |
+| `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. Dmabufs count the buffers that exist. |
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
@@ -213,7 +213,15 @@ if let Some(d) = renderer.dmabuf() {
   constant `kukka_render::DMABUF_FOURCC`), modifier LINEAR (`DMABUF_MODIFIER`). wgpu-hal owns
   the image and memory; the fd stays owned by the renderer (dup it if GTK should keep its own).
 - `dmabuf()` reserves the returned buffer until `release_dmabuf(id)`; frames never fetched are
-  recycled. Up to four buffers rotate.
+  recycled.
+- The pool of buffers grows only when no buffer is free. GTK shows one frame while the next
+  is rendered, so a pane that renders now and then needs two. A burst of output (a slow
+  compositor holds more frames) grows the pool to four at most; when GTK holds all four, the
+  oldest one it holds is replaced (a warning in the log). Each frame uses the first free
+  buffer, so the last ones are used only under pressure. A free buffer not rendered into for
+  120 frames goes (2 s at 60 Hz), and `trim()` keeps one free buffer only. A buffer that
+  stays in rotation is never freed and made again: a full-screen buffer costs milliseconds
+  to create. Debug logs show each growth and shrink with the count.
 - `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
   implicit-sync fence is exported yet).
 - `Renderer::new` fails when the driver cannot export dmabufs (for example a container without
