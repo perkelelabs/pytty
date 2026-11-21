@@ -178,7 +178,8 @@ section! {
         cursor_blink: bool = false, "Blinking cursor";
         /// Highlight the cursor's row (colour: `colors.cursor_guide`).
         cursor_guide: bool = false, "Cursor guide";
-        /// Show when each line was printed; `toggle_timestamps` toggles them per pane.
+        /// Show when each line was printed. No times show while a full-screen program (vim,
+        /// less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane.
         timestamps: bool = false, "Timestamps";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
@@ -462,7 +463,7 @@ pub struct Profile {
     pub badge: Option<String>,
     /// Background image instead of `background.image`.
     pub background_image: Option<String>,
-    /// Timestamps from the start instead of `terminal.timestamps`.
+    /// Timestamps instead of `terminal.timestamps`.
     pub timestamps: Option<bool>,
     /// Switch panes to this profile automatically while one of these rules matches.
     pub when: Vec<ProfileRule>,
@@ -1123,11 +1124,17 @@ impl Config {
             image_memory: self.image_memory(),
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
-            timestamps: chosen
-                .and_then(|p| p.timestamps)
-                .unwrap_or(terminal.timestamps),
+            timestamps: self.timestamps(profile),
             triggers: Arc::from(self.triggers_for(profile)),
         }
+    }
+
+    /// Whether panes using `profile` show timestamps: its `timestamps`, else
+    /// `terminal.timestamps`.
+    pub fn timestamps(&self, profile: Option<&str>) -> bool {
+        self.profile(profile)
+            .and_then(|p| p.timestamps)
+            .unwrap_or(self.terminal.timestamps)
     }
 
     /// The inline image budget per screen in bytes (`[images] memory_limit_mb`; 0 is off).

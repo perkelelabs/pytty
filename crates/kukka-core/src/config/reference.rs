@@ -59,7 +59,7 @@ when = [{ host = \"*.corp.example.com\" }, { cwd = \"~/work/**\", command = \"*v
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font and badge then apply to the pane. Details in
+profile's colours, schemes, font, badge and timestamps then apply to the pane. Details in
 [scripting.md](scripting.md#automatic-profile-switching).
 
 ## Triggers

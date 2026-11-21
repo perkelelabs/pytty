@@ -75,7 +75,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor_style` | `block`, `bar`, `underline` | `"block"` | Cursor shape. |
 | `cursor_blink` | bool | `false` | Blink the cursor. |
 | `cursor_guide` | bool | `false` | Highlight the cursor's row (colour: `colors.cursor_guide`). |
-| `timestamps` | bool | `false` | Show when each line was printed; `toggle_timestamps` toggles them per pane. |
+| `timestamps` | bool | `false` | Show when each line was printed. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
 | `close_on_exit` | bool | `true` | Close a pane when its program exits. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
@@ -240,7 +240,7 @@ when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font and badge then apply to the pane. Details in
+profile's colours, schemes, font, badge and timestamps then apply to the pane. Details in
 [scripting.md](scripting.md#automatic-profile-switching).
 
 ## Triggers

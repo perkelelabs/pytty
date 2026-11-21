@@ -308,6 +308,7 @@ impl Workspace {
                 window,
                 profile,
                 badge: None,
+                timestamps: None,
                 tmux: Some(TmuxPane {
                     gateway: gateway_pane,
                     pane: tmux_pane,

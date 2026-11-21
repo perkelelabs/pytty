@@ -750,17 +750,24 @@ history too. Rows written in the same second share one tracked position, so this
 30 ns per PTY read whatever the output (`cargo run --release -p kukka-vt --example
 feed_throughput`). Positions follow their rows as the history scrolls, is trimmed, cleared
 or reflows; a row the cursor came back to (a progress bar, a redraw) takes the newer time.
+Rows restored from a snapshot (`Vt::restore`) have no time; output after the restore has.
 
 ```rust
-session.set_timestamps(true);                // toggle_timestamps does this per pane
+session.set_timestamps(true);                // the workspace sets it, see below
 session.row_timestamps() -> Vec<(u16, String)>   // visible rows: (viewport row, local time)
 vt.row_times() -> Vec<(u16, i64)>             // the same in unix seconds
+config.timestamps(profile) -> bool            // the profile's `timestamps`, else terminal.timestamps
 ```
 
-While a pane shows them (`SessionConfig::timestamps` from the start, or the action), its
-frames carry them in `Frame::timestamps`: a dimmed foreground and the visible rows that have
-a time. kukka-render draws each at the right end of its row over the text, on the
-background, leaving out a time that repeats the row above.
+The workspace decides per pane: after `toggle_timestamps` in a pane, the toggled state until
+the pane closes; else `Config::timestamps` for the pane's profile (`SessionConfig::timestamps`
+when it starts). It applies a change at once: on a config reload (`set_config`, a file edit)
+and when automatic switching changes the pane's profile.
+
+While a pane shows them, its frames carry them in `Frame::timestamps`: a dimmed foreground
+and the visible rows that have a time (none on the alternate screen). kukka-render draws
+each at the right end of its row over the text, on the background, leaving out a time that
+repeats the row above.
 
 Times read `14:03:59` today, `Mon 14:03:59` during the past week and `2026-10-12 14:03`
 before (local time zone, jiff).

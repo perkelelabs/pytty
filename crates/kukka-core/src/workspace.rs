@@ -283,6 +283,8 @@ struct Pane {
     profile: Option<String>,
     /// Set by scripting; wins over the profile's badge.
     badge: Option<String>,
+    /// Set by `toggle_timestamps`; wins over [`Config::timestamps`].
+    timestamps: Option<bool>,
     /// The tmux pane it shows, for panes of a tmux client.
     tmux: Option<tmux::TmuxPane>,
 }
@@ -569,6 +571,16 @@ impl Workspace {
             .pane_badge(pane)
             .map(|format| crate::badge::interpolate(format, |name| badge_value(session, name)));
         session.set_badge(text);
+    }
+
+    /// Show or hide a pane's timestamps: as toggled there, else as its profile says.
+    fn refresh_timestamps(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            let on = state
+                .timestamps
+                .unwrap_or_else(|| self.config.timestamps(self.pane_profile(pane)));
+            state.session.set_timestamps(on);
+        }
     }
 
     /// Focus a pane (selecting its tab) and bring its window to the front
@@ -1494,7 +1506,13 @@ impl Workspace {
                 });
             }
             Action::SelectAll => session.select_all()?,
-            Action::ToggleTimestamps => session.set_timestamps(!session.timestamps()),
+            Action::ToggleTimestamps => {
+                let on = !session.timestamps();
+                if let Some(pane) = self.panes.get_mut(&target) {
+                    pane.timestamps = Some(on);
+                }
+                self.refresh_timestamps(target);
+            }
             Action::CopyMode => {
                 if session.copy_mode() {
                     session.exit_copy_mode();
@@ -1815,6 +1833,7 @@ impl Workspace {
                 window,
                 profile: spawn.profile.clone(),
                 badge: None,
+                timestamps: None,
                 tmux: None,
             },
         );
@@ -1884,6 +1903,7 @@ impl Workspace {
         });
         self.refresh_badge(pane);
         self.refresh_background(pane);
+        self.refresh_timestamps(pane);
         self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
     }
 
@@ -1914,6 +1934,7 @@ impl Workspace {
                 for pane in self.panes.keys() {
                     self.refresh_badge(*pane);
                     self.refresh_background(*pane);
+                    self.refresh_timestamps(*pane);
                 }
                 for (&pane, state) in &self.panes {
                     let profile = self.pane_profile(pane);

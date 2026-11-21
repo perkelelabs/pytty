@@ -39,7 +39,7 @@
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
 # cursor_guide = false       # highlight the cursor's row
-# timestamps = false          # when each line was printed (toggle_timestamps per pane)
+# timestamps = false          # when each line was printed; none in full-screen programs
 # option_as_alt = "none"      # macOS: none, left, right, both
 # close_on_exit = true        # close a pane when its program exits
 # grapheme_clustering = true  # emoji sequences as one character (mode 2027)

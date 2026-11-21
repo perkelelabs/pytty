@@ -134,10 +134,10 @@ when = [{ host = "*.prod.example.com" }, { user = "root" }]
 ```
 
 With `when` rules a pane switches to the profile by itself while a rule matches (its
-colours, scheme, font and badge apply) and back when none does. Rules match the host and
-user the shell reports, the working directory (`cwd = "~/work/**"`) and the program running
-in the foreground (`command = "*vim"`). They need shell integration for host, user and
-directory.
+colours, scheme, font, badge and timestamps apply) and back when none does. Rules match the
+host and user the shell reports, the working directory (`cwd = "~/work/**"`) and the program
+running in the foreground (`command = "*vim"`). They need shell integration for host, user
+and directory.
 
 ## Colours and appearance
 
@@ -253,9 +253,22 @@ and leaves copy mode, Escape or `q` leaves without copying.
 
 ## Timestamps
 
-Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) shows when each line was
-written, beside it: the time of day for today's lines, with the weekday or the date for
-older ones. Times are kept all along, so turning them on shows them for earlier output too.
+kukka can show when each line was written, at the right end of the line: the time of day
+for today's lines, with the weekday or the date for older ones. Times are kept all along,
+so turning them on shows them for earlier output too.
+
+- `terminal.timestamps` (the Timestamps switch in the Terminal preferences) turns them on in
+  all panes. A change applies at once to the open panes and to new ones. A profile's
+  `timestamps` replaces the option in the panes that use the profile.
+- Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) turns them on or off in
+  one pane. That pane then keeps its own state when the option changes, until it closes.
+
+Times show only on the normal screen. A full-screen program, for example vim, less or a
+terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
+so its lines get no times: while it runs, the pane shows none. The lines before and after
+it keep their times. Shell integration is not necessary. Lines restored from the last
+session (`restore.contents`) have no time, because kukka does not know when they were
+written.
 
 ## Broadcast input
 
