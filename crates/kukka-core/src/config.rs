@@ -390,7 +390,7 @@ section! {
 section! {
     /// `[links]`: smart selection rules and the editor for semantic history.
     pub struct LinksConfig {
-        /// Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
+        /// Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
         editor: String = String::new(), "Editor";
         /// Run the editor in a new tab (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";

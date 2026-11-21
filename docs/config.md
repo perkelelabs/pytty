@@ -178,7 +178,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `editor` | string | `""` | Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
+| `editor` | string | `""` | Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
 | `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. |
 

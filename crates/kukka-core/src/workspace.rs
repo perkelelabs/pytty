@@ -100,7 +100,8 @@ pub enum WorkspaceEvent {
         points: f32,
     },
     ToggleFullscreen(WindowId),
-    /// Open the config file in the user's editor (it exists; a template was written if not).
+    /// Open the config file with the system's handler (it exists; a template was written if
+    /// not). With `links.editor` set, the pane's [`Event::OpenFile`] comes instead.
     OpenConfig(PathBuf),
     /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
     /// their line and column. Clear a config problem banner when this has none. Also sent
@@ -1594,7 +1595,20 @@ impl Workspace {
                     self.push(WorkspaceEvent::ConfigFailed(err.diagnostic()));
                     return Ok(false);
                 }
-                self.push(WorkspaceEvent::OpenConfig(file.path().to_owned()));
+                let path = file.path().to_owned();
+                // The editor of clicked paths opens it too, when one is set.
+                if self.config.editor_command(&path, None, None).is_some() {
+                    self.push(WorkspaceEvent::Pane {
+                        pane: target,
+                        event: Event::OpenFile {
+                            path,
+                            line: None,
+                            column: None,
+                        },
+                    });
+                } else {
+                    self.push(WorkspaceEvent::OpenConfig(path));
+                }
             }
             Action::ReloadConfig => {
                 if !self.reload_config() {
@@ -2740,6 +2754,55 @@ mod tests {
             events
                 .iter()
                 .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. })),
+            "{events:?}"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_config_uses_the_links_editor_when_one_is_set() {
+        let dir = std::env::temp_dir().join(format!("kukka-open-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+
+        assert!(ws.perform(Action::OpenConfig, pane).unwrap());
+        let events = ws.poll_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::OpenConfig(p) if *p == path)),
+            "no editor: the system's handler opens it, {events:?}"
+        );
+
+        ws.set_config("links.editor", "vim").unwrap();
+        ws.poll_events();
+        assert!(ws.perform(Action::OpenConfig, pane).unwrap());
+        let events = ws.poll_events();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                WorkspaceEvent::Pane {
+                    pane: p,
+                    event: Event::OpenFile { path: file, line: None, column: None },
+                } if *p == pane && *file == path
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::OpenConfig(_))),
             "{events:?}"
         );
         drop(ws);
