@@ -40,7 +40,11 @@ and profile names are warnings: the entry is skipped and the rest applies.
 const OUTRO: &str = "## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
-the one new sessions use, `hotkey.profile` the one for the hotkey window.
+the one new sessions use, `hotkey.profile` the one for the hotkey window. To add a profile,
+edit this file, or import the profiles of iTerm2 or Windows Terminal (below). The settings
+windows show `default_profile` and `hotkey.profile` as a list of the profiles of this file
+and \"None\" (unset). When there is no profile, they tell how to add one. A name that is
+not a profile is a warning, and the settings windows show it as missing.
 
 ```toml
 [profiles.work]
@@ -245,6 +249,7 @@ fn kind_text(kind: OptionKind) -> String {
         OptionKind::FontFamily => "font family".into(),
         OptionKind::Shortcut => "shortcut".into(),
         OptionKind::ColorScheme => "scheme name".into(),
+        OptionKind::Profile => "profile name".into(),
         OptionKind::TextList => "list of strings".into(),
         OptionKind::ColorList => "list of colours".into(),
         OptionKind::Table => "table".into(),

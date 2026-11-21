@@ -29,7 +29,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `default_profile` | string | unset | Profile for new sessions; unset uses the top-level settings. |
+| `default_profile` | profile name | unset | Profile that new sessions use: a `[profiles.<name>]` table of the config file. Unset uses the top-level settings. |
 
 ## `[font]` Font
 
@@ -153,7 +153,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 appears instantly. |
 | `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
-| `profile` | string | unset | Profile for its sessions; unset uses the default profile. |
+| `profile` | profile name | unset | Profile that its sessions use: a `[profiles.<name>]` table of the config file. Unset uses the default profile. |
 
 ## `[notifications]` Notifications
 
@@ -221,7 +221,11 @@ and profile names are warnings: the entry is skipped and the rest applies.
 ## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
-the one new sessions use, `hotkey.profile` the one for the hotkey window.
+the one new sessions use, `hotkey.profile` the one for the hotkey window. To add a profile,
+edit this file, or import the profiles of iTerm2 or Windows Terminal (below). The settings
+windows show `default_profile` and `hotkey.profile` as a list of the profiles of this file
+and "None" (unset). When there is no profile, they tell how to add one. A name that is
+not a profile is a warning, and the settings windows show it as missing.
 
 ```toml
 [profiles.work]

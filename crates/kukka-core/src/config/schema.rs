@@ -30,6 +30,9 @@ pub enum OptionKind {
     /// A colour scheme name: built-in or a file in the themes directory
     /// (see [`crate::config::color_schemes`]).
     ColorScheme,
+    /// The name of a `[profiles.<name>]` table, or unset. A settings UI offers "None" and
+    /// the profiles of the loaded config (see [`crate::Config::profile_choices`]).
+    Profile,
     /// A list of strings.
     TextList,
     /// A list of colours (the 16 ANSI colours).
@@ -441,9 +444,13 @@ pub(crate) fn validate(kind: OptionKind, value: ConfigValue) -> Result<ConfigVal
                 Err(format!("{f} is outside {min}..={max}"))
             }
         }
-        (OptionKind::Text | OptionKind::FontFamily | OptionKind::ColorScheme, V::Text(_)) => {
-            Ok(value)
-        }
+        (
+            OptionKind::Text
+            | OptionKind::FontFamily
+            | OptionKind::ColorScheme
+            | OptionKind::Profile,
+            V::Text(_),
+        ) => Ok(value),
         (OptionKind::Choice(choices), V::Text(s)) => {
             if choices.iter().any(|c| c.value == s) {
                 Ok(value)

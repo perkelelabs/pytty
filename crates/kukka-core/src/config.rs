@@ -12,6 +12,7 @@ mod diagnostic;
 pub(crate) mod file;
 mod link_rules;
 mod private_fs;
+mod profile_choices;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -33,6 +34,7 @@ pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
+pub use profile_choices::ProfileChoices;
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
@@ -329,8 +331,8 @@ section! {
         hide_on_focus_loss: bool = true, "Hide on focus loss";
         /// Show it on every workspace / Space and over full-screen apps.
         all_workspaces: bool = true, "On all workspaces";
-        /// Profile for its sessions; unset uses the default profile.
-        profile: Option<String> = None, "Profile";
+        /// Profile that its sessions use: a `[profiles.<name>]` table of the config file. Unset uses the default profile.
+        profile: Option<String> = None, "Profile", OptionKind::Profile;
     }
 }
 
@@ -702,8 +704,10 @@ impl Config {
             GENERAL,
             "default_profile",
             "Default profile",
-            &["Profile for new sessions; unset uses the top-level settings."],
-            OptionKind::Text,
+            &[
+                "Profile that new sessions use: a `[profiles.<name>]` table of the config file. Unset uses the top-level settings.",
+            ],
+            OptionKind::Profile,
             defaults.default_profile.to_value(),
             default_profile.to_value(),
         ));
@@ -1034,7 +1038,13 @@ impl Config {
                 } else {
                     &[key]
                 };
-                out.push(self.diagnostic(keys, format!("no profile named `{name}`")));
+                out.push(self.diagnostic(
+                    keys,
+                    format!(
+                        "no profile named `{name}`: select another profile in the settings, or add a `[profiles.{}]` table",
+                        profile_choices::table_key(name)
+                    ),
+                ));
             }
         }
         let shortcut = &self.hotkey.shortcut;

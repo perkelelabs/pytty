@@ -63,8 +63,9 @@ impl ConfigFile {
     /// Set one option (`font.size`, `theme.dark`...) in the file, keeping its comments and
     /// formatting; [`ConfigValue::Unset`] removes the key, restoring the default. A missing
     /// file is created from the commented template first. The value is checked against the
-    /// schema and the whole file must still load; nothing is written otherwise. Returns the
-    /// new config; apply it directly, the watcher will not report this write.
+    /// schema (a colour scheme or a profile that it names must exist) and the whole file must
+    /// still load; nothing is written otherwise. Returns the new config; apply it directly,
+    /// the watcher will not report this write.
     pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
         let invalid = |message: String| ConfigError::Invalid {
             key: key.to_owned(),
@@ -82,7 +83,15 @@ impl ConfigFile {
         }
 
         let keys: Vec<&str> = key.split('.').collect();
-        self.edit_document(|doc| edit(doc, &keys, value.to_toml()).map_err(invalid))
+        self.edit_document(|doc| {
+            if option.kind == OptionKind::Profile
+                && let Some(name) = value.as_str()
+                && doc.get("profiles").and_then(|p| p.get(name)).is_none()
+            {
+                return Err(invalid(format!("no profile named `{name}`")));
+            }
+            edit(doc, &keys, value.to_toml()).map_err(invalid)
+        })
     }
 
     /// Change entries of `[keybindings]` (see [`crate::shortcuts`]) like [`ConfigFile::set`]
@@ -582,9 +591,33 @@ mod tests {
     }
 
     #[test]
+    fn profile_options_take_only_existing_profiles() {
+        let dir = temp_dir("set-profile");
+        let path = dir.join("config.toml");
+        let file = ConfigFile::new(path.clone());
+        let text = "default_profile = \"Petrus\"\n\n[profiles.work]\n";
+        std::fs::write(&path, text).unwrap();
+        let Err(ConfigError::Invalid { message, .. }) = file.set("hotkey.profile", "Petrus") else {
+            panic!("a missing profile is rejected");
+        };
+        assert_eq!(message, "no profile named `Petrus`");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        let config = file.set("hotkey.profile", "work").unwrap();
+        assert_eq!(config.hotkey.profile.as_deref(), Some("work"));
+        // "None" repairs an option that names a missing profile.
+        let config = file.set("default_profile", ConfigValue::Unset).unwrap();
+        assert_eq!(config.default_profile, None);
+        assert!(config.diagnostics(crate::Platform::Linux).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_option_round_trips() {
         let dir = temp_dir("round-trip");
         let file = ConfigFile::new(dir.join("config.toml"));
+        // A profile for the options that name one.
+        std::fs::write(dir.join("config.toml"), "[profiles.work]\n").unwrap();
         for option in Config::schema() {
             if option.kind == OptionKind::Table {
                 continue;
@@ -600,6 +633,7 @@ mod tests {
                 OptionKind::ColorScheme => "solarized-light".into(),
                 OptionKind::Shortcut => "ctrl+shift+f12".into(),
                 OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
+                OptionKind::Profile => "work".into(),
                 OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
                 OptionKind::Table => unreachable!(),
             };

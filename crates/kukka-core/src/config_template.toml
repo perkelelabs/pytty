@@ -2,7 +2,7 @@
 # The file is reloaded automatically when saved. Reference: docs/config.md
 # Keep secrets (tokens, passwords) out of this file; it is meant to be versioned.
 
-# default_profile = "work"
+# default_profile = "work"  # a [profiles.<name>] table (below); unset: the top-level settings
 
 [font]
 # family = "JetBrains Mono"   # default: the platform's monospace font
@@ -93,7 +93,7 @@
 # animation_ms = 150          # 0: no animation
 # hide_on_focus_loss = true
 # all_workspaces = true       # every Space / workspace, over full-screen apps
-# profile = "work"
+# profile = "work"            # a [profiles.<name>] table; unset: default_profile
 
 [notifications]
 # desktop = true              # notifications programs send (OSC 9, OSC 777)

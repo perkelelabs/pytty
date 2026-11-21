@@ -21,6 +21,7 @@ use kukka_core::{Appearance, Config, Theme};
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::list_editor::ListEditor;
+use super::profile_picker::ProfilePicker;
 use super::scheme_preview::{SchemePreview, swatch_factory};
 use super::shortcuts_page::ShortcutsPage;
 
@@ -218,6 +219,7 @@ pub struct Prefs {
     overrides: ColorOverrides,
     pickers: Vec<SchemePicker>,
     lists: Vec<Rc<ListEditor>>,
+    profile_pickers: Vec<ProfilePicker>,
     schemes_page: SchemesPage,
     shortcuts: Rc<ShortcutsPage>,
     search: Vec<SearchItem>,
@@ -242,7 +244,7 @@ impl Prefs {
             let schemes_page = SchemesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone());
             let shortcuts = ShortcutsPage::new(weak.clone());
-            let (preview, pickers, lists, search) =
+            let (preview, pickers, lists, profile_pickers, search) =
                 add_pages(app, weak, &stack, &schemes_page, &shortcuts, &overrides);
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
@@ -412,6 +414,7 @@ impl Prefs {
                 overrides,
                 pickers,
                 lists,
+                profile_pickers,
                 schemes_page,
                 shortcuts,
                 search,
@@ -502,6 +505,9 @@ impl Prefs {
         for list in &self.lists {
             list.update();
         }
+        for picker in &self.profile_pickers {
+            picker.update();
+        }
         self.shortcuts.update();
     }
 
@@ -566,6 +572,15 @@ impl Prefs {
     }
 }
 
+/// The rows of the pages that a refresh updates, and the rows that search finds.
+type PageRows = (
+    Rc<SchemePreview>,
+    Vec<SchemePicker>,
+    Vec<Rc<ListEditor>>,
+    Vec<ProfilePicker>,
+    Vec<SearchItem>,
+);
+
 /// Adds the pages generated from the schema, and the Color Schemes page after
 /// Appearance, to `stack`.
 fn add_pages(
@@ -575,15 +590,11 @@ fn add_pages(
     schemes_page: &SchemesPage,
     shortcuts: &ShortcutsPage,
     overrides: &ColorOverrides,
-) -> (
-    Rc<SchemePreview>,
-    Vec<SchemePicker>,
-    Vec<Rc<ListEditor>>,
-    Vec<SearchItem>,
-) {
+) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
     let mut lists = Vec::new();
+    let mut profile_pickers = Vec::new();
     let mut search = Vec::new();
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
@@ -645,9 +656,20 @@ fn add_pages(
                     lists.push(list);
                     row
                 }
+                OptionKind::Profile => {
+                    let picker = ProfilePicker::new(option, committer(option, weak.clone()));
+                    let row = picker.row.clone().upcast();
+                    profile_pickers.push(picker);
+                    row
+                }
                 _ => row(option, weak.clone()),
             };
             group.add(&row);
+            if option.kind == OptionKind::Profile
+                && let Some(picker) = profile_pickers.last()
+            {
+                group.add(&picker.note);
+            }
             search.push(SearchItem {
                 title: option.title.to_owned(),
                 subtitle: format!("{title} › {}", section_title(option)),
@@ -686,7 +708,7 @@ fn add_pages(
             }
         }
     }
-    (preview, pickers, lists, search)
+    (preview, pickers, lists, profile_pickers, search)
 }
 
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
@@ -1092,9 +1114,9 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
             });
             row.upcast()
         }
-        // Handled by `SchemePicker` and `ListEditor`.
-        OptionKind::ColorScheme | OptionKind::TextList => {
-            unreachable!("scheme pickers and list editors are built separately")
+        // Handled by `SchemePicker`, `ListEditor` and `ProfilePicker`.
+        OptionKind::ColorScheme | OptionKind::TextList | OptionKind::Profile => {
+            unreachable!("scheme pickers, list editors and profile pickers are built separately")
         }
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
             .title(option.title)

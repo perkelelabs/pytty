@@ -244,6 +244,23 @@ fn options_describe_the_schema() {
 }
 
 #[test]
+fn profile_options_name_a_profile() {
+    let config = Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
+    for key in ["default_profile", "hotkey.profile"] {
+        assert_eq!(
+            config.option(key).unwrap().kind,
+            OptionKind::Profile,
+            "{key}"
+        );
+    }
+    let problems = config.diagnostics(Platform::Linux);
+    assert_eq!(
+        problems[0].message,
+        "no profile named `Petrus`: select another profile in the settings, or add a `[profiles.Petrus]` table"
+    );
+}
+
+#[test]
 fn font_config_maps_the_font_section() {
     let config = Config::from_toml(
         "[font]\nfamily = \"Iosevka\"\nfallback = [\"Noto Emoji\"]\nligatures = false\nfeatures = [\"ss01\"]\nweight = 300\nfiles = [\"~/f.ttf\"]\n",

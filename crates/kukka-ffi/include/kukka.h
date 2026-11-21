@@ -85,6 +85,12 @@ typedef enum {
    * Edited in the file only.
    */
   KUKKA_OPTION_KIND_TABLE,
+  /**
+   * The name of a `[profiles.<name>]` table. `choices`: "None" (value ""), the profiles
+   * of the config, then the name the value gives when no profile has it (`missing`).
+   * Added after `Table`, so the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_PROFILE,
 } KukkaOptionKind;
 
 typedef enum {
@@ -470,6 +476,15 @@ typedef struct {
   size_t choice_count;
   const char *default_value;
   const char *value;
+  /**
+   * `PROFILE`: what the user can do when no profile exists or `missing` is true; empty
+   * otherwise.
+   */
+  const char *note;
+  /**
+   * `PROFILE`: the value names a profile that does not exist (show it as an error).
+   */
+  bool missing;
 } KukkaConfigOption;
 
 typedef void (*KukkaConfigOptionCallback)(void *userdata, const KukkaConfigOption *option);
