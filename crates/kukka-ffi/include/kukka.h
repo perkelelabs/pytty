@@ -517,6 +517,27 @@ typedef struct {
 } KukkaShortcut;
 
 /**
+ * One editor. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name in the menu; NULL for a program that is no known editor.
+   */
+  const char *name;
+  /**
+   * The `links.editor` value.
+   */
+  const char *command;
+  /**
+   * The `links.editor_in_terminal` value. Not for a program that is no known editor:
+   * keep the current value then.
+   */
+  bool in_terminal;
+} KukkaEditor;
+
+typedef void (*KukkaEditorCallback)(void *userdata, const KukkaEditor *editor);
+
+/**
  * One event. Strings are valid only during the callback.
  */
 typedef struct {
@@ -1162,6 +1183,35 @@ bool kukka_app_chrome_is_dark(KukkaApp *app, bool system_dark);
  * `text` is NULL or a valid string.
  */
 KukkaShortcut kukka_parse_shortcut(const char *text);
+
+/**
+ * Calls `callback` for each known editor that is installed (found in `PATH` or at its
+ * usual place), in the order of the menu.
+ *
+ * # Safety
+ * `callback` is valid.
+ */
+void kukka_installed_editors(KukkaEditorCallback callback, void *userdata);
+
+/**
+ * Why `command` cannot be the `links.editor` value, for example "Cannot find the program
+ * “x”" (owned, `kukka_string_free`); NULL when it can run (or it is empty: the system's
+ * handler).
+ *
+ * # Safety
+ * `command` is NULL or a valid string.
+ */
+char *kukka_editor_problem(const char *command);
+
+/**
+ * Calls `callback` once with the `links.editor` value for `program`, a path that the user
+ * chose: the command of the known editor with a program of that name (with its
+ * `in_terminal`), else the quoted program alone (`name` NULL). Nothing for NULL.
+ *
+ * # Safety
+ * `program` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_editor_for_program(const char *program, KukkaEditorCallback callback, void *userdata);
 
 /**
  * Drains everything that happened (layout, session events, clipboard, config reloads) and

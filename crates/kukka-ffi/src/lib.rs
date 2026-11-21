@@ -18,6 +18,7 @@
 
 mod app;
 mod config;
+mod editors;
 mod event;
 mod features;
 mod import;
@@ -31,6 +32,7 @@ use std::ffi::{CStr, CString, c_char};
 
 pub use app::*;
 pub use config::*;
+pub use editors::*;
 pub use event::*;
 pub use features::*;
 pub use import::*;
