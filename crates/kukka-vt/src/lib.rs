@@ -331,7 +331,8 @@ impl Vt {
     /// A terminal restored from a [`Vt::snapshot`]: screen and scrollback as they were,
     /// ready for a new program. The modes a program set are back to their defaults (it
     /// left the alternate screen, reports no mouse, takes plain keys) and the cursor starts
-    /// a fresh line. Snapshots from another engine version may not decode; start without
+    /// a fresh line. The restored rows have no [`Vt::row_times`]: the snapshot does not keep
+    /// them. Snapshots from another engine version may not decode; start without
     /// the contents then.
     pub fn restore(snapshot: &[u8]) -> Result<Self> {
         let term = libghostty_vt::snapshot::Decoder::new_buf(snapshot)?.decode()?;
@@ -344,6 +345,7 @@ impl Vt {
         if vt.term.cursor_x().unwrap_or(0) > 0 {
             vt.term.vt_write(b"\r\n");
         }
+        vt.line_times.start_at_cursor(&vt.term);
         Ok(vt)
     }
 

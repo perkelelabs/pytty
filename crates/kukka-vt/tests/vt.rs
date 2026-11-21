@@ -305,6 +305,18 @@ fn restores_contents_from_a_snapshot() {
 }
 
 #[test]
+fn restored_rows_have_no_time() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.feed(b"line 0\r\nline 1\r\n$ ");
+    let mut restored = Vt::restore(&vt.snapshot().unwrap()).unwrap();
+    assert!(restored.row_times().is_empty());
+    // The new shell's prompt: the restored rows above it still have no time.
+    restored.feed(b"$ ");
+    let rows: Vec<u16> = restored.row_times().iter().map(|(row, _)| *row).collect();
+    assert_eq!(rows, [3]);
+}
+
+#[test]
 fn compresses_idle_scrollback_without_losing_it() {
     let mut vt = long_history(20_000);
     let mut steps = 0;
