@@ -248,9 +248,8 @@ fn a_cancelled_close_keeps_nothing_aside() {
     h.close_and_answer(Action::CloseWindow, &panes, false);
     assert_eq!(h.ws.windows(), [window], "still open");
     assert_eq!(h.next_launch(false), [1]);
-    // The window then ends with its last pane (`exit`): nothing comes back.
-    h.close_and_answer(Action::ClosePane, &panes, true);
-    assert!(h.ws.windows().is_empty());
+    // As the hotkey window it is not saved, so a copy kept by the close would show now.
+    h.ws.set_hotkey_window(window);
     assert_eq!(h.next_launch(false), [] as [usize; 0]);
 }
 
