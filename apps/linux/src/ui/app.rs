@@ -719,15 +719,14 @@ impl KukkaApplication {
                 if let Err(err) =
                     with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn))
                 {
-                    glib::g_warning!("kukka", "editor: {err}");
+                    self.editor_failed(pane, &err);
                 }
                 self.pump();
             }
+            // Inside Flatpak the editor runs on the host, as the shells do.
             Some(command) => {
-                let argv: Vec<&std::ffi::OsStr> =
-                    command.iter().map(std::ffi::OsStr::new).collect();
-                if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-                    glib::g_warning!("kukka", "editor {command:?}: {err}");
+                if let Err(err) = super::host::spawn(&command) {
+                    self.editor_failed(pane, &err);
                 }
             }
             None => {
@@ -738,6 +737,13 @@ impl KukkaApplication {
                     |_| {},
                 );
             }
+        }
+    }
+
+    fn editor_failed(&self, pane: PaneId, err: &dyn std::fmt::Display) {
+        glib::g_warning!("kukka", "editor: {err}");
+        if let Some(win) = self.window_of(pane) {
+            win.toast(&format!("Cannot start the editor: {err}"));
         }
     }
 

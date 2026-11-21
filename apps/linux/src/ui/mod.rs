@@ -5,6 +5,7 @@ mod color_schemes;
 mod debug;
 mod global_find;
 mod gnome_keys;
+mod host;
 mod hotkey;
 mod keys;
 mod list_editor;
