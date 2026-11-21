@@ -29,8 +29,10 @@ build_image() {
 }
 image() { build_image linux.Dockerfile "$IMAGE"; }
 
-# Image and target volume for `run`; the deb packaging run switches both.
-TARGET_VOLUME=kukka-target
+# Image and target volume for `run`; the deb packaging run switches both. Every worktree
+# mounts at /src, so two worktrees that build at the same time need a volume each:
+# KUKKA_TARGET_VOLUME names it.
+TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
 
 # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
 # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.

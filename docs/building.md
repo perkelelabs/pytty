@@ -220,6 +220,11 @@ written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev
 `KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. Containers run
 with `--ulimit core=0`, so a crash never drops a core file into the repo.
 
+Every git worktree mounts at `/src` and uses the same target volume. When two worktrees build
+at the same time, give each one its own volume, or cargo can use a binary of the other
+worktree: `KUKKA_TARGET_VOLUME=kukka-target-mybranch just test`. The first build in a new
+volume is a full build. Remove the volume with `docker volume rm` when the branch is merged.
+
 | Task | Command |
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |
