@@ -1,8 +1,9 @@
 //! The Settings window's model, built from the core's config schema (platform independent,
-//! unit-tested): sections for the navigation list, and text <-> value conversion for the
-//! edit fields.
+//! unit-tested): sections for the navigation list, text <-> value conversion for the edit
+//! fields, and the texts of the shortcut recorder.
 
 use kukka_core::config::{COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices};
+use kukka_core::{KeyChord, Platform};
 
 pub struct Section {
     pub key: &'static str,
@@ -125,6 +126,38 @@ pub fn bool_value(option: &ConfigOption) -> bool {
     }
 }
 
+/// What the shortcut recorder button shows: the shortcut in effect as Windows writes it
+/// (`Ctrl+``), or "Off" when it is empty.
+pub fn shortcut_label(option: &ConfigOption) -> String {
+    let value = match &option.value {
+        ConfigValue::Unset => &option.default,
+        value => value,
+    };
+    match value.as_str().unwrap_or_default() {
+        "" => "Off".to_owned(),
+        shortcut => hotkey_label(shortcut),
+    }
+}
+
+/// A shortcut in config syntax as Windows writes it; the text itself when it does not parse.
+pub fn hotkey_label(shortcut: &str) -> String {
+    shortcut
+        .parse::<KeyChord>()
+        .map_or_else(|_| shortcut.to_owned(), |c| c.label(Platform::Windows))
+}
+
+/// The value that a recorded shortcut writes, or why the recorder refuses it: a global
+/// shortcut without Ctrl, Alt or Win takes a key that programs in the terminal need.
+pub fn recorded_shortcut(chord: KeyChord) -> Result<ConfigValue, String> {
+    if chord.blocks_typing() {
+        return Err(format!(
+            "Programs in the terminal need {}. Add Ctrl, Alt or Win.",
+            chord.label(Platform::Windows)
+        ));
+    }
+    Ok(ConfigValue::Text(chord.to_string()))
+}
+
 fn format_float(f: f64) -> String {
     let text = format!("{f}");
     if text.contains('.') || text.contains('e') {
@@ -219,6 +252,27 @@ mod tests {
             program_to_check(&option("font.fallback"), &list(&["Noto Sans"])),
             None
         );
+    }
+
+    #[test]
+    fn shortcut_recorder_texts() {
+        let mut hotkey = option("hotkey.shortcut");
+        assert_eq!(shortcut_label(&hotkey), "Ctrl+`");
+        hotkey.value = ConfigValue::Text("alt+super+f12".into());
+        assert_eq!(shortcut_label(&hotkey), "Alt+Super+F12");
+        hotkey.value = ConfigValue::Text(String::new());
+        assert_eq!(shortcut_label(&hotkey), "Off");
+        let chord = |text: &str| text.parse::<KeyChord>().unwrap();
+        assert_eq!(
+            recorded_shortcut(chord("ctrl+shift+space")),
+            Ok(ConfigValue::Text("ctrl+shift+space".into()))
+        );
+        assert_eq!(
+            recorded_shortcut(chord("shift+a")),
+            Err("Programs in the terminal need Shift+A. Add Ctrl, Alt or Win.".into())
+        );
+        assert_eq!(hotkey_label("ctrl+grave"), "Ctrl+`");
+        assert_eq!(hotkey_label("nonsense"), "nonsense");
     }
 
     #[test]

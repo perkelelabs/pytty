@@ -43,6 +43,7 @@ use super::settings::Settings;
 use super::theme;
 use super::util::{log, pcwstr, wide};
 use super::window::{self, Window, WindowKind};
+use crate::settings_model;
 
 const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
 /// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
@@ -79,6 +80,8 @@ pub struct App {
     toaster: RefCell<Option<Toaster>>,
     /// The registered `hotkey.shortcut`, to re-register only when it changes.
     hotkey: RefCell<String>,
+    /// Why `hotkey.shortcut` is not registered, for the Settings window.
+    hotkey_problem: RefCell<Option<String>>,
     settings: RefCell<Option<Rc<Settings>>>,
     /// Scripting server (`kukka-ipc`), polled on every notification.
     ipc: RefCell<Option<kukka_ipc::Server>>,
@@ -105,6 +108,7 @@ impl App {
             exit_code: Cell::new(0),
             toaster: RefCell::new(None),
             hotkey: RefCell::new(String::new()),
+            hotkey_problem: RefCell::new(None),
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
         });
@@ -913,11 +917,16 @@ impl App {
         // SAFETY: (un)registering a hotkey on our own message window.
         let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_DROPDOWN) };
         *self.hotkey.borrow_mut() = shortcut.clone();
+        *self.hotkey_problem.borrow_mut() = None;
         if shortcut.trim().is_empty() {
             return;
         }
+        let label = settings_model::hotkey_label(&shortcut);
         let Some((mods, vk)) = hotkey::to_win32(&shortcut) else {
             log!("hotkey.shortcut `{shortcut}` has no key on this keyboard layout");
+            *self.hotkey_problem.borrow_mut() = Some(format!(
+                "The hotkey {label} has no key on this keyboard layout. Record another one."
+            ));
             return;
         };
         // SAFETY: as above.
@@ -925,7 +934,15 @@ impl App {
             unsafe { RegisterHotKey(Some(hwnd), HOTKEY_DROPDOWN, mods | MOD_NOREPEAT, vk) }
         {
             log!("global hotkey `{shortcut}` unavailable (another app owns it?): {err}");
+            *self.hotkey_problem.borrow_mut() = Some(format!(
+                "The hotkey {label} does not work: another app uses it. Record another one."
+            ));
         }
+    }
+
+    /// Why the hotkey does not work, if it does not: the Settings window shows it.
+    pub fn hotkey_problem(&self) -> Option<String> {
+        self.hotkey_problem.borrow().clone()
     }
 
     fn smoke_report(&self) {

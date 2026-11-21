@@ -9,14 +9,16 @@
 //! scheme -> drop-down list, font family -> editable combo of the system's monospaced fonts,
 //! colour -> edit + swatch opening the system colour picker, profile -> drop-down list of the
 //! config's profiles + "Open config file" (the help tells what to do when there is no profile
-//! or it is missing), text / shortcut / list -> edit (lists comma-separated), the 16-colour
-//! palette and tables -> "Edit in file".
+//! or it is missing), text / list -> edit (lists comma-separated), shortcut -> a button that
+//! records the next key press (Escape cancels, Backspace turns it off), the 16-colour
+//! palette and tables -> "Edit in file". The status line names a hotkey that does not work.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError};
+use kukka_core::{Action, KeyChord, Platform};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -36,11 +38,15 @@ use windows::Win32::UI::Controls::{
     UPDOWN_CLASS, WC_LINK,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::app::App;
+use super::input::{self, KeyDown};
 use super::util::{hiword, log, loword, pcwstr, wide};
 use crate::settings_model::{self, Section};
 
@@ -200,6 +206,8 @@ pub struct Settings {
     checks: Cell<u64>,
     /// The result of a program check, put here by its worker thread.
     checked: Arc<Mutex<Option<ProgramChecked>>>,
+    /// The row whose shortcut button records the next key press.
+    recording: Cell<Option<usize>>,
 }
 
 impl Settings {
@@ -254,6 +262,7 @@ impl Settings {
             status_is_error: Cell::new(false),
             checks: Cell::new(0),
             checked: Arc::default(),
+            recording: Cell::new(None),
         });
         let raw = Rc::into_raw(settings.clone());
         let title = wide("kukka Settings");
@@ -286,6 +295,7 @@ impl Settings {
             }
         };
         settings.build(app.hinstance())?;
+        settings.show_hotkey_problem();
         // SAFETY: sizing and showing our own window.
         unsafe {
             let s = settings.dpi.get() as f32 / 96.0;
@@ -637,10 +647,22 @@ impl Settings {
         };
         let dark = self.dark.get();
         let mut rows = Vec::new();
+        self.recording.set(None);
         for (i, option) in options.into_iter().enumerate() {
             let id = ID_ROW + (i as u16) * 4;
             match make_row(page, hinstance, id, option, body, small, dark) {
-                Ok(row) => rows.push(row),
+                Ok(row) => {
+                    if matches!(row.option.kind, OptionKind::Shortcut) {
+                        // SAFETY: the page's buttons live shorter than `self`, which owns the
+                        // window (the same borrowed pointer as the page's GWLP_USERDATA).
+                        unsafe {
+                            let settings = std::ptr::from_ref(self) as usize;
+                            let _ =
+                                SetWindowSubclass(row.control, Some(recorder_proc), 1, settings);
+                        }
+                    }
+                    rows.push(row);
+                }
                 Err(err) => log!("settings row failed: {err}"),
             }
         }
@@ -795,7 +817,14 @@ impl Settings {
     pub fn config_reloaded(&self) {
         self.refresh_values();
         self.layout_rows();
-        self.set_status("", false);
+        self.show_hotkey_problem();
+    }
+
+    /// The status line names a hotkey that does not work (another app has it, or the keyboard
+    /// layout has no such key); else it is empty.
+    fn show_hotkey_problem(&self) {
+        let problem = self.app.upgrade().and_then(|app| app.hotkey_problem());
+        self.set_status(problem.as_deref().unwrap_or_default(), problem.is_some());
     }
 
     pub fn config_failed(&self, message: &str) {
@@ -983,10 +1012,130 @@ impl Settings {
             }
             (OptionKind::Profile, BN_CLICKED) if is_extra => self.open_config_file(),
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
+            (OptionKind::Shortcut, BN_CLICKED) => self.start_recording(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
             (OptionKind::ColorList | OptionKind::Table, BN_CLICKED) => self.open_config_file(),
             (_, EN_KILLFOCUS) => self.commit_text(index),
             _ => {}
+        }
+    }
+
+    // ---- shortcut recorder -----------------------------------------------------------------
+
+    /// The shortcut button of row `index` records the next key press with a modifier.
+    fn start_recording(&self, index: usize) {
+        let Some(button) = self.rows.borrow().get(index).map(|r| r.control) else {
+            return;
+        };
+        self.recording.set(Some(index));
+        let text = wide("Press a shortcut\u{2026}");
+        // SAFETY: our own button.
+        unsafe {
+            let _ = SetWindowTextW(button, pcwstr(&text));
+            let _ = SetFocus(Some(button));
+        }
+        self.set_status(
+            "Press the new key combination. Escape cancels, Backspace turns the hotkey off.",
+            false,
+        );
+    }
+
+    /// The button shows the shortcut in effect again.
+    fn stop_recording(&self) {
+        if let Some(index) = self.recording.take()
+            && let Some(row) = self.rows.borrow().get(index)
+        {
+            set_control_value(row);
+        }
+    }
+
+    /// The messages of a shortcut button while it records; `None` for the default handling.
+    fn recorder_message(&self, button: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let index = self.recording.get()?;
+        if self.rows.borrow().get(index).map(|r| r.control) != Some(button) {
+            return None;
+        }
+        match msg {
+            // Tab, Enter and Escape too: the message loop's IsDialogMessage asks first.
+            WM_GETDLGCODE => Some(LRESULT(DLGC_WANTALLKEYS as isize)),
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                self.record_key(index, button, wp, lp);
+                Some(LRESULT(0))
+            }
+            // No beeps, and Alt does not open the window menu.
+            WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
+                Some(LRESULT(0))
+            }
+            WM_KILLFOCUS => {
+                self.stop_recording();
+                self.show_hotkey_problem();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Escape cancels, Backspace or Delete turns the shortcut off, a modifier alone waits for
+    /// the key; any other key press becomes the shortcut, unless it would take a key that
+    /// programs in the terminal need.
+    fn record_key(&self, index: usize, button: HWND, wp: WPARAM, lp: LPARAM) {
+        let plain = input::mod_state().mods().binding_mods().is_empty();
+        let vk = VIRTUAL_KEY(wp.0 as u16);
+        if plain && vk == VK_ESCAPE {
+            self.stop_recording();
+            self.show_hotkey_problem();
+            return;
+        }
+        let value = if plain && (vk == VK_BACK || vk == VK_DELETE) {
+            ConfigValue::Text(String::new())
+        } else {
+            let KeyDown::Event(event) = input::key_down(button, wp, lp) else {
+                return;
+            };
+            let Some(chord) = KeyChord::from_key_event(&event) else {
+                return;
+            };
+            match settings_model::recorded_shortcut(chord) {
+                Ok(value) => value,
+                Err(message) => {
+                    self.set_status(&message, true);
+                    return;
+                }
+            }
+        };
+        self.recording.set(None);
+        // On success the reload shows why the new hotkey does not work, if it does not.
+        self.commit(index, value);
+        if let Some(row) = self.rows.borrow().get(index) {
+            set_control_value(row);
+        }
+        if !self.status_is_error.get() {
+            self.name_hidden_shortcut();
+        }
+    }
+
+    /// The status line names the kukka shortcut that the hotkey takes first, if there is one.
+    fn name_hidden_shortcut(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let shortcut = app.ws().config().hotkey.shortcut.clone();
+        let Ok(chord) = shortcut.parse::<KeyChord>() else {
+            return;
+        };
+        let owner = app
+            .ws()
+            .shortcut_owner(&chord)
+            .filter(|action| *action != Action::ToggleHotkeyWindow);
+        if let Some(owner) = owner {
+            self.set_status(
+                &format!(
+                    "{} is also the shortcut of {} in kukka. The hotkey takes it first.",
+                    chord.label(Platform::Windows),
+                    owner.title()
+                ),
+                false,
+            );
         }
     }
 
@@ -1589,6 +1738,18 @@ fn make_row(
                 None,
                 Vec::new(),
             ),
+            // `Settings::build_rows` makes it a recorder.
+            OptionKind::Shortcut => (
+                create(
+                    w!("BUTTON"),
+                    "",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?,
+                None,
+                Vec::new(),
+            ),
             _ => (
                 create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?,
                 None,
@@ -1701,6 +1862,10 @@ fn set_control_value(row: &Row) {
                 }
             }
             OptionKind::ColorList | OptionKind::Table => {}
+            OptionKind::Shortcut => {
+                let text = wide(&settings_model::shortcut_label(&row.option));
+                let _ = SetWindowTextW(control, pcwstr(&text));
+            }
             _ => {
                 let text = settings_model::value_text(&row.option.value);
                 let w = wide(&text);
@@ -1848,6 +2013,24 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         settings
             .handle_main(msg, wp, lp)
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}
+
+/// A shortcut button: its keys go to the recorder while it records.
+unsafe extern "system" fn recorder_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    settings: usize,
+) -> LRESULT {
+    // SAFETY: `settings` is the borrowed pointer to the Settings that owns the button's page
+    // (as in `page_proc`); the button is destroyed before the Settings.
+    unsafe {
+        (*(settings as *const Settings))
+            .recorder_message(hwnd, msg, wp, lp)
+            .unwrap_or_else(|| DefSubclassProc(hwnd, msg, wp, lp))
     }
 }
 
