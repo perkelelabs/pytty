@@ -7,13 +7,15 @@
 //!
 //! Controls: switch -> checkbox, number -> edit (+ up-down for integers), choice and colour
 //! scheme -> drop-down list, font family -> editable combo of the system's monospaced fonts,
-//! colour -> edit + swatch opening the system colour picker, text / shortcut / list -> edit
-//! (lists comma-separated), the 16-colour palette and tables -> "Edit in file".
+//! colour -> edit + swatch opening the system colour picker, profile -> drop-down list of the
+//! config's profiles + "Open config file" (the help tells what to do when there is no profile
+//! or it is missing), text / shortcut / list -> edit (lists comma-separated), the 16-colour
+//! palette and tables -> "Edit in file".
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind};
+use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -55,6 +57,8 @@ const CARD_H: f32 = 64.0;
 const CARD_GAP: f32 = 4.0;
 const CONTROL_W: f32 = 260.0;
 const CONTROL_H: f32 = 30.0;
+/// The "Open config file" button of a profile row, right of its drop-down list.
+const OPEN_W: f32 = 120.0;
 const STATUS_H: f32 = 28.0;
 
 const ID_NAV: u16 = 10;
@@ -116,10 +120,12 @@ struct Row {
     help: HWND,
     /// The main control (checkbox, edit, combo, button).
     control: HWND,
-    /// Up-down for integers, swatch for colours.
+    /// Up-down for integers, swatch for colours, "Open config file" for profiles.
     extra: Option<HWND>,
     /// Scheme names behind a colour-scheme combo's entries.
     schemes: Vec<String>,
+    /// The entries of a profile combo, from the loaded config.
+    profiles: Option<ProfileChoices>,
     /// Text last committed, so focus changes without edits write nothing. A cell so control
     /// updates (which send notifications back into `handle_page`) need only a shared borrow.
     committed: RefCell<String>,
@@ -641,12 +647,14 @@ impl Settings {
             let (x, inner) = (pad + self.px(16.0), self.px(16.0));
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
+                OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
                 _ => self.px(CONTROL_W),
             };
             let control_x = pad + card_w - inner - control_w;
             let text_w = control_x - x - self.px(12.0);
             // Help wraps (as in Windows Settings) instead of being cut off.
-            let help_h = text_height(row.help, small, &row.option.help, text_w).max(self.px(18.0));
+            let help_h =
+                text_height(row.help, small, &window_text(row.help), text_w).max(self.px(18.0));
             let card_h = (self.px(34.0) + help_h + self.px(12.0)).max(self.px(CARD_H));
             let y = top - scroll;
             cards.push((top, card_h));
@@ -668,6 +676,7 @@ impl Settings {
                 let _ = SetWindowPos(row.help, None, x, y + self.px(34.0), text_w, help_h, flags);
                 let (w, extra_w) = match (&row.option.kind, row.extra) {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
+                    (OptionKind::Profile, Some(_)) => (self.px(CONTROL_W), self.px(OPEN_W)),
                     _ => (control_w, 0),
                 };
                 // Combo boxes take their drop-down height as the window height.
@@ -746,15 +755,26 @@ impl Settings {
             if let Some(fresh) = config.option(&row.option.key) {
                 row.option = fresh;
             }
+            if row.option.kind == OptionKind::Profile {
+                row.profiles = Some(config.profile_choices(&row.option.value));
+            }
         }
-        for row in self.rows.borrow().iter().filter(|r| r.control != focus) {
+        // A profile combo also when focused: its selection can add or remove an entry.
+        for row in self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|r| r.control != focus || r.option.kind == OptionKind::Profile)
+        {
             set_control_value(row);
         }
     }
 
     /// Re-read sections (profiles appear or disappear) after a reload, keeping the selection.
+    /// A profile row's help can change, and its card height with it.
     pub fn config_reloaded(&self) {
         self.refresh_values();
+        self.layout_rows();
         self.set_status("", false);
     }
 
@@ -860,6 +880,19 @@ impl Settings {
                     self.commit(index, ConfigValue::Text(text));
                 }
             }
+            (OptionKind::Profile, CBN_SELCHANGE) => {
+                // The missing entry writes nothing.
+                let value = combo_selection(control).and_then(|i| {
+                    self.rows.borrow()[index]
+                        .profiles
+                        .as_ref()
+                        .and_then(|p| p.value(i))
+                });
+                if let Some(value) = value {
+                    self.commit(index, value);
+                }
+            }
+            (OptionKind::Profile, BN_CLICKED) if is_extra => self.open_config_file(),
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
             (OptionKind::ColorList | OptionKind::Table, BN_CLICKED) => self.open_config_file(),
@@ -1019,7 +1052,12 @@ impl Settings {
             .iter()
             .any(|r| r.title == control || r.help == control);
         let is_help = self.rows.borrow().iter().any(|r| r.help == control);
-        let color = if control == self.status.get() && self.status_is_error.get() {
+        // The help of a profile option that names a missing profile.
+        let is_problem =
+            self.rows.borrow().iter().any(|r| {
+                r.help == control && r.profiles.as_ref().is_some_and(|p| p.missing.is_some())
+            });
+        let color = if (control == self.status.get() && self.status_is_error.get()) || is_problem {
             p.error
         } else if is_help {
             p.dim
@@ -1376,6 +1414,30 @@ fn make_row(
                 }
                 (combo, None, schemes.into_iter().map(|s| s.name).collect())
             }
+            // The entries come from the loaded config: `set_control_value` fills them.
+            OptionKind::Profile => {
+                let combo = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                let open = create(
+                    w!("BUTTON"),
+                    "Open config file",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    open,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (combo, Some(open), Vec::new())
+            }
             OptionKind::FontFamily => {
                 let combo = create(
                     w!("COMBOBOX"),
@@ -1495,6 +1557,7 @@ fn make_row(
             control,
             extra,
             schemes,
+            profiles: None,
             committed: RefCell::default(),
         })
     }
@@ -1528,6 +1591,21 @@ fn set_control_value(row: &Row) {
                     .and_then(|n| row.schemes.iter().position(|s| *s == n))
                     .unwrap_or(usize::MAX);
                 SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
+            }
+            OptionKind::Profile => {
+                let help = wide(&settings_model::help_text(
+                    &row.option,
+                    row.profiles.as_ref(),
+                ));
+                let _ = SetWindowTextW(row.help, pcwstr(&help));
+                SendMessageW(control, CB_RESETCONTENT, None, None);
+                if let Some(profiles) = &row.profiles {
+                    for label in profiles.labels() {
+                        add_combo_item(control, &label);
+                    }
+                    let index = WPARAM(profiles.selected);
+                    SendMessageW(control, CB_SETCURSEL, Some(index), None);
+                }
             }
             OptionKind::ColorList | OptionKind::Table => {}
             _ => {

@@ -2,7 +2,7 @@
 //! unit-tested): sections for the navigation list, and text <-> value conversion for the
 //! edit fields.
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind};
+use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices};
 
 pub struct Section {
     pub key: &'static str,
@@ -91,6 +91,15 @@ pub fn choice_index(option: &ConfigOption) -> Option<usize> {
         .position(|c| Some(c.value) == current.as_str())
 }
 
+/// The help under an option. A profile option adds what to do when the config has no
+/// profiles or names a missing one (`ProfileChoices::note`).
+pub fn help_text(option: &ConfigOption, profiles: Option<&ProfileChoices>) -> String {
+    match profiles.and_then(ProfileChoices::note) {
+        Some(note) => format!("{}\n{note}", option.help),
+        None => option.help.clone(),
+    }
+}
+
 /// A switch's state: the value, else the default.
 pub fn bool_value(option: &ConfigOption) -> bool {
     match (&option.value, &option.default) {
@@ -154,6 +163,20 @@ mod tests {
         );
         assert_eq!(value_text(&ConfigValue::Float(1.0)), "1.0");
         assert_eq!(value_text(&ConfigValue::Unset), "");
+    }
+
+    #[test]
+    fn profile_help_tells_what_to_do() {
+        let config = kukka_core::Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
+        let option = config.option("default_profile").unwrap();
+        let profiles = config.profile_choices(&option.value);
+        let help = help_text(&option, Some(&profiles));
+        assert!(help.starts_with(&format!("{}\n", option.help)), "{help}");
+        assert!(help.contains("There is no profile “Petrus”."), "{help}");
+        let hotkey = config.option("hotkey.profile").unwrap();
+        let none = config.profile_choices(&hotkey.value);
+        assert!(help_text(&hotkey, Some(&none)).contains("There are no profiles yet."));
+        assert_eq!(help_text(&hotkey, None), hotkey.help);
     }
 
     #[test]
