@@ -12,6 +12,9 @@
 //! | `timestamps <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the focused pane's last frame shows a time on at least one row (`on`) or on none (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
+//! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
+//! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
+//! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
@@ -160,6 +163,37 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     }
                     glib::timeout_future(POLL).await;
                 }
+            }
+            "close-window" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                win.close();
+            }
+            "check-window" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let windows = app.kukka_windows();
+                let tabs: i32 = windows.iter().map(|w| w.tab_view().n_pages()).sum();
+                let panes: usize = windows.iter().map(|w| w.terminals().len()).sum();
+                let actual = format!(
+                    "windows={} tabs={tabs} panes={panes} size={}x{}",
+                    windows.len(),
+                    win.width(),
+                    win.height()
+                );
+                check(screenshot, what, actual == expected, &actual);
+            }
+            "check-text" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || {
+                    win.focused_terminal()
+                        .is_some_and(|t| t.screen_text().contains(text))
+                };
+                while !shows() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shows(), text);
             }
             "save-texture" => {
                 if let Some(Err(err)) = win
@@ -379,6 +413,16 @@ fn in_view(row: &gtk::Widget) -> Result<String, String> {
     } else {
         Err(detail)
     }
+}
+
+/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
+fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
+    let stem = screenshot
+        .and_then(|path| path.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let result = if ok { "ok" } else { "FAIL" };
+    eprintln!("{stem}-check {what}: {result} ({detail})");
 }
 
 /// The first widget under `root` (depth first) that `matches`.

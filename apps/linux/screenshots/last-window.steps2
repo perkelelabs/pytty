@@ -1,0 +1,8 @@
+# Next launch: the closed window comes back with its size, three tabs, the split and,
+# with restore.contents, its screen (last-window-relaunch.png). The size is the one of
+# the default compositor (weston); X11 windows are 10 px smaller (solid-csd border).
+expect-windows 1
+exec cat ~/.local/state/kukka/session.toml
+windows
+check-window layout windows=1 tabs=3 panes=4 size=1100x700
+check-text contents kukka-42
