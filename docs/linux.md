@@ -620,6 +620,11 @@ scripts/linux.sh screenshot busy-quit        # quit with two programs -> one con
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
+                                             # full-screen program (no times); prints
+                                             # "timestamps-check <name>: ok|FAIL"
+scripts/linux.sh screenshot timestamps-launch  # the option at start, restored contents (no
+                                             # times on the restored rows), relaunch check
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle

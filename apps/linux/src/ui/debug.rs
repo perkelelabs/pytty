@@ -9,6 +9,7 @@
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
+//! | `timestamps <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the focused pane's last frame shows a time on at least one row (`on`) or on none (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
@@ -167,6 +168,31 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 {
                     eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
                 }
+            }
+            "timestamps" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
+                let stem = screenshot
+                    .and_then(|path| path.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let rows = win.focused_terminal().and_then(|t| {
+                    let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
+                    let frame = imp.frame.borrow();
+                    frame.timestamps.as_ref().map(|stamps| stamps.rows.clone())
+                });
+                let timed = rows.as_ref().map_or(0, Vec::len);
+                let ok = if want == "off" { timed == 0 } else { timed > 0 };
+                let detail = match rows {
+                    Some(rows) => format!(
+                        "{timed} rows with a time{}",
+                        rows.first()
+                            .map(|r| format!(", row {} at {}", r.row, r.text))
+                            .unwrap_or_default()
+                    ),
+                    None => "no timestamps in the frame".into(),
+                };
+                let verdict = if ok { "ok" } else { "FAIL" };
+                eprintln!("{stem}-check {what}: {verdict} ({detail})");
             }
             "windows" => {
                 for w in app.kukka_windows() {

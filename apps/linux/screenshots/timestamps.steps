@@ -1,0 +1,38 @@
+# The Timestamps switch of the preferences (terminal.timestamps) reaches the open panes and
+# new ones. The pane runs bash without kukka's shell integration (no prompt marks). A
+# full-screen program on the alternate screen shows no times. Checks print
+# "timestamps-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+do reload_config
+do new_tab
+type PS1='$ '; clear\n
+type for i in 1 2 3; do echo line $i; done; echo $((6*7))\n
+expect 42
+timestamps before off
+do preferences
+exec sleep 1
+prefs terminal
+prefs-row Timestamps
+exec sleep 0.5
+timestamps open-pane on
+shot open-pane
+prefs-close
+do new_tab
+type echo $((7*7))\n
+expect 49
+timestamps new-tab on
+# A full-screen program (vim, tmux, herdr) on the alternate screen.
+type printf '\\e[?1049h\\e[H%s\\n' "$((40+2))-alt"; read x; printf '\\e[?1049l'\n
+expect 42-alt
+timestamps alt-screen off
+shot alt-screen
+type \n
+exec sleep 0.5
+timestamps after-alt-screen on
+do preferences
+exec sleep 1
+prefs terminal
+prefs-row Timestamps
+exec sleep 0.5
+timestamps switched-off off
+prefs-close
