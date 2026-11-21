@@ -3,6 +3,7 @@
 mod app;
 mod color_schemes;
 mod debug;
+mod editor_chooser;
 mod global_find;
 mod gnome_keys;
 mod host;

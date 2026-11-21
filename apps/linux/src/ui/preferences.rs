@@ -20,6 +20,7 @@ use kukka_core::{Appearance, Config, Theme};
 
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
+use super::editor_chooser::{self, EditorChooser};
 use super::list_editor::ListEditor;
 use super::profile_picker::ProfilePicker;
 use super::scheme_preview::{SchemePreview, swatch_factory};
@@ -218,6 +219,7 @@ pub struct Prefs {
     pickers: Vec<SchemePicker>,
     lists: Vec<Rc<ListEditor>>,
     profile_pickers: Vec<ProfilePicker>,
+    editor: Option<Rc<EditorChooser>>,
     schemes_page: SchemesPage,
     shortcuts: Rc<ShortcutsPage>,
     search: Vec<SearchItem>,
@@ -242,7 +244,7 @@ impl Prefs {
             let schemes_page = SchemesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone());
             let shortcuts = ShortcutsPage::new(weak.clone());
-            let (preview, pickers, lists, profile_pickers, search) =
+            let (preview, pickers, lists, profile_pickers, editor, search) =
                 add_pages(app, weak, &stack, &schemes_page, &shortcuts, &overrides);
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
@@ -416,6 +418,7 @@ impl Prefs {
                 pickers,
                 lists,
                 profile_pickers,
+                editor,
                 schemes_page,
                 shortcuts,
                 search,
@@ -509,6 +512,9 @@ impl Prefs {
         for picker in &self.profile_pickers {
             picker.update();
         }
+        if let Some(editor) = &self.editor {
+            editor.update();
+        }
         self.shortcuts.update();
     }
 
@@ -579,6 +585,7 @@ type PageRows = (
     Vec<SchemePicker>,
     Vec<Rc<ListEditor>>,
     Vec<ProfilePicker>,
+    Option<Rc<EditorChooser>>,
     Vec<SearchItem>,
 );
 
@@ -596,6 +603,7 @@ fn add_pages(
     let mut pickers = Vec::new();
     let mut lists = Vec::new();
     let mut profile_pickers = Vec::new();
+    let mut editor: Option<Rc<EditorChooser>> = None;
     let mut search = Vec::new();
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
@@ -664,13 +672,30 @@ fn add_pages(
                     row
                 }
                 OptionKind::Shortcut => shortcuts.hotkey_row(option),
-                _ => row(option, weak.clone()),
+                _ if option.key == editor_chooser::EDITOR => {
+                    let chooser = EditorChooser::new(weak.clone());
+                    let row = chooser.row.clone().upcast();
+                    editor = Some(chooser);
+                    row
+                }
+                _ => match &editor {
+                    Some(chooser) if option.key == editor_chooser::IN_TERMINAL => {
+                        chooser.in_terminal.clone().upcast()
+                    }
+                    _ => row(option, weak.clone()),
+                },
             };
             group.add(&row);
             if option.kind == OptionKind::Profile
                 && let Some(picker) = profile_pickers.last()
             {
                 group.add(&picker.note);
+            }
+            if option.key == editor_chooser::EDITOR
+                && let Some(chooser) = &editor
+            {
+                group.add(&chooser.command);
+                group.add(&chooser.problem);
             }
             search.push(SearchItem {
                 title: option.title.to_owned(),
@@ -710,7 +735,7 @@ fn add_pages(
             }
         }
     }
-    (preview, pickers, lists, profile_pickers, search)
+    (preview, pickers, lists, profile_pickers, editor, search)
 }
 
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
