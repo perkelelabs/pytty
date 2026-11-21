@@ -136,6 +136,13 @@ page scrolls to its header, so its items can be below the visible part.
   it builds the item rows again only when the two are different. Thus its own writes and
   changes of other options keep the focus and a half-typed item. A change of the same list
   in the file replaces the rows, and an item that is not applied is lost.
+  For a command (`kukka_core::config::COMMAND_OPTIONS`: `terminal.command`), a write that
+  changes the program (the first item, also after a removal) waits for
+  `Config::find_program` on a worker thread (`gio::spawn_blocking`): in the Flatpak it asks
+  the host. When the program cannot start, nothing is written, and the row of the program
+  gets the `error` style, the reason in its title ("Item 1: the program does not exist"),
+  the same text as tooltip (a long PATH does not fit) and the invalid accessible state. A
+  change of its text clears the error. Arguments are not checked.
 - **Scheme list**: the window keeps one list of the schemes with their parsed colours
   (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
   it. An edit through `set_config` changes no scheme file, so the refreshes that follow
@@ -663,6 +670,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot lists  # list options of the preferen
                                              # items, Enter, Tab to Remove, a reload while an
                                              # item is typed, all Features removed;
                                              # prints "lists-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot bad-command  # terminal.command that cannot start:
+                                             # errors on the Command row (nothing written), a
+                                             # reload -> banner, new tab and split run the login
+                                             # shell, relaunch opens the window (.steps2);
+                                             # prints "bad-command-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
                                              # result scrolls the row into view (a new window,
                                              # a shown page, Keyboard Shortcuts, a list option,

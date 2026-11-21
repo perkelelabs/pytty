@@ -1,13 +1,15 @@
 //! The row of a `TextList` option in the preferences window: an expander with one entry row
 //! for each item and an "Add" row. An item is written when it is applied or removed, not on
-//! each key press, because every write is applied to the terminals at once.
+//! each key press, because every write is applied to the terminals at once. For a command
+//! (`COMMAND_OPTIONS`), a new first item (the program) is written only when a pane can start
+//! it: the check runs on a worker thread, and the row shows why not.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
-use kukka_core::config::{ConfigOption, ConfigValue};
+use gtk::{gio, glib};
+use kukka_core::config::{COMMAND_OPTIONS, ConfigOption, ConfigValue, ProgramError};
 
 use super::app::with_ws;
 use super::preferences::current_value;
@@ -16,6 +18,8 @@ use super::preferences::current_value;
 struct Item {
     row: adw::EntryRow,
     applied: String,
+    /// Why the program in this row cannot start.
+    error: Option<String>,
 }
 
 /// The editor of one `TextList` option.
@@ -30,6 +34,10 @@ pub struct ListEditor {
     /// the config has another list, so the focus and a half-typed item stay.
     shown: RefCell<Vec<String>>,
     commit: Box<dyn Fn(ConfigValue)>,
+    /// The first item is a program, checked before a write.
+    program: bool,
+    /// Counts the program checks; a newer check or a refresh drops an older result.
+    checks: Cell<u64>,
 }
 
 impl ListEditor {
@@ -54,6 +62,8 @@ impl ListEditor {
             items: RefCell::default(),
             shown: RefCell::default(),
             commit: Box::new(commit),
+            program: COMMAND_OPTIONS.contains(&option.key.as_str()),
+            checks: Cell::default(),
         });
         editor.add.connect_activated(glib::clone!(
             #[weak]
@@ -79,6 +89,7 @@ impl ListEditor {
     }
 
     fn show(self: &Rc<Self>, items: &[String]) {
+        self.checks.set(self.checks.get() + 1);
         for item in self.items.take() {
             self.row.remove(&item.row);
         }
@@ -111,6 +122,12 @@ impl ListEditor {
             self,
             move |row| editor.apply(row)
         ));
+        // A change of the text clears the error; the next apply checks again.
+        row.connect_changed(glib::clone!(
+            #[weak(rename_to = editor)]
+            self,
+            move |row| editor.clear_error(row)
+        ));
         remove.connect_clicked(glib::clone!(
             #[weak(rename_to = editor)]
             self,
@@ -125,12 +142,13 @@ impl ListEditor {
         self.items.borrow_mut().push(Item {
             row: row.clone(),
             applied: text.to_owned(),
+            error: None,
         });
         self.number_items();
         row
     }
 
-    fn apply(&self, row: &adw::EntryRow) {
+    fn apply(self: &Rc<Self>, row: &adw::EntryRow) {
         let text = row.text().trim().to_owned();
         if text.is_empty() {
             return self.remove(row);
@@ -141,7 +159,7 @@ impl ListEditor {
         self.commit_items();
     }
 
-    fn remove(&self, row: &adw::EntryRow) {
+    fn remove(self: &Rc<Self>, row: &adw::EntryRow) {
         // The focus was in the removed row: the next item, or "Add", gets it.
         let next = row.next_sibling();
         self.items.borrow_mut().retain(|i| i.row != *row);
@@ -153,16 +171,31 @@ impl ListEditor {
         self.commit_items();
     }
 
-    /// The titles say where an item is in the list (the order matters for a command).
+    /// The titles say where an item is in the list (the order matters for a command), and
+    /// why its program cannot start. The full title is also the tooltip of a row with an
+    /// error: a long PATH does not fit.
     fn number_items(&self) {
         for (index, item) in self.items.borrow().iter().enumerate() {
-            item.row.set_title(&format!("Item {}", index + 1));
+            let title = item_title(index, item.error.as_deref());
+            item.row.set_title(&title);
+            item.row
+                .set_tooltip_text(item.error.as_ref().map(|_| title.as_str()));
+            let invalid = if item.error.is_some() {
+                item.row.add_css_class("error");
+                gtk::AccessibleInvalidState::True
+            } else {
+                item.row.remove_css_class("error");
+                gtk::AccessibleInvalidState::False
+            };
+            item.row
+                .upcast_ref::<gtk::Widget>()
+                .update_state(&[gtk::accessible::State::Invalid(invalid)]);
         }
     }
 
     /// Writes the applied items, unless the config has them already (an added item that is
     /// still empty changes nothing).
-    fn commit_items(&self) {
+    fn commit_items(self: &Rc<Self>) {
         let applied: Vec<String> = self
             .items
             .borrow()
@@ -171,10 +204,80 @@ impl ListEditor {
             .collect();
         let value = list_value(&applied, &self.default);
         let items = list_items(&value);
-        if items != *self.shown.borrow() {
-            self.set_shown(items);
-            (self.commit)(value);
+        if items == *self.shown.borrow() {
+            return;
         }
+        let program = items.first().filter(|_| self.program).cloned();
+        match program {
+            Some(program) if self.shown.borrow().first() != Some(&program) => {
+                self.check_then_commit(program, value);
+            }
+            _ => self.commit(items, value),
+        }
+    }
+
+    fn commit(&self, items: Vec<String>, value: ConfigValue) {
+        self.set_shown(items);
+        (self.commit)(value);
+    }
+
+    /// Writes `value` when a new pane can start `program`, its first item; else the row of
+    /// the program says why. The check can wait for the file system and, in the Flatpak, for
+    /// the host, so it runs on a worker thread.
+    fn check_then_commit(self: &Rc<Self>, program: String, value: ConfigValue) {
+        let check = self.checks.get() + 1;
+        self.checks.set(check);
+        let config = with_ws(|ws| ws.config().clone());
+        let editor = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let checked = program.clone();
+            let found = gio::spawn_blocking(move || config.find_program(None, &checked)).await;
+            let Some(editor) = editor.upgrade().filter(|e| e.checks.get() == check) else {
+                return;
+            };
+            match found {
+                Ok(Err(error)) if !matches!(error, ProgramError::Unchecked(_)) => {
+                    editor.set_error(&program, error.to_string());
+                }
+                // Found, or the check itself failed: the banner reports a bad command.
+                _ => editor.commit(list_items(&value), value),
+            }
+        });
+    }
+
+    /// Shows `error` on the row whose applied text is `program`, unless its text changed.
+    fn set_error(&self, program: &str, error: String) {
+        let mut items = self.items.borrow_mut();
+        let Some(item) = items.iter_mut().find(|i| i.applied.trim() == program) else {
+            return;
+        };
+        if item.row.text().trim() != program {
+            return;
+        }
+        item.error = Some(error);
+        drop(items);
+        self.number_items();
+    }
+
+    fn clear_error(&self, row: &adw::EntryRow) {
+        let mut items = self.items.borrow_mut();
+        let Some(item) = items
+            .iter_mut()
+            .find(|i| i.row == *row && i.error.is_some())
+        else {
+            return;
+        };
+        item.error = None;
+        drop(items);
+        self.number_items();
+    }
+}
+
+/// "Item 2", or with why its program cannot start, "Item 1: the program does not exist".
+fn item_title(index: usize, error: Option<&str>) -> String {
+    match error {
+        Some(error) => format!("Item {}: the program {error}", index + 1),
+        None => format!("Item {}", index + 1),
     }
 }
 
@@ -268,6 +371,15 @@ mod tests {
 
         assert_eq!(list_value(&[], &default), NO_ITEMS);
         assert_eq!(list_value(&items(&[" "]), &default), NO_ITEMS);
+    }
+
+    #[test]
+    fn a_title_says_why_the_program_cannot_start() {
+        assert_eq!(item_title(1, None), "Item 2");
+        assert_eq!(
+            item_title(0, Some(&ProgramError::NotFound.to_string())),
+            "Item 1: the program does not exist"
+        );
     }
 
     #[test]
