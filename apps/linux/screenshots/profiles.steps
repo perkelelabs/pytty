@@ -1,0 +1,57 @@
+# The rows of the options that name a profile (`default_profile`, `hotkey.profile`): a
+# drop-down of "None" and the profiles of the config, no free text, and a row below it that
+# tells what to do when there is no profile or the profile is missing. Three states: no
+# profiles, two profiles with one selected, a name that no profile has. Checks print
+# "profiles-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '# my config\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+# No profiles: only "None", a help row with an example and the button that opens the file.
+prefs terminal
+prefs-focus Default profile
+prefs-shows none-selected Default profile = None
+prefs-shows none-what-is-a-profile Default profile = a `[profiles.<name>]` table of the config file
+prefs-shows none-not-error Default profile != .error
+prefs-shows none-help There are no profiles yet. = To add one, add a table such as this to the config file:
+prefs-shows none-example There are no profiles yet. = [profiles.work]
+prefs-shows none-open-button There are no profiles yet. = Open in Text Editor
+prefs-shows none-help-not-error There are no profiles yet. != .error
+shot none
+prefs hotkey
+prefs-focus Profile
+prefs-shows hotkey-none-selected Profile = None
+prefs-shows hotkey-none-help There are no profiles yet. = To add one
+shot hotkey-none
+# Two profiles: the open window shows them after the file changes (hot reload).
+exec printf '# my config\ndefault_profile = "work"\n\n[profiles.home]\n\n[profiles.work]\nbadge = "WORK"\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs-shows hotkey-two-none Profile = None
+prefs-shows hotkey-two-no-help There are no profiles yet. != To add one
+prefs terminal
+prefs-focus Default profile
+prefs-shows two-selected Default profile = work
+prefs-shows two-not-error Default profile != .error
+prefs-shows two-no-help There are no profiles yet. != To add one
+shot two
+# Entry 1 is "home", entry 0 is "None" (the key is removed).
+prefs-select 1 Default profile
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^default_profile = "home"$' $c && grep -q '^# my config' $c && echo "profiles-check select: ok" || { echo "profiles-check select: FAIL"; cat $c; }
+prefs-select 0 Default profile
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q default_profile $c && { echo "profiles-check select-none: FAIL"; cat $c; } || echo "profiles-check select-none: ok"
+# A name that no profile has (a hand-edited file): "(Missing)" in the error style, a help
+# row, and the banner on the terminal window. "None" repairs it.
+exec printf '# my config\ndefault_profile = "Petrus"\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs-shows missing-selected Default profile = Petrus (Missing)
+prefs-shows missing-error Default profile = .error
+prefs-shows missing-help There is no profile “Petrus”. = Select None, or add a [profiles.Petrus] table to the config file, such as:
+prefs-shows missing-open-button There is no profile “Petrus”. = Open in Text Editor
+shot missing
+prefs-select 0 Default profile
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q default_profile $c && { echo "profiles-check repair: FAIL"; cat $c; } || echo "profiles-check repair: ok"
+prefs-shows repaired-none Default profile = None
+prefs-shows repaired-not-error Default profile != .error
+prefs-shows repaired-none-help There are no profiles yet. = To add one
+shot repaired
+exec echo "final config:"; cat ~/.config/kukka/config.toml

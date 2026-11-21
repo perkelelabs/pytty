@@ -30,6 +30,8 @@
 //! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
+//! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
+//! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
@@ -350,6 +352,38 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-color {arg:?}"),
                 }
             }
+            "prefs-select" => {
+                let (entry, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let row = preferences_row(title).and_downcast::<adw::ComboRow>();
+                match (row, entry.parse()) {
+                    (Some(row), Ok(entry)) => row.set_selected(entry),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-select {arg:?}"),
+                }
+            }
+            "prefs-shows" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, text, wanted) = match rest.split_once(" != ") {
+                    Some((title, text)) => (title, text, false),
+                    None => {
+                        let (title, text) = rest.split_once(" = ").unwrap_or((rest, ""));
+                        (title, text, true)
+                    }
+                };
+                let stem = screenshot
+                    .and_then(|path| path.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // A row that is not shown shows nothing.
+                let shown = preferences_row(title).map(|row| shown_text(&row));
+                let ok = shown
+                    .as_deref()
+                    .map_or(!wanted, |shown| shown.contains(text) == wanted);
+                if ok {
+                    eprintln!("{stem}-check {what}: ok");
+                } else {
+                    eprintln!("{stem}-check {what}: FAIL ({shown:?})");
+                }
+            }
             "shot" => {
                 if let Some(base) = screenshot {
                     let stem = base
@@ -438,6 +472,31 @@ fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gt
         child = widget.next_sibling();
     }
     None
+}
+
+/// What `row` shows, for `prefs-shows`: its style classes as `.class`, then for each mapped
+/// widget in it the text of a label, the icon name of an image and the tooltip, separated
+/// by ` | `.
+fn shown_text(row: &gtk::Widget) -> String {
+    fn labels(widget: &gtk::Widget, out: &mut Vec<String>) {
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if widget.is_mapped() {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    out.push(label.text().into());
+                }
+                if let Some(image) = widget.downcast_ref::<gtk::Image>() {
+                    out.extend(image.icon_name().map(Into::into));
+                }
+                out.extend(widget.tooltip_text().map(Into::into));
+                labels(&widget, out);
+            }
+            child = widget.next_sibling();
+        }
+    }
+    let mut parts: Vec<String> = row.css_classes().iter().map(|c| format!(".{c}")).collect();
+    labels(row, &mut parts);
+    parts.join(" | ")
 }
 
 async fn exec(command: &str) {
