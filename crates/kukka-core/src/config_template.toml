@@ -126,6 +126,7 @@
 # downloads = "ask"           # files programs send (it2dl): ask, deny
 
 [restore]
+# Comes back: the windows open at quit, or the last window you closed if kukka ended with it.
 # enabled = true              # reopen last session's windows, tabs and splits
 # contents = false            # with each terminal's screen and scrollback (state dir)
 

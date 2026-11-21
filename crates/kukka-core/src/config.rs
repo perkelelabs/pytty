@@ -398,7 +398,7 @@ section! {
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
-        /// Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config).
+        /// Reopen the windows, tabs, splits and directories of the last session at launch: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
         enabled: bool = true, "Restore windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";

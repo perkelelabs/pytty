@@ -201,7 +201,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config). |
+| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config). |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
 
 ## `[shell_integration]` Shell Integration

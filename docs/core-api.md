@@ -561,13 +561,28 @@ if restored.is_empty() { ws.open_window(None)?; }
 for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
 // whenever a window moves or resizes
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
-// quit: with each terminal's screen and scrollback when `[restore] contents` (default off);
-// with restore off, a saved session is removed instead
+// the hotkey window is never saved
+ws.set_hotkey_window(window);
+// quit, and when the app ends because its last window closed: with each terminal's screen
+// and scrollback when `[restore] contents` (default off); with restore off, a saved
+// session is removed instead
 ws.save_on_quit()?;
 ```
 
 `save_session(dir, contents)` and `restore_session(dir)` do the same for any directory,
 without looking at the config.
+
+Which windows are saved:
+
+- Every open window, except the hotkey window and windows with only tmux tabs.
+- With none of them open: the last window that `close_window` closed (the close button,
+  Close Window, also after `confirm_close`). `close_window` keeps it, with its contents,
+  just before its sessions hang up; the open windows replace it, and a window that ends
+  through `close_pane` (`exit`, Close Tab) forgets it. This is for Linux and Windows,
+  where the app ends with its last window: call `save_on_quit()` after that window closed.
+  On macOS the app stays open, so nothing is kept and only the windows open at quit are
+  saved.
+- A cancelled close (`confirm_close(id, false)`) changes nothing.
 
 - `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
   and each tab's split tree in pre-order with every pane's directory

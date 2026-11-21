@@ -213,9 +213,14 @@ page scrolls to its header, so its items can be below the visible part.
   sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
   and is not asked again.
 - **Session restore**: the first activation calls the core's `restore_on_launch()` (it
-  checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
-  clients no position); otherwise it opens a new window. Window size changes go to
-  `set_window_frame`; `shutdown` calls `save_on_quit()`.
+  checks `[restore]`); otherwise it opens a new window. A restored window gets its size from
+  `window_frame` before it is presented (X11 maps it at once; Wayland gives clients no
+  position). Window size changes (`default-width`/`default-height`, also when the user
+  resizes) go to `set_window_frame`; `shutdown` calls `save_on_quit()`. The app ends when
+  its last window closes, and the core keeps that window for the save, so the close button
+  restores like Quit. The quick terminal is marked with `set_hotkey_window` and never saved.
+  The quick terminal and the preferences window keep the app running after the last
+  terminal window closes; a later quit still saves that window, unless a new one opened.
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.
@@ -625,6 +630,9 @@ scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane ope
                                              # "timestamps-check <name>: ok|FAIL"
 scripts/linux.sh screenshot timestamps-launch  # the option at start, restored contents (no
                                              # times on the restored rows), relaunch check
+scripts/linux.sh screenshot last-window      # close button + confirm, relaunch: size, tabs and
+                                             # screen back; "last-window-relaunch-check
+                                             # <name>: ok|FAIL" (weston sizes)
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
@@ -669,7 +677,8 @@ content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commi
 `find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
-`shot <name>`. A
+`close-window` (the close button; saves the final screenshot first), `check-window` /
+`check-text` (print `<name>-check <what>: ok|FAIL`), `shot <name>`. A
 `<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 

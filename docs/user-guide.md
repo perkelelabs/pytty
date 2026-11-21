@@ -324,7 +324,19 @@ reason.
 ## Session restore and privacy
 
 kukka reopens your windows, tabs, splits and their directories at the next launch
-(`restore.enabled`). It does not save what was on screen unless you turn on
+(`restore.enabled`), with the size of each window:
+
+- Quit (menu, shortcut, logout): every window that is open comes back.
+- On Linux and Windows kukka ends when you close its last window. That window comes back,
+  also when you closed it with its close button and confirmed the question about running
+  programs. If you cancel the question, nothing closes.
+- A window that you close while other windows stay open does not come back.
+- A window that ends with its last tab or pane (`exit`, Close Tab) does not come back.
+- The hotkey window does not come back: the hotkey opens a new one.
+- On macOS kukka stays open when you close its last window, so only the windows open when
+  you quit come back.
+
+It does not save what was on screen unless you turn on
 `restore.contents`: scrollback often holds passwords or tokens a command printed, so keeping
 it on disk is your choice. Restored state lives in a directory only your user can read
 (`~/.local/state/kukka`, `%LOCALAPPDATA%\kukka` on Windows), never in the config file.
