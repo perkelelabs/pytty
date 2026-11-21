@@ -2776,12 +2776,9 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
-                // Closing the last window quits: keep it for the next launch first.
-                if self.app.normal_window_count() <= 1 {
-                    self.app.save_session();
-                }
                 // The core's close_window asks first when programs still run
                 // (`AppUi::ConfirmClose`), then answers with WindowClosed -> destroy().
+                // The core keeps the last window for the save in `window_destroyed`.
                 match self.focused_pane() {
                     Some(pane) => self.perform("close_window", Some(pane)),
                     None => {

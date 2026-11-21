@@ -288,24 +288,13 @@ impl App {
         }
     }
 
-    /// Save the open windows for the next launch (on quit, before the last window closes,
-    /// at logoff); `Workspace::save_on_quit` applies `[restore]`.
+    /// Save the session for the next launch (on quit, after the last window closed, at
+    /// logoff); `Workspace::save_on_quit` applies `[restore]`. With no window open, the
+    /// core saves the last window that the user closed.
     pub fn save_session(&self) {
-        let ws = self.ws();
-        if ws.windows().is_empty() {
-            return;
-        }
-        if let Err(err) = ws.save_on_quit() {
+        if let Err(err) = self.ws().save_on_quit() {
             log!("saving the session failed: {err}");
         }
-    }
-
-    /// Normal (non-dropdown) native windows still open.
-    pub fn normal_window_count(&self) -> usize {
-        self.live_windows()
-            .iter()
-            .filter(|w| w.kind() == WindowKind::Normal)
-            .count()
     }
 
     /// The core held a close because programs still run there (`window.confirm_close`):
@@ -423,6 +412,11 @@ impl App {
             .iter()
             .any(|w| w.kind() == WindowKind::Normal && w.hwnd() != hwnd);
         if window.kind() == WindowKind::Normal && !normal_left {
+            // The core closed the last window (close button, last tab): the app ends with
+            // it. A quit saved before it destroyed the windows.
+            if !known {
+                self.save_session();
+            }
             // SAFETY: ends our own message loop.
             unsafe { PostQuitMessage(0) };
         }
@@ -603,6 +597,7 @@ impl App {
                 self.windows.borrow_mut().push(Rc::downgrade(&window));
                 if kind == WindowKind::Quake {
                     *self.dropdown.borrow_mut() = Some(Rc::downgrade(&window));
+                    self.ws().set_hotkey_window(id);
                     window.toggle_dropdown();
                 }
             }
