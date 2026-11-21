@@ -222,13 +222,17 @@ title, help wrapped to as many lines as it needs with the card growing to fit, c
 for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
 schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
 list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
-`themes\`), `FontFamily` editable combo of the system's monospaced families (DirectWrite
-`IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
+`themes\`), `Profile` drop-down of `config.profile_choices()` ("None", the profiles of the
+config, a missing name as "(Missing)", which writes nothing) and an "Open config file" button;
+when there is no profile or it is missing, the help adds what to do (`ProfileChoices::note`,
+in the error colour for a missing one), `FontFamily` editable combo of the system's monospaced
+families (DirectWrite `IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
 (`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
 banner shows it) and write `Unset`. Changes commit on selection, click, Enter or leaving the
 field through `Workspace::set_config` (validated, comments kept, applied at once); a rejected
 value shows the core's message and the field reverts. `ConfigReloaded` refreshes every field
-except the focused one; `ConfigFailed` shows the file's problem with line and column. Tab
+except the focused one (a profile drop-down also when focused: a selection can remove its
+"(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
 `DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
 

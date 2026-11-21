@@ -904,10 +904,23 @@ ws.config().option("font.size")   // one option
 `OptionKind`: `Bool`, `Integer { min, max }`, `Float { min, max }`, `Text`,
 `Choice(&[Choice { value, label }])`, `Color`, `FontFamily`, `Shortcut`, `ColorScheme`
 (offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in, file),
-`TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file only).
+`Profile` (the name of a `[profiles.<name>]` table: offer `config.profile_choices(&value)`,
+see below), `TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file
+only).
 `ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
 `Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
 string-only bridges.
+
+A `Profile` option (`default_profile`, `hotkey.profile`) is a choice, never free text: a
+name that is not a profile only causes a warning. `config.profile_choices(&option.value)`
+gives `ProfileChoices { profiles, missing, selected }`: `labels()` are "None", the profile
+names (sorted) and last "<name> (Missing)" when the value names no profile; `value(entry)`
+is what selecting an entry writes (`Unset` for "None", the name of a profile, `None` for
+the missing entry: write nothing); `note()` tells what to do when there is no profile or
+the profile is missing (first line the problem, then what to do with an example table).
+Profiles are added in the file (by hand, or by an import from iTerm2 or Windows Terminal).
+The C ABI gives the same entries as `choices` of a `KUKKA_OPTION_KIND_PROFILE` option
+(value `""` for "None"), with `note` and `missing`.
 
 Sections are declared with the `section!` macro in `config.rs`, which emits the serde
 struct, its `Default` and its schema from one declaration, so they cannot drift; tests
@@ -923,7 +936,7 @@ ws.set_config("window.opacity", ConfigValue::Unset)?; // back to the default
 ```
 
 The value is validated against the schema (type, range, choice, colour, shortcut, existing
-scheme) and the whole file must still load; nothing is written otherwise
+scheme, existing profile) and the whole file must still load; nothing is written otherwise
 (`ConfigError::Invalid { key, message }`, or `Parse` if the file is currently broken). The
 edit goes through `toml_edit`, so the user's comments, ordering and formatting stay; a
 replaced value keeps its trailing comment. A missing file is created from the template.

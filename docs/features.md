@@ -7,7 +7,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 
 - Tabs, split panes (horizontal/vertical, zoom, keyboard navigation, dim inactive pane)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
-- Profiles in the text config; automatic reload on file change
+- Profiles in the text config; automatic reload on file change; the settings windows select
+  the default and hotkey profile from the profiles of the file
 - Search: regex, highlight all matches, jump between matches, search across tabs
 - Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
   semantic history (`path:line` opens in the configured editor)

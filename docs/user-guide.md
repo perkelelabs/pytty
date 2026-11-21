@@ -119,7 +119,14 @@ Shift+=, thus `Ctrl+=` and `Ctrl+Shift+=` also make the text bigger.
 ## Profiles and automatic switching
 
 A profile is a named set of overrides for new sessions: command, directory, environment,
-colour schemes, font, badge. `default_profile` names the one new tabs use.
+colour schemes, font, badge. You add a profile as a `[profiles.<name>]` table in the config
+file. `default_profile` names the one new tabs use, `hotkey.profile` the one of the hotkey
+window. In the settings window, "Default profile" and the hotkey window's "Profile" select
+one of the profiles of the file, or "None" for the top-level settings: they do not give a
+name to a profile. When there is no profile, the settings window tells how to add one and
+opens the config file. When the file names a profile that does not exist, a banner shows
+the problem, and the settings window shows the name as "(Missing)": select "None" or a
+profile to repair it.
 
 ```toml
 default_profile = "home"

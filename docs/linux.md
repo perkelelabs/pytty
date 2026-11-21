@@ -35,6 +35,7 @@ config; GTK mirrors it:
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
+| `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a row that tells what to do when there is no profile or it is missing |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
@@ -98,12 +99,26 @@ page scrolls to its header, so its items can be below the visible part.
   `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
   `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
   `GtkFontDialogButton`, `Text`/`Shortcut` to `AdwEntryRow`, `TextList` to a list editor
-  (see below); colour lists and tables are edited in the file. Every edit is
-  `ws.set_config(key, value)`: validated, written with the user's comments kept, applied at
-  once (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
-  `ConfigFailed` the window updates the scheme pickers, the scheme cards, the open scheme
-  page, the preview, the colour override row and the list editors; the other rows keep what
-  they showed. After a rejected edit, a scheme picker shows the scheme in use again.
+  and `Profile` to a profile picker (see below); colour lists and tables are edited in the
+  file. Every edit is `ws.set_config(key, value)`: validated, written with the user's
+  comments kept, applied at once (`ConfigReloaded`). Errors show as a toast in the window.
+  On `ConfigReloaded` and `ConfigFailed` the window updates the scheme pickers, the scheme
+  cards, the open scheme page, the preview, the colour override row, the list editors and
+  the profile pickers; the other rows keep what they showed. After a rejected edit, a
+  scheme picker shows the scheme in use again.
+- **Profile picker** (`profile_picker.rs`): a `Profile` option (`default_profile`,
+  `hotkey.profile`) names a `[profiles.<name>]` table. It is an `AdwComboRow` of
+  `ws.config().profile_choices(value)`: "None" (writes `ConfigValue::Unset`), the profiles
+  of the config, and last the name of the config when no profile has it, as
+  "<name> (Missing)". That entry writes nothing, and the row then has the style class
+  `error`. There is no free text, because a name that is not a profile only causes a
+  warning (the banner). A second row below the drop-down shows `ProfileChoices::note` when
+  the config has no profiles or names a missing one: the first line is its title, the
+  rest (what to do, with an example table) its selectable subtitle. Its "Open in Text
+  Editor" button runs `open_config`; profiles are added in the file only. Every refresh
+  reads the profiles again, so a profile added in the file shows at once. The write runs
+  in an idle callback after the selection: the refresh that follows can replace the
+  entries, and GTK must not lose the model while it handles the selection.
 - **List editor** (`list_editor.rs`): a `TextList` option (`terminal.command`, the font
   lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
   suffix. It has one `AdwEntryRow` for each item ("Item 1", "Item 2", in list order) with a
@@ -653,6 +668,10 @@ COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: 
                                              # a shown page, Keyboard Shortcuts, a list option,
                                              # a resized window, the narrow layout); prints
                                              # "search-scroll-check <name>: ok|FAIL"
+scripts/linux.sh screenshot profiles         # profile options of the preferences: no profiles,
+                                             # two profiles (added in the file while the window
+                                             # is open), a missing profile and its repair with
+                                             # "None"; prints "profiles-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 
