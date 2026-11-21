@@ -195,21 +195,12 @@ config. The Swift side mirrors it and does platform work only:
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value).
   Controls follow the kind: switch, stepper or slider (ranges up to 1), picker (choices,
   colour schemes filtered by light/dark, monospaced font families), colour well, shortcut
-  recorder (Escape cancels, Delete clears; when the hotkey cannot be registered, the
-  reason shows under it), text field; lists and tables get "Edit in Config File". Every change goes
+  recorder, text field; lists and tables get "Edit in Config File". Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
   core's `open_config` action (it writes the template if the file is missing; with
   `links.editor` set the core answers with `OPEN_FILE`, so the editor opens it).
-  `links.editor` has its own row (`EditorRow`): a picker with System Default, the known
-  editors that are installed (`kukka_installed_editors`: found in the app's `PATH`, which
-  from the Finder is only the system directories, or at their usual place such as
-  `/opt/homebrew/bin` or the CLI inside `/Applications/Visual Studio Code.app`) and Custom
-  Command; a field with the command and "Choose…" (`NSOpenPanel`, an app bundle of a known
-  editor gives its CLI, `kukka_editor_for_program`). A known editor also writes
-  `links.editor_in_terminal`. A custom command whose program cannot run is not written:
-  the reason (`kukka_editor_problem`) shows under the field.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
   window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
@@ -258,10 +249,7 @@ config. The Swift side mirrors it and does platform work only:
   permission (CGEventTap and NSEvent global monitors do; Ghostty uses an event tap and must
   prompt). Since macOS 15 a hotkey needs a modifier besides Shift/Option. `shortcut`
   (default `ctrl+grave`, empty turns it off) is parsed by `kukka_parse_shortcut` into the
-  key's US-layout position and re-registered on every config change. When the shortcut
-  has no US-layout key or `RegisterEventHotKey` fails (another app has it, or macOS does
-  not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder
-  (`SettingsModel.hotkeyProblem`). The window is a
+  key's US-layout position and re-registered on every config change. The window is a
   borderless floating `NSPanel` holding its own core window (active tab only): `position`
   (top, bottom, left, right, center, fullscreen), `size` in percent and `screen` (pointer,
   focused, primary) give its frame (`HotkeyGeometry`, unit tested), `animation_ms` the
@@ -320,8 +308,7 @@ config. The Swift side mirrors it and does platform work only:
   windows, tabs, splits, working directories and (with `contents`) scrollback;
   `kukka_app_window_frame` puts each window back where it was. The app stays open when its
   last window closes, so the core keeps no closed window on macOS: only the windows open at
-  quit come back. The hotkey panel's core window is marked with
-  `kukka_app_set_hotkey_window` and never saved. Smoke runs set
+  quit come back. Smoke runs set
   `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
   before the core starts, so they never read or write the real state.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
