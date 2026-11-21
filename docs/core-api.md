@@ -258,7 +258,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
-| `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. |
+| `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A profile rule switched the pane's profile, or its badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -957,6 +957,23 @@ Show a non-modal banner and clear it on a `ConfigReloaded` without warnings.
 `Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
 them for any config.
 
+A command that cannot start never stops a window from opening. After each config load the
+workspace checks the program of `terminal.command` and of each profile's `command` on a
+worker thread (`workspace/command_check.rs`; in Flatpak the host agent answers); a pane
+whose command does not start runs the login shell instead (`spawn_pane`), also in restored
+sessions, new tabs and splits. Both add a warning at the entry, for example
+``program `/no/such` does not exist; panes start your login shell instead``, and send
+`ConfigReloaded` again without a reload when the warnings change. Commands given through
+`SpawnOptions::command` (scripting, the editor of a link) are not replaced: their error
+goes to the caller. Settings windows check a new program before they write it:
+`config.find_program(profile, program) -> Result<PathBuf, ProgramError>` (`None`: the
+default profile) blocks, so call it on a worker thread with a clone of the config; `~/` is
+the home directory, a bare name is looked up in the `PATH` that the pane gets, a relative
+path with a directory is `ProgramError::Relative`. `config::COMMAND_OPTIONS` lists the
+list options whose first item is a program. `ProgramError` (`Empty`, `Relative`,
+`NotFound`, `NotInPath(path)`, `Directory`, `NotExecutable`, `Unchecked(reason)`) displays
+as the end of "the program ...".
+
 ### Fonts
 
 `ws.font_config(window) -> kukka_text::FontConfig` (the type `kukka_render` re-exports)
@@ -1094,7 +1111,12 @@ calls `kukka_pty::set_ctty_helper(path)` once before the first spawn to use its 
 copy (`Kukka.app/Contents/Helpers/kukka-ctty-exec`) and never write one. Not `fork`: forking the multithreaded app process can kill the child on macOS
 (libSystem's atfork handlers abort when another thread is initialising a library). The
 default command is the login shell (`$SHELL`, else the password database, started with a
-leading dash); the environment gets
+leading dash). Before the spawn the program is found as `posix_spawnp` would, but in the
+`PATH` of the child's environment (a path with a `/` as it is); a program that is not found
+fails the spawn with a `ProgramError` inside the `io::Error`. `find_program(&Command) ->
+Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: as
+`CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
+agent's `FindProgram` request). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded

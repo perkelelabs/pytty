@@ -37,7 +37,31 @@ Unknown keys are errors, so typos never pass silently. Invalid colours, shortcut
 and profile names are warnings: the entry is skipped and the rest applies.
 ";
 
-const OUTRO: &str = "## Profiles
+const OUTRO: &str = "## Commands
+
+`terminal.command` and the `command` of a profile are lists: the program, then its
+arguments. An empty list starts your login shell. The program is one of these:
+
+- An absolute path, such as `/bin/zsh`.
+- A path that starts with `~/`, your home directory.
+- A name without a directory, such as `zsh`. kukka looks for it in the `PATH` that the pane
+  gets (`terminal.env` and the `env` of the profile can set `PATH`). On Windows kukka looks
+  as Windows does: it adds `.exe` to a name without an extension, then looks in the
+  directory of kukka, its current directory, the system directories and its `PATH`.
+
+A relative path with a directory, such as `bin/zsh`, gets a warning: new tabs and splits
+start in the directory of the current pane, thus kukka does not always find the program.
+Inside Flatpak the panes run on the host, so kukka looks for the program on the host, with
+the `PATH` of the host.
+
+When the program cannot start (the file does not exist, it is a directory, it is not
+executable, or the name is not in `PATH`), the pane starts your login shell, and the config
+problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
+when it loads the file, and again when a pane cannot start one, so it also finds a program
+that you remove later. The settings windows check the program (the first item) before they
+write the command; they do not check the arguments.
+
+## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
 the one new sessions use, `hotkey.profile` the one for the hotkey window. To add a profile,

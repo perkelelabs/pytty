@@ -832,17 +832,7 @@ impl Session {
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
         let size = grid_size(&config);
         let vt = configured_vt(&config, snapshot)?;
-        let mut command = match config.command.split_first() {
-            Some((program, args)) => kukka_pty::Command::new(program).args(args),
-            None => kukka_pty::Command::default_shell(),
-        };
-        if let Some(cwd) = &config.cwd {
-            command = command.cwd(cwd);
-        }
-        for (key, value) in &config.env {
-            command = command.env(key, value);
-        }
-        let pty = kukka_pty::spawn(&command, pty_size(size))?;
+        let pty = kukka_pty::spawn(&pty_command(&config), pty_size(size))?;
 
         let shared = configured_shared(vt, wakeup, &config);
         let input = Input::pty(pty.writer)?;
@@ -2609,6 +2599,24 @@ fn pty_size(size: GridSize) -> PtySize {
         cell_width: u16::try_from(size.cell_width).unwrap_or(u16::MAX),
         cell_height: u16::try_from(size.cell_height).unwrap_or(u16::MAX),
     }
+}
+
+/// What a session of `config` starts: its command (a `~` that starts the program is the
+/// home directory), else the login shell.
+pub(crate) fn pty_command(config: &SessionConfig) -> kukka_pty::Command {
+    let mut command = match config.command.split_first() {
+        Some((program, args)) => {
+            kukka_pty::Command::new(crate::config::expand_home(program)).args(args)
+        }
+        None => kukka_pty::Command::default_shell(),
+    };
+    if let Some(cwd) = &config.cwd {
+        command = command.cwd(cwd);
+    }
+    for (key, value) in &config.env {
+        command = command.env(key, value);
+    }
+    command
 }
 
 /// The viewport cell under a surface position, clamped to the grid.

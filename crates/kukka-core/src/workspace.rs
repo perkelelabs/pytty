@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod broadcast;
+mod command_check;
 mod restore;
 mod tmux;
 
@@ -102,7 +103,10 @@ pub enum WorkspaceEvent {
     /// Open the config file in the user's editor (it exists; a template was written if not).
     OpenConfig(PathBuf),
     /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
-    /// their line and column. Clear a config problem banner when this has none.
+    /// their line and column. Clear a config problem banner when this has none. Also sent
+    /// without a reload when the warnings change: the check of the programs of
+    /// `terminal.command` and the profiles' commands finished, or a pane could not start its
+    /// command (it runs the login shell instead).
     ConfigReloaded {
         warnings: Vec<ConfigDiagnostic>,
     },
@@ -350,6 +354,7 @@ pub struct Workspace {
     broadcast_all: bool,
     /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
     broadcast_source: Option<PaneId>,
+    command_problems: command_check::CommandProblems,
 }
 
 impl Workspace {
@@ -358,7 +363,7 @@ impl Workspace {
         let platform = Platform::current();
         let bindings = config.keybindings(platform).0;
         let warnings = config.diagnostics(platform);
-        let workspace = Self {
+        let mut workspace = Self {
             config,
             config_file: None,
             appearance: Appearance::Dark,
@@ -383,7 +388,10 @@ impl Workspace {
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
+            command_problems: Default::default(),
         };
+        workspace.set_reported_warnings(&warnings);
+        workspace.check_commands();
         (workspace, warnings)
     }
 
@@ -1644,6 +1652,7 @@ impl Workspace {
         if let Some(result) = reloaded {
             self.apply_config(result);
         }
+        self.take_command_check();
         let mut exited = Vec::new();
         let mut moved = Vec::new();
         let mut badges = Vec::new();
@@ -1827,12 +1836,17 @@ impl Workspace {
             .env
             .push(("KUKKA_PANE".to_owned(), pane.get().to_string()));
         config.env.extend(self.session_env.iter().cloned());
-        self.config.prepare_shell_integration(&mut config);
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
-        let session = match contents {
-            Some(contents) => Session::spawn_restored(config, wakeup, contents)?,
-            None => Session::spawn(config, wakeup)?,
+        let session = match self.start_session(config.clone(), wakeup.clone(), contents) {
+            // A command of the config that cannot start: the login shell instead, and the
+            // reason in the config problem banner.
+            Err(Error::Spawn(err)) if spawn.command.is_none() && !config.command.is_empty() => {
+                self.command_failed(profile, &config.command[0], &err);
+                config.command.clear();
+                self.start_session(config, wakeup, contents)?
+            }
+            result => result?,
         };
         // Without keyboard focus until the layout gives it (sync_focus): a pane split off in
         // a window that is not key draws the hollow cursor.
@@ -1852,6 +1866,21 @@ impl Workspace {
         self.refresh_badge(pane);
         self.refresh_background(pane);
         Ok(pane)
+    }
+
+    /// Start a session of `config` with automatic shell integration, below `contents` when
+    /// restoring.
+    fn start_session(
+        &self,
+        mut config: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        contents: Option<&[u8]>,
+    ) -> Result<Session> {
+        self.config.prepare_shell_integration(&mut config);
+        match contents {
+            Some(contents) => Session::spawn_restored(config, wakeup, contents),
+            None => Session::spawn(config, wakeup),
+        }
     }
 
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
@@ -1925,7 +1954,8 @@ impl Workspace {
                 let old_size = self.config.font.size;
                 self.config = config;
                 self.bindings = self.config.keybindings(self.platform).0;
-                let warnings = self.config.diagnostics(self.platform);
+                self.check_commands();
+                let warnings = self.config_warnings();
                 self.auto_profiles.retain_existing(&self.config);
                 let panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 for pane in panes {
@@ -1977,7 +2007,7 @@ impl Workspace {
                         });
                     }
                 }
-                self.push(WorkspaceEvent::ConfigReloaded { warnings });
+                self.push_config_warnings(warnings);
             }
             Err(err) => self.push(WorkspaceEvent::ConfigFailed(err.diagnostic())),
         }

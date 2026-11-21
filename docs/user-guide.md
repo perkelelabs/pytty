@@ -22,6 +22,15 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
+New panes start your login shell. To start another program, set `terminal.command` to the
+program and its arguments, for example `["/bin/zsh", "-l"]`. If kukka cannot start the
+program (for example, the path is wrong), the pane starts your login shell, and on macOS
+and Linux the banner tells why. Thus a wrong command never stops kukka from opening a
+window. The settings window checks the program before it saves the command, and shows the
+problem on the row (Linux) or in its status line (Windows). In the Flatpak, the program
+runs on the host: give its path on the host. The
+[configuration reference](config.md#commands) tells how kukka finds a program.
+
 ## Default shortcuts
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for

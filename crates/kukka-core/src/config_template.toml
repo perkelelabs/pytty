@@ -32,7 +32,8 @@
 # confirm_close = true
 
 [terminal]
-# command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"]
+# command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"], ["~/bin/fish"]
+#                             # a program that cannot start: the login shell, and a warning
 # cwd = "~"
 # env = { EDITOR = "nvim" }
 # scrollback_mb = 64          # memory budget per session

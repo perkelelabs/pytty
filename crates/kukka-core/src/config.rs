@@ -8,6 +8,7 @@
 //! it belongs in [`Config::state_dir`].
 
 mod auto;
+mod command;
 mod diagnostic;
 pub(crate) mod file;
 mod link_rules;
@@ -30,6 +31,7 @@ use kukka_vt::{CursorStyle, GridSize, OptionAsAlt};
 use serde::{Deserialize, Serialize};
 
 pub use auto::{AutoProfiles, PaneContext, ProfileRule};
+pub use command::{COMMAND_OPTIONS, ProgramError};
 pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
@@ -1308,7 +1310,7 @@ impl ColorLayer {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix('~'), etcetera::home_dir()) {
         (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             home.join(rest.trim_start_matches(['/', '\\']))
