@@ -25,7 +25,8 @@ use super::window::KukkaWindow;
 use super::{debug, hotkey, preferences};
 use crate::APP_ID;
 
-const TOGGLE_QUICK: &str = "toggle-quick-terminal";
+/// The app's action (and option) that toggles the quick terminal.
+pub const TOGGLE_QUICK: &str = "toggle-quick-terminal";
 
 mod imp {
     use super::*;
@@ -37,8 +38,8 @@ mod imp {
         #[property(get, set)]
         pub hotkey_status: RefCell<String>,
         pub hotkey_task: RefCell<Option<glib::JoinHandle<()>>>,
-        /// `hotkey.shortcut` the portal task was started with.
-        pub hotkey_shortcut: RefCell<String>,
+        /// `hotkey.shortcut` the hotkey task was started with, and whether the file sets it.
+        pub hotkey_shortcut: RefCell<(String, bool)>,
         /// Current config problems (`path:line:column: message`), shown as a banner.
         pub diagnostics: RefCell<Vec<String>>,
         /// OSC 9;4 progress per pane, for tab indicators and the launcher entry.
@@ -263,10 +264,13 @@ impl KukkaApplication {
 
     /// Applies the parts of the config the frontend owns: chrome colour scheme and hotkey.
     fn apply_config(&self) {
-        let (mode, shortcut) = with_ws(|ws| {
+        let (mode, registered) = with_ws(|ws| {
             (
                 ws.config().theme.appearance,
-                ws.config().hotkey.shortcut.clone(),
+                (
+                    ws.config().hotkey.shortcut.clone(),
+                    ws.config().is_set("hotkey.shortcut"),
+                ),
             )
         });
         adw::StyleManager::default().set_color_scheme(match mode {
@@ -275,21 +279,21 @@ impl KukkaApplication {
             AppearanceMode::Light => adw::ColorScheme::ForceLight,
         });
         let imp = self.imp();
-        if *imp.hotkey_shortcut.borrow() == shortcut
-            && (imp.hotkey_task.borrow().is_some() || shortcut.is_empty())
-        {
+        if *imp.hotkey_shortcut.borrow() == registered && imp.hotkey_task.borrow().is_some() {
             return;
         }
         if let Some(task) = imp.hotkey_task.take() {
             task.abort();
         }
-        imp.hotkey_shortcut.replace(shortcut.clone());
-        if shortcut.trim().is_empty() {
-            self.set_hotkey_status("Off (hotkey.shortcut is empty)");
-        } else {
-            imp.hotkey_task
-                .replace(Some(hotkey::spawn(self, &shortcut)));
-        }
+        imp.hotkey_shortcut.replace(registered.clone());
+        let (shortcut, chosen) = registered;
+        imp.hotkey_task
+            .replace(Some(hotkey::spawn(self, &shortcut, chosen)));
+    }
+
+    /// The quick terminal's window, if it exists (for scripted checks, `ui/debug.rs`).
+    pub fn quick_window(&self) -> Option<KukkaWindow> {
+        self.imp().quick.get().and_then(|id| self.window(id))
     }
 
     pub fn diagnostics(&self) -> Vec<String> {

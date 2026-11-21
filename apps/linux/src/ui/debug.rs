@@ -28,7 +28,9 @@
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
 //! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
+//! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
+//! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
 //! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
@@ -336,6 +338,53 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     Err(detail) => eprintln!("{stem}-check {what}: FAIL ({detail})"),
                 }
             }
+            "prefs-subtitle" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, text) = rest.split_once(':').unwrap_or((rest, ""));
+                let text = text.trim();
+                let start = Instant::now();
+                let (done, subtitle) = loop {
+                    let subtitle = preferences_row(title)
+                        .and_downcast::<adw::ActionRow>()
+                        .map(|row| row.subtitle().unwrap_or_default().to_string());
+                    let done = subtitle.as_deref().is_some_and(|s| {
+                        if text.is_empty() {
+                            s.is_empty()
+                        } else {
+                            s.contains(text)
+                        }
+                    });
+                    if done || start.elapsed() > EXPECT_TIMEOUT {
+                        break (done, subtitle);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                let result = if done { "ok" } else { "FAIL" };
+                eprintln!("{}-check {what}: {result} ({subtitle:?})", stem(screenshot));
+            }
+            "expect-quick" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let (done, visible, active) = loop {
+                    let (visible, active) = app
+                        .quick_window()
+                        .map_or((false, false), |w| (w.is_visible(), w.is_active()));
+                    let done = match want {
+                        "shown" => visible && active,
+                        "visible" => visible,
+                        _ => !visible,
+                    };
+                    if done || start.elapsed() > EXPECT_TIMEOUT {
+                        break (done, visible, active);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                let result = if done { "ok" } else { "FAIL" };
+                eprintln!(
+                    "{}-check {what}: {result} (visible={visible} active={active})",
+                    stem(screenshot)
+                );
+            }
             "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" => {
                 let what = step.trim_start_matches("shortcut-");
                 if !preferences::debug_shortcut_click(arg, what) {
@@ -396,6 +445,14 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
         }
     }
+}
+
+/// The file stem of the screenshot, which starts the lines of the checks.
+fn stem(screenshot: Option<&std::path::Path>) -> String {
+    screenshot
+        .and_then(|path| path.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The mapped row titled `title`, or button labelled `title` (an icon button: with that

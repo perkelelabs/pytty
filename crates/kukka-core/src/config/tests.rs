@@ -451,3 +451,17 @@ fn keybindings_apply_in_file_order() {
         "ctrl+a"
     );
 }
+
+/// A settings window tells a value that the file sets from the default, also when the file
+/// sets the default value.
+#[test]
+fn tells_set_options_from_defaults() {
+    let set = Config::parse("[hotkey]\nshortcut = \"ctrl+grave\"\n", None).unwrap();
+    assert!(set.is_set("hotkey.shortcut"));
+    assert!(!set.is_set("hotkey.size"));
+    let inline = Config::parse("hotkey = { shortcut = \"\" }\n", None).unwrap();
+    assert!(inline.is_set("hotkey.shortcut"));
+    let unset = Config::parse("[hotkey]\nsize = 30\n", None).unwrap();
+    assert!(!unset.is_set("hotkey.shortcut"));
+    assert!(!Config::default().is_set("hotkey.shortcut"));
+}

@@ -2,14 +2,16 @@
 //! the GNOME shortcuts that take them first, and a Revert button when the config changes
 //! them. A click on a row records a new shortcut (`capture`). The rules for the file are
 //! the core's (`Workspace::set_shortcut`, `revert_shortcut`, `shortcut_owner`); GNOME's
-//! shortcuts come from `gnome_keys`.
+//! shortcuts come from `gnome_keys`. The Hotkey Window page records `hotkey.shortcut` with
+//! the same row and dialog ([`ShortcutsPage::hotkey_row`]).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{Action, KeyChord, Platform, ShortcutInfo};
+use kukka_core::config::{ConfigOption, ConfigValue};
+use kukka_core::{Action, Config, KeyChord, Platform, ShortcutInfo};
 
 use super::app::{KukkaApplication, with_ws};
 use super::gnome_keys::{self, GnomeBinding, GnomeKeys};
@@ -23,12 +25,49 @@ const ABOVE_TAB_KEYCODE: u32 = 49;
 /// Actions that the page leaves out: Linux has no settings to import.
 const HIDDEN: &[&str] = &["import_settings"];
 
+/// The option of the hotkey window's global shortcut.
+const HOTKEY_KEY: &str = "hotkey.shortcut";
+
 fn label(chord: &KeyChord) -> String {
     chord.label(Platform::Linux)
 }
 
+/// What a row and its capture dialog change: the shortcut of a core action, or the global
+/// shortcut of the hotkey window (`hotkey.shortcut`, on the Hotkey Window page).
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Action(Action),
+    Hotkey,
+}
+
+impl Target {
+    /// The GNOME settings that take `chord` first. kukka's own GNOME custom shortcut for the
+    /// hotkey window is not a conflict of the hotkey.
+    fn conflicts<'a>(self, gnome: &'a GnomeKeys, chord: &KeyChord) -> Vec<&'a GnomeBinding> {
+        gnome
+            .conflicts(chord)
+            .into_iter()
+            .filter(|binding| self != Target::Hotkey || !binding.is_kukka_hotkey())
+            .collect()
+    }
+}
+
+/// `hotkey.shortcut` as a row shows it: no chord when it is off, and its default as the
+/// default, for Revert. Its action is Toggle Hotkey Window, so the dialog does not name the
+/// in-app shortcut of that action (which does the same) as a conflict.
+fn hotkey_info() -> ShortcutInfo {
+    let chord = |text: &str| text.parse::<KeyChord>().ok().into_iter().collect();
+    ShortcutInfo {
+        action: Action::ToggleHotkeyWindow,
+        id: HOTKEY_KEY.to_owned(),
+        title: "Hotkey Window".to_owned(),
+        chords: chord(&with_ws(|ws| ws.config().hotkey.shortcut.clone())),
+        defaults: chord(&Config::default().hotkey.shortcut),
+    }
+}
+
 struct Row {
-    action: Action,
+    target: Target,
     page: Weak<ShortcutsPage>,
     row: adw::ActionRow,
     /// One box of keycaps per shortcut; they wrap when the window is narrow.
@@ -40,6 +79,8 @@ struct Row {
 pub struct ShortcutsPage {
     pub page: adw::PreferencesPage,
     rows: Vec<Row>,
+    /// The `hotkey.shortcut` row of the Hotkey Window page.
+    hotkey: OnceCell<Row>,
     gnome: RefCell<Rc<GnomeKeys>>,
     prefs: Weak<Prefs>,
 }
@@ -65,7 +106,7 @@ impl ShortcutsPage {
                         continue;
                     }
                     placed.push(info.action);
-                    let row = Row::new(info, weak.clone());
+                    let row = Row::new(Target::Action(info.action), info, weak.clone());
                     group.add(&row.row);
                     rows.push(row);
                 }
@@ -76,10 +117,22 @@ impl ShortcutsPage {
             Self {
                 page,
                 rows,
+                hotkey: OnceCell::new(),
                 gnome: RefCell::default(),
                 prefs,
             }
         })
+    }
+
+    /// The row of `hotkey.shortcut` for the Hotkey Window page. It records the global
+    /// shortcut as the rows of this page record theirs; Backspace in the dialog turns it off.
+    pub fn hotkey_row(self: &Rc<Self>, option: &ConfigOption) -> gtk::Widget {
+        let row = Row::new(Target::Hotkey, &hotkey_info(), Rc::downgrade(self));
+        row.row.set_title(option.title);
+        row.row.set_tooltip_text(Some(&option.help));
+        let widget = row.row.clone().upcast();
+        let _ = self.hotkey.set(row);
+        widget
     }
 
     /// Rows for search: action title, group title, row.
@@ -103,9 +156,15 @@ impl ShortcutsPage {
         let shortcuts = with_ws(|ws| ws.shortcuts());
         let gnome = self.gnome.borrow().clone();
         for row in &self.rows {
-            if let Some(info) = shortcuts.iter().find(|i| i.action == row.action) {
+            if let Some(info) = shortcuts
+                .iter()
+                .find(|i| Target::Action(i.action) == row.target)
+            {
                 row.update(info, &gnome);
             }
+        }
+        if let Some(row) = self.hotkey.get() {
+            row.update(&hotkey_info(), &gnome);
         }
     }
 
@@ -114,19 +173,32 @@ impl ShortcutsPage {
         self.reload_gnome_then(|| {});
     }
 
-    fn info(&self, action: Action) -> Option<ShortcutInfo> {
-        with_ws(|ws| ws.shortcuts())
-            .into_iter()
-            .find(|i| i.action == action)
+    fn info(&self, target: Target) -> Option<ShortcutInfo> {
+        match target {
+            Target::Action(action) => with_ws(|ws| ws.shortcuts())
+                .into_iter()
+                .find(|i| i.action == action),
+            Target::Hotkey => Some(hotkey_info()),
+        }
     }
 
-    /// Writes the shortcut of `action` (`None`: no shortcut); problems show as a toast.
-    fn set(&self, action: Action, chord: Option<KeyChord>) {
-        self.write(|ws| ws.set_shortcut(action, chord));
+    /// Writes the shortcut of `target` (`None`: no shortcut, which turns the hotkey off);
+    /// problems show as a toast.
+    fn set(&self, target: Target, chord: Option<KeyChord>) {
+        match target {
+            Target::Action(action) => self.write(|ws| ws.set_shortcut(action, chord)),
+            Target::Hotkey => {
+                let text = chord.map(|c| c.to_string()).unwrap_or_default();
+                self.write(|ws| ws.set_config(HOTKEY_KEY, ConfigValue::Text(text)));
+            }
+        }
     }
 
-    fn revert(&self, action: Action) {
-        self.write(|ws| ws.revert_shortcut(action));
+    fn revert(&self, target: Target) {
+        match target {
+            Target::Action(action) => self.write(|ws| ws.revert_shortcut(action)),
+            Target::Hotkey => self.write(|ws| ws.set_config(HOTKEY_KEY, ConfigValue::Unset)),
+        }
     }
 
     fn write(
@@ -235,10 +307,10 @@ impl ShortcutsPage {
         toast
     }
 
-    /// Records a new shortcut for `action` in a [`Capture`] dialog.
-    fn capture(self: &Rc<Self>, action: Action) {
-        if let (Some(prefs), Some(info)) = (self.prefs.upgrade(), self.info(action)) {
-            Capture::present(Rc::downgrade(self), info, &prefs.window);
+    /// Records a new shortcut for `target` in a [`Capture`] dialog.
+    fn capture(self: &Rc<Self>, target: Target) {
+        if let (Some(prefs), Some(info)) = (self.prefs.upgrade(), self.info(target)) {
+            Capture::present(Rc::downgrade(self), target, info, &prefs.window);
         }
     }
 
@@ -246,7 +318,11 @@ impl ShortcutsPage {
     /// Revert button, `conflicts` opens its conflict popover, `remove` clicks the first
     /// "Remove from GNOME" button in that popover.
     pub fn debug_click(&self, id: &str, what: &str) -> bool {
-        let Some(row) = self.rows.iter().find(|r| r.action.id() == id) else {
+        let Some(row) = self
+            .rows
+            .iter()
+            .find(|r| matches!(r.target, Target::Action(a) if a.id() == id))
+        else {
             return false;
         };
         let button = match what {
@@ -275,6 +351,7 @@ impl ShortcutsPage {
 /// or the GNOME shortcut, and waits for the user.
 struct Capture {
     page: Weak<ShortcutsPage>,
+    target: Target,
     info: ShortcutInfo,
     /// Weak: the dialog's handlers own the `Capture`.
     dialog: glib::WeakRef<adw::AlertDialog>,
@@ -286,7 +363,12 @@ struct Capture {
 }
 
 impl Capture {
-    fn present(page: Weak<ShortcutsPage>, info: ShortcutInfo, parent: &adw::Window) {
+    fn present(
+        page: Weak<ShortcutsPage>,
+        target: Target,
+        info: ShortcutInfo,
+        parent: &adw::Window,
+    ) {
         // The dialog replaces only the shown (first) shortcut.
         let (current, body) = match info.chords.first() {
             Some(shown) => (
@@ -327,6 +409,7 @@ impl Capture {
         dialog.set_response_enabled("set", false);
         let capture = Rc::new(Self {
             page,
+            target,
             info,
             dialog: dialog.downgrade(),
             shortcut,
@@ -411,9 +494,11 @@ impl Capture {
         let action = self.info.action;
         let owner = with_ws(|ws| ws.shortcut_owner(&chord)).filter(|a| *a != action);
         let gnome = page.gnome.borrow().clone();
-        let conflicts = gnome.conflicts(&chord);
+        let conflicts = self.target.conflicts(&gnome, &chord);
         if owner.is_none() && conflicts.is_empty() {
-            if self.info.chords.first() != Some(&chord) {
+            // The hotkey is written also when it is the default: without the portal, GNOME
+            // gets only a shortcut that the file sets.
+            if self.target == Target::Hotkey || self.info.chords.first() != Some(&chord) {
                 self.save(Some(chord));
             }
             self.close();
@@ -421,8 +506,17 @@ impl Capture {
         }
         self.pending.set(Some(chord));
         dialog.set_response_enabled("set", true);
-        match owner {
-            Some(owner) => {
+        match (owner, self.target) {
+            // The global shortcut takes the key first; the action keeps it in the file.
+            (Some(owner), Target::Hotkey) => {
+                self.problem.set_label(&format!(
+                    "{} is the shortcut of {} in kukka. The hotkey takes it first.",
+                    label(&chord),
+                    owner.title()
+                ));
+                dialog.set_response_label("set", "Set Anyway");
+            }
+            (Some(owner), Target::Action(_)) => {
                 self.problem.set_label(&format!(
                     "{} is the shortcut of {}. Move it to {}?",
                     label(&chord),
@@ -431,7 +525,7 @@ impl Capture {
                 ));
                 dialog.set_response_label("set", "Move Here");
             }
-            None => dialog.set_response_label("set", "Set Anyway"),
+            (None, _) => dialog.set_response_label("set", "Set Anyway"),
         }
         self.problem.set_visible(owner.is_some());
         for binding in &conflicts {
@@ -469,7 +563,7 @@ impl Capture {
 
     fn save(&self, chord: Option<KeyChord>) {
         if let Some(page) = self.page.upgrade() {
-            page.set(self.info.action, chord);
+            page.set(self.target, chord);
         }
     }
 
@@ -481,7 +575,7 @@ impl Capture {
 }
 
 impl Row {
-    fn new(info: &ShortcutInfo, page: Weak<ShortcutsPage>) -> Self {
+    fn new(target: Target, info: &ShortcutInfo, page: Weak<ShortcutsPage>) -> Self {
         let row = adw::ActionRow::builder()
             .title(&info.title)
             .use_markup(false)
@@ -511,13 +605,12 @@ impl Row {
         row.add_suffix(&conflicts);
         row.add_suffix(&keys);
         row.add_suffix(&revert);
-        let action = info.action;
         row.connect_activated(glib::clone!(
             #[strong]
             page,
             move |_| {
                 if let Some(page) = page.upgrade() {
-                    page.capture(action);
+                    page.capture(target);
                 }
             }
         ));
@@ -526,12 +619,12 @@ impl Row {
             page,
             move |_| {
                 if let Some(page) = page.upgrade() {
-                    page.revert(action);
+                    page.revert(target);
                 }
             }
         ));
         Self {
-            action,
+            target,
             page,
             row,
             keys,
@@ -570,7 +663,12 @@ impl Row {
         let conflicts: Vec<(KeyChord, &GnomeBinding)> = info
             .chords
             .iter()
-            .flat_map(|chord| gnome.conflicts(chord).into_iter().map(|b| (*chord, b)))
+            .flat_map(|chord| {
+                self.target
+                    .conflicts(gnome, chord)
+                    .into_iter()
+                    .map(|b| (*chord, b))
+            })
             .collect();
         let lines: Vec<String> = conflicts
             .iter()

@@ -25,8 +25,6 @@ use super::profile_picker::ProfilePicker;
 use super::scheme_preview::{SchemePreview, swatch_factory};
 use super::shortcuts_page::ShortcutsPage;
 
-const QUICK_COMMAND: &str = "kukka --toggle-quick-terminal";
-
 /// Pages (stack name, title, icon) and the config sections they show, in order; sections
 /// not listed, except `OVERRIDE_SECTIONS`, go to "Other". Color Schemes is inserted after
 /// Appearance.
@@ -338,7 +336,10 @@ impl Prefs {
                 shortcuts,
                 move |stack| {
                     // GNOME's shortcuts can have changed since the page was last shown.
-                    if stack.visible_child_name().as_deref() == Some(SHORTCUTS_PAGE) {
+                    if matches!(
+                        stack.visible_child_name().as_deref(),
+                        Some(SHORTCUTS_PAGE | "hotkey")
+                    ) {
                         shortcuts.reload_gnome();
                     }
                     if let Some(title) = stack.visible_child().map(|c| stack.page(&c).title()) {
@@ -588,7 +589,7 @@ fn add_pages(
     weak: &Weak<Prefs>,
     stack: &adw::ViewStack,
     schemes_page: &SchemesPage,
-    shortcuts: &ShortcutsPage,
+    shortcuts: &Rc<ShortcutsPage>,
     overrides: &ColorOverrides,
 ) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
@@ -662,6 +663,7 @@ fn add_pages(
                     profile_pickers.push(picker);
                     row
                 }
+                OptionKind::Shortcut => shortcuts.hotkey_row(option),
                 _ => row(option, weak.clone()),
             };
             group.add(&row);
@@ -1097,7 +1099,7 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
             });
             suffix_row(option, &button)
         }
-        OptionKind::Text | OptionKind::Shortcut => {
+        OptionKind::Text => {
             let row = adw::EntryRow::builder()
                 .title(option.title)
                 .text(text_of(value))
@@ -1114,9 +1116,15 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
             });
             row.upcast()
         }
-        // Handled by `SchemePicker`, `ListEditor` and `ProfilePicker`.
-        OptionKind::ColorScheme | OptionKind::TextList | OptionKind::Profile => {
-            unreachable!("scheme pickers, list editors and profile pickers are built separately")
+        // Handled by `SchemePicker`, `ListEditor`, `ProfilePicker` and
+        // `ShortcutsPage::hotkey_row`.
+        OptionKind::ColorScheme
+        | OptionKind::TextList
+        | OptionKind::Profile
+        | OptionKind::Shortcut => {
+            unreachable!(
+                "scheme pickers, list editors, profile pickers and shortcut rows are built separately"
+            )
         }
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
             .title(option.title)
@@ -1197,11 +1205,12 @@ pub fn toast(message: &str) -> bool {
     current().inspect(|prefs| prefs.toast(message)).is_some()
 }
 
-/// Portal status and the desktop-shortcut fallback, above the `[hotkey]` options.
+/// How the global shortcut is registered, and the command to bind by hand, above the
+/// `[hotkey]` options.
 fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Global Shortcut")
-        .description("The shortcut is registered with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which may ask you to confirm it.")
+        .description("kukka registers the shortcut with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which can ask you to confirm it. On GNOME without the portal, kukka adds a shortcut that you record as a custom shortcut in Settings > Keyboard.")
         .build();
     // The status can quote the portal's error or key description, which are not markup.
     let status = adw::ActionRow::builder()
@@ -1219,19 +1228,21 @@ fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::Pre
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
+    let command = super::hotkey::manual_command();
+    let fallback = adw::ActionRow::builder()
+        .title("Toggle Command")
+        .subtitle(format!(
+            "On other desktops without the portal, bind \"{command}\" as a custom shortcut in the keyboard settings"
+        ))
+        .use_markup(false)
+        .activatable_widget(&copy)
+        .build();
     copy.connect_clicked(move |button| {
-        button.clipboard().set_text(QUICK_COMMAND);
+        button.clipboard().set_text(&command);
         if let Some(prefs) = prefs.upgrade() {
             prefs.toast("Command copied");
         }
     });
-    let fallback = adw::ActionRow::builder()
-        .title("Without the Portal")
-        .subtitle(format!(
-            "Bind \"{QUICK_COMMAND}\" as a custom shortcut in your desktop's keyboard settings"
-        ))
-        .activatable_widget(&copy)
-        .build();
     fallback.add_suffix(&copy);
     group.add(&fallback);
     group

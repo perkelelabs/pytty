@@ -2,10 +2,12 @@
 //! `flatpak-spawn --host` inside Flatpak, see docs/linux.md#packaging-and-flatpak). The
 //! shortcut editor shows the GNOME shortcuts that take a kukka shortcut first, and can
 //! remove one accelerator from such a GNOME setting. The same schemas as the Rektangel
-//! extension. Every function here that runs `gsettings` blocks: call it through
-//! `gio::spawn_blocking`.
+//! extension. Where the desktop has no GlobalShortcuts portal, the hotkey window gets a
+//! custom shortcut of GNOME Settings that only kukka changes ([`set_hotkey`]). Every function
+//! here that runs `gsettings` blocks: call it through `gio::spawn_blocking`.
 
 use std::process::Command;
+use std::sync::Mutex;
 
 use gtk::gdk;
 use gtk::glib::{self, prelude::ToVariant, translate::IntoGlib};
@@ -25,6 +27,15 @@ const SCHEMAS: &[&str] = &[
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 /// Relocatable: one path per custom shortcut of GNOME Settings, each with one binding.
 const CUSTOM: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+/// The key of `MEDIA_KEYS` that lists the paths of the custom shortcuts.
+const CUSTOM_LIST: &str = "custom-keybindings";
+/// The custom shortcut of the hotkey window. kukka changes no other custom shortcut.
+const HOTKEY_PATH: &str =
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/";
+/// Its name in Settings > Keyboard > Custom Shortcuts.
+const HOTKEY_NAME: &str = "kukka Hotkey Window";
+/// One change of the hotkey shortcut at a time: each one reads and writes the list.
+static HOTKEY_LOCK: Mutex<()> = Mutex::new(());
 
 /// One GNOME setting that holds accelerators.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +53,11 @@ impl GnomeBinding {
     /// knows them by name, in Settings > Keyboard.
     pub fn is_custom(&self) -> bool {
         self.schema.starts_with(CUSTOM)
+    }
+
+    /// The custom shortcut that kukka keeps for the hotkey window ([`set_hotkey`]).
+    pub fn is_kukka_hotkey(&self) -> bool {
+        self.schema == hotkey_schema()
     }
 }
 
@@ -289,6 +305,105 @@ fn apply_static_media_key(binding: &GnomeBinding) {
     }
 }
 
+/// True in a GNOME session: `XDG_CURRENT_DESKTOP` (`ubuntu:GNOME`) names GNOME. There
+/// gnome-settings-daemon runs the custom shortcuts of GNOME Settings.
+pub fn is_gnome(current_desktop: Option<&str>) -> bool {
+    current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop.eq_ignore_ascii_case("GNOME"))
+    })
+}
+
+fn hotkey_schema() -> String {
+    format!("{CUSTOM}:{HOTKEY_PATH}")
+}
+
+/// Gives kukka's custom shortcut of GNOME Settings the accelerator `accel` (`<Control>grave`)
+/// and `command`, and adds it to the list of custom shortcuts. Safe to repeat. Blocks.
+pub fn set_hotkey(accel: &str, command: &str) -> Result<(), String> {
+    let _one_at_a_time = HOTKEY_LOCK.lock();
+    run_all(set_hotkey_args(&custom_list()?, accel, command))
+}
+
+/// Removes kukka's custom shortcut of GNOME Settings, if there is one. Blocks.
+pub fn remove_hotkey() -> Result<(), String> {
+    let _one_at_a_time = HOTKEY_LOCK.lock();
+    run_all(remove_hotkey_args(&custom_list()?))
+}
+
+/// The paths of the custom shortcuts of GNOME Settings.
+fn custom_list() -> Result<Vec<String>, String> {
+    let output = run(&["get", MEDIA_KEYS, CUSTOM_LIST])?;
+    parse_strv(&output).ok_or_else(|| "the list of custom shortcuts is not a list".to_owned())
+}
+
+fn run_all(runs: Vec<Vec<String>>) -> Result<(), String> {
+    for args in runs {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(&args)?;
+    }
+    Ok(())
+}
+
+/// The `gsettings` runs that make kukka's custom shortcut run `command` on `accel`, for the
+/// list of custom shortcuts `list`. The keys come first, so GNOME never sees the shortcut
+/// without its binding. The list keeps every other entry, in its order.
+fn set_hotkey_args(list: &[String], accel: &str, command: &str) -> Vec<Vec<String>> {
+    let schema = hotkey_schema();
+    let mut runs: Vec<Vec<String>> = [
+        ("name", HOTKEY_NAME),
+        ("command", command),
+        ("binding", accel),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        vec![
+            "set".to_owned(),
+            schema.clone(),
+            key.to_owned(),
+            value.to_variant().print(false).to_string(),
+        ]
+    })
+    .collect();
+    if !list.iter().any(|path| path == HOTKEY_PATH) {
+        let mut with = list.to_vec();
+        with.push(HOTKEY_PATH.to_owned());
+        runs.push(set_list_args(&with));
+    }
+    runs
+}
+
+/// The `gsettings` runs that remove kukka's custom shortcut from `list` and clear its keys;
+/// none when the list does not have it.
+fn remove_hotkey_args(list: &[String]) -> Vec<Vec<String>> {
+    if !list.iter().any(|path| path == HOTKEY_PATH) {
+        return Vec::new();
+    }
+    let without: Vec<String> = list
+        .iter()
+        .filter(|path| *path != HOTKEY_PATH)
+        .cloned()
+        .collect();
+    let schema = hotkey_schema();
+    std::iter::once(set_list_args(&without))
+        .chain(
+            ["name", "command", "binding"]
+                .map(|key| vec!["reset".to_owned(), schema.clone(), key.to_owned()]),
+        )
+        .collect()
+}
+
+fn set_list_args(list: &[String]) -> Vec<String> {
+    vec![
+        "set".to_owned(),
+        MEDIA_KEYS.to_owned(),
+        CUSTOM_LIST.to_owned(),
+        // With the type, so an empty list is `@as []`.
+        list.to_variant().print(true).to_string(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +490,94 @@ mod tests {
             argv(true).join(" "),
             format!("flatpak-spawn --host {system}")
         );
+    }
+
+    const OTHER: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/";
+
+    fn lines(args: Vec<Vec<String>>) -> Vec<String> {
+        args.iter().map(|a| a.join(" ")).collect()
+    }
+
+    #[test]
+    fn adds_the_hotkey_after_the_other_custom_shortcuts() {
+        let schema = format!("{CUSTOM}:{HOTKEY_PATH}");
+        let list = vec![OTHER.to_owned()];
+        assert_eq!(
+            lines(set_hotkey_args(
+                &list,
+                "<Control>grave",
+                "gapplication action dev.kukka.Kukka toggle-quick-terminal"
+            )),
+            [
+                format!("set {schema} name 'kukka Hotkey Window'"),
+                format!(
+                    "set {schema} command 'gapplication action dev.kukka.Kukka toggle-quick-terminal'"
+                ),
+                format!("set {schema} binding '<Control>grave'"),
+                format!("set {MEDIA_KEYS} custom-keybindings ['{OTHER}', '{HOTKEY_PATH}']"),
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_the_hotkey_in_place() {
+        let schema = format!("{CUSTOM}:{HOTKEY_PATH}");
+        let list = vec![HOTKEY_PATH.to_owned(), OTHER.to_owned()];
+        let args = lines(set_hotkey_args(&list, "<Super>F12", "'/opt/my kukka' -q"));
+        assert_eq!(args.len(), 3, "the list stays: {args:?}");
+        assert_eq!(
+            args[1],
+            format!(r#"set {schema} command "'/opt/my kukka' -q""#)
+        );
+        assert_eq!(args[2], format!("set {schema} binding '<Super>F12'"));
+    }
+
+    #[test]
+    fn removes_only_the_hotkey() {
+        let schema = format!("{CUSTOM}:{HOTKEY_PATH}");
+        let list = vec![OTHER.to_owned(), HOTKEY_PATH.to_owned()];
+        assert_eq!(
+            lines(remove_hotkey_args(&list)),
+            [
+                format!("set {MEDIA_KEYS} custom-keybindings ['{OTHER}']"),
+                format!("reset {schema} name"),
+                format!("reset {schema} command"),
+                format!("reset {schema} binding"),
+            ]
+        );
+        assert_eq!(
+            lines(remove_hotkey_args(&[HOTKEY_PATH.to_owned()]))[0],
+            format!("set {MEDIA_KEYS} custom-keybindings @as []")
+        );
+        assert!(remove_hotkey_args(&[OTHER.to_owned()]).is_empty());
+        assert!(remove_hotkey_args(&[]).is_empty());
+    }
+
+    #[test]
+    fn knows_the_hotkey_among_the_custom_shortcuts() {
+        let own = GnomeBinding {
+            schema: format!("{CUSTOM}:{HOTKEY_PATH}"),
+            key: "binding".to_owned(),
+            title: HOTKEY_NAME.to_owned(),
+            accels: vec!["<Control>grave".to_owned()],
+        };
+        let other = GnomeBinding {
+            schema: format!("{CUSTOM}:{OTHER}"),
+            ..own.clone()
+        };
+        assert!(own.is_kukka_hotkey() && own.is_custom());
+        assert!(!other.is_kukka_hotkey() && other.is_custom());
+    }
+
+    #[test]
+    fn finds_gnome_in_the_current_desktop() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")));
+        assert!(is_gnome(Some("GNOME-Flashback:GNOME")));
+        assert!(!is_gnome(Some("KDE")));
+        assert!(!is_gnome(Some("sway")));
+        assert!(!is_gnome(Some("")));
+        assert!(!is_gnome(None));
     }
 
     #[test]

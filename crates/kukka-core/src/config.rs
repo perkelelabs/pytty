@@ -779,6 +779,27 @@ impl Config {
         self.options().into_iter().find(|o| o.key == key)
     }
 
+    /// True when the config file sets the option at dotted `key`, also to its default value.
+    /// [`Config::options`] gives the value in effect, which is the same for both.
+    pub fn is_set(&self, key: &str) -> bool {
+        let Some(doc) = self
+            .source
+            .text
+            .as_deref()
+            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        else {
+            return false;
+        };
+        let mut item = doc.as_item();
+        for name in key.split('.') {
+            match item.get(name) {
+                Some(next) => item = next,
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// The renderer's font settings at `points` (a window's current size; use
     /// `self.font.size` for new windows).
     pub fn font_config(&self, points: f32) -> kukka_text::FontConfig {
