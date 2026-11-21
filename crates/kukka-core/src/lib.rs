@@ -8,6 +8,7 @@ pub mod action;
 mod background;
 mod badge;
 pub mod config;
+pub mod editors;
 mod frame;
 pub mod import;
 pub mod layout;
