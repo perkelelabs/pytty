@@ -43,6 +43,8 @@ run() {
     local tty=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
     # No core dumps: a crash would write a multi-hundred-MB `core` into the bind-mounted repo.
+    # XDG_CURRENT_DESKTOP comes from KUKKA_DESKTOP (GNOME: the app sees a GNOME session),
+    # never from the host's desktop.
     docker run --rm --ulimit core=0 ${tty[@]+"${tty[@]}"} ${DEVICES[@]+"${DEVICES[@]}"} \
         -v "$ROOT":/src \
         -v kukka-cargo-registry:/usr/local/cargo/registry \
@@ -51,6 +53,7 @@ run() {
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
         -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
 }
 

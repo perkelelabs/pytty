@@ -1,0 +1,23 @@
+# The hotkey commands on a Wayland compositor without layer-shell (default COMPOSITOR=weston,
+# as GNOME): the quick terminal is a plain window. Headless weston gives no window the focus,
+# so a second press shows the quick terminal again, it does not hide it (kukka hides only a
+# focused quick terminal; hotkey.steps checks the hiding on X11). Run without KUKKA_DESKTOP:
+# a desktop that is not GNOME and has no GlobalShortcuts portal. Checks print
+# "hotkey-wayland-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nsize = 45\n' > ~/.config/kukka/config.toml
+do reload_config
+# The command of the Flatpak's GNOME custom shortcut: the app action over D-Bus.
+exec gapplication action dev.kukka.Kukka toggle-quick-terminal
+expect-windows 2
+expect-quick gapplication visible
+windows
+# The command of a native install, through the scripting socket.
+exec /target/debug/kukka-linux --toggle-quick-terminal
+expect-quick command visible
+windows
+# Neither the portal nor GNOME: the status asks the user to bind the command.
+do preferences
+prefs hotkey
+prefs-subtitle status-manual Status: Bind the toggle command below as a custom shortcut
+prefs-subtitle manual-command Toggle Command: bind "/target/debug/kukka-linux --toggle-quick-terminal"
+shot page
