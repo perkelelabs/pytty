@@ -3,7 +3,12 @@
 //! fields, and the texts of the shortcut recorder.
 
 use kukka_core::config::{COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices};
+use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
+
+/// The option that the editor button chooses, and the option that it also sets.
+pub const EDITOR: &str = "links.editor";
+pub const IN_TERMINAL: &str = "links.editor_in_terminal";
 
 pub struct Section {
     pub key: &'static str,
@@ -158,6 +163,36 @@ pub fn recorded_shortcut(chord: KeyChord) -> Result<ConfigValue, String> {
     Ok(ConfigValue::Text(chord.to_string()))
 }
 
+/// The known editors that this process finds in `PATH`, for the editor button's menu.
+pub fn installed_editors() -> Vec<EditorChoice> {
+    let path = std::env::var_os("PATH");
+    editors::installed_editors(Platform::current(), |program| {
+        editors::program_state(program, path.as_deref())
+    })
+}
+
+/// Why `command` cannot be the `links.editor` value: its program is not in `PATH`, for
+/// example. `None` when it can run.
+pub fn editor_problem(command: &str) -> Option<String> {
+    let path = std::env::var_os("PATH");
+    editors::check_command(command, |program| {
+        editors::program_state(program, path.as_deref())
+    })
+    .err()
+}
+
+/// The text of the editor button: the choice that `command` is.
+pub fn editor_label<'a>(command: &str, choices: &'a [EditorChoice]) -> &'a str {
+    let command = command.trim();
+    if command.is_empty() {
+        return "System Default";
+    }
+    choices
+        .iter()
+        .find(|choice| choice.command == command)
+        .map_or("Custom", |choice| choice.name)
+}
+
 fn format_float(f: f64) -> String {
     let text = format!("{f}");
     if text.contains('.') || text.contains('e') {
@@ -273,6 +308,24 @@ mod tests {
         );
         assert_eq!(hotkey_label("ctrl+grave"), "Ctrl+`");
         assert_eq!(hotkey_label("nonsense"), "nonsense");
+    }
+
+    #[test]
+    fn the_editor_button_names_the_choice() {
+        let code = EditorChoice {
+            name: "Visual Studio Code",
+            command: "code --goto {path}:{line}:{column}".into(),
+            in_terminal: false,
+        };
+        let choices = [code.clone()];
+        assert_eq!(editor_label(" ", &choices), "System Default");
+        assert_eq!(editor_label(&code.command, &choices), "Visual Studio Code");
+        assert_eq!(editor_label("code {path}", &choices), "Custom");
+        assert_eq!(editor_problem(""), None);
+        assert!(
+            editor_problem("kukka-no-such-editor {path}")
+                .is_some_and(|problem| problem.contains("kukka-no-such-editor"))
+        );
     }
 
     #[test]

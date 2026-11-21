@@ -11,7 +11,9 @@
 //! config's profiles + "Open config file" (the help tells what to do when there is no profile
 //! or it is missing), text / list -> edit (lists comma-separated), shortcut -> a button that
 //! records the next key press (Escape cancels, Backspace turns it off), the 16-colour
-//! palette and tables -> "Edit in file". The status line names a hotkey that does not work.
+//! palette and tables -> "Edit in file". The editor (`links.editor`) -> edit + a button with
+//! the installed editors and an Open dialog. The status line names a hotkey that does not
+//! work.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -63,6 +65,9 @@ const TITLE_H: f32 = 56.0;
 const CARD_H: f32 = 64.0;
 const CARD_GAP: f32 = 4.0;
 const CONTROL_W: f32 = 260.0;
+/// The editor row: its command edit and the button with the choices.
+const EDITOR_W: f32 = 420.0;
+const EDITOR_BUTTON_W: f32 = 160.0;
 const CONTROL_H: f32 = 30.0;
 /// The "Open config file" button of a profile row, right of its drop-down list.
 const OPEN_W: f32 = 120.0;
@@ -140,7 +145,8 @@ struct Row {
     help: HWND,
     /// The main control (checkbox, edit, combo, button).
     control: HWND,
-    /// Up-down for integers, swatch for colours, "Open config file" for profiles.
+    /// Up-down for integers, swatch for colours, "Open config file" for profiles, the
+    /// choices of the editor (`links.editor`).
     extra: Option<HWND>,
     /// Scheme names behind a colour-scheme combo's entries.
     schemes: Vec<String>,
@@ -687,9 +693,11 @@ impl Settings {
         let mut top = 0;
         for row in rows.iter() {
             let (x, inner) = (pad + self.px(16.0), self.px(16.0));
+            let editor = row.option.key == settings_model::EDITOR;
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
                 OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
+                _ if editor => self.px(EDITOR_W),
                 _ => self.px(CONTROL_W),
             };
             let control_x = pad + card_w - inner - control_w;
@@ -719,6 +727,10 @@ impl Settings {
                 let (w, extra_w) = match (&row.option.kind, row.extra) {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
                     (OptionKind::Profile, Some(_)) => (self.px(CONTROL_W), self.px(OPEN_W)),
+                    (_, Some(_)) if editor => {
+                        let button = self.px(EDITOR_BUTTON_W);
+                        (control_w - button - self.px(6.0), button)
+                    }
                     _ => (control_w, 0),
                 };
                 // Combo boxes take their drop-down height as the window height.
@@ -871,7 +883,7 @@ impl Settings {
 
     /// An edit-like control lost focus (or Enter): commit its text if it changed.
     fn commit_text(&self, index: usize) {
-        let (kind, text, changed) = {
+        let (kind, text, changed, editor) = {
             let rows = self.rows.borrow();
             let Some(row) = rows.get(index) else { return };
             let text = window_text(row.control);
@@ -879,6 +891,7 @@ impl Settings {
                 row.option.kind,
                 text.clone(),
                 text != *row.committed.borrow(),
+                row.option.key == settings_model::EDITOR,
             )
         };
         if !changed {
@@ -886,6 +899,11 @@ impl Settings {
         }
         if let Some(row) = self.rows.borrow().get(index) {
             *row.committed.borrow_mut() = text.clone();
+        }
+        // An editor command that cannot run is not written.
+        if editor && let Some(problem) = settings_model::editor_problem(&text) {
+            self.set_status(&problem, true);
+            return;
         }
         match settings_model::parse_text(kind, &text) {
             Ok(value) => self.check_then_commit(index, value),
@@ -966,12 +984,17 @@ impl Settings {
         let Some(index) = self.row_of(control) else {
             return;
         };
-        let (kind, is_extra) = {
+        let (kind, is_extra, editor) = {
             let rows = self.rows.borrow();
             let row = &rows[index];
-            (row.option.kind, row.extra == Some(control))
+            (
+                row.option.kind,
+                row.extra == Some(control),
+                row.option.key == settings_model::EDITOR,
+            )
         };
         match (kind, code) {
+            (_, BN_CLICKED) if is_extra && editor => self.choose_editor(index),
             (OptionKind::Bool, BN_CLICKED) => {
                 // SAFETY: our own checkbox.
                 let on = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
@@ -1177,6 +1200,104 @@ impl Settings {
         if let Some(app) = self.app.upgrade() {
             app.open_config();
         }
+    }
+
+    /// The editor button: a menu with System Default, the installed editors and "Browse for
+    /// a Program", the current choice checked.
+    fn choose_editor(&self, index: usize) {
+        let (button, current) = {
+            let rows = self.rows.borrow();
+            let Some(row) = rows.get(index) else { return };
+            let Some(button) = row.extra else { return };
+            (button, settings_model::value_text(&row.option.value))
+        };
+        let choices = settings_model::installed_editors();
+        let browse = choices.len() + 2;
+        let check = |on: bool| {
+            if on {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            }
+        };
+        // SAFETY: a popup menu of our own, shown modally on the UI thread; no borrow of
+        // `rows` is held while it runs.
+        let command = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let system = wide("System Default");
+            let _ = AppendMenuW(menu, check(current.is_empty()), 1, pcwstr(&system));
+            for (i, choice) in choices.iter().enumerate() {
+                let name = wide(choice.name);
+                let _ = AppendMenuW(menu, check(choice.command == current), i + 2, pcwstr(&name));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let other = wide("Browse for a Program\u{2026}");
+            let _ = AppendMenuW(menu, MF_STRING, browse, pcwstr(&other));
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(button, &mut rect);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                rect.left,
+                rect.bottom,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            command.0 as usize
+        };
+        match command {
+            0 => {}
+            1 => self.commit_editor(index, ConfigValue::Unset, Some(false)),
+            _ if command == browse => self.browse_editor(index),
+            _ => {
+                if let Some(choice) = choices.get(command - 2) {
+                    let editor = ConfigValue::Text(choice.command.clone());
+                    self.commit_editor(index, editor, Some(choice.in_terminal));
+                }
+            }
+        }
+    }
+
+    /// "Browse for a Program": the program becomes the command, with the arguments of a
+    /// known editor of the same name.
+    fn browse_editor(&self, index: usize) {
+        let path = match ask_program_path(self.hwnd()) {
+            Ok(Some(path)) => path.to_string_lossy().into_owned(),
+            Ok(None) => return,
+            Err(err) => {
+                self.set_status(&format!("Cannot choose a program: {err}"), true);
+                return;
+            }
+        };
+        let (command, in_terminal) =
+            match kukka_core::editors::editor_for_program(kukka_core::Platform::current(), &path) {
+                Some(choice) => (choice.command, Some(choice.in_terminal)),
+                None => (kukka_core::editors::program_command(&path), None),
+            };
+        match settings_model::editor_problem(&command) {
+            Some(problem) => self.set_status(&problem, true),
+            None => self.commit_editor(index, ConfigValue::Text(command), in_terminal),
+        }
+    }
+
+    /// Writes `links.editor` (row `index`) and, when it is `Some`, `links.editor_in_terminal`.
+    fn commit_editor(&self, index: usize, editor: ConfigValue, in_terminal: Option<bool>) {
+        self.commit(index, editor);
+        let (Some(in_terminal), Some(app)) = (in_terminal, self.app.upgrade()) else {
+            return;
+        };
+        // The default (off) is not written.
+        let value = if in_terminal {
+            ConfigValue::Bool(true)
+        } else {
+            ConfigValue::Unset
+        };
+        if let Err(err) = app.ws().set_config(settings_model::IN_TERMINAL, value) {
+            self.set_status(&err.to_string(), true);
+        }
+        app.pump();
     }
 
     /// The cards' total height, with the gap after the last one and the bottom padding.
@@ -1750,6 +1871,24 @@ fn make_row(
                 None,
                 Vec::new(),
             ),
+            // The command, and a button with the choices (`Settings::choose_editor`).
+            _ if option.key == settings_model::EDITOR => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let button = create(
+                    w!("BUTTON"),
+                    "",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    button,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (edit, Some(button), Vec::new())
+            }
             _ => (
                 create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?,
                 None,
@@ -1868,6 +2007,14 @@ fn set_control_value(row: &Row) {
             }
             _ => {
                 let text = settings_model::value_text(&row.option.value);
+                if row.option.key == settings_model::EDITOR
+                    && let Some(button) = row.extra
+                {
+                    let choices = settings_model::installed_editors();
+                    let label = settings_model::editor_label(&text, &choices);
+                    let label = wide(&format!("{label} \u{25BE}"));
+                    let _ = SetWindowTextW(button, pcwstr(&label));
+                }
                 let w = wide(&text);
                 *row.committed.borrow_mut() = text;
                 let _ = SetWindowTextW(control, pcwstr(&w));
@@ -1986,6 +2133,29 @@ fn parse_hex(text: &str) -> Option<COLORREF> {
 
 fn themes_dir() -> Option<std::path::PathBuf> {
     kukka_core::Config::default_path().map(|p| kukka_core::Config::themes_dir(&p))
+}
+
+/// Asks for the program of the editor with the system's Open dialog. `None` when the user
+/// cancels.
+fn ask_program_path(owner: HWND) -> windows::core::Result<Option<std::path::PathBuf>> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    let title = wide("Choose the Editor Program");
+    // SAFETY: the shell's Open dialog, modal on our UI thread; the returned path string is
+    // freed with CoTaskMemFree.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetTitle(pcwstr(&title))?;
+        if dialog.Show(Some(owner)).is_err() {
+            // Cancelled (ERROR_CANCELLED) or the dialog could not open.
+            return Ok(None);
+        }
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let result = path.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(path.0 as *const _));
+        Ok(result)
+    }
 }
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
