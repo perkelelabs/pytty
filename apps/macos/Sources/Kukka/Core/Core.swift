@@ -387,6 +387,59 @@ extension Core {
     var windowBlur: Bool { kukka_app_window_blur(handle) }
 }
 
+// MARK: - Editors
+
+/// An editor for `links.editor`, copied out of the C callback.
+struct EditorChoice {
+    /// nil for a chosen program that is no known editor.
+    var name: String?
+    /// The `links.editor` value.
+    var command: String
+    /// The `links.editor_in_terminal` value (not for a program that is no known editor).
+    var inTerminal: Bool
+
+    init(_ e: KukkaEditor) {
+        name = e.name.map { String(cString: $0) }
+        command = String(cString: e.command)
+        inTerminal = e.in_terminal
+    }
+}
+
+extension Core {
+    /// The known editors that are installed (found in `PATH` or at their usual place), in
+    /// the order of the menu.
+    static func installedEditors() -> [EditorChoice] {
+        var result: [EditorChoice] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_installed_editors({ userdata, editor in
+                guard let userdata, let editor else { return }
+                userdata.assumingMemoryBound(to: [EditorChoice].self).pointee.append(EditorChoice(editor.pointee))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Why `command` cannot be the `links.editor` value; nil when it can run.
+    static func editorProblem(_ command: String) -> String? {
+        guard let raw = kukka_editor_problem(command) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// The `links.editor` value for a program that the user chose: the command of the known
+    /// editor of that name (or of that app bundle), else the program alone.
+    static func editor(forProgram path: String) -> EditorChoice? {
+        var result: EditorChoice?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_editor_for_program(path, { userdata, editor in
+                guard let userdata, let editor else { return }
+                userdata.assumingMemoryBound(to: EditorChoice?.self).pointee = EditorChoice(editor.pointee)
+            }, sink)
+        }
+        return result
+    }
+}
+
 // MARK: - Links, status, sessions, global search
 
 /// One pane's matches in Find in All Panes.

@@ -48,7 +48,11 @@ struct SettingsSectionView: View {
     }
 }
 
-/// The control for one option, chosen by its kind in the schema.
+/// `links.editor` has its own row (`EditorRow`), which also sets `links.editor_in_terminal`.
+private let editorKey = "links.editor"
+private let editorInTerminalKey = "links.editor_in_terminal"
+
+/// The control for one option, chosen by its kind in the schema (the editor has its own).
 private struct OptionRow: View {
     let model: SettingsModel
     let option: ConfigOption
@@ -101,6 +105,8 @@ private struct OptionRow: View {
                 ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, string: $0) }
                     .frame(width: 180, height: 24)
             } label: { label }
+        case KUKKA_OPTION_KIND_TEXT where option.key == editorKey:
+            EditorRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_TEXT:
             TextRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_PROFILE:
@@ -180,6 +186,110 @@ private struct TextRow<Label: View>: View {
                 .onSubmit { model.set(option.key, string: text) }
         } label: { label() }
         .onAppear { text = TOML.unquote(option.value) }
+    }
+}
+
+/// `links.editor`: System Default, the installed editors and Custom Command. The field
+/// shows the command of the choice. A custom command, typed or chosen with "Choose…", is
+/// written only when its program can run; else the reason shows under the field.
+private struct EditorRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+    @State private var choices: [EditorChoice] = []
+    @State private var text = ""
+    /// Custom Command is selected, and no custom command is written yet.
+    @State private var editing = false
+    @State private var problem: String?
+
+    /// The tag of Custom Command: never a command, which cannot hold a NUL.
+    private static var customTag: String { "\u{0}custom" }
+
+    /// The command in effect; empty for the system's handler.
+    private var command: String { TOML.unquote(option.value).trimmingCharacters(in: .whitespaces) }
+
+    private var isKnown: Bool { command.isEmpty || choices.contains { $0.command == command } }
+
+    var body: some View {
+        let selection = Binding<String>(
+            get: { editing || !isKnown ? Self.customTag : command },
+            set: { select($0) })
+        VStack(alignment: .leading, spacing: 4) {
+            Picker(selection: selection) {
+                Text("System Default").tag("")
+                ForEach(choices, id: \.command) { choice in
+                    Text(choice.name ?? choice.command).tag(choice.command)
+                }
+                Text("Custom Command").tag(Self.customTag)
+            } label: { label() }
+            if !selection.wrappedValue.isEmpty {
+                HStack {
+                    TextField("Command", text: $text)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { apply(text, inTerminal: nil) }
+                    Button("Choose\u{2026}") { choose() }
+                }
+            }
+            if let problem {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .onAppear {
+            choices = Core.installedEditors()
+            showCommand()
+        }
+        .onChange(of: option.value) { showCommand() }
+    }
+
+    /// Shows the command of the config, and why it cannot run when it is no known editor.
+    private func showCommand() {
+        text = command
+        editing = false
+        problem = isKnown ? nil : Core.editorProblem(command)
+    }
+
+    private func select(_ tag: String) {
+        if tag == Self.customTag {
+            editing = true
+            return
+        }
+        let choice = choices.first { $0.command == tag }
+        write(tag, inTerminal: choice?.inTerminal ?? false)
+    }
+
+    /// Writes `command` when its program can run, else shows why not.
+    private func apply(_ command: String, inTerminal: Bool?) {
+        let command = command.trimmingCharacters(in: .whitespaces)
+        if let problem = Core.editorProblem(command) {
+            self.problem = problem
+            return
+        }
+        write(command, inTerminal: inTerminal)
+    }
+
+    /// Writes `links.editor`, and `links.editor_in_terminal` when it is not nil (off is the
+    /// default, which is not written). The new value shows through `onChange`.
+    private func write(_ command: String, inTerminal: Bool?) {
+        editing = false
+        problem = nil
+        model.set(option.key, string: command)
+        if let inTerminal { model.set(editorInTerminalKey, inTerminal ? "true" : "") }
+    }
+
+    /// A program from the Open panel. A known editor's program, or its app bundle, gives
+    /// the command of that editor.
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the program of the editor."
+        panel.prompt = "Choose"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let choice = Core.editor(forProgram: url.path) else { return }
+        text = choice.command
+        editing = true
+        apply(choice.command, inTerminal: choice.name == nil ? nil : choice.inTerminal)
     }
 }
 
