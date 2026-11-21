@@ -533,11 +533,17 @@ impl KukkaApplication {
             return;
         }
         let win = KukkaWindow::new(self, id);
+        // A restored window gets its saved size before it maps: X11 maps it at once.
+        // Wayland lets clients choose their size, not their position.
+        if let Some(frame) = with_ws(|ws| ws.window_frame(id)) {
+            win.set_default_size(frame.width as i32, frame.height as i32);
+        }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
         win.show_diagnostics(&self.diagnostics());
         if self.imp().quick_pending.take() {
             self.imp().quick.set(Some(id));
+            with_ws(|ws| ws.set_hotkey_window(id));
             self.setup_quick_window(&win);
         }
         debug::install(self, &win);
@@ -835,15 +841,8 @@ impl KukkaApplication {
     fn restore_session(&self) -> bool {
         match with_ws(|ws| ws.restore_on_launch()) {
             Ok(windows) if !windows.is_empty() => {
+                // `create_native_window` gives them their saved size.
                 self.pump();
-                for id in windows {
-                    if let (Some(win), Some(frame)) =
-                        (self.window(id), with_ws(|ws| ws.window_frame(id)))
-                    {
-                        // Wayland lets clients choose their size, not their position.
-                        win.set_default_size(frame.width as i32, frame.height as i32);
-                    }
-                }
                 true
             }
             Ok(_) => false,
