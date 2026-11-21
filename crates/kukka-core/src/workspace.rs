@@ -321,6 +321,10 @@ pub struct Workspace {
     platform: Platform,
     bindings: KeyBindings,
     windows: Vec<Window>,
+    /// The frontend's hotkey window ([`Workspace::set_hotkey_window`]), never saved.
+    hotkey_window: Option<WindowId>,
+    /// The last saved window, as the user closed it ([`Workspace::save_session`]).
+    closed_window: Option<restore::ClosedWindow>,
     panes: HashMap<PaneId, Pane>,
     /// Keys whose press ran a shortcut; their releases are swallowed too.
     consumed_keys: HashSet<KeyCode>,
@@ -361,6 +365,8 @@ impl Workspace {
             platform,
             bindings,
             windows: Vec::new(),
+            hotkey_window: None,
+            closed_window: None,
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
             hovered: None,
@@ -708,12 +714,14 @@ impl Workspace {
         }
     }
 
-    /// Close a window and hang up all its panes.
+    /// Close a window and hang up all its panes. The last window saved with the session
+    /// is kept for [`Workspace::save_session`] (not on macOS).
     pub fn close_window(&mut self, window: WindowId) {
         self.detach_tmux_in(window);
         let Some(index) = self.windows.iter().position(|w| w.id == window) else {
             return;
         };
+        self.keep_if_last(window);
         let w = self.windows.remove(index);
         for tab in w.layout.tabs() {
             for pane in tab.panes() {
@@ -900,6 +908,10 @@ impl Workspace {
         });
         if self.window(window).is_some_and(|w| w.layout.is_empty()) {
             self.windows.retain(|w| w.id != window);
+            // Ended with its last pane: neither it nor a window closed before comes back.
+            if self.hotkey_window != Some(window) {
+                self.closed_window = None;
+            }
             self.push(WorkspaceEvent::WindowClosed(window));
         }
     }

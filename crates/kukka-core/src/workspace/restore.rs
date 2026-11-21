@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
+use crate::action::Platform;
 use crate::layout::{Axis, Node, PaneId, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use kukka_vt::GridSize;
@@ -69,6 +70,13 @@ pub enum SavedNode {
     },
 }
 
+/// The last window that the user closed while no other saved window was open, with the
+/// contents of its terminals.
+pub(super) struct ClosedWindow {
+    window: SavedWindow,
+    snapshots: Vec<(String, Vec<u8>)>,
+}
+
 /// Where the workspace is saved by default: `$XDG_STATE_HOME/kukka` (default
 /// `~/.local/state/kukka`) on macOS and Linux, `%LOCALAPPDATA%\kukka` on Windows.
 pub fn default_state_dir() -> Option<PathBuf> {
@@ -76,6 +84,12 @@ pub fn default_state_dir() -> Option<PathBuf> {
 }
 
 impl Workspace {
+    /// Tell the workspace which window is the hotkey (quick terminal) window. It is not
+    /// saved with the session: the hotkey opens a new one.
+    pub fn set_hotkey_window(&mut self, window: WindowId) {
+        self.hotkey_window = Some(window);
+    }
+
     /// At launch: the last session's windows from the state directory when
     /// `[restore] enabled` (see [`Workspace::restore_session`]); none otherwise. When none
     /// come back, open a window as usual.
@@ -115,44 +129,33 @@ impl Workspace {
 
     /// Save every window to `dir` for [`Workspace::restore_session`] at the next launch
     /// (typically on quit): tabs, splits, each pane's directory and profile, and with
-    /// `contents` each terminal's screen and scrollback.
+    /// `contents` each terminal's screen and scrollback. With no window open, the last
+    /// window that the user closed is saved (see [`Workspace::close_window`]).
     pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
-        // tmux's tabs are its own to bring back (attach again).
-        let local = |tab: &&Tab| !self.is_tmux_tab(tab.id());
-        let windows = self
+        let mut windows: Vec<SavedWindow> = self
             .windows
             .iter()
-            .filter(|window| window.layout.tabs().iter().any(|tab| local(&tab)))
-            .map(|window| SavedWindow {
-                active_tab: window.layout.tabs()[..window.layout.active_index()]
-                    .iter()
-                    .filter(local)
-                    .count(),
-                font_size: window.font_size,
-                frame: window.frame,
-                tabs: window
-                    .layout
-                    .tabs()
-                    .iter()
-                    .filter(local)
-                    .map(|tab| {
-                        let mut nodes = Vec::new();
-                        let mut save_pane = |pane: PaneId| {
-                            self.save_pane(pane, tab.focused() == pane, contents, &mut snapshots)
-                        };
-                        save_tree(tab.root(), &mut nodes, &mut save_pane);
-                        SavedTab {
-                            title: tab.title.clone(),
-                            zoomed: tab.is_zoomed(),
-                            nodes,
-                        }
-                    })
-                    .collect(),
-            })
+            .filter(|window| self.is_saved(window))
+            .map(|window| self.save_window(window, contents, &mut snapshots))
             .collect();
+        if windows.is_empty()
+            && let Some(closed) = &self.closed_window
+        {
+            let mut window = closed.window.clone();
+            if contents {
+                snapshots.clone_from(&closed.snapshots);
+            } else {
+                for node in window.tabs.iter_mut().flat_map(|tab| &mut tab.nodes) {
+                    if let SavedNode::Pane { contents, .. } = node {
+                        *contents = None;
+                    }
+                }
+            }
+            windows.push(window);
+        }
         let saved = SavedSession {
             version: VERSION,
             windows,
@@ -166,6 +169,76 @@ impl Workspace {
         std::fs::rename(&temporary, dir.join(STATE_FILE))?;
         // Snapshots of panes that are gone.
         remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
+    }
+
+    /// Whether `window` is saved with the session: not the hotkey window, and with a tab
+    /// of its own (tmux's tabs are its own to bring back: attach again).
+    fn is_saved(&self, window: &Window) -> bool {
+        Some(window.id) != self.hotkey_window
+            && window
+                .layout
+                .tabs()
+                .iter()
+                .any(|tab| !self.is_tmux_tab(tab.id()))
+    }
+
+    fn save_window(
+        &self,
+        window: &Window,
+        contents: bool,
+        snapshots: &mut Vec<(String, Vec<u8>)>,
+    ) -> SavedWindow {
+        let local = |tab: &&Tab| !self.is_tmux_tab(tab.id());
+        SavedWindow {
+            active_tab: window.layout.tabs()[..window.layout.active_index()]
+                .iter()
+                .filter(local)
+                .count(),
+            font_size: window.font_size,
+            frame: window.frame,
+            tabs: window
+                .layout
+                .tabs()
+                .iter()
+                .filter(local)
+                .map(|tab| {
+                    let mut nodes = Vec::new();
+                    let mut save_pane = |pane: PaneId| {
+                        self.save_pane(pane, tab.focused() == pane, contents, snapshots)
+                    };
+                    save_tree(tab.root(), &mut nodes, &mut save_pane);
+                    SavedTab {
+                        title: tab.title.clone(),
+                        zoomed: tab.is_zoomed(),
+                        nodes,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Before the user closes `window` ([`Workspace::close_window`]): when it is the last
+    /// saved window, keep it for [`Workspace::save_session`]. Linux and Windows end the
+    /// app with its last window, so this window is what the user had when kukka ended.
+    /// macOS keeps the app open: there the session is what is open at quit.
+    pub(super) fn keep_if_last(&mut self, window: WindowId) {
+        let Some(closing) = self.window(window).filter(|w| self.is_saved(w)) else {
+            return;
+        };
+        if self
+            .windows
+            .iter()
+            .any(|w| w.id != window && self.is_saved(w))
+        {
+            return;
+        }
+        let restore = &self.config.restore;
+        let closed = (restore.enabled && self.platform != Platform::MacOs).then(|| {
+            let mut snapshots = Vec::new();
+            let window = self.save_window(closing, restore.contents, &mut snapshots);
+            ClosedWindow { window, snapshots }
+        });
+        self.closed_window = closed;
     }
 
     fn save_pane(
