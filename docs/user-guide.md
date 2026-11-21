@@ -221,9 +221,19 @@ any of them.
 Press the hotkey (`ctrl+grave` by default, the key left of 1) from any app to slide a
 terminal in from the top of the screen; press it again, or click elsewhere, to hide it.
 Change it under `[hotkey]`: shortcut, screen edge, size, animation, whether it hides when
-it loses focus, and the profile its sessions use. On Linux desktops without a global
-shortcuts portal, bind `kukka --toggle-quick-terminal` as a custom shortcut in your
-desktop's keyboard settings.
+it loses focus, and the profile its sessions use. To change the shortcut in Settings, click
+the Shortcut row (Linux, Windows) or its button (macOS) and press the new keys: Escape
+cancels, Backspace turns the hotkey off. Settings tells you when the hotkey does not work,
+for example when another app has the same keys.
+
+On Linux, kukka registers the hotkey through the desktop's global shortcuts portal (GNOME
+48 and later, KDE Plasma, Hyprland), which can ask you to confirm it. On older GNOME (for
+example Ubuntu 24.04) the hotkey is not active until you record one: then kukka adds it as
+a custom shortcut "kukka Hotkey Window" in Settings > Keyboard > Custom Shortcuts. To
+remove it, turn the hotkey off in kukka (Backspace in the recorder) or click Revert. On
+other desktops, bind the command in Settings > Hotkey Window > Toggle Command
+(`kukka --toggle-quick-terminal`, or `flatpak run dev.kukka.Kukka --toggle-quick-terminal`
+for the Flatpak) as a custom shortcut in your desktop's keyboard settings.
 
 ## Triggers
 

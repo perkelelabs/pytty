@@ -195,7 +195,8 @@ config. The Swift side mirrors it and does platform work only:
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value).
   Controls follow the kind: switch, stepper or slider (ranges up to 1), picker (choices,
   colour schemes filtered by light/dark, monospaced font families), colour well, shortcut
-  recorder, text field; lists and tables get "Edit in Config File". Every change goes
+  recorder (Escape cancels, Delete clears; when the hotkey cannot be registered, the
+  reason shows under it), text field; lists and tables get "Edit in Config File". Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
@@ -248,7 +249,10 @@ config. The Swift side mirrors it and does platform work only:
   permission (CGEventTap and NSEvent global monitors do; Ghostty uses an event tap and must
   prompt). Since macOS 15 a hotkey needs a modifier besides Shift/Option. `shortcut`
   (default `ctrl+grave`, empty turns it off) is parsed by `kukka_parse_shortcut` into the
-  key's US-layout position and re-registered on every config change. The window is a
+  key's US-layout position and re-registered on every config change. When the shortcut
+  has no US-layout key or `RegisterEventHotKey` fails (another app has it, or macOS does
+  not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder
+  (`SettingsModel.hotkeyProblem`). The window is a
   borderless floating `NSPanel` holding its own core window (active tab only): `position`
   (top, bottom, left, right, center, fullscreen), `size` in percent and `screen` (pointer,
   focused, primary) give its frame (`HotkeyGeometry`, unit tested), `animation_ms` the

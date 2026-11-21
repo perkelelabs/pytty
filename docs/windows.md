@@ -145,7 +145,7 @@ tab.
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
 | Drag and drop | OLE `IDropTarget` (files via `CF_HDROP`, text via `CF_UNICODETEXT`) with the shell's `IDropTargetHelper` drag image; paths are quoted when they contain spaces |
-| Global hotkey | `hotkey.shortcut` (core chord syntax, default `ctrl+grave`) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). Registration fails visibly in the log when another app owns the chord |
+| Global hotkey | `hotkey.shortcut` (core chord syntax, default `ctrl+grave`) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). When another app owns the chord or the layout has no such key, the log and the status line of Settings say so |
 
 ### IME decision: IMM32, not TSF
 
@@ -220,7 +220,7 @@ list box with rounded selection and the accent pill; top-level options are "Gene
 Terminal's settings exist) on the left; the section title and option cards (rounded,
 title, help wrapped to as many lines as it needs with the card growing to fit, control on the right) in a scrolling page on the right; a status line
 for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
-schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
+schema), `Float`/`Text` edit, `Shortcut` recorder button (below), `TextList` comma-separated edit, `Choice` drop-down
 list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
 `themes\`), `Profile` drop-down of `config.profile_choices()` ("None", the profiles of the
 config, a missing name as "(Missing)", which writes nothing) and an "Open config file" button;
@@ -241,6 +241,16 @@ except the focused one (a profile drop-down also when focused: a selection can r
 "(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
 `DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
+
+The `Shortcut` button (`hotkey.shortcut`) shows the shortcut (`Ctrl+``, or "Off"). A click
+or Enter starts the recording: a subclass of the button asks for all keys (`WM_GETDLGCODE`,
+so `IsDialogMessageW` passes Tab, Enter and Escape) and builds the key press as the terminal
+does (`input::key_down`, then `KeyChord::from_key_event`). Escape cancels, Backspace or
+Delete writes `""` (off), a modifier alone waits for the key, and a key that types text
+without Ctrl, Alt or Win is refused in the status line. The status line then names the kukka
+shortcut that the hotkey takes first, or why the hotkey does not work: `App::register_hotkey`
+keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
+layout, and the status line shows it while Settings is open.
 
 Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
@@ -490,8 +500,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 ## Not done yet
 
-- Tooltips on the find bar's buttons; a shortcut recorder and colour list editing in
-  Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
+- Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
   `hotkey.profile`, `all_workspaces`.
 
