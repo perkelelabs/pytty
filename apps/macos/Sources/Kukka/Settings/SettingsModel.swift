@@ -18,6 +18,8 @@ final class SettingsModel {
     private(set) var schemes: [ColorSchemeInfo] = []
     /// A config problem (file failed to load, skipped entries) for the banner.
     var problem: String?
+    /// Why the hotkey window's shortcut is not registered, shown under its recorder.
+    var hotkeyProblem: String?
     /// The last rejected edit, shown under the option.
     private(set) var rejected: (key: String, message: String)?
 

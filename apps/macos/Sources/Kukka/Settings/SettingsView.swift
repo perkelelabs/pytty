@@ -59,6 +59,9 @@ private struct OptionRow: View {
             if let message = model.rejection(for: option.key) {
                 Text(message).font(.caption).foregroundStyle(.red)
             }
+            if option.kind == KUKKA_OPTION_KIND_SHORTCUT, let problem = model.hotkeyProblem {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
         }
         .help(option.help)
     }

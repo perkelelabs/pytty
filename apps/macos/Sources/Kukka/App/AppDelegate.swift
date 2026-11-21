@@ -7,10 +7,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let core: Core
     let windows: TerminalWindows
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
-    private lazy var settings = SettingsWindowController(model: SettingsModel(core: core))
+    private lazy var settings: SettingsWindowController = {
+        let model = SettingsModel(core: self.core)
+        model.hotkeyProblem = self.hotKeyProblem
+        return SettingsWindowController(model: model)
+    }()
     var settingsWindow: SettingsWindowController { settings }
     private var hotKey: GlobalHotKey?
     private var hotKeyShortcut: String?
+    /// Why `hotkey.shortcut` is not registered; Settings shows it under the recorder.
+    private var hotKeyProblem: String?
 
     /// Made before AppKit starts (main.swift): the core, its scripting socket and the shells of
     /// the first windows start while NSApplication sets up (40 to 75 ms), so a shell's prompt
@@ -103,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
         applyAppearance()
         settings.model.problem = windows.configProblem
+        settings.model.hotkeyProblem = hotKeyProblem
         settings.model.reload()
     }
 
@@ -190,9 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard shortcut != hotKeyShortcut else { return }
         hotKeyShortcut = shortcut
         hotKey = nil
+        hotKeyProblem = nil
         let parsed = kukka_parse_shortcut(shortcut)
         guard parsed.valid else {
-            if !shortcut.isEmpty { NSLog("kukka: invalid hotkey.shortcut \(shortcut)") }
+            if !shortcut.isEmpty {
+                NSLog("kukka: invalid hotkey.shortcut \(shortcut)")
+                hotKeyProblem = "\(shortcut) is not a key that macOS can register. Record another one."
+            }
             return
         }
         var flags: NSEvent.ModifierFlags = []
@@ -203,7 +214,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey = GlobalHotKey(keyCode: parsed.keycode, modifiers: flags) { [weak self] in
             self?.hotkeyWindow.toggle()
         }
-        if hotKey == nil { NSLog("kukka: could not register the hotkey window shortcut \(shortcut)") }
+        if hotKey == nil {
+            NSLog("kukka: could not register the hotkey window shortcut \(shortcut)")
+            let keys = ShortcutRecorder.RecorderButton.display(shortcut)
+            hotKeyProblem = "\(keys) does not work: another app uses it, or macOS does not allow it "
+                + "(add Control or Command). Record another one."
+        }
     }
 
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
