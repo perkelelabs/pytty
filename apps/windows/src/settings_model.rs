@@ -2,7 +2,7 @@
 //! unit-tested): sections for the navigation list, and text <-> value conversion for the
 //! edit fields.
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices};
+use kukka_core::config::{COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices};
 
 pub struct Section {
     pub key: &'static str,
@@ -75,6 +75,23 @@ pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
         OptionKind::Bool => ConfigValue::Bool(matches!(text, "true" | "on" | "yes" | "1")),
         _ => ConfigValue::Text(text.to_owned()),
     })
+}
+
+/// The program to check before `value` of `option` is written: the first item of a command
+/// (`COMMAND_OPTIONS`) when it is not the program in effect. Arguments are not checked.
+pub fn program_to_check(option: &ConfigOption, value: &ConfigValue) -> Option<String> {
+    if !COMMAND_OPTIONS.contains(&option.key.as_str()) {
+        return None;
+    }
+    let ConfigValue::List(items) = value else {
+        return None;
+    };
+    let program = items.first()?;
+    let current = match &option.value {
+        ConfigValue::List(items) => items.first(),
+        _ => None,
+    };
+    (current != Some(program)).then(|| program.clone())
 }
 
 /// The choice a value (or, when unset, the default) selects.
@@ -177,6 +194,31 @@ mod tests {
         let none = config.profile_choices(&hotkey.value);
         assert!(help_text(&hotkey, Some(&none)).contains("There are no profiles yet."));
         assert_eq!(help_text(&hotkey, None), hotkey.help);
+    }
+
+    #[test]
+    fn checks_a_new_program_of_the_command_only() {
+        let command = option("terminal.command");
+        let list = |items: &[&str]| ConfigValue::List(items.iter().map(|s| (*s).into()).collect());
+
+        assert_eq!(
+            program_to_check(&command, &list(&["pwsh.exe", "-NoLogo"])),
+            Some("pwsh.exe".to_owned())
+        );
+        assert_eq!(program_to_check(&command, &ConfigValue::Unset), None);
+        let in_effect = ConfigOption {
+            value: list(&["pwsh.exe"]),
+            ..command
+        };
+        assert_eq!(
+            program_to_check(&in_effect, &list(&["pwsh.exe", "-NoLogo"])),
+            None,
+            "a new argument for the same program"
+        );
+        assert_eq!(
+            program_to_check(&option("font.fallback"), &list(&["Noto Sans"])),
+            None
+        );
     }
 
     #[test]

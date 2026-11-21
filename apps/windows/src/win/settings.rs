@@ -14,8 +14,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices};
+use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -67,6 +68,19 @@ const ID_STATUS: u16 = 12;
 const ID_TITLE: u16 = 13;
 /// Row controls: `ID_ROW + index * 4 + part`.
 const ID_ROW: u16 = 100;
+
+/// Posted by the worker thread of a program check (`check_then_commit`).
+const WM_PROGRAM_CHECKED: u32 = WM_APP + 1;
+
+/// What a program check found, for the option it was made for.
+struct ProgramChecked {
+    check: u64,
+    index: usize,
+    key: String,
+    program: String,
+    value: ConfigValue,
+    found: Result<(), ProgramError>,
+}
 
 /// Win11 Settings colours.
 struct Palette {
@@ -182,6 +196,10 @@ pub struct Settings {
     cards: RefCell<Vec<(i32, i32)>>,
     scroll: Cell<i32>,
     status_is_error: Cell<bool>,
+    /// Counts the program checks; only the newest one commits or reports.
+    checks: Cell<u64>,
+    /// The result of a program check, put here by its worker thread.
+    checked: Arc<Mutex<Option<ProgramChecked>>>,
 }
 
 impl Settings {
@@ -234,6 +252,8 @@ impl Settings {
             cards: RefCell::new(Vec::new()),
             scroll: Cell::new(0),
             status_is_error: Cell::new(false),
+            checks: Cell::new(0),
+            checked: Arc::default(),
         });
         let raw = Rc::into_raw(settings.clone());
         let title = wide("kukka Settings");
@@ -839,8 +859,77 @@ impl Settings {
             *row.committed.borrow_mut() = text.clone();
         }
         match settings_model::parse_text(kind, &text) {
-            Ok(value) => self.commit(index, value),
+            Ok(value) => self.check_then_commit(index, value),
             Err(message) => self.set_status(&message, true),
+        }
+    }
+
+    /// Commit `value`; when it starts a command with a new program, only after a check on a
+    /// worker thread (it can wait for the file system) finds that program.
+    fn check_then_commit(&self, index: usize, value: ConfigValue) {
+        let (key, program) = match self.rows.borrow().get(index) {
+            Some(row) => (
+                row.option.key.clone(),
+                settings_model::program_to_check(&row.option, &value),
+            ),
+            None => return,
+        };
+        let (Some(program), Some(app)) = (program, self.app.upgrade()) else {
+            return self.commit(index, value);
+        };
+        let check = self.checks.get() + 1;
+        self.checks.set(check);
+        let config = app.ws().config().clone();
+        let checked = self.checked.clone();
+        let hwnd = self.hwnd().0 as isize;
+        std::thread::spawn(move || {
+            let found = config.find_program(None, &program).map(|_| ());
+            *checked.lock().unwrap_or_else(PoisonError::into_inner) = Some(ProgramChecked {
+                check,
+                index,
+                key,
+                program,
+                value,
+                found,
+            });
+            // SAFETY: posting to the settings window from another thread; a window that
+            // closed meanwhile only makes the post fail.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as _)),
+                    WM_PROGRAM_CHECKED,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
+    /// The newest program check finished: commit, or say why the program cannot start (the
+    /// edit keeps the text). A check that did not run commits too.
+    fn program_checked(&self) {
+        let checked = self
+            .checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(checked) = checked.filter(|c| c.check == self.checks.get()) else {
+            return;
+        };
+        let same_row = self
+            .rows
+            .borrow()
+            .get(checked.index)
+            .is_some_and(|row| row.option.key == checked.key);
+        if !same_row {
+            return;
+        }
+        match checked.found {
+            Err(error) if !matches!(error, ProgramError::Unchecked(_)) => self.set_status(
+                &format!("{}: the program `{}` {error}", checked.key, checked.program),
+                true,
+            ),
+            _ => self.commit(checked.index, checked.value),
         }
     }
 
@@ -1081,6 +1170,10 @@ impl Settings {
         match msg {
             WM_SIZE => {
                 self.layout();
+                Some(LRESULT(0))
+            }
+            WM_PROGRAM_CHECKED => {
+                self.program_checked();
                 Some(LRESULT(0))
             }
             WM_GETMINMAXINFO => {

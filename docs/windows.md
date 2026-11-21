@@ -230,7 +230,13 @@ families (DirectWrite `IsMonospacedFont`), `Color` hex edit + swatch opening the
 (`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
 banner shows it) and write `Unset`. Changes commit on selection, click, Enter or leaving the
 field through `Workspace::set_config` (validated, comments kept, applied at once); a rejected
-value shows the core's message and the field reverts. `ConfigReloaded` refreshes every field
+value shows the core's message and the field reverts. A `terminal.command` with a new
+program (its first item; `settings_model::program_to_check`) is written only after
+`Config::find_program` finds it, on a worker thread that posts `WM_APP + 1` back to the
+window; else the status line says why (``terminal.command: the program `x` is not in PATH
+(...)``), nothing is written and the field keeps the text. Windows has no config problem
+banner: config warnings, also a command that cannot start (the pane runs the default shell),
+go to the debug log only. `ConfigReloaded` refreshes every field
 except the focused one (a profile drop-down also when focused: a selection can remove its
 "(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
