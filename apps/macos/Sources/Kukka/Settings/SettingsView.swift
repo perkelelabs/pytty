@@ -100,11 +100,40 @@ private struct OptionRow: View {
             } label: { label }
         case KUKKA_OPTION_KIND_TEXT:
             TextRow(model: model, option: option) { label }
+        case KUKKA_OPTION_KIND_PROFILE:
+            ProfileRow(model: model, option: option) { label }
         default:
             // Lists and tables: edited in the file.
             LabeledContent {
                 Button("Edit in Config File") { model.openConfigFile() }
             } label: { label }
+        }
+    }
+}
+
+/// A profile option: "None" and the profiles of the config file from the core's `choices`,
+/// never free text. A name that no profile has is the core's last choice, "(Missing)";
+/// selecting it writes nothing, because `set` skips the value in effect. The core's note
+/// tells what to do when there is no profile or the profile is missing.
+private struct ProfileRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
+            ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
+        } label: { label() }
+        if !option.note.isEmpty {
+            HStack(alignment: .top) {
+                Text(option.note)
+                    .font(.caption)
+                    .foregroundStyle(option.missing ? Color.red : Color.secondary)
+                    .textSelection(.enabled)
+                Spacer()
+                Button("Open Config File") { model.openConfigFile() }
+                    .controlSize(.small)
+            }
         }
     }
 }

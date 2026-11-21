@@ -305,6 +305,10 @@ struct ConfigOption: Identifiable {
     var defaultValue: String
     /// Empty when unset (the default applies).
     var value: String
+    /// `PROFILE`: what to do when there is no profile or `value` names a missing one; else empty.
+    var note: String
+    /// `PROFILE`: `value` names a profile that does not exist.
+    var missing: Bool
 
     var id: String { key }
     /// The value in effect.
@@ -330,7 +334,8 @@ extension Core {
                     key: String(cString: o.key), section: String(cString: o.section),
                     sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
                     help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
-                    defaultValue: String(cString: o.default_value), value: String(cString: o.value)))
+                    defaultValue: String(cString: o.default_value), value: String(cString: o.value),
+                    note: String(cString: o.note), missing: o.missing))
             }, sink)
         }
         return result

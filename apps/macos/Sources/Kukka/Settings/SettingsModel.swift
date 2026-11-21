@@ -23,8 +23,9 @@ final class SettingsModel {
 
     @ObservationIgnored private let core: Core
 
-    /// Sections edited in the file only (tables, per-appearance colour layers, profiles).
-    static let fileOnlySections: Set<String> = ["", "dark_colors", "light_colors", "profiles", "keybindings"]
+    /// Sections edited in the file only (per-appearance colour layers, profiles, key bindings).
+    /// The top-level section ("", "General") is shown: `default_profile` picks a profile.
+    static let fileOnlySections: Set<String> = ["dark_colors", "light_colors", "profiles", "keybindings"]
 
     init(core: Core) {
         self.core = core
