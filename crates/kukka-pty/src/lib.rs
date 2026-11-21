@@ -6,6 +6,7 @@
 //! for exit detection and hang-up.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -185,6 +186,73 @@ pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
         return pty;
     }
     sys::spawn(command, size)
+}
+
+/// Where [`spawn`] finds the program of `command`, without starting it. Unix: a path with a
+/// `/` as it is (a relative one in the working directory that the child gets), a bare name
+/// in the `PATH` of the child's environment ([`Command::env`] can set it). Windows, as
+/// `CreateProcessW` looks: `.exe` added to a name without an extension, a bare name in
+/// kukka's directory, its current directory, the system directories, then kukka's `PATH`.
+/// Inside a Flatpak sandbox the host agent answers, because it starts the programs. Without
+/// a program: the default shell, not checked.
+///
+/// Blocks on the file system, and on the host agent: call it off the UI thread.
+pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
+    #[cfg(target_os = "linux")]
+    if let Some(found) = flatpak::find_program(command) {
+        return found;
+    }
+    sys::find_program(command)
+}
+
+/// Why a program cannot start. `Display` completes "the program ...".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgramError {
+    /// The program is an empty string.
+    Empty,
+    /// A relative path with a directory part, which depends on the working directory.
+    /// [`find_program`] looks for it there; config checks reject it.
+    Relative,
+    /// Nothing is at the path.
+    NotFound,
+    /// No directory of `PATH` (the value that was searched) has a program of this name.
+    NotInPath(String),
+    Directory,
+    /// No execute permission (Unix), or an extension that `PATHEXT` does not list (Windows).
+    NotExecutable,
+    /// The check did not run, for example because the host agent stopped.
+    Unchecked(String),
+}
+
+impl fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("is empty"),
+            Self::Relative => f.write_str("is a relative path; use an absolute path or ~/"),
+            Self::NotFound => f.write_str("does not exist"),
+            Self::NotInPath(path) => write!(f, "is not in PATH ({path})"),
+            Self::Directory => f.write_str("is a directory"),
+            Self::NotExecutable => f.write_str("is not executable"),
+            Self::Unchecked(reason) => write!(f, "cannot be checked: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ProgramError {}
+
+impl From<ProgramError> for io::Error {
+    fn from(error: ProgramError) -> Self {
+        let kind = match error {
+            ProgramError::Empty | ProgramError::NotFound | ProgramError::NotInPath(_) => {
+                io::ErrorKind::NotFound
+            }
+            ProgramError::Relative => io::ErrorKind::InvalidInput,
+            ProgramError::Directory => io::ErrorKind::IsADirectory,
+            ProgramError::NotExecutable => io::ErrorKind::PermissionDenied,
+            ProgramError::Unchecked(_) => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error)
+    }
 }
 
 /// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.

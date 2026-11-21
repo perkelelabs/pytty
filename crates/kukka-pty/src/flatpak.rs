@@ -30,7 +30,9 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags,
 };
 
-use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyReader, PtySize, PtyWriter, unix};
+use crate::{
+    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyReader, PtySize, PtyWriter, unix,
+};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
@@ -78,6 +80,10 @@ pub(crate) fn process_cwd(pid: u32) -> Option<Option<PathBuf>> {
 
 pub(crate) fn default_shell_program() -> Option<OsString> {
     agent().and_then(|client| client.default_shell().ok())
+}
+
+pub(crate) fn find_program(command: &Command) -> Option<Result<PathBuf, ProgramError>> {
+    agent().map(|client| client.find_program(command))
 }
 
 /// A PTY master: native, or a host PTY whose descriptor the agent passed over.
@@ -210,6 +216,11 @@ enum Request {
     Hangup {
         id: u64,
     },
+    /// Where the host finds the program of `spec` (`size` is not used).
+    FindProgram {
+        req: u64,
+        spec: SpawnSpec,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +252,11 @@ enum Reply {
         id: u64,
         code: Option<i32>,
         signal: Option<i32>,
+    },
+    /// The path of the program, or why it cannot start.
+    Program {
+        req: u64,
+        found: Result<Vec<u8>, ProgramError>,
     },
 }
 
@@ -279,6 +295,35 @@ impl Encoder {
         match v {
             Some(v) => self.u8(1).bytes(v),
             None => self.u8(0),
+        }
+    }
+    fn spec(&mut self, spec: &SpawnSpec) -> &mut Self {
+        self.opt_bytes(spec.program.as_deref())
+            .u32(spec.args.len() as u32);
+        for arg in &spec.args {
+            self.bytes(arg);
+        }
+        self.opt_bytes(spec.cwd.as_deref())
+            .u32(spec.env.len() as u32);
+        for (key, value) in &spec.env {
+            self.bytes(key).opt_bytes(value.as_deref());
+        }
+        for v in spec.size {
+            self.u16(v);
+        }
+        self
+    }
+    /// A found program (0 and its path), or the error's tag and text.
+    fn found(&mut self, found: &Result<Vec<u8>, ProgramError>) -> &mut Self {
+        match found {
+            Ok(path) => self.u8(0).bytes(path),
+            Err(ProgramError::Empty) => self.u8(1),
+            Err(ProgramError::Relative) => self.u8(2),
+            Err(ProgramError::NotFound) => self.u8(3),
+            Err(ProgramError::NotInPath(path)) => self.u8(4).bytes(path.as_bytes()),
+            Err(ProgramError::Directory) => self.u8(5),
+            Err(ProgramError::NotExecutable) => self.u8(6),
+            Err(ProgramError::Unchecked(reason)) => self.u8(7).bytes(reason.as_bytes()),
         }
     }
     /// The frame: length prefix and payload.
@@ -337,6 +382,37 @@ impl Decoder<'_> {
     fn string(&mut self) -> io::Result<String> {
         String::from_utf8(self.bytes()?).map_err(|_| invalid("invalid UTF-8"))
     }
+    fn spec(&mut self) -> io::Result<SpawnSpec> {
+        let program = self.opt_bytes()?;
+        let args = (0..self.u32()?)
+            .map(|_| self.bytes())
+            .collect::<io::Result<_>>()?;
+        let cwd = self.opt_bytes()?;
+        let env = (0..self.u32()?)
+            .map(|_| Ok((self.bytes()?, self.opt_bytes()?)))
+            .collect::<io::Result<_>>()?;
+        let size = [self.u16()?, self.u16()?, self.u16()?, self.u16()?];
+        Ok(SpawnSpec {
+            program,
+            args,
+            cwd,
+            env,
+            size,
+        })
+    }
+    fn found(&mut self) -> io::Result<Result<Vec<u8>, ProgramError>> {
+        Ok(match self.u8()? {
+            0 => Ok(self.bytes()?),
+            1 => Err(ProgramError::Empty),
+            2 => Err(ProgramError::Relative),
+            3 => Err(ProgramError::NotFound),
+            4 => Err(ProgramError::NotInPath(self.string()?)),
+            5 => Err(ProgramError::Directory),
+            6 => Err(ProgramError::NotExecutable),
+            7 => Err(ProgramError::Unchecked(self.string()?)),
+            tag => return Err(invalid(&format!("unknown program result {tag}"))),
+        })
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -351,20 +427,7 @@ impl Request {
         let mut e = Encoder::default();
         match self {
             Request::Spawn { id, spec } => {
-                e.u8(1)
-                    .u64(*id)
-                    .opt_bytes(spec.program.as_deref())
-                    .u32(spec.args.len() as u32);
-                for arg in &spec.args {
-                    e.bytes(arg);
-                }
-                e.opt_bytes(spec.cwd.as_deref()).u32(spec.env.len() as u32);
-                for (key, value) in &spec.env {
-                    e.bytes(key).opt_bytes(value.as_deref());
-                }
-                for v in spec.size {
-                    e.u16(v);
-                }
+                e.u8(1).u64(*id).spec(spec);
             }
             Request::Foreground { req, id } => {
                 e.u8(2).u64(*req).u64(*id);
@@ -378,6 +441,9 @@ impl Request {
             Request::Hangup { id } => {
                 e.u8(5).u64(*id);
             }
+            Request::FindProgram { req, spec } => {
+                e.u8(6).u64(*req).spec(spec);
+            }
         }
         e.frame()
     }
@@ -385,28 +451,10 @@ impl Request {
     fn decode(payload: &[u8]) -> io::Result<Self> {
         let mut d = Decoder(payload);
         Ok(match d.u8()? {
-            1 => {
-                let id = d.u64()?;
-                let program = d.opt_bytes()?;
-                let args = (0..d.u32()?)
-                    .map(|_| d.bytes())
-                    .collect::<io::Result<_>>()?;
-                let cwd = d.opt_bytes()?;
-                let env = (0..d.u32()?)
-                    .map(|_| Ok((d.bytes()?, d.opt_bytes()?)))
-                    .collect::<io::Result<_>>()?;
-                let size = [d.u16()?, d.u16()?, d.u16()?, d.u16()?];
-                Request::Spawn {
-                    id,
-                    spec: SpawnSpec {
-                        program,
-                        args,
-                        cwd,
-                        env,
-                        size,
-                    },
-                }
-            }
+            1 => Request::Spawn {
+                id: d.u64()?,
+                spec: d.spec()?,
+            },
             2 => Request::Foreground {
                 req: d.u64()?,
                 id: d.u64()?,
@@ -417,6 +465,10 @@ impl Request {
             },
             4 => Request::DefaultShell { req: d.u64()? },
             5 => Request::Hangup { id: d.u64()? },
+            6 => Request::FindProgram {
+                req: d.u64()?,
+                spec: d.spec()?,
+            },
             tag => return Err(invalid(&format!("unknown request {tag}"))),
         })
     }
@@ -450,6 +502,9 @@ impl Reply {
             }
             Reply::Exited { id, code, signal } => {
                 e.u8(7).u64(*id).opt_i32(*code).opt_i32(*signal);
+            }
+            Reply::Program { req, found } => {
+                e.u8(8).u64(*req).found(found);
             }
         }
         e.frame()
@@ -488,6 +543,10 @@ impl Reply {
                 code: d.opt_i32()?,
                 signal: d.opt_i32()?,
             },
+            8 => Reply::Program {
+                req: d.u64()?,
+                found: d.found()?,
+            },
             tag => return Err(invalid(&format!("unknown reply {tag}"))),
         })
     }
@@ -500,7 +559,8 @@ impl Reply {
             | Reply::Failed { req, .. }
             | Reply::Foreground { req, .. }
             | Reply::ProcessCwd { req, .. }
-            | Reply::DefaultShell { req, .. } => Some(*req),
+            | Reply::DefaultShell { req, .. }
+            | Reply::Program { req, .. } => Some(*req),
         }
     }
 }
@@ -723,26 +783,7 @@ impl Client {
     }
 
     fn spawn(self: &Arc<Self>, command: &Command, size: PtySize) -> io::Result<Pty> {
-        let spec = SpawnSpec {
-            program: command.program.as_ref().map(|p| p.as_bytes().to_vec()),
-            args: command.args.iter().map(|a| a.as_bytes().to_vec()).collect(),
-            // The host checks the directory: sandbox paths are not the host's.
-            cwd: command
-                .cwd
-                .as_ref()
-                .map(|c| c.as_os_str().as_bytes().to_vec()),
-            env: command
-                .env
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.as_bytes().to_vec(),
-                        v.as_ref().map(|v| v.as_bytes().to_vec()),
-                    )
-                })
-                .collect(),
-            size: [size.cols, size.rows, size.cell_width, size.cell_height],
-        };
+        let spec = spawn_spec(command, size);
         let (reply, fd) = self.call(|id| Request::Spawn { id, spec })?;
         match (reply, fd) {
             (Reply::Spawned { id, pid }, Some(fd)) => {
@@ -801,6 +842,19 @@ impl Client {
         }
     }
 
+    fn find_program(&self, command: &Command) -> Result<PathBuf, ProgramError> {
+        let spec = spawn_spec(command, PtySize::default());
+        match self.call(|req| Request::FindProgram { req, spec }) {
+            Ok((Reply::Program { found, .. }, _)) => {
+                found.map(|path| PathBuf::from(OsString::from_vec(path)))
+            }
+            Ok(_) => Err(ProgramError::Unchecked(
+                "unexpected reply of the kukka host agent".into(),
+            )),
+            Err(err) => Err(ProgramError::Unchecked(err.to_string())),
+        }
+    }
+
     fn exited(&self, id: u64) -> Option<ExitStatus> {
         self.state.lock().exits.get(&id).copied()
     }
@@ -819,6 +873,30 @@ impl Client {
             }
             self.changed.wait(&mut state);
         }
+    }
+}
+
+/// `command` as plain data for the host.
+fn spawn_spec(command: &Command, size: PtySize) -> SpawnSpec {
+    SpawnSpec {
+        program: command.program.as_ref().map(|p| p.as_bytes().to_vec()),
+        args: command.args.iter().map(|a| a.as_bytes().to_vec()).collect(),
+        // The host checks the directory: sandbox paths are not the host's.
+        cwd: command
+            .cwd
+            .as_ref()
+            .map(|c| c.as_os_str().as_bytes().to_vec()),
+        env: command
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_bytes().to_vec(),
+                    v.as_ref().map(|v| v.as_bytes().to_vec()),
+                )
+            })
+            .collect(),
+        size: [size.cols, size.rows, size.cell_width, size.cell_height],
     }
 }
 
@@ -923,6 +1001,11 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
                     let _ = entry.child.hangup();
                 }
             }
+            Request::FindProgram { req, spec } => {
+                let found = unix::find_program(&host_command(&spec))
+                    .map(|path| path.into_os_string().into_vec());
+                reply(&writer, &Reply::Program { req, found }, None)?;
+            }
         }
     }
     for entry in children.lock().values() {
@@ -932,6 +1015,20 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
 }
 
 fn spawn_on_host(spec: &SpawnSpec) -> io::Result<Pty> {
+    let [cols, rows, cell_width, cell_height] = spec.size;
+    unix::spawn(
+        &host_command(spec),
+        PtySize {
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+        },
+    )
+}
+
+/// The command that `spec` describes, as the host runs it.
+fn host_command(spec: &SpawnSpec) -> Command {
     let os = |b: &Vec<u8>| OsString::from_vec(b.clone());
     let mut command = Command {
         program: spec.program.as_ref().map(os),
@@ -945,16 +1042,7 @@ fn spawn_on_host(spec: &SpawnSpec) -> io::Result<Pty> {
     };
     // A login shell on the host should not inherit the agent's own socket variable.
     command.env.retain(|(key, _)| key != "KUKKA_HOST_AGENT");
-    let [cols, rows, cell_width, cell_height] = spec.size;
-    unix::spawn(
-        &command,
-        PtySize {
-            cols,
-            rows,
-            cell_width,
-            cell_height,
-        },
-    )
+    command
 }
 
 /// Reads the socket descriptor number from `--socket-fd=N` (or `--socket-fd N`).
@@ -1000,12 +1088,21 @@ mod tests {
                 size: [80, 24, 9, 18],
             },
         };
+        let find = Request::FindProgram {
+            req: 4,
+            spec: SpawnSpec {
+                program: Some(b"zsh".to_vec()),
+                env: vec![(b"PATH".to_vec(), Some(b"/usr/bin".to_vec()))],
+                ..SpawnSpec::default()
+            },
+        };
         for request in [
             spawn,
             Request::Foreground { req: 1, id: 7 },
             Request::ProcessCwd { req: 2, pid: 42 },
             Request::DefaultShell { req: 3 },
             Request::Hangup { id: 7 },
+            find,
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -1047,7 +1144,21 @@ mod tests {
                 code: None,
                 signal: Some(1),
             },
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            [
+                Ok(b"/usr/bin/zsh".to_vec()),
+                Err(ProgramError::Empty),
+                Err(ProgramError::Relative),
+                Err(ProgramError::NotFound),
+                Err(ProgramError::NotInPath("/usr/bin:/bin".into())),
+                Err(ProgramError::Directory),
+                Err(ProgramError::NotExecutable),
+                Err(ProgramError::Unchecked("agent gone".into())),
+            ]
+            .map(|found| Reply::Program { req: 9, found }),
+        ) {
             let frame = reply.encode();
             assert_eq!(Reply::decode(&frame[4..]).unwrap(), reply);
         }
@@ -1073,5 +1184,26 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("from-the-host"));
         assert_eq!(pty.child.wait().unwrap().code, Some(0));
         assert!(!client.default_shell().unwrap().is_empty());
+
+        // The agent finds programs as it would start them.
+        let find = |command: Command| client.find_program(&command);
+        assert_eq!(find(Command::new("/bin/sh")), Ok(PathBuf::from("/bin/sh")));
+        assert_eq!(
+            find(Command::new("sh").env("PATH", "/no/such/dir:/bin")),
+            Ok(PathBuf::from("/bin/sh"))
+        );
+        assert_eq!(
+            find(Command::new("sh").env("PATH", "/no/such/dir")),
+            Err(ProgramError::NotInPath("/no/such/dir".into()))
+        );
+        assert_eq!(
+            find(Command::new("/no/such/program")),
+            Err(ProgramError::NotFound)
+        );
+        let missing = client.spawn(&Command::new("/no/such/program"), PtySize::new(80, 24));
+        assert_eq!(
+            missing.err().map(|err| err.to_string()).as_deref(),
+            Some("does not exist")
+        );
     }
 }
