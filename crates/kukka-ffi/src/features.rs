@@ -361,6 +361,17 @@ pub unsafe extern "C" fn kukka_app_save_on_quit(app: *mut KukkaApp) {
     log_err("save session", app.ws.save_on_quit());
 }
 
+/// Marks the hotkey window: it is not saved with the session (the hotkey opens a new one).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_hotkey_window(app: *mut KukkaApp, window: u64) {
+    unsafe { self::app(app) }
+        .ws
+        .set_hotkey_window(WindowId::from_raw(window));
+}
+
 // ---- Find in All Panes --------------------------------------------------------------
 
 /// One pane's matches. Strings valid during the callback.

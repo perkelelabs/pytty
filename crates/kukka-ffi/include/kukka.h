@@ -1281,6 +1281,14 @@ uint32_t kukka_app_restore_on_launch(KukkaApp *app);
 void kukka_app_save_on_quit(KukkaApp *app);
 
 /**
+ * Marks the hotkey window: it is not saved with the session (the hotkey opens a new one).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_hotkey_window(KukkaApp *app, uint64_t window);
+
+/**
  * Starts `pattern` in every pane (empty ends every search) and reports each pane's
  * matches so far; histories keep being searched in the background (`SEARCH_UPDATED`, then
  * `kukka_app_search_results`). An invalid regex returns false with an owned message.
