@@ -34,6 +34,8 @@
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
 //! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
+//! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title` |
+//! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
@@ -433,6 +435,39 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("{stem}-check {what}: FAIL ({shown:?})");
                 }
             }
+            "prefs-choose" => {
+                let (title, item) = arg.split_once('=').unwrap_or((arg, ""));
+                let row = preferences_row(title).and_downcast::<adw::ComboRow>();
+                let index = row
+                    .as_ref()
+                    .and_then(|row| combo_items(row).iter().position(|i| i == item));
+                match (row, index) {
+                    (Some(row), Some(index)) => row.set_selected(index as u32),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-choose {arg:?}: no such item"),
+                }
+            }
+            "prefs-combo" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, expected) = rest.split_once('=').unwrap_or((rest, ""));
+                let shown = preferences_row(title)
+                    .and_downcast::<adw::ComboRow>()
+                    .map(|row| {
+                        let selected = row.selected() as usize;
+                        let items = combo_items(&row).into_iter().enumerate();
+                        items
+                            .map(|(i, item)| {
+                                if i == selected {
+                                    format!("[{item}]")
+                                } else {
+                                    item
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .unwrap_or_else(|| "no combo row".into());
+                check(screenshot, what, shown == expected, &shown);
+            }
             "shot" => {
                 if let Some(base) = screenshot {
                     let stem = base
@@ -514,6 +549,17 @@ fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &st
         .unwrap_or_default();
     let result = if ok { "ok" } else { "FAIL" };
     eprintln!("{stem}-check {what}: {result} ({detail})");
+}
+
+/// The labels of the items of a combo row with a string list.
+fn combo_items(row: &adw::ComboRow) -> Vec<String> {
+    let Some(model) = row.model() else {
+        return Vec::new();
+    };
+    (0..model.n_items())
+        .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
+        .map(|item| item.string().into())
+        .collect()
 }
 
 /// The first widget under `root` (depth first) that `matches`.
