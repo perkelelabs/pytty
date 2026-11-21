@@ -11,7 +11,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   the default and hotkey profile from the profiles of the file
 - Search: regex, highlight all matches, jump between matches, search across tabs
 - Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
-  semantic history (`path:line` opens in the configured editor)
+  semantic history (`path:line` opens in the configured editor, chosen in Settings from the
+  installed editors or as a checked custom command; it also opens the config file)
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
   select command output, exit status marks; OSC 7 and OSC 1337 CurrentDir/RemoteHost
 - Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress

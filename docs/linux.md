@@ -36,6 +36,8 @@ config; GTK mirrors it:
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a row that tells what to do when there is no profile or it is missing |
+| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
+| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
@@ -145,6 +147,28 @@ page scrolls to its header, so its items can be below the visible part.
   gets the `error` style, the reason in its title ("Item 1: the program does not exist"),
   the same text as tooltip (a long PATH does not fit) and the invalid accessible state. A
   change of its text clears the error. Arguments are not checked.
+- **Editor chooser** (`editor_chooser.rs`, Other > Links): `links.editor` is an
+  `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
+  the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
+  it, the "Command" entry row shows the command of the selection (hidden for System
+  Default) and has a "Choose Program" button (`GtkFileDialog`). The chooser also owns the
+  "Editor runs in a tab" switch: a known editor writes `links.editor_in_terminal` (on for
+  a terminal editor, removed for the others), System Default removes both keys, and the
+  switch is dimmed while no editor is set. A custom command (applied in the entry, or a
+  program from the file chooser) is written only after its program is found on the host;
+  else a row under the entry gives the reason (`editors::check_command`) and the entry
+  gets the `error` style. A chosen program of a known editor (`/usr/bin/nvim`,
+  `vim.basic`) gets the arguments of that editor (`editors::editor_for_program`); another
+  program is quoted. The installed editors are found with one host command when the window
+  opens (`host::program_states`: `/bin/sh` with `command -v` for names, `test -f -x` for
+  paths, through `flatpak-spawn --host` inside Flatpak, so the host's `PATH` applies, as
+  for the editor itself). On a refresh the chooser shows the config again only when one of
+  its two options changed. A command from the file that is no known editor shows as Custom
+  Command, with the reason when its program is missing. The chooser does not use
+  `Config::find_program` (the check of `terminal.command`): that check is for a pane
+  (`terminal.env`, a leading `~` expanded) and asks the host agent once for each program,
+  but a detached editor starts in the environment of `flatpak-spawn --host` and its `~`
+  is not expanded.
 - **Scheme list**: the window keeps one list of the schemes with their parsed colours
   (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
   it. An edit through `set_config` changes no scheme file, so the refreshes that follow
@@ -196,10 +220,12 @@ page scrolls to its header, so its items can be below the visible part.
 - **Config file row**: the Terminal page ends with the path of the config file
   (`ws.config_path()`) and two buttons (`preferences::config_file_buttons`): "Copy Path"
   puts the path on the clipboard (toast "Path copied"), "Open in Text Editor" runs
-  `open_config`. The core writes the commented template if the file is missing, and the
-  frontend opens the file with `GtkFileLauncher`. If that fails, a toast gives the path and
-  the error (in Preferences if the window is open, else in a terminal window). The Keyboard
-  Shortcuts page shows the same path and buttons.
+  `open_config`. The core writes the commented template if the file is missing. With
+  `links.editor` set, the editor opens the file (as a click on a path does, see Links);
+  else the frontend opens it with `GtkFileLauncher` (inside Flatpak the OpenURI portal,
+  which uses the default application of `application/toml`, not `$EDITOR`). If that
+  fails, a toast gives the path and the error (in Preferences if the window is open, else
+  in a terminal window). The Keyboard Shortcuts page shows the same path and buttons.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
   show as an `AdwBanner` in every window (`path:line:column: message`, "Open
   Configuration" runs `open_config`) and clear on the next clean load.
@@ -427,8 +453,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
   `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
   `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
-  `perform_with(NewTab, SpawnOptions { command })`), or `GtkFileLauncher` when no editor is
-  set. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
+  `perform_with(NewTab, SpawnOptions { command })`, else as a detached process with
+  `host::spawn`: inside Flatpak through `flatpak-spawn --host`, because the editor is a
+  host program), or `GtkFileLauncher` when no editor is set. When the editor cannot start,
+  a toast says why. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
@@ -628,6 +656,20 @@ runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
 `['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
+**The link editor in the Flatpak.** `links.editor` names a host program (`code`, `nvim`):
+the sandbox has only the GNOME runtime (it has `nano`, but no `code` or `vim`). Before
+this change kukka started a detached editor inside the sandbox, so `editor = "code"`
+failed with "No such file or directory" in the log and nothing opened; only
+`editor_in_terminal` (a tab, thus the host agent) worked. Now `host::spawn` runs the
+editor with `flatpak-spawn --host`. The Flatpak session helper finds the program in its own
+`PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin` first);
+the editor chooser looks for programs with the same `PATH` (`flatpak-spawn --host /bin/sh
+-c ...`), and so do terminal tabs (the host agent runs from the same helper). A program
+from the file chooser portal comes as a path in the document portal
+(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the chooser asks the portal for its host path
+(`org.freedesktop.portal.Documents.GetHostPaths`, xdg-desktop-portal 1.17 and later). Not
+verified in a real Flatpak (the screenshot presets run the native binary).
+
 **The config file in the Flatpak.** Inside the sandbox, `XDG_CONFIG_HOME` is
 `~/.var/app/dev.kukka.Kukka/config`. Flatpak mounts the host directory of
 `xdg-config/kukka` two times: at its host path (`~/.config/kukka`) and at `kukka` in that
@@ -740,6 +782,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot bad-command  # terminal.command that 
                                              # reload -> banner, new tab and split run the login
                                              # shell, relaunch opens the window (.steps2);
                                              # prints "bad-command-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Links) with fake
+                                             # `code` and `nvim`: known editors, a Ctrl-click
+                                             # at a line, custom commands that are refused,
+                                             # the file chooser (xclip and xdotool), Open in
+                                             # Text Editor; prints "editor-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
                                              # result scrolls the row into view (a new window,
                                              # a shown page, Keyboard Shortcuts, a list option,

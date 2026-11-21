@@ -195,8 +195,22 @@ editor = "code --goto {path}:{line}:{column}"
 # editor_in_terminal = true
 ```
 
-Without an editor, files open with the system's default application. Add your own patterns
-with `[[links.rules]]`, for example ticket numbers that open in a browser:
+Without an editor, files open with the system's default application. The editor also
+opens the config file (**Open Configuration**, and the edit button next to the file in
+Settings); without one, the system's default application for `.toml` files opens it.
+kukka does not read `$EDITOR`.
+
+In Settings, **Editor** (Other > Links on Linux) is a list: **System Default**, the editors
+that kukka finds on your computer (each with the command that opens the file at the line
+and column), and **Custom Command**. A known terminal editor, for example Neovim, also turns
+on **Editor runs in a tab**. For a custom command, type it or choose the program with the
+file chooser: a chosen program of a known editor gets the arguments of that editor, and a
+path with spaces gets quotes. A command whose program kukka cannot find or run is not saved,
+and Settings tells why. A command without `{path}` gets the path at the end, so
+`editor = "code"` opens the file, but not at its line.
+
+Add your own patterns with `[[links.rules]]`, for example ticket numbers that open in a
+browser:
 
 ```toml
 [[links.rules]]

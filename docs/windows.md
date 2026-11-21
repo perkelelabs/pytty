@@ -110,7 +110,7 @@ tab.
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
-| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
+| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
@@ -251,6 +251,16 @@ without Ctrl, Alt or Win is refused in the status line. The status line then nam
 shortcut that the hotkey takes first, or why the hotkey does not work: `App::register_hotkey`
 keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
 layout, and the status line shows it while Settings is open.
+
+The editor (`links.editor`) also has its own control: a wider card with the
+command edit and a button that shows the current choice ("System Default", the name of a
+known editor, or "Custom"). The button opens a menu: System Default, the known editors that
+are installed (`kukka_core::editors`, found in `PATH` as `std::process::Command` finds
+them: VS Code as `code.cmd`), "Browse for a Program..." (the shell's Open dialog). A known
+editor also writes `links.editor_in_terminal` (on for a terminal editor, else removed);
+System Default removes both. A chosen program of a known editor gets that editor's
+arguments, another program is quoted. A typed or chosen command whose program is not found
+is not written: the status line gives the reason (`editors::check_command`).
 
 Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:

@@ -219,7 +219,7 @@ for example "Needs two or more panes".
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
-| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |
+| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the pane's `OpenFile { path, .. }`; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
@@ -1043,7 +1043,21 @@ ones; `config.link_rules()` compiles them once and new sessions get them through
 the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
 system's handler; with `links.editor_in_terminal` run it in a new tab
 (`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
-detached process.
+detached process. The `open_config` action uses the same editor: with `links.editor` set,
+it sends the pane's `Event::OpenFile { path, line: None, column: None }` for the config
+file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
+
+`kukka_core::editors` is for the editor chooser of a settings window.
+`known_editors(platform)` is the table of known editors (name, programs to look for,
+arguments, terminal editor or not). `editor_programs(platform)` lists the programs to look
+for (`~/` expanded), and `installed_editors(platform, state)` gives an
+`EditorChoice { name, command, in_terminal }` for each editor whose program `state` finds
+(`ProgramState::Found`). `program_state(program, path)` finds a program in a `PATH` value
+of this process; a frontend in a sandbox asks the host. `check_command(command, state)`
+gives the reason why a `links.editor` value cannot run: a quote that is not closed, or a
+program that is missing or cannot run. `editor_for_program(platform, path)` turns a program
+that the user chose into the command of the known editor of that name (or of that macOS app
+bundle), and `program_command(path)` quotes any other program.
 
 ### Sections
 

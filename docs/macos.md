@@ -200,7 +200,16 @@ config. The Swift side mirrors it and does platform work only:
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
-  core's `open_config` action (it writes the template if the file is missing).
+  core's `open_config` action (it writes the template if the file is missing; with
+  `links.editor` set the core answers with `OPEN_FILE`, so the editor opens it).
+  `links.editor` has its own row (`EditorRow`): a picker with System Default, the known
+  editors that are installed (`kukka_installed_editors`: found in the app's `PATH`, which
+  from the Finder is only the system directories, or at their usual place such as
+  `/opt/homebrew/bin` or the CLI inside `/Applications/Visual Studio Code.app`) and Custom
+  Command; a field with the command and "Choose…" (`NSOpenPanel`, an app bundle of a known
+  editor gives its CLI, `kukka_editor_for_program`). A known editor also writes
+  `links.editor_in_terminal`. A custom command whose program cannot run is not written:
+  the reason (`kukka_editor_problem`) shows under the field.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
   window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
