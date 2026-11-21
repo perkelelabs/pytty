@@ -219,8 +219,9 @@ page scrolls to its header, so its items can be below the visible part.
   resizes) go to `set_window_frame`; `shutdown` calls `save_on_quit()`. The app ends when
   its last window closes, and the core keeps that window for the save, so the close button
   restores like Quit. The quick terminal is marked with `set_hotkey_window` and never saved.
-  The quick terminal and the preferences window keep the app running after the last
-  terminal window closes; a later quit still saves that window, unless a new one opened.
+  An open quick terminal keeps the app running after the last terminal window closes; a
+  later quit still saves that window, unless a new one opened. The app has no session-end
+  handler: a logout that ends the process does not save.
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.

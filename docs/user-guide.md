@@ -326,7 +326,8 @@ reason.
 kukka reopens your windows, tabs, splits and their directories at the next launch
 (`restore.enabled`), with the size of each window:
 
-- Quit (menu, shortcut, logout): every window that is open comes back.
+- Quit (menu, shortcut; also logout on macOS and Windows): every window that is open comes
+  back.
 - On Linux and Windows kukka ends when you close its last window. That window comes back,
   also when you closed it with its close button and confirmed the question about running
   programs. If you cancel the question, nothing closes.
