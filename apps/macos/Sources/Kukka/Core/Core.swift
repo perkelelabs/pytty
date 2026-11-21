@@ -480,6 +480,8 @@ extension Core {
     /// Reopens the last session (`[restore]`); how many windows came back.
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
     func saveOnQuit() { kukka_app_save_on_quit(handle) }
+    /// The hotkey window is not saved with the session.
+    func setHotkeyWindow(_ window: UInt64) { kukka_app_set_hotkey_window(handle, window) }
 
     /// Starts (or with an empty pattern ends) Find in All Panes.
     func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {

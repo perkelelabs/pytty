@@ -55,6 +55,7 @@ final class HotkeyWindowController {
         if windows.groups[coreWindow] == nil {
             windows.pendingPanel = panel
             coreWindow = windows.core.openWindow()
+            core.setHotkeyWindow(coreWindow)
         }
 
         panel.collectionBehavior = core.configBool("hotkey.all_workspaces") != false
