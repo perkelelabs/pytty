@@ -427,7 +427,12 @@ Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>`
 banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
-selected tab; `settings:` with no section selects General), `hotkey`, `quit`.
+selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
+Settings tab's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
+`pick:<title>` (choose that item of a Settings pop-up through its open menu),
+`field:<text>` (type into the tab's first editable field and press Return),
+`choose:<path>` (click the button right of that field, the editor's "Choose…", with the
+Open panel skipped), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`

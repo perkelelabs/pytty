@@ -75,6 +75,14 @@ import KukkaCore
 ///   options:<path>      what the Settings window shows: its tabs, the hotkey problem, the
 ///                       installed editors, and each option of the selected tab (value,
 ///                       choices, note); `settings:` with no section selects General
+///   record:<shortcut>   click the shortcut recorder of the Settings tab shown and press the
+///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
+///   pick:<title>        choose the item with that title in the first pop-up button of the
+///                       Settings tab shown that has it (pick:Vim), through its open menu
+///   field:<text>        type text into the first editable field of the Settings tab shown
+///                       and press Return (field:nosuch {path})
+///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
+///                       Open panel is skipped and returns the path
 ///   hotkey              toggle the hotkey window
 ///   quit
 enum DebugAutomation {
@@ -365,6 +373,72 @@ enum DebugAutomation {
                     + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "record":
+            guard let window = AppDelegate.shared.settingsWindow.window,
+                  let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window).first else {
+                NSLog("kukka debug: no shortcut recorder")
+                break
+            }
+            button.performClick(nil)
+            let parsed = kukka_parse_shortcut(arg)
+            var flags: NSEvent.ModifierFlags = []
+            if parsed.mods & UInt16(KUKKA_MODS_CTRL) != 0 { flags.insert(.control) }
+            if parsed.mods & UInt16(KUKKA_MODS_ALT) != 0 { flags.insert(.option) }
+            if parsed.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { flags.insert(.shift) }
+            if parsed.mods & UInt16(KUKKA_MODS_SUPER) != 0 { flags.insert(.command) }
+            let key = String(arg.split(separator: "+").last ?? "")
+            let chars = ["grave": "`", "escape": "\u{1b}", "backspace": "\u{7f}"][key] ?? key
+            // Through the event queue, so the recorder's local monitor sees it.
+            if parsed.valid, let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: parsed.keycode) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        case "pick":
+            // SwiftUI fills a picker's menu only while it is open: open each pop-up, and while
+            // its menu tracks, choose the item and close it.
+            guard let window = AppDelegate.shared.settingsWindow.window else { break }
+            var picked = false
+            for popup in subviews(of: NSPopUpButton.self, in: window) where !picked {
+                let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        guard let menu = popup.menu else { return }
+                        let index = popup.indexOfItem(withTitle: arg)
+                        if index >= 0 {
+                            picked = true
+                            menu.performActionForItem(at: index)
+                        }
+                        menu.cancelTracking()
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                popup.performClick(nil)
+            }
+            if !picked { NSLog("kukka debug: no pop-up with \(arg)") }
+        case "field":
+            guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window) else {
+                NSLog("kukka debug: no text field")
+                break
+            }
+            window.makeFirstResponder(field)
+            guard let editor = field.currentEditor() as? NSTextView else { break }
+            editor.selectAll(nil)
+            editor.insertText(arg, replacementRange: editor.selectedRange())
+            editor.insertNewline(nil)
+        case "choose":
+            chosenFile = URL(filePath: arg)
+            // "Choose…" is the button right of the field (SwiftUI buttons have no title here).
+            guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window),
+                  let button = subviews(of: NSButton.self, in: window).filter({
+                      let f = field.convert(field.bounds, to: nil), b = $0.convert($0.bounds, to: nil)
+                      return b.minX >= f.maxX && b.minY < f.maxY && b.maxY > f.minY
+                  }).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+            else {
+                NSLog("kukka debug: no Choose button")
+                break
+            }
+            button.performClick(nil)
         case "hotkey":
             AppDelegate.shared.toggleHotkeyWindow(nil)
         case "quit":
@@ -375,6 +449,20 @@ enum DebugAutomation {
             NSLog("kukka debug: unknown step \(step)")
         }
         return 0.3
+    }
+
+    /// What the next Open panel of the Settings returns instead of showing (`choose:`).
+    static var chosenFile: URL?
+
+    /// The first editable text field of a window (the Settings tab shown).
+    private static func editableField(in window: NSWindow) -> NSTextField? {
+        subviews(of: NSTextField.self, in: window).first { $0.isEditable && !$0.isHidden }
+    }
+
+    /// The views of a class in a window, depth first.
+    private static func subviews<T: NSView>(of _: T.Type, in window: NSWindow) -> [T] {
+        func walk(_ view: NSView) -> [T] { [view as? T].compactMap { $0 } + view.subviews.flatMap(walk) }
+        return window.contentView.map(walk) ?? []
     }
 
     private static func append(_ line: String, to path: String) {

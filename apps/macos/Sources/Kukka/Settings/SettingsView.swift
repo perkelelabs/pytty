@@ -286,8 +286,12 @@ private struct EditorRow<Label: View>: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              let choice = Core.editor(forProgram: url.path) else { return }
+        var url: URL?
+        #if DEBUG || KUKKA_AUTOMATION
+        url = DebugAutomation.chosenFile.take()
+        #endif
+        if url == nil, panel.runModal() == .OK { url = panel.url }
+        guard let url, let choice = Core.editor(forProgram: url.path) else { return }
         text = choice.command
         editing = true
         apply(choice.command, inTerminal: choice.name == nil ? nil : choice.inTerminal)
