@@ -48,6 +48,12 @@ fn dmabuf_matches_offscreen() {
         .unwrap();
 
     let dmabuf = exported.dmabuf().expect("a finished frame");
+    eprintln!(
+        "exported: modifier {:#x}, offset {}, stride {}, {}x{}",
+        dmabuf.modifier, dmabuf.offset, dmabuf.stride, dmabuf.width, dmabuf.height
+    );
+    // The rows below are read in the LINEAR layout.
+    assert_eq!(dmabuf.modifier, kukka_render::DMABUF_MODIFIER);
     assert_eq!(
         (dmabuf.width, dmabuf.height),
         (expected.width, expected.height)

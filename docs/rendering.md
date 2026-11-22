@@ -208,10 +208,15 @@ if let Some(d) = renderer.dmabuf() {
 }
 ```
 
-- Frames are rendered into exportable Vulkan images: `R8G8B8A8_SRGB`, LINEAR tiling, dedicated
-  `DMA_BUF` memory, fourcc `AB24` (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in memory; the
-  constant `kukka_render::DMABUF_FOURCC`), modifier LINEAR (`DMABUF_MODIFIER`). wgpu-hal owns
-  the image and memory; the fd stays owned by the renderer (dup it if GTK should keep its own).
+- Frames are rendered into exportable Vulkan images: `R8G8B8A8_SRGB` in the LINEAR layout,
+  dedicated `DMA_BUF` memory (host-visible where the driver has it), fourcc `AB24`
+  (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in memory; the constant
+  `kukka_render::DMABUF_FOURCC`), modifier LINEAR (`DMABUF_MODIFIER`). Where the device has
+  `VK_EXT_image_drm_format_modifier` (radv), the image has DRM modifier tiling with the
+  LINEAR modifier, and `d.modifier` is the modifier the driver reports for the image. Else
+  (for example lavapipe in the fedora:44 container) the image has plain LINEAR tiling. radv
+  exports dmabufs only with modifier tiling. wgpu-hal owns the image and memory; the fd
+  stays owned by the renderer (dup it if GTK should keep its own).
 - `dmabuf()` reserves the returned buffer until `release_dmabuf(id)`; frames never fetched are
   recycled.
 - The pool of buffers grows only when no buffer is free. GTK shows one frame while the next
@@ -224,8 +229,9 @@ if let Some(d) = renderer.dmabuf() {
   to create. Debug logs show each growth and shrink with the count.
 - `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
   implicit-sync fence is exported yet).
-- `Renderer::new` fails when the driver cannot export dmabufs (for example a container without
-  `/dev/udmabuf`); fall back to `Offscreen` + `read_pixels()` + `GdkMemoryTexture`.
+- `Renderer::new` fails when the driver cannot export dmabufs (for example lavapipe in a
+  container without `/dev/udmabuf`); the error gives the reason for both tilings. Fall back
+  to `Offscreen` + `read_pixels()` + `GdkMemoryTexture`.
 - Real GPUs could use optimal tiling with a DRM modifier negotiated against
   `gdk_display_get_dmabuf_formats()`; see [linux.md](linux.md#texture-path-findings).
 
@@ -417,7 +423,7 @@ regional letters, as everywhere on Windows.
 - Windows goldens come from CI (runs 4 and 8; `timestamps` from the next run). Under Wine (see
   [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen rendering
   work; variable-font instances and colour emoji depend on Windows itself.
-- Linux dmabufs are LINEAR only and `render()` waits for the GPU instead of exporting a sync
+- Linux dmabufs use the LINEAR modifier only and `render()` waits for the GPU instead of exporting a sync
   file; optimal tiling with DRM modifiers is future work.
 - No bidi reordering; runs are shaped left to right.
 - The legacy computing fill patterns (U+1FB95-1FB99, U+1FB9C onwards) come from the font.

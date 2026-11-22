@@ -1,4 +1,4 @@
-# Linux frontend
+for drivers without `VK_EXT_image_drm_format_modifier` # Linux frontend
 
 `apps/linux` (crate `kukka-linux`, installed binary `kukka`, app id `dev.kukka.Kukka`, same as
 the macOS bundle id). Rust + `gtk4` 0.11 + `libadwaita` 0.9, targeting GTK 4.22 and
@@ -433,8 +433,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
   drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
-  (`KUKKA_RENDER=offscreen`, or the driver cannot export, e.g. no `/dev/udmabuf`):
-  offscreen render + `read_pixels` into a `GdkMemoryTexture`.
+  (`KUKKA_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
+  `/dev/udmabuf`): offscreen render + `read_pixels` into a `GdkMemoryTexture`. `KUKKA_LOG=warn`
+  shows the reason, `KUKKA_LOG=debug` shows the export path (see "Debug log").
 - **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,
   updated on `notify::scale`). The renderer computes the grid (`grid_size_for`, padding from
   `[window] padding`), and `Session::resize` gets cols, rows, cell size and padding. Font
@@ -496,6 +497,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   only has dmabuf *import* (needs `VK_EXT_image_drm_format_modifier`), so export stays ours.
   Real GPUs should prefer an optimal-tiling image with a DRM modifier
   (`VK_EXT_image_drm_format_modifier`) negotiated against `gdk_display_get_dmabuf_formats()`.
+  The recipe with `LINEAR` tiling works on lavapipe only, see the radv findings below.
 - **GTK side works**: GDK advertises 160 dmabuf formats including `AB24` (ABGR8888, i.e.
   Vulkan RGBA8) with the LINEAR modifier; `GdkDmabufTextureBuilder` builds the texture and its
   pixels match (GL and Vulkan GSK renderers, and cairo via the mmap downloader).
@@ -512,6 +514,33 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   `R8g8b8a8Premultiplied` for `Rgba8Unorm` (premultiplied matters once `background_opacity`
   is below 1). Map after the GPU finishes (`device.poll`) on the frame tick; the copy is
   milliseconds on lavapipe for a full window.
+
+### radv findings (Radeon 8060S, Mesa 25.2.8 on the host, 26.2.5 in the Flatpak runtime)
+
+- **radv does not export `LINEAR` tiling.** For the `DMA_BUF` handle type,
+  `radv_get_external_image_format_properties` (`src/amd/vulkan/radv_formats.c`) reports the
+  format as not supported unless the tiling is `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT`.
+  Thus the lavapipe recipe above failed with "Requested format is not supported on this
+  device", and the app used the `GdkMemoryTexture` fallback.
+- **Export with the LINEAR modifier works.** wgpu-hal 30 enables
+  `VK_EXT_image_drm_format_modifier`, `VK_EXT_external_memory_dma_buf` and
+  `VK_KHR_external_memory_fd` on each device that has them, also when no feature asks for
+  them. The exporter creates the image with `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` and a
+  one-entry `VkImageDrmFormatModifierListCreateInfoEXT` (`DRM_FORMAT_MOD_LINEAR`). It reads
+  the modifier back with `vkGetImageDrmFormatModifierPropertiesEXT`, and offset and stride
+  with `VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT`. Drivers without the extension keep `LINEAR`
+  tiling, for example lavapipe in the fedora:44 container. lavapipe of the host Mesa 25.2.8
+  has the extension and uses modifier tiling.
+- **radv modifiers of `R8G8B8A8_SRGB`**: `0x02000000186abb04` and `0x020000001866bb04` (2
+  planes), `0x0200000018667b04` and `0x0200000018637b04` (3 planes), `0x0200000018601b04`,
+  `0x0200000000000a04` and `0x0` (LINEAR) with 1 plane. All of them have `COLOR_ATTACHMENT`
+  and `TRANSFER_SRC`. The extra planes hold DCC compression metadata. A future modifier
+  negotiation with GDK must handle them.
+- **Memory type.** The first memory type that radv allows for the image is `DEVICE_LOCAL`
+  without `HOST_VISIBLE`, and `mmap` of a dmabuf on that memory fails with `EPERM`. Thus the
+  exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
+  CPU readers can map the dmabuf.
+- The GTK import of these dmabufs (GDK, Mutter) on radv is not verified yet.
 
 ## Quick terminal and global hotkey
 
@@ -751,6 +780,14 @@ are counted for each pool. `<w>x<h>` is the size of the frames in device pixels.
 | `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: renders into <id>, held [...], <k> buffers` | One line for each frame |
 | `trace` | `GTK releases dmabuf <id> (<w>x<h>)` | GTK called the release callback of a texture (frontend) |
 | `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: GTK released <id>` | The pool got the release, before the next frame or trim |
+
+Lines about the texture path of a new pane renderer:
+
+| Level | Line | Shows |
+|---|---|---|
+| `warn` | `dmabuf rendering unavailable (<reason>); using offscreen` | The pane uses the `GdkMemoryTexture` fallback, and why (frontend) |
+| `debug` | `dmabuf export: Modifier tiling, modifier 0x0, stride <s>` | The export uses DRM modifier tiling (radv) with this modifier. `Linear tiling` is the path for drivers without `VK_EXT_image_drm_format_modifier` (lavapipe) |
+| `debug` | `dmabuf export: no modifier tiling: <reason>` | Why the export does not use modifier tiling |
 
 "Held" buffers are the buffers that GTK did not release. GTK releases a texture when the
 compositor sends `wl_buffer.release` for it. The trim keeps the held buffers, the current

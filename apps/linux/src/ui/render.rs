@@ -33,10 +33,13 @@ impl PaneRenderer {
                         output: Output::Dmabuf(Arc::default()),
                     });
                 }
-                Err(err) => glib::g_info!(
-                    "kukka",
-                    "dmabuf rendering unavailable ({err}); using offscreen"
-                ),
+                Err(err) => {
+                    log::warn!("dmabuf rendering unavailable ({err}); using offscreen");
+                    glib::g_info!(
+                        "kukka",
+                        "dmabuf rendering unavailable ({err}); using offscreen"
+                    );
+                }
             }
         }
         let renderer = Renderer::new(SurfaceTarget::Offscreen, size_px, scale, font)?;
