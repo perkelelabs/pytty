@@ -38,6 +38,8 @@ TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
 # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
 DEVICES=()
 [[ -n "${KUKKA_NO_DMABUF:-}" ]] || DEVICES=(--device /dev/udmabuf --device /dev/dma_heap/system)
+# KUKKA_GPU=1 gives the container the GPU of the host (its render node) instead of lavapipe.
+[[ -z "${KUKKA_GPU:-}" ]] || DEVICES+=(--device /dev/dri)
 
 run() {
     local tty=()
@@ -52,7 +54,7 @@ run() {
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_LOG -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
 }

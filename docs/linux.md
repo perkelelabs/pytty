@@ -540,7 +540,11 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   without `HOST_VISIBLE`, and `mmap` of a dmabuf on that memory fails with `EPERM`. Thus the
   exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
   CPU readers can map the dmabuf.
-- The GTK import of these dmabufs (GDK, Mutter) on radv is not verified yet.
+- **GTK shows these dmabufs correctly under headless weston** (2026-11-22,
+  `KUKKA_GPU=1 KUKKA_LOG=trace just screenshot tour`: the fedora:44 container with the render
+  node of the host, radv of Mesa 26.2.6). The screenshots are correct. GTK releases the
+  previous frame approximately 2 ms after it gets the next frame, thus each pane keeps 2
+  buffers. Mutter is not verified yet.
 
 ## Quick terminal and global hotkey
 

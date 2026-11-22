@@ -217,8 +217,11 @@ otherwise), bind-mounts the repo at `/src` and keeps the cargo registry, target 
 (`/target`) and Zig cache in named volumes `kukka-*`, so builds are incremental and nothing is
 written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev/udmabuf` and
 `/dev/dma_heap/system` (present in the colima VM) so lavapipe can export dmabufs;
-`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. Containers run
-with `--ulimit core=0`, so a crash never drops a core file into the repo.
+`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. `KUKKA_GPU=1`
+gives the container `/dev/dri` of a Linux host, and the headless session then keeps the
+Vulkan driver of that GPU instead of lavapipe. Use it to examine the dmabuf path on a real
+GPU; the screenshots can differ from the lavapipe ones. Containers run with
+`--ulimit core=0`, so a crash never drops a core file into the repo.
 
 Every git worktree mounts at `/src` and uses the same target volume. When two worktrees build
 at the same time, give each one its own volume, or cargo can use a binary of the other
@@ -231,6 +234,7 @@ volume is a full build. Remove the volume with `docker volume rm` when the branc
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
 | Debug log of the app (stderr, [linux.md](linux.md#debug-log)) | `KUKKA_LOG=debug scripts/linux.sh screenshot tour` |
+| Headless screenshots on the GPU of a Linux host | `KUKKA_GPU=1 scripts/linux.sh screenshot tour` |
 | Any cargo command | `scripts/linux.sh cargo clippy -p kukka-linux --all-targets` |
 | Shell in the container | `scripts/linux.sh shell` |
 | Native packages (+ install test) | `scripts/linux.sh package [rpm\|deb\|flatpak]` -> `build/linux/packages/` |

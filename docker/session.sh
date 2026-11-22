@@ -7,9 +7,10 @@
 
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
-# Software Vulkan (lavapipe) only; accessibility off unless GTK_A11Y=atspi is passed in.
+# Software Vulkan (lavapipe) only, unless KUKKA_GPU=1 passed the GPU of the host;
+# accessibility off unless GTK_A11Y=atspi is passed in.
 lvp="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)"
-[[ -n "$lvp" ]] && export VK_DRIVER_FILES="$lvp"
+[[ -n "$lvp" && -z "${KUKKA_GPU:-}" ]] && export VK_DRIVER_FILES="$lvp"
 export GTK_A11Y="${GTK_A11Y:-none}"
 log="$XDG_RUNTIME_DIR/compositor.log"
 
