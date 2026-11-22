@@ -389,8 +389,12 @@ final class TerminalWindows: CoreDelegate {
         else { save(panel.runModal()) }
     }
 
-    /// The `.toml` handler if there is one, else TextEdit.
+    /// The `.toml` handler if there is one, else TextEdit (never in a smoke run).
     private func openInEditor(_ url: URL) {
+        if FocusPolicy.isSmokeTest {
+            attention.smokeLog.append("open in editor \(url.path(percentEncoded: false))")
+            return
+        }
         let workspace = NSWorkspace.shared
         if workspace.urlForApplication(toOpen: url) != nil {
             workspace.open(url)

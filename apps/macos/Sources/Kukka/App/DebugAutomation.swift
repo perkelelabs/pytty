@@ -34,7 +34,8 @@ import KukkaCore
 ///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
 ///                       Screen Recording permission is needed)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
-///   notifications:<path> notifications posted so far (smoke runs log instead of posting)
+///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
+///                       instead)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max

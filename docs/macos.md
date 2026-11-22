@@ -395,8 +395,9 @@ builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`):
 `wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
-tabs next to the native tab order), `notifications:<txt>` (what would have been posted;
-smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
+tabs next to the native tab order), `notifications:<txt>` (what would have been posted or
+opened; smoke runs never post, nor open a URL or file in its default app), `ax:<txt>` (the
+focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
