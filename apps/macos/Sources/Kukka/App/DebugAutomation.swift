@@ -72,6 +72,9 @@ import KukkaCore
 ///   import:offer        the first-launch offer as a sheet on the terminal window
 ///   import:details      open "Show details" (import:skipped: the Not Imported table)
 ///   import:apply        click Import (writes into KUKKA_CONFIG)
+///   options:<path>      what the Settings window shows: its tabs, the hotkey problem, the
+///                       installed editors, and each option of the selected tab (value,
+///                       choices, note); `settings:` with no section selects General
 ///   hotkey              toggle the hotkey window
 ///   quit
 enum DebugAutomation {
@@ -346,6 +349,22 @@ enum DebugAutomation {
             default: controller.show()
             }
             snapshotOverride = controller.window
+        case "options":
+            // What the Settings window shows: its tabs, and the selected tab's options as
+            // their rows get them.
+            let settings = AppDelegate.shared.settingsWindow
+            let tabs = settings.window?.contentViewController as? NSTabViewController
+            let sections = settings.model.sections
+            let index = tabs?.selectedTabViewItemIndex ?? 0
+            var out = "tabs: \((tabs?.tabViewItems ?? []).map(\.label).joined(separator: ", "))\n"
+                + "hotkey problem: \(settings.model.hotkeyProblem ?? "nil")\n"
+                + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
+            for option in sections.indices.contains(index) ? sections[index].options : [] {
+                out += "option \(option.key) kind \(option.kind.rawValue) value \(option.value) missing \(option.missing)\n"
+                    + "  choices: \(option.choices.map(\.label).joined(separator: ", "))\n"
+                    + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "hotkey":
             AppDelegate.shared.toggleHotkeyWindow(nil)
         case "quit":
