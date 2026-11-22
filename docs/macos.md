@@ -425,7 +425,9 @@ match count),
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
 banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
-(into `KUKKA_CONFIG`), `hotkey`, `quit`.
+(into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
+problem, the installed editors, and the value, choices and note of each option of the
+selected tab; `settings:` with no section selects General), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -445,7 +447,9 @@ EOF
 
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
 directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
-interrupting `sleep`.
+interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
+not come back), the profile choosers and the hotkey problem of Settings (`options:`), and a
+`terminal.command` that cannot start.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.

@@ -144,3 +144,212 @@ STEPS
 grep -q '^ *Find in All Panes \[18:"f"\]' "$tmp/menu.txt" \
   || fail "find in all panes is not cmd+shift+f: $(grep 'Find in All Panes' "$tmp/menu.txt" || true)"
 echo "checks: find in all panes shortcut ok"
+
+# --- Settings, session restore and `terminal.command` (issue 7) ---
+
+# The windows of the layout file (`layout:` appends a block per call).
+layout_windows() { grep -c '^window ' "$1" || true; }
+
+# The hotkey panel is not saved with the session: only the window with two tabs comes back.
+export KUKKA_STATE_DIR=$tmp/state-hotkey
+"$here/smoke.sh" - <<STEPS
+wait:1
+core:new_tab
+wait:0.8
+hotkey
+wait:1
+layout:$tmp/hotkey-before.txt
+quit
+STEPS
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+layout:$tmp/hotkey-after.txt
+quit
+STEPS
+[[ $(layout_windows "$tmp/hotkey-before.txt") == 2 ]] \
+  || fail "the hotkey panel did not open a core window: $(cat "$tmp/hotkey-before.txt")"
+[[ $(layout_windows "$tmp/hotkey-after.txt") == 1 ]] \
+  || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/hotkey-after.txt" \
+  || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
+echo "checks: hotkey panel not restored ok"
+
+# A window closed before quitting does not come back: the next launch opens a new window.
+export KUKKA_STATE_DIR=$tmp/state-closed
+"$here/smoke.sh" - <<STEPS
+wait:1
+core:new_tab
+wait:0.8
+core:close_window
+wait:0.8
+quit
+STEPS
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+layout:$tmp/closed-after.txt
+quit
+STEPS
+[[ $(layout_windows "$tmp/closed-after.txt") == 1 ]] \
+  || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
+grep -q 'core tabs \[[0-9]*\]' "$tmp/closed-after.txt" \
+  || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
+echo "checks: closed window not restored ok"
+export KUKKA_STATE_DIR=$tmp/state
+
+# The three lines of one option in an `options:` file.
+option() { grep -A2 "^option $2 " "$1"; }
+
+# Settings without profiles: General is the first tab, "Default profile" offers only None
+# and shows the example table; the editor chooser lists the editors of every Mac.
+: > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:
+wait:0.5
+options:$tmp/general.txt
+type:printf '\n[profiles.late]\n' >> '$KUKKA_CONFIG'
+enter
+wait:1.5
+options:$tmp/general-late.txt
+quit
+STEPS
+grep -q '^tabs: General, ' "$tmp/general.txt" || fail "General is not the first Settings tab: $(head -1 "$tmp/general.txt")"
+option "$tmp/general.txt" default_profile | grep -qx '  choices: None' \
+  || fail "no profiles: the chooser is not only None: $(option "$tmp/general.txt" default_profile)"
+option "$tmp/general.txt" default_profile | grep -qF '[profiles.work]' \
+  || fail "no profiles: the note lacks the example table: $(option "$tmp/general.txt" default_profile)"
+grep '^editors: ' "$tmp/general.txt" | grep -q 'Vim.*Nano' || fail "editors: $(grep '^editors: ' "$tmp/general.txt")"
+option "$tmp/general-late.txt" default_profile | grep -qx '  choices: None, late' \
+  || fail "a profile added to the file did not show: $(option "$tmp/general-late.txt" default_profile)"
+echo "checks: settings without profiles ok"
+
+# Profile choosers with profiles: the value of the file is selected; a profile is written,
+# None removes the key. The same chooser is on the Hotkey Window tab.
+cat > "$KUKKA_CONFIG" <<TOML
+default_profile = "work"
+
+[hotkey]
+profile = "home"
+
+[profiles.home]
+
+[profiles.work]
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:
+wait:0.5
+options:$tmp/profiles.txt
+settings:hotkey
+wait:0.5
+options:$tmp/profiles-hotkey.txt
+setconfig:default_profile="home"
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/profiles-home.toml'
+enter
+wait:0.5
+setconfig:default_profile=
+wait:0.5
+quit
+STEPS
+option "$tmp/profiles.txt" default_profile | grep -q 'value "work" missing false' \
+  || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
+option "$tmp/profiles.txt" default_profile | grep -qx '  choices: None, home, work' \
+  || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
+option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -q 'value "home" missing false' \
+  || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
+option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -qx '  choices: None, home, work' \
+  || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
+grep -qx 'default_profile = "home"' "$tmp/profiles-home.toml" \
+  || fail "selecting home did not write it: $(cat "$tmp/profiles-home.toml")"
+if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+echo "checks: profile choosers ok"
+
+# A profile that does not exist: the banner shows, the chooser has it as "(Missing)", and
+# None removes the key and the banner. A hotkey that has no key on a US layout: Settings
+# says why it does not work.
+cat > "$KUKKA_CONFIG" <<TOML
+default_profile = "Petrus"
+
+[hotkey]
+shortcut = "ctrl+§"
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:
+wait:0.5
+options:$tmp/missing.txt
+problem:$tmp/missing-problem.txt
+setconfig:default_profile=
+wait:0.8
+problem:$tmp/missing-fixed.txt
+quit
+STEPS
+option "$tmp/missing.txt" default_profile | grep -q 'value "Petrus" missing true' \
+  || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
+option "$tmp/missing.txt" default_profile | grep -qx '  choices: None, Petrus (Missing)' \
+  || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
+grep -q '^problem: .*Petrus' "$tmp/missing-problem.txt" || fail "no banner for the missing profile: $(cat "$tmp/missing-problem.txt")"
+grep -q '^problem: nil' "$tmp/missing-fixed.txt" || fail "the banner stayed after None: $(cat "$tmp/missing-fixed.txt")"
+if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+grep -q '^hotkey problem: ctrl+§ is not a key that macOS can register' "$tmp/missing.txt" \
+  || fail "no hotkey problem for ctrl+§: $(grep '^hotkey problem' "$tmp/missing.txt")"
+echo "checks: missing profile and hotkey problem ok"
+
+# A `terminal.command` that cannot start: the pane runs the login shell and the banner
+# says why.
+cat > "$KUKKA_CONFIG" <<TOML
+[terminal]
+command = ["/no/such/program"]
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+type:clear; echo "sum:\$((40+2))"
+enter
+wait:0.5
+ax:$tmp/ax.txt
+problem:$tmp/command-problem.txt
+quit
+STEPS
+screen | grep -q 'sum:42' || fail "no shell with a bad terminal.command: $(screen | tr '\n' ' ')"
+grep -q '^problem: .*/no/such/program' "$tmp/command-problem.txt" \
+  || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
+grep -q '^banners: \[true' "$tmp/command-problem.txt" \
+  || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
+echo "checks: bad terminal.command ok"
+
+# A command that is only in the `PATH` of `terminal.env` starts.
+mkdir "$tmp/bin"
+printf '#!/bin/sh\nKUKKA_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/kukka-check-shell"
+chmod +x "$tmp/bin/kukka-check-shell"
+cat > "$KUKKA_CONFIG" <<TOML
+[terminal]
+command = ["kukka-check-shell"]
+env = { PATH = "$tmp/bin:/usr/bin:/bin" }
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+type:clear; echo "\$KUKKA_CHECK:\$((40+2))"
+enter
+wait:0.5
+ax:$tmp/ax.txt
+problem:$tmp/env-problem.txt
+quit
+STEPS
+screen | grep -q 'via-env:42' || fail "the command in terminal.env's PATH did not start: $(screen | tr '\n' ' ')"
+grep -q '^problem: nil' "$tmp/env-problem.txt" || fail "banner with a command in terminal.env's PATH: $(cat "$tmp/env-problem.txt")"
+echo "checks: command through terminal.env ok"
+
+# "Open Config File" runs `links.editor` when it is set (here a copy stands in for an editor).
+cat > "$KUKKA_CONFIG" <<TOML
+[links]
+editor = "/bin/cp {path} $tmp/opened.toml"
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1
+core:open_config
+wait:1
+quit
+STEPS
+cmp -s "$KUKKA_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
+echo "checks: open config with links.editor ok"
