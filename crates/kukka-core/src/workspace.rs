@@ -2825,6 +2825,12 @@ mod tests {
         };
         let chord: KeyChord = "f5".parse().unwrap();
         assert_eq!(ws.shortcut_owner(&chord), Some(Action::Copy));
+        // The default shortcut of New Tab on this platform, which the file must unbind.
+        let default = if cfg!(target_os = "macos") {
+            "super+t"
+        } else {
+            "ctrl+shift+t"
+        };
 
         ws.set_shortcut(Action::NewTab, Some(chord)).unwrap();
 
@@ -2833,7 +2839,7 @@ mod tests {
         assert!(new_tab(&ws).is_overridden());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "# mine\n[keybindings]\n\"ctrl+shift+t\" = \"unbind\"\nf5 = \"new_tab\"\n"
+            format!("# mine\n[keybindings]\n\"{default}\" = \"unbind\"\nf5 = \"new_tab\"\n")
         );
         assert!(
             ws.poll_events()

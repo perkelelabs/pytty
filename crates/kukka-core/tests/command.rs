@@ -207,12 +207,10 @@ fn a_profile_command_is_checked_too() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_goes_away_after_the_check_falls_back_too() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = temp_path("gone");
     let program = dir.join("shell");
-    std::fs::copy("/bin/sh", &program).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A link, not a copy: macOS kills a copy of a system program when it starts.
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let mut config = Config::default();
     config.terminal.command = vec![program.to_string_lossy().into_owned()];
     let mut h = Harness::new(config);
