@@ -9,6 +9,8 @@ import KukkaCore
 ///   action:<selector>   send an action through the responder chain (action:toggleTabBar:)
 ///   type:<text>         key events for each character, typed literally
 ///   enter               press Return
+///   escape              press Escape in the visible Find in All Panes panel, else in the
+///                       visible command palette, else in the terminal window
 ///   ctrl:<letter>       a control key through the real key path (ctrl:c interrupts)
 ///   ime:<text>          set IME marked text (preedit), as an input method would
 ///   commit:<text>       commit IME text (insertText), ending the composition
@@ -38,6 +40,7 @@ import KukkaCore
 ///                       instead)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
+///   searches:<path>     every pane with a search (Find or Find in All Panes) and its matches
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
 ///   corefocus           tell the core every window has focus (cursor blink, focus reports)
 ///                       without making any window key
@@ -180,6 +183,9 @@ enum DebugAutomation {
             type(arg)
         case "enter":
             type("\n")
+        case "escape":
+            let panels = [windows.globalFind.window, AppDelegate.shared.palette.window]
+            type("\u{1b}", in: panels.compactMap { $0 }.first(where: \.isVisible))
         case "ctrl":
             ctrl(arg)
         case "ime":
@@ -293,6 +299,10 @@ enum DebugAutomation {
                     + " controller \(w.windowController.map { "\(Swift.type(of: $0))" } ?? "-") title \(w.title.debugDescription)"
             }.joined(separator: "\n")
             try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "searches":
+            // The core's searches, which the panes highlight (a snapshot can lag in a VM).
+            let out = windows.core.searchResults().map { "pane \($0.pane.raw) matches \($0.count)\n" }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "notifications":
             try? windows.attention.smokeLog.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "ax":
@@ -387,13 +397,13 @@ enum DebugAutomation {
         return Int(count)
     }
 
-    private static func type(_ text: String) {
-        guard let window = targetWindow else { return }
+    private static func type(_ text: String, in panel: NSWindow? = nil) {
+        guard let window = panel ?? targetWindow else { return }
         for ch in text {
             let isReturn = ch == "\n"
             let s = isReturn ? "\r" : String(ch)
-            // Return and Delete (DEL) as their keys; anything else as text.
-            let keyCode: UInt16 = isReturn ? 0x24 : ch == "\u{7f}" ? 0x33 : 0xFFFF
+            // Return, Delete (DEL) and Escape as their keys; anything else as text.
+            let keyCode: UInt16 = isReturn ? 0x24 : ch == "\u{7f}" ? 0x33 : ch == "\u{1b}" ? 0x35 : 0xFFFF
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 guard let event = NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

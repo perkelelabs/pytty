@@ -391,14 +391,17 @@ runs with `open`.
 The agent environment has no Screen Recording permission, so `screencapture` fails. Debug
 builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`): `core:<id>`
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
-`ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
+`escape` (to the visible Find in All Panes panel, else the visible command palette, else the
+terminal window), `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
 `drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
 `wheel:<lines>`, `native:tabout|merge|tofront` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
-(the app captures its own window, no permission needed), `layout:<txt>` (core windows and
+(the app captures its own window, no permission needed; in a busy VM the capture can show
+a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order), `notifications:<txt>` (what would have been posted or
 opened; smoke runs never post, nor open a URL or file in its default app), `ax:<txt>` (the
-focused pane's accessibility attributes),
+focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
+match count),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
