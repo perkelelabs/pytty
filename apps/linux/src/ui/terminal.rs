@@ -700,6 +700,12 @@ impl TerminalWidget {
                     let imp = term.imp();
                     imp.trim.take();
                     if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
+                        let (width, height) = imp.size_px.get();
+                        log::debug!(
+                            "trim timer fires: pane {} {width}x{height}, dmabuf {}",
+                            imp.pane.get().map_or(0, PaneId::get),
+                            renderer.is_dmabuf()
+                        );
                         renderer.trim();
                     }
                 }

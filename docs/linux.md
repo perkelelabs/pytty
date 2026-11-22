@@ -24,6 +24,7 @@ config; GTK mirrors it:
 | File | What |
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
+| `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/shell.rs` | POSIX quoting for dropped file paths |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
@@ -428,6 +429,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
   old frames within about 0.4 s, so after 1 s only the shown frame is held. The timer holds
   the pane weakly, does not render or draw, and does not run again until the next render.
+  `KUKKA_LOG=debug` shows each trim and what GTK holds at that time (see "Debug log").
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
   drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
@@ -718,6 +720,62 @@ only new findings. When you fix an item, remove its checks from that file.
   `appstream-screenshots-not-mirrored-in-ostree`): the AppStream metainfo needs
   `<screenshots>` with publicly hosted images.
 - **Release metadata**: maintainer contact for the deb (left out on purpose so far).
+
+## Debug log
+
+The Rust crates write diagnostic records with the `log` macros. By default kukka has no
+logger: the records go nowhere and the macros cost almost nothing. Set `KUKKA_LOG` to
+`error`, `warn`, `info`, `debug` or `trace` (any letter case) to write the records to
+stderr, one line for each record:
+
+```
+kukka 1.819 DEBUG kukka_linux::ui::terminal: trim timer fires: pane 1 912x552, dmabuf false
+```
+
+The number is the time in seconds since kukka started. The logger shows only the records
+of kukka's crates (targets that start with `kukka`), because wgpu and naga write too many
+lines at `debug`. An empty value or `off` sets no logger. A different value writes one
+line to stderr and sets no logger. `scripts/linux.sh` gives `KUKKA_LOG` to the container,
+for example `KUKKA_LOG=debug just screenshot tour`.
+
+Lines about the dmabuf pool (see "Trim" in "Terminal pane"). `#<n>` is the number of the
+pool, unique in the process. A pane gets a new pool when it gets a new renderer. Buffer ids
+are counted for each pool. `<w>x<h>` is the size of the frames in device pixels.
+
+| Level | Line | Shows |
+|---|---|---|
+| `debug` | `trim timer fires: pane <id> <w>x<h>, dmabuf <true\|false>` | The trim timer of a pane ran (frontend) |
+| `debug` | `dmabuf pool #<n> <w>x<h> trim: 4 buffers, 2 held [3, 4], current 4 held, 1 free, 3 remain` | What one trim found and kept. It shows also when the trim drops nothing |
+| `debug` | `dmabuf pool #<n> <w>x<h> grows to <k> buffers`, `... shrinks to <k> buffers` | The pool made or dropped a buffer |
+| `warn` | `dmabuf pool #<n> <w>x<h>: all dmabufs in use, overwriting one GTK may still show` | GTK holds all buffers |
+| `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: renders into <id>, held [...], <k> buffers` | One line for each frame |
+| `trace` | `GTK releases dmabuf <id> (<w>x<h>)` | GTK called the release callback of a texture (frontend) |
+| `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: GTK released <id>` | The pool got the release, before the next frame or trim |
+
+"Held" buffers are the buffers that GTK did not release. GTK releases a texture when the
+compositor sends `wl_buffer.release` for it. The trim keeps the held buffers, the current
+frame and one spare. Thus, if a trim line shows `4 remain` with 3 or 4 held, GTK or the
+compositor keeps the old frames. If no trim line shows for a pane, its timer did not run.
+
+The installed Flatpak:
+
+```
+flatpak override --user --env=KUKKA_LOG=debug dev.kukka.Kukka
+```
+
+Then quit kukka (close all windows) and start it again. A kukka that runs keeps its
+environment: a new start only opens a window in it. When GNOME starts kukka, the user
+journal gets its stderr, with the identifier `kukka`:
+
+```
+journalctl --user -t kukka -f
+```
+
+To stop the log, remove the variable and restart kukka:
+
+```
+flatpak override --user --unset-env=KUKKA_LOG dev.kukka.Kukka
+```
 
 ## Verification
 

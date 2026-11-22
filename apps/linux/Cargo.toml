@@ -13,6 +13,9 @@ rust-version.workspace = true
 name = "kukka-linux"
 path = "src/main.rs"
 
+[dependencies]
+log = "0.4"
+
 # Everything that touches GTK lives in `src/ui` and only builds on Linux, so a plain
 # `cargo build --workspace` on macOS keeps working. Layout, actions and keybindings come from
 # kukka-core; the frontend mirrors them.

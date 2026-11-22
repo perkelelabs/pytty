@@ -1807,6 +1807,7 @@ dependencies = [
  "kukka-ipc",
  "kukka-render",
  "libadwaita",
+ "log",
 ]
 
 [[package]]

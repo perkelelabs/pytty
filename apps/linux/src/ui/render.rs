@@ -117,6 +117,12 @@ impl PaneRenderer {
                         .set_stride(0, dmabuf.stride)
                         .set_offset(0, dmabuf.offset)
                         .build_with_release_func(move || {
+                            log::trace!(
+                                "GTK releases dmabuf {} ({}x{})",
+                                dmabuf.id,
+                                dmabuf.width,
+                                dmabuf.height
+                            );
                             released.lock().expect("not poisoned").push(dmabuf.id)
                         })
                 }

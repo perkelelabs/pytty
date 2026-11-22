@@ -230,6 +230,7 @@ volume is a full build. Remove the volume with `docker volume rm` when the branc
 | Build the Linux app | `scripts/linux.sh build` |
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
+| Debug log of the app (stderr, [linux.md](linux.md#debug-log)) | `KUKKA_LOG=debug scripts/linux.sh screenshot tour` |
 | Any cargo command | `scripts/linux.sh cargo clippy -p kukka-linux --all-targets` |
 | Shell in the container | `scripts/linux.sh shell` |
 | Native packages (+ install test) | `scripts/linux.sh package [rpm\|deb\|flatpak]` -> `build/linux/packages/` |

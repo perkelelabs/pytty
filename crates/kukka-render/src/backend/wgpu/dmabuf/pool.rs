@@ -7,6 +7,8 @@
 //! for [`IDLE_FRAMES`] frames goes, and [`Pool::trim`] (for a pane that stopped rendering)
 //! keeps only one free buffer.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 /// GTK shows one frame while the next is rendered; a slow compositor can hold one or two
 /// more for a moment.
 const MAX_BUFFERS: usize = 4;
@@ -28,6 +30,8 @@ pub(super) struct Slot<B> {
 }
 
 pub(super) struct Pool<B> {
+    /// Unique in the process: tells the panes apart in the log.
+    id: u64,
     slots: Vec<Slot<B>>,
     width: u32,
     height: u32,
@@ -43,7 +47,9 @@ pub(super) struct Pool<B> {
 impl<B> Pool<B> {
     /// A pool for `width` x `height` frames that starts with `first`.
     pub fn new(width: u32, height: u32, first: B) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let mut pool = Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             slots: Vec::new(),
             width,
             height,
@@ -76,7 +82,10 @@ impl<B> Pool<B> {
             None => {
                 if self.slots.len() >= MAX_BUFFERS {
                     // GTK holds everything: replace a buffer rather than stall.
-                    log::warn!("all dmabufs in use, overwriting one GTK may still show");
+                    log::warn!(
+                        "{}: all dmabufs in use, overwriting one GTK may still show",
+                        self.name()
+                    );
                     let oldest = self
                         .slots
                         .iter()
@@ -88,12 +97,7 @@ impl<B> Pool<B> {
                 let count = self.slots.len();
                 self.push(create(self.width, self.height)?);
                 if self.slots.len() > count {
-                    log::debug!(
-                        "dmabuf pool grows to {} buffers ({}x{})",
-                        self.slots.len(),
-                        self.width,
-                        self.height
-                    );
+                    log::debug!("{} grows to {} buffers", self.name(), self.slots.len());
                 }
                 self.slots.len() - 1
             }
@@ -104,6 +108,12 @@ impl<B> Pool<B> {
         self.pending = Some(id);
         let frames = self.frames;
         self.retain_free(|s| frames - s.last_used < IDLE_FRAMES);
+        log::trace!(
+            "{} frame {frames}: renders into {id}, held {:?}, {} buffers",
+            self.name(),
+            self.held(),
+            self.slots.len()
+        );
         Ok(self.slots.iter().find(|s| s.id == id).expect("just used"))
     }
 
@@ -128,12 +138,15 @@ impl<B> Pool<B> {
         if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
             slot.held = false;
         }
+        log::trace!("{} frame {}: GTK released {id}", self.name(), self.frames);
         self.retain_free(|_| true);
     }
 
     /// Lets go of every free buffer but the one rendered into last: a pane that stopped
     /// rendering keeps the frame GTK shows and a spare, so its next frame creates nothing.
     pub fn trim(&mut self) {
+        let count = self.slots.len();
+        let free = self.slots.iter().filter(|s| self.is_free(s)).count();
         let spare = self
             .slots
             .iter()
@@ -141,6 +154,15 @@ impl<B> Pool<B> {
             .max_by_key(|s| s.last_used)
             .map(|s| s.id);
         self.retain_free(|s| Some(s.id) == spare);
+        // Also when it drops nothing: it shows whether the trim runs and what GTK holds.
+        log::debug!(
+            "{} trim: {count} buffers, {} held {:?}, {}, {free} free, {} remain",
+            self.name(),
+            self.held().len(),
+            self.held(),
+            self.describe_current(),
+            self.slots.len()
+        );
     }
 
     /// Bytes of the buffers that exist, each at its own size.
@@ -158,6 +180,25 @@ impl<B> Pool<B> {
             && (slot.width, slot.height) == (self.width, self.height)
     }
 
+    /// How the log names the pool, as in `dmabuf pool #3 1200x800`.
+    fn name(&self) -> String {
+        format!("dmabuf pool #{} {}x{}", self.id, self.width, self.height)
+    }
+
+    /// Ids of the buffers GTK holds.
+    fn held(&self) -> Vec<u64> {
+        self.slots.iter().filter(|s| s.held).map(|s| s.id).collect()
+    }
+
+    /// `current 4 held`, `current 4 not held` or `no current`.
+    fn describe_current(&self) -> String {
+        match self.slots.iter().find(|s| Some(s.id) == self.current) {
+            Some(slot) if slot.held => format!("current {} held", slot.id),
+            Some(slot) => format!("current {} not held", slot.id),
+            None => "no current".to_string(),
+        }
+    }
+
     /// Drops the buffers nobody uses that are of an old size or that `keep` rejects. The
     /// buffer being rendered into is the one used last, so `keep` decides on it too.
     fn retain_free(&mut self, keep: impl Fn(&Slot<B>) -> bool) {
@@ -167,7 +208,7 @@ impl<B> Pool<B> {
             s.held || Some(s.id) == current || ((s.width, s.height) == size && keep(s))
         });
         if self.slots.len() < count {
-            log::debug!("dmabuf pool shrinks to {} buffers", self.slots.len());
+            log::debug!("{} shrinks to {} buffers", self.name(), self.slots.len());
         }
     }
 
@@ -372,6 +413,12 @@ mod tests {
         assert_eq!(pane.len(), 2);
         pane.frame(2);
         assert!(pane.pool.slots.iter().all(|s| s.width == W * 2));
+    }
+
+    #[test]
+    fn each_pool_has_its_own_id_for_the_log() {
+        let (a, b) = (Pool::new(W, H, ()), Pool::new(W, H, ()));
+        assert_ne!(a.id, b.id);
     }
 
     #[test]
