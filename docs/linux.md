@@ -802,11 +802,15 @@ flatpak override --user --env=KUKKA_LOG=debug dev.kukka.Kukka
 
 Then quit kukka (close all windows) and start it again. A kukka that runs keeps its
 environment: a new start only opens a window in it. When GNOME starts kukka, the user
-journal gets its stderr, with the identifier `kukka`:
+journal gets its stderr. The logger lines have the identifier `dev.kukka.Kukka` (the
+Flatpak app id):
 
 ```
-journalctl --user -t kukka -f
+journalctl --user -t dev.kukka.Kukka -f
 ```
+
+Or select the lines of one process with `journalctl --user _PID=<pid>`. Only the GLib
+messages of kukka (for example `g_warning`) have the identifier `kukka`.
 
 To stop the log, remove the variable and restart kukka:
 
