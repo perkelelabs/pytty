@@ -453,8 +453,8 @@ EOF
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
 directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
 interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
-not come back), the profile choosers and the hotkey problem of Settings (`options:`), and a
-`terminal.command` that cannot start.
+not come back), the profile choosers and the hotkey problem of Settings (`options:`), the
+editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.

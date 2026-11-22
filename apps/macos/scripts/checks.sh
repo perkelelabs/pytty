@@ -353,3 +353,61 @@ quit
 STEPS
 cmp -s "$KUKKA_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
 echo "checks: open config with links.editor ok"
+
+# The editor chooser through its controls ("Choose…" without the Open panel): Vim writes its
+# command and editor_in_terminal, System Default removes both, a command that cannot run is
+# not written, and a chosen /usr/bin/vim gives Vim's arguments.
+vim_args="'+call cursor({line},{column})' {path}"
+: > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:links
+wait:0.5
+pick:Vim
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/editor-vim.toml'
+enter
+wait:0.5
+pick:System Default
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/editor-default.toml'
+enter
+wait:0.5
+pick:Custom Command
+wait:0.5
+field:nosuch {path}
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/editor-nosuch.toml'
+enter
+wait:0.5
+choose:/usr/bin/vim
+wait:0.5
+quit
+STEPS
+grep -qxF "editor = \"vim $vim_args\"" "$tmp/editor-vim.toml" && grep -qx 'editor_in_terminal = true' "$tmp/editor-vim.toml" \
+  || fail "selecting Vim: $(cat "$tmp/editor-vim.toml")"
+if grep -q '^editor' "$tmp/editor-default.toml"; then fail "System Default kept: $(cat "$tmp/editor-default.toml")"; fi
+if grep -q '^editor' "$tmp/editor-nosuch.toml"; then fail "a missing program was written: $(cat "$tmp/editor-nosuch.toml")"; fi
+grep -qxF "editor = \"/usr/bin/vim $vim_args\"" "$KUKKA_CONFIG" || fail "choosing /usr/bin/vim: $(cat "$KUKKA_CONFIG")"
+echo "checks: editor chooser ok"
+
+# The shortcut recorder: keys are written, Escape cancels, Delete turns the hotkey off.
+: > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:hotkey
+wait:0.5
+record:ctrl+alt+k
+wait:0.5
+record:escape
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/recorder-k.toml'
+enter
+wait:0.5
+record:backspace
+wait:0.5
+quit
+STEPS
+grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctrl+alt+k: $(cat "$tmp/recorder-k.toml")"
+grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
+echo "checks: shortcut recorder ok"
