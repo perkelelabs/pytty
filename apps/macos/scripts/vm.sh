@@ -86,6 +86,8 @@ gui="sudo -n launchctl asuser 501 sudo -n -u admin env HOME=/Users/admin USER=ad
 # unchanged. Only what the GUI scripts need goes in: the bundle, the scripts, the fixtures.
 guest_app=$repo/target/macos/app/$config/Kukka.app
 echo "vm: syncing $(basename "$(dirname "$app")")/Kukka.app to $VM ($IP)"
+# The repo's path is the host user's (/Users/<name>/...), which admin cannot create.
+ssh_vm "[ -w '$repo' ] || { sudo -n mkdir -p '$repo' && sudo -n chown admin '$repo'; }"
 ssh_vm "mkdir -p '$guest_app' '$repo/apps/macos' '$repo/crates/kukka-core/tests' '$repo/target/macos/vm'"
 rsync_vm --delete "$app/" "admin@$IP:$guest_app/"
 rsync_vm "$display_tool" "admin@$IP:$display_tool"
