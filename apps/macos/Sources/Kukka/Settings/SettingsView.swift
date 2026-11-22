@@ -102,7 +102,8 @@ private struct OptionRow: View {
             ColorRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_SHORTCUT:
             LabeledContent {
-                ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, string: $0) }
+                // Delete clears: an empty string turns the shortcut off (no key: the default).
+                ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, TOML.quote($0)) }
                     .frame(width: 180, height: 24)
             } label: { label }
         case KUKKA_OPTION_KIND_TEXT where option.key == editorKey:
