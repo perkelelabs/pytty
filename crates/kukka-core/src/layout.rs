@@ -283,7 +283,7 @@ impl Node {
         }
     }
 
-    fn contains(&self, pane: PaneId) -> bool {
+    pub(crate) fn contains(&self, pane: PaneId) -> bool {
         match self {
             Node::Pane(id) => *id == pane,
             Node::Split { first, second, .. } => first.contains(pane) || second.contains(pane),
@@ -392,19 +392,17 @@ impl Node {
         }
     }
 
-    /// Remove the leaf `target`, collapsing its parent split. `None` if this node was the
-    /// leaf itself.
-    fn remove_leaf(self, target: PaneId) -> Option<Node> {
+    /// Keep matching panes, collapsing splits with a single surviving child.
+    pub(crate) fn retain_panes(self, keep: &impl Fn(PaneId) -> bool) -> Option<Node> {
         match self {
-            Node::Pane(id) if id == target => None,
-            Node::Pane(_) => Some(self),
+            Node::Pane(id) => keep(id).then_some(self),
             Node::Split {
                 id,
                 axis,
                 ratio,
                 first,
                 second,
-            } => match (first.remove_leaf(target), second.remove_leaf(target)) {
+            } => match (first.retain_panes(keep), second.retain_panes(keep)) {
                 (Some(first), Some(second)) => Some(Node::Split {
                     id,
                     axis,
@@ -666,7 +664,7 @@ impl Tab {
         }
         let order = self.panes();
         let root = std::mem::replace(&mut self.root, Node::Pane(pane));
-        let Some(root) = root.remove_leaf(pane) else {
+        let Some(root) = root.retain_panes(&|id| id != pane) else {
             return Some(Closed::Tab);
         };
         self.root = root;

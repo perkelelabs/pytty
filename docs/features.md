@@ -17,7 +17,10 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours
 - Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste with
   warnings on multi-line/risky paste, OSC 52 clipboard (write allowed, read asks)
-- Window/session restore
+- Window/session restore. `restore.skip` omits panes by foreground program when saving.
+  A surviving split expands into the empty space. Empty tabs and windows disappear, and
+  a pinned pane left alone in a window becomes a regular tab. If the active tab is
+  omitted, the next surviving tab in manual order is selected, or the last one.
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating

@@ -133,6 +133,7 @@
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
 
 [restore]
+# skip = ["top"]              # foreground program names to omit when saving panes
 # enabled = true              # reopen last session's windows, tabs and splits
 # contents = false            # with each terminal's screen and scrollback (state dir)
 

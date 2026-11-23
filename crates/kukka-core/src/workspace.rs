@@ -2790,6 +2790,72 @@ mod tests {
     }
 
     #[test]
+    fn restore_skips_foreground_programs_and_keeps_surviving_panes() {
+        let dir = std::env::temp_dir().join(format!("kukka-restore-skip-{}", std::process::id()));
+        let (mut ws, _) = workspace_running("read x; exec sleep 120");
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        let other = ws.open_window(None).unwrap();
+        let other_pane = ws.focused_pane(other).unwrap();
+        ws.perform(Action::NewTab, first).unwrap();
+        let split = ws.focused_pane(window).unwrap();
+        ws.perform_id("split:right", split).unwrap();
+        let right = ws.focused_pane(window).unwrap();
+        ws.perform(Action::NewTab, right).unwrap();
+        let last = ws.focused_pane(window).unwrap();
+        // Replace the original shell. Its foreground name at save time controls restore.
+        let run_sleep = |ws: &Workspace, pane| {
+            ws.session(pane).unwrap().write(b"\n");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ws
+                .session(pane)
+                .unwrap()
+                .foreground_process()
+                .is_some_and(|p| p.name == "sleep")
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "sleep did not take the foreground"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for pane in [first, right, other_pane] {
+            run_sleep(&ws, pane);
+        }
+        ws.config.restore.skip = vec!["sleep".into()];
+        let saved = |ws: &Workspace| {
+            ws.save_session(&dir, true).unwrap();
+            let text = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+            toml::from_str::<restore::SavedSession>(&text)
+                .unwrap()
+                .windows
+        };
+        let windows = saved(&ws);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].active_tab, 1);
+        assert_eq!(windows[0].tabs.len(), 2);
+        assert!(windows[0].tabs.iter().all(|tab| tab.nodes.len() == 1));
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "two snapshots and the layout"
+        );
+        ws.set_pane_pinned(right, Some(true)).unwrap();
+        assert!(saved(&ws)[0].pinned.is_none(), "skipped while pinned");
+        ws.set_pane_pinned(right, Some(false)).unwrap();
+        ws.set_pane_pinned(last, Some(true)).unwrap();
+        // Keep only the pin in this window: it becomes a regular tab.
+        run_sleep(&ws, split);
+        let windows = saved(&ws);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].tabs.len(), 1);
+        assert_eq!(windows[0].tabs[0].nodes.len(), 1);
+        assert!(windows[0].pinned.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn saves_on_quit_only_while_restore_is_on() {
         let dir = std::env::temp_dir().join(format!("kukka-quit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

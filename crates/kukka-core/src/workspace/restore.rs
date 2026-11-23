@@ -150,54 +150,10 @@ impl Workspace {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
-        // tmux's tabs are its own to bring back (attach again).
-        let local = |tab: &&Tab| !self.is_tmux_tab(tab.id());
         let windows = self
             .windows
             .iter()
-            .filter_map(|window| {
-                let mut tabs = window.layout.manual_tabs();
-                let active = window.layout.tabs().get(window.layout.active_index())?.id();
-                let active_tab = tabs
-                    .iter()
-                    .copied()
-                    .take_while(|t| t.id() != active)
-                    .filter(local)
-                    .count();
-                tabs.retain(local);
-                (!tabs.is_empty()).then_some((window, tabs, active_tab))
-            })
-            .map(|(window, tabs, active_tab)| SavedWindow {
-                active_tab,
-                font_size: window.font_size,
-                frame: window.frame,
-                pinned: window.layout.pinned().map(|pinned| {
-                    let (cwd, profile, contents) =
-                        self.save_pane_state(pinned.pane, contents, &mut snapshots);
-                    SavedPinned {
-                        edge: pinned.edge.name().to_owned(),
-                        share: pinned.share,
-                        cwd,
-                        profile,
-                        contents,
-                    }
-                }),
-                tabs: tabs
-                    .into_iter()
-                    .map(|tab| {
-                        let mut nodes = Vec::new();
-                        let mut save_pane = |pane: PaneId| {
-                            self.save_pane(pane, tab.focused() == pane, contents, &mut snapshots)
-                        };
-                        save_tree(tab.root(), &mut nodes, &mut save_pane);
-                        SavedTab {
-                            title: tab.title.clone(),
-                            zoomed: tab.is_zoomed(),
-                            nodes,
-                        }
-                    })
-                    .collect(),
-            })
+            .filter_map(|window| self.save_window(window, contents, &mut snapshots))
             .collect();
         let saved = SavedSession {
             version: VERSION,
@@ -212,6 +168,78 @@ impl Workspace {
         std::fs::rename(&temporary, dir.join(STATE_FILE))?;
         // Snapshots of panes that are gone.
         remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
+    }
+
+    fn save_window(
+        &self,
+        window: &Window,
+        contents: bool,
+        snapshots: &mut Vec<(String, Vec<u8>)>,
+    ) -> Option<SavedWindow> {
+        let skip = &self.config.restore.skip;
+        let keep = |pane| {
+            skip.is_empty()
+                || !self
+                    .session(pane)
+                    .and_then(|session| session.foreground_process())
+                    .is_some_and(|process| {
+                        skip.iter().any(|name| program_matches(name, &process.name))
+                    })
+        };
+        let active = window.layout.tabs().get(window.layout.active_index())?.id();
+        let mut tabs = Vec::new();
+        let mut active_tab = 0;
+        for tab in window.layout.manual_tabs() {
+            if tab.id() == active {
+                active_tab = tabs.len();
+            }
+            // tmux's tabs are its own to bring back (attach again).
+            if self.is_tmux_tab(tab.id()) {
+                continue;
+            }
+            let Some(root) = tab.root().clone().retain_panes(&keep) else {
+                continue;
+            };
+            let mut nodes = Vec::new();
+            save_tree(&root, &mut nodes, &mut |pane| {
+                self.save_pane(pane, tab.focused() == pane, contents, snapshots)
+            });
+            tabs.push(SavedTab {
+                title: tab.title.clone(),
+                zoomed: tab.is_zoomed() && root.contains(tab.focused()),
+                nodes,
+            });
+        }
+        let mut pinned = None;
+        if let Some(pin) = window.layout.pinned().filter(|p| keep(p.pane)) {
+            if tabs.is_empty() {
+                // As when closing the last tab, the surviving pinned pane becomes a tab.
+                tabs.push(SavedTab {
+                    title: None,
+                    zoomed: false,
+                    nodes: vec![self.save_pane(pin.pane, true, contents, snapshots)],
+                });
+            } else {
+                let (cwd, profile, contents) = self.save_pane_state(pin.pane, contents, snapshots);
+                pinned = Some(SavedPinned {
+                    edge: pin.edge.name().to_owned(),
+                    share: pin.share,
+                    cwd,
+                    profile,
+                    contents,
+                });
+            }
+        }
+        if tabs.is_empty() {
+            return None;
+        }
+        Some(SavedWindow {
+            active_tab: active_tab.min(tabs.len() - 1),
+            font_size: window.font_size,
+            frame: window.frame,
+            pinned,
+            tabs,
+        })
     }
 
     fn save_pane(
@@ -376,6 +404,24 @@ impl Workspace {
     }
 }
 
+/// Match the foreground executable name reported by the PTY.
+fn program_matches(configured: &str, foreground: &str) -> bool {
+    #[cfg(windows)]
+    {
+        fn stem(name: &str) -> &str {
+            match name.rsplit_once('.') {
+                Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+                _ => name,
+            }
+        }
+        stem(configured).eq_ignore_ascii_case(stem(foreground))
+    }
+    #[cfg(not(windows))]
+    {
+        configured == foreground
+    }
+}
+
 /// `node` in pre-order into `out`, panes described by `save_pane`.
 fn save_tree(
     node: &Node,
@@ -465,6 +511,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn skip_matches_executable_names() {
+        assert!(program_matches("monitor", "monitor"));
+        assert!(!program_matches("mon", "monitor"));
+        assert!(!program_matches("mon*", "monitor"));
+        assert_eq!(program_matches("monitor", "MONITOR.Exe"), cfg!(windows));
     }
 
     #[test]

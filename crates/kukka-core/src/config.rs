@@ -434,6 +434,8 @@ section! {
         enabled: bool = true, "Restore windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";
+        /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept.
+        skip: Vec<String> = Vec::new(), "Skip foreground programs";
     }
 }
 

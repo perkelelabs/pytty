@@ -573,6 +573,7 @@ config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, b
 let restored = ws.restore_on_launch()?;
 if restored.is_empty() { ws.open_window(None)?; }
 for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
+ws.finish_startup()?; // once the initial windows and the scripting server are ready
 // whenever a window moves or resizes
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
 // quit: with each terminal's screen and scrollback when `[restore] contents` (default off);
@@ -581,7 +582,8 @@ ws.save_on_quit()?;
 ```
 
 `save_session(dir, contents)` and `restore_session(dir)` do the same for any directory,
-without looking at the config.
+regardless of `restore.enabled`. Saving checks `restore.skip` against the foreground
+program before recording a pane or capturing its contents.
 
 - `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
   and each tab's split tree in pre-order with every pane's directory
