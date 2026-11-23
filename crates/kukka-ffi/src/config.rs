@@ -34,6 +34,9 @@ pub enum KukkaOptionKind {
     /// of the config, then the name the value gives when no profile has it (`missing`).
     /// Added after `Table`, so the other values keep their numbers.
     Profile,
+    /// Environment variables: the value is an inline table of strings, such as
+    /// `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
+    Environment,
 }
 
 /// One allowed value of a `CHOICE` option. Valid during the callback.
@@ -90,6 +93,7 @@ fn kind(kind: OptionKind) -> (KukkaOptionKind, f64, f64, &'static [Choice]) {
         OptionKind::TextList => (KukkaOptionKind::TextList, 0.0, 0.0, &[]),
         OptionKind::ColorList => (KukkaOptionKind::ColorList, 0.0, 0.0, &[]),
         OptionKind::Table => (KukkaOptionKind::Table, 0.0, 0.0, &[]),
+        OptionKind::Environment => (KukkaOptionKind::Environment, 0.0, 0.0, &[]),
     }
 }
 

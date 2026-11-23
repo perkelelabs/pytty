@@ -106,6 +106,11 @@ typedef enum {
    * Added after `Table`, so the other values keep their numbers.
    */
   KUKKA_OPTION_KIND_PROFILE,
+  /**
+   * Environment variables: the value is an inline table of strings, such as
+   * `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_ENVIRONMENT,
 } KukkaOptionKind;
 
 typedef enum {

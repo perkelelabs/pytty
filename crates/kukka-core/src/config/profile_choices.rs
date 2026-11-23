@@ -18,9 +18,6 @@ pub struct ProfileChoices {
     pub selected: usize,
 }
 
-/// The settings of the example profile that [`ProfileChoices::note`] shows.
-const EXAMPLE_SETTINGS: &str = "cwd = \"~/work\"\nbadge = \"WORK\"";
-
 impl Config {
     /// The chooser for an [`OptionKind::Profile`] option whose value is `value`.
     ///
@@ -61,24 +58,17 @@ impl ProfileChoices {
     }
 
     /// What the user can do when the config has no profiles or the option names a missing
-    /// one; `None` when there is nothing to tell. The first line tells the problem, the
-    /// next lines what to do.
+    /// one, in one short paragraph for below the drop-down; `None` when there is nothing to
+    /// tell. It sends the user to the Profiles page of the settings, where profiles are made.
     pub fn note(&self) -> Option<String> {
-        let example = |name: &str| format!("[profiles.{}]\n{EXAMPLE_SETTINGS}", table_key(name));
         Some(match (&self.missing, self.profiles.is_empty()) {
             (None, false) => return None,
-            (None, true) => format!(
-                "There are no profiles yet.\nTo add one, add a table such as this to the config file:\n{}",
-                example("work")
-            ),
+            (None, true) => "There are no profiles yet. Create one on the Profiles page.".into(),
             (Some(name), false) => format!(
-                "There is no profile “{name}”.\nSelect None or another profile, or add a [profiles.{}] table to the config file.",
-                table_key(name)
+                "There is no profile “{name}”. Select None or another profile, or create it on the Profiles page."
             ),
             (Some(name), true) => format!(
-                "There is no profile “{name}”.\nSelect None, or add a [profiles.{}] table to the config file, such as:\n{}",
-                table_key(name),
-                example(name)
+                "There is no profile “{name}”. Select None, or create it on the Profiles page."
             ),
         })
     }
@@ -99,23 +89,16 @@ mod tests {
     }
 
     #[test]
-    fn no_profiles_offers_none_and_tells_how_to_add_one() {
+    fn no_profiles_offers_none_and_sends_to_the_profiles_page() {
         let choices = choices_of("", "default_profile");
         assert_eq!(choices.labels(), ["None"]);
         assert_eq!(choices.selected, 0);
         assert_eq!(choices.missing, None);
         assert_eq!(choices.value(0), Some(ConfigValue::Unset));
         assert_eq!(choices.value(1), None);
-        let note = choices.note().unwrap();
-        assert!(note.starts_with("There are no profiles yet.\n"), "{note}");
-        assert!(note.contains("\n[profiles.work]\n"), "{note}");
-        // The example is a valid profile.
-        let example = &note[note.find("[profiles.").unwrap()..];
-        assert!(
-            Config::from_toml(example)
-                .unwrap()
-                .profiles
-                .contains_key("work")
+        assert_eq!(
+            choices.note().as_deref(),
+            Some("There are no profiles yet. Create one on the Profiles page.")
         );
     }
 
@@ -143,30 +126,22 @@ mod tests {
         assert_eq!(choices.selected, 2);
         assert_eq!(choices.missing.as_deref(), Some("Petrus"));
         assert_eq!(choices.value(2), None);
-        let note = choices.note().unwrap();
-        assert!(
-            note.starts_with("There is no profile “Petrus”.\n"),
-            "{note}"
+        assert_eq!(
+            choices.note().as_deref(),
+            Some(
+                "There is no profile “Petrus”. Select None or another profile, or create it on the Profiles page."
+            )
         );
-        assert!(note.contains("Select None or another profile"), "{note}");
-        assert!(note.contains("[profiles.Petrus]"), "{note}");
     }
 
     #[test]
-    fn a_missing_profile_without_profiles_shows_an_example() {
+    fn a_missing_profile_without_profiles_offers_none() {
         let choices = choices_of("[hotkey]\nprofile = \"My Work\"\n", "hotkey.profile");
         assert_eq!(choices.labels(), ["None", "My Work (Missing)"]);
         assert_eq!(choices.selected, 1);
-        let note = choices.note().unwrap();
-        // A name that is not a bare TOML key is quoted.
-        assert!(note.contains("[profiles.\"My Work\"]"), "{note}");
-        assert!(note.contains("Select None, or add"), "{note}");
-        let example = &note[note.find("\n[profiles.").unwrap()..];
-        assert!(
-            Config::from_toml(example)
-                .unwrap()
-                .profiles
-                .contains_key("My Work")
+        assert_eq!(
+            choices.note().as_deref(),
+            Some("There is no profile “My Work”. Select None, or create it on the Profiles page.")
         );
     }
 }

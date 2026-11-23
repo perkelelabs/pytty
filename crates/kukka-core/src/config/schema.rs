@@ -39,6 +39,9 @@ pub enum OptionKind {
     ColorList,
     /// A table of string pairs; edited in the file only.
     Table,
+    /// Environment variables: a table of names and values, such as `{ EDITOR = "vim" }`.
+    /// Its value is a [`ConfigValue::Table`].
+    Environment,
 }
 
 /// One allowed value of an [`OptionKind::Choice`].
@@ -88,14 +91,28 @@ impl ConfigValue {
                     .map(|v| v.as_str().map(str::to_owned))
                     .collect::<Option<_>>()?,
             ),
-            V::Datetime(_) | V::InlineTable(_) => return None,
+            V::InlineTable(table) => Self::Table(
+                table
+                    .iter()
+                    .map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned())))
+                    .collect::<Option<_>>()?,
+            ),
+            V::Datetime(_) => return None,
         })
     }
 
-    /// The value as a TOML value for the file; `None` for `Unset` and tables.
+    /// The value as a TOML value for the file (a table as an inline table); `None` for
+    /// `Unset` and an empty table.
     pub(crate) fn to_toml(&self) -> Option<toml_edit::Value> {
         Some(match self {
-            Self::Unset | Self::Table(_) => return None,
+            Self::Unset => return None,
+            Self::Table(pairs) if pairs.is_empty() => return None,
+            Self::Table(pairs) => toml_edit::Value::InlineTable(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), toml_edit::Value::from(v.as_str())))
+                    .collect(),
+            ),
             Self::Bool(b) => (*b).into(),
             Self::Integer(i) => (*i).into(),
             Self::Float(f) => (*f).into(),
@@ -528,12 +545,32 @@ pub(crate) fn validate(kind: OptionKind, value: ConfigValue) -> Result<ConfigVal
                 .try_for_each(|c| check_color(c))
                 .map(|()| value)
         }
+        (OptionKind::Environment, V::Table(pairs)) => check_environment(pairs).map(|()| value),
         (OptionKind::Table, _) => Err("tables are edited in the config file".into()),
+        (OptionKind::Environment, _) => expected("a table of variables"),
         (OptionKind::Bool, _) => expected("true or false"),
         (OptionKind::Integer { .. } | OptionKind::Float { .. }, _) => expected("a number"),
         (OptionKind::TextList | OptionKind::ColorList, _) => expected("a list of strings"),
         _ => expected("a string"),
     }
+}
+
+/// Variable names are not empty, have no `=` and no control character, and are unique.
+fn check_environment(pairs: &[(String, String)]) -> Result<(), String> {
+    for (index, (name, _)) in pairs.iter().enumerate() {
+        if name.is_empty() {
+            return Err("a variable has no name".into());
+        }
+        if name.contains('=') || name.chars().any(char::is_control) {
+            return Err(format!(
+                "`{name}`: a variable name cannot contain `=` or a control character"
+            ));
+        }
+        if pairs[..index].iter().any(|(other, _)| other == name) {
+            return Err(format!("`{name}` is set two times"));
+        }
+    }
+    Ok(())
 }
 
 fn check_color(s: &str) -> Result<(), String> {
@@ -608,5 +645,32 @@ mod tests {
         assert!(validate(OptionKind::Shortcut, "hyper+t".into()).is_err());
         assert!(validate(OptionKind::Table, "x".into()).is_err());
         assert!(validate(OptionKind::Table, ConfigValue::Unset).is_ok());
+    }
+
+    #[test]
+    fn validates_environment_variables() {
+        let env = |pairs: &[(&str, &str)]| {
+            ConfigValue::Table(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            )
+        };
+        let ok = env(&[("EDITOR", "vim"), ("A B", "x = y")]);
+        assert_eq!(validate(OptionKind::Environment, ok.clone()), Ok(ok));
+        assert!(validate(OptionKind::Environment, env(&[("", "x")])).is_err());
+        assert!(validate(OptionKind::Environment, env(&[("A=B", "x")])).is_err());
+        assert!(validate(OptionKind::Environment, env(&[("A\nB", "x")])).is_err());
+        assert!(validate(OptionKind::Environment, env(&[("A", "1"), ("A", "2")])).is_err());
+        assert!(validate(OptionKind::Environment, "A=1".into()).is_err());
+    }
+
+    #[test]
+    fn writes_and_reads_tables_as_inline_tables() {
+        let value = ConfigValue::Table(vec![("EDITOR".into(), "vim".into())]);
+        assert_eq!(value.to_toml().unwrap().to_string(), "{ EDITOR = \"vim\" }");
+        assert_eq!(ConfigValue::parse("{ EDITOR = \"vim\" }").unwrap(), value);
+        assert!(ConfigValue::Table(Vec::new()).to_toml().is_none());
     }
 }

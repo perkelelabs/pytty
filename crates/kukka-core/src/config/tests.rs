@@ -256,7 +256,7 @@ fn profile_options_name_a_profile() {
     let problems = config.diagnostics(Platform::Linux);
     assert_eq!(
         problems[0].message,
-        "no profile named `Petrus`: select another profile in the settings, or add a `[profiles.Petrus]` table"
+        "no profile named `Petrus`: create it on the Profiles page of the settings, or select another profile"
     );
 }
 

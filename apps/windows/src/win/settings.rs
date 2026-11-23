@@ -1061,7 +1061,9 @@ impl Settings {
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
             (OptionKind::Shortcut, BN_CLICKED) => self.start_recording(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
-            (OptionKind::ColorList | OptionKind::Table, BN_CLICKED) => self.open_config_file(),
+            (OptionKind::ColorList | OptionKind::Table | OptionKind::Environment, BN_CLICKED) => {
+                self.open_config_file()
+            }
             (_, EN_KILLFOCUS) => self.commit_text(index),
             _ => {}
         }
@@ -1872,7 +1874,7 @@ fn make_row(
                 )?;
                 (edit, Some(swatch), Vec::new())
             }
-            OptionKind::ColorList | OptionKind::Table => (
+            OptionKind::ColorList | OptionKind::Table | OptionKind::Environment => (
                 create(
                     w!("BUTTON"),
                     "Edit in config file",
@@ -2024,7 +2026,7 @@ fn set_control_value(row: &Row) {
                     SendMessageW(control, CB_SETCURSEL, Some(index), None);
                 }
             }
-            OptionKind::ColorList | OptionKind::Table => {}
+            OptionKind::ColorList | OptionKind::Table | OptionKind::Environment => {}
             OptionKind::Shortcut => {
                 let text = wide(&settings_model::shortcut_label(&row.option));
                 let _ = SetWindowTextW(control, pcwstr(&text));

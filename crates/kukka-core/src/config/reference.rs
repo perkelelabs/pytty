@@ -327,6 +327,7 @@ fn kind_text(kind: OptionKind) -> String {
         OptionKind::TextList => "list of strings".into(),
         OptionKind::ColorList => "list of colours".into(),
         OptionKind::Table => "table".into(),
+        OptionKind::Environment => "table of strings".into(),
     }
 }
 

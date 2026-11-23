@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
-    ConfigWatcher, PaneContext,
+    ConfigWatcher, PaneContext, ProfileRule,
 };
 use crate::layout::{
     LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
@@ -473,6 +473,64 @@ impl Workspace {
     ) -> std::result::Result<(), ConfigError> {
         let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
         let config = file.set(key, value)?;
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// Add an empty profile to the config file and apply it, like
+    /// [`Workspace::set_config`]. See [`ConfigFile::create_profile`]; the fields of a profile
+    /// are options (`Config::profile_options`), set with `set_config`.
+    pub fn create_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.create_profile(name), None, None)
+    }
+
+    /// Add a copy of profile `source` called `name` ([`ConfigFile::duplicate_profile`]).
+    pub fn duplicate_profile(
+        &mut self,
+        source: &str,
+        name: &str,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.duplicate_profile(source, name), None, None)
+    }
+
+    /// Rename profile `old` in the config file and where it names the profile
+    /// ([`ConfigFile::rename_profile`]); the open panes of the profile keep it.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.rename_profile(old, new), Some(old), Some(new))
+    }
+
+    /// Delete profile `name` and the references to it ([`ConfigFile::delete_profile`]);
+    /// its open panes use the default profile.
+    pub fn delete_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.delete_profile(name), Some(name), None)
+    }
+
+    /// Replace the `when` rules of profile `name` ([`ConfigFile::set_profile_rules`]).
+    pub fn set_profile_rules(
+        &mut self,
+        name: &str,
+        rules: &[ProfileRule],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.set_profile_rules(name, rules), None, None)
+    }
+
+    /// Edit the profiles of the config file, give the open panes of profile `old` the
+    /// profile `new` (`None`: the default profile), then apply the new config.
+    fn edit_profiles(
+        &mut self,
+        edit: impl FnOnce(&ConfigFile) -> std::result::Result<Config, ConfigError>,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = edit(file)?;
+        if let Some(old) = old {
+            for pane in self.panes.values_mut() {
+                if pane.profile.as_deref() == Some(old) {
+                    pane.profile = new.map(str::to_owned);
+                }
+            }
+        }
         self.apply_config(Ok(config));
         Ok(())
     }
@@ -2895,6 +2953,41 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             "# mine\n[keybindings]\n"
         );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_panes_follow_a_renamed_or_deleted_profile() {
+        let dir = std::env::temp_dir().join(format!("kukka-rename-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\n[profiles.work]\nbadge = \"WORK\"\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let spawn = SpawnOptions {
+            profile: Some("work".into()),
+            ..SpawnOptions::default()
+        };
+        let window = ws.open_window_with(None, &spawn).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.pane_badge(pane), Some("WORK"));
+
+        ws.rename_profile("work", "office").unwrap();
+
+        assert_eq!(ws.pane_profile(pane), Some("office"));
+        assert_eq!(ws.pane_badge(pane), Some("WORK"));
+        assert!(ws.config().profiles.contains_key("office"));
+
+        ws.delete_profile("office").unwrap();
+
+        assert_eq!(ws.pane_profile(pane), None);
+        assert_eq!(ws.pane_badge(pane), None);
+        assert!(ws.config().profiles.is_empty());
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }

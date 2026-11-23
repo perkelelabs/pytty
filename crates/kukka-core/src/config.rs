@@ -14,6 +14,7 @@ pub(crate) mod file;
 mod link_rules;
 mod private_fs;
 mod profile_choices;
+mod profiles;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -37,6 +38,7 @@ pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use profile_choices::ProfileChoices;
+pub use profiles::{PROFILES_DESCRIPTION, ProfileUses};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
@@ -173,7 +175,7 @@ section! {
         /// Starting directory; `~` is your home (the default).
         cwd: Option<String> = None, "Working directory";
         /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
-        env: BTreeMap<String, String> = BTreeMap::new(), "Environment";
+        env: BTreeMap<String, String> = BTreeMap::new(), "Environment", OptionKind::Environment;
         /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
         scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
         /// Cursor shape.
@@ -774,8 +776,12 @@ impl Config {
         Self::default().options()
     }
 
-    /// One option by dotted key.
+    /// One option by dotted key, also a field of a profile (`profiles.<name>.<field>`, see
+    /// [`Config::profile_options`]).
     pub fn option(&self, key: &str) -> Option<ConfigOption> {
+        if let Some((profile, field)) = profiles::split_key(key) {
+            return self.profile_option(&profile, &field);
+        }
         self.options().into_iter().find(|o| o.key == key)
     }
 
@@ -1064,8 +1070,7 @@ impl Config {
                 out.push(self.diagnostic(
                     keys,
                     format!(
-                        "no profile named `{name}`: select another profile in the settings, or add a `[profiles.{}]` table",
-                        profile_choices::table_key(name)
+                        "no profile named `{name}`: create it on the Profiles page of the settings, or select another profile"
                     ),
                 ));
             }

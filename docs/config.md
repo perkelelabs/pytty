@@ -70,7 +70,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 |---|---|---|---|
 | `command` | list of strings | `[]` | The program that each new terminal starts, then its arguments, one in each item. Each argument goes to the program as it is: no shell splits it at spaces. Empty: your login shell. |
 | `cwd` | string | unset | Starting directory; `~` is your home (the default). |
-| `env` | table | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
+| `env` | table of strings | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
 | `scrollback_mb` | integer, 0 to 65536 | `64` | Scrollback memory budget per session, in MiB; 0 keeps no scrollback. |
 | `cursor_style` | `block`, `bar`, `underline` | `"block"` | Cursor shape. |
 | `cursor_blink` | bool | `false` | Blink the cursor. |

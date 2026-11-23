@@ -1182,11 +1182,13 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
                 "scheme pickers, list editors, profile pickers and shortcut rows are built separately"
             )
         }
-        OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
-            .title(option.title)
-            .subtitle(format!("{} Edit in the configuration file.", option.help))
-            .build()
-            .upcast(),
+        OptionKind::ColorList | OptionKind::Table | OptionKind::Environment => {
+            adw::ActionRow::builder()
+                .title(option.title)
+                .subtitle(format!("{} Edit in the configuration file.", option.help))
+                .build()
+                .upcast()
+        }
     }
 }
 

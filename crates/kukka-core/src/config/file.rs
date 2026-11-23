@@ -60,13 +60,17 @@ impl ConfigFile {
         write_atomically(&self.path, TEMPLATE)
     }
 
-    /// Set one option (`font.size`, `theme.dark`...) in the file, keeping its comments and
+    /// Set one option (`font.size`, `theme.dark`, a field of a profile such as
+    /// `profiles.work.cwd`...) in the file, keeping its comments and
     /// formatting; [`ConfigValue::Unset`] removes the key, restoring the default. A missing
     /// file is created from the commented template first. The value is checked against the
     /// schema (a colour scheme or a profile that it names must exist) and the whole file must
     /// still load; nothing is written otherwise. Returns the new config; apply it directly,
     /// the watcher will not report this write.
     pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
+        if let Some((profile, field)) = super::profiles::split_key(key) {
+            return self.set_profile_field(key, &profile, &field, value.into());
+        }
         let invalid = |message: String| ConfigError::Invalid {
             key: key.to_owned(),
             message,
@@ -75,12 +79,7 @@ impl ConfigFile {
             .into_iter()
             .find(|o| o.key == key)
             .ok_or_else(|| invalid("no such option".into()))?;
-        let value = validate(option.kind, value.into()).map_err(invalid)?;
-        if option.kind == OptionKind::ColorScheme
-            && let Some(name) = value.as_str()
-        {
-            schemes::find_scheme(name, Some(&self.themes_dir())).map_err(invalid)?;
-        }
+        let value = self.checked(option.kind, value.into()).map_err(invalid)?;
 
         let keys: Vec<&str> = key.split('.').collect();
         self.edit_document(|doc| {
@@ -125,9 +124,24 @@ impl ConfigFile {
         })
     }
 
+    /// `value` checked against `kind`: a colour scheme that it names must exist.
+    pub(super) fn checked(
+        &self,
+        kind: OptionKind,
+        value: ConfigValue,
+    ) -> Result<ConfigValue, String> {
+        let value = validate(kind, value)?;
+        if kind == OptionKind::ColorScheme
+            && let Some(name) = value.as_str()
+        {
+            schemes::find_scheme(name, Some(&self.themes_dir()))?;
+        }
+        Ok(value)
+    }
+
     /// Read the file (the template when it is missing), change it with `change`, check that
     /// it loads, and write it.
-    fn edit_document(
+    pub(super) fn edit_document(
         &self,
         change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError>,
     ) -> Result<Config, ConfigError> {
@@ -466,7 +480,7 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Appearance;
 
@@ -622,21 +636,7 @@ mod tests {
             if option.kind == OptionKind::Table {
                 continue;
             }
-            // A value other than the default where possible, so the write is observable.
-            let value = match option.kind {
-                OptionKind::Bool => ConfigValue::Bool(option.default != ConfigValue::Bool(true)),
-                OptionKind::Integer { min, .. } => ConfigValue::Integer(min),
-                OptionKind::Float { max, .. } => ConfigValue::Float(max),
-                OptionKind::Choice(choices) => ConfigValue::from(choices[choices.len() - 1].value),
-                OptionKind::Color => "#123456".into(),
-                OptionKind::ColorList => ConfigValue::List(vec!["#010203".into(); 16]),
-                OptionKind::ColorScheme => "solarized-light".into(),
-                OptionKind::Shortcut => "ctrl+shift+f12".into(),
-                OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
-                OptionKind::Profile => "work".into(),
-                OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
-                OptionKind::Table => unreachable!(),
-            };
+            let value = other_value(&option);
             let config = file
                 .set(&option.key, value.clone())
                 .unwrap_or_else(|e| panic!("{}: {e}", option.key));
@@ -662,6 +662,26 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value of the kind of `option` other than its default where possible, so that a
+    /// write is observable.
+    pub(crate) fn other_value(option: &crate::config::ConfigOption) -> ConfigValue {
+        match option.kind {
+            OptionKind::Bool => ConfigValue::Bool(option.default != ConfigValue::Bool(true)),
+            OptionKind::Integer { min, .. } => ConfigValue::Integer(min),
+            OptionKind::Float { max, .. } => ConfigValue::Float(max),
+            OptionKind::Choice(choices) => ConfigValue::from(choices[choices.len() - 1].value),
+            OptionKind::Color => "#123456".into(),
+            OptionKind::ColorList => ConfigValue::List(vec!["#010203".into(); 16]),
+            OptionKind::ColorScheme => "solarized-light".into(),
+            OptionKind::Shortcut => "ctrl+shift+f12".into(),
+            OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
+            OptionKind::Profile => "work".into(),
+            OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
+            OptionKind::Environment => ConfigValue::Table(vec![("A".into(), "b c".into())]),
+            OptionKind::Table => ConfigValue::Table(vec![("1".into(), "#010203".into())]),
+        }
     }
 
     /// Wine (on macOS) delivers no directory change notifications.
