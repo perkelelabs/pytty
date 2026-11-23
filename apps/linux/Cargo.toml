@@ -29,6 +29,7 @@ adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "gtk4"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
 gtk4-layer-shell = "0.8.1"
+libc = "0.2.191"
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
 # binary as `kukka`, the desktop file (D-Bus activatable), its D-Bus service, AppStream

@@ -14,6 +14,7 @@
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
 //! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
+//! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
 //! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
@@ -187,6 +188,13 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 for window in app.kukka_windows() {
                     window.close();
                 }
+            }
+            "sigterm" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                // SAFETY: a signal to this process; the app handles it in the main loop.
+                unsafe { libc::kill(std::process::id() as libc::pid_t, libc::SIGTERM) };
             }
             "window-state" => match arg {
                 "maximize" => win.maximize(),

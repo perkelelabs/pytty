@@ -110,6 +110,7 @@ mod imp {
             self.parent_startup();
             let obj = self.obj();
             obj.setup_actions();
+            quit_on_signals();
             if let Some(display) = gdk::Display::default() {
                 let theme = gtk::IconTheme::for_display(&display);
                 theme.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
@@ -166,6 +167,35 @@ glib::wrapper! {
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
+// GLib's signal source (the glib crate has no binding for it since 0.22).
+unsafe extern "C" {
+    fn g_unix_signal_add(
+        signum: std::ffi::c_int,
+        handler: unsafe extern "C" fn(glib::ffi::gpointer) -> glib::ffi::gboolean,
+        user_data: glib::ffi::gpointer,
+    ) -> std::ffi::c_uint;
+}
+
+/// The end of the desktop session (logout, shutdown) and `kill` send SIGTERM; SIGHUP and
+/// SIGINT come from the terminal that started kukka. Each one quits without a question, so
+/// the session is saved. A second signal ends the process at once.
+fn quit_on_signals() {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: a plain C callback without data. GLib's own signal handler only wakes the
+        // main loop; `quit_on_signal` runs in the main loop on this thread.
+        unsafe { g_unix_signal_add(signal, quit_on_signal, std::ptr::null_mut()) };
+    }
+}
+
+/// Runs in the main loop after a signal. Returns false: the source goes, and with it
+/// GLib's handler for the signal.
+unsafe extern "C" fn quit_on_signal(_: glib::ffi::gpointer) -> glib::ffi::gboolean {
+    if let Some(app) = KukkaApplication::get() {
+        app.quit();
+    }
+    glib::ffi::GFALSE
+}
+
 fn system_appearance(style: &adw::StyleManager) -> Appearance {
     if style.is_dark() {
         Appearance::Dark
@@ -192,6 +222,8 @@ impl KukkaApplication {
     pub fn new() -> Self {
         glib::Object::builder()
             .property("application-id", APP_ID)
+            // GTK before 4.20 quits at the end of the desktop session only with this.
+            .property("register-session", true)
             .build()
     }
 
