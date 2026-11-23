@@ -22,14 +22,31 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
-New panes start your login shell. To start another program, set `terminal.command` to the
-program and its arguments, for example `["/bin/zsh", "-l"]`. If kukka cannot start the
-program (for example, the path is wrong), the pane starts your login shell, and on macOS
-and Linux the banner tells why. Thus a wrong command never stops kukka from opening a
-window. The settings window checks the program before it saves the command, and shows the
-problem on the row (Linux) or in its status line (Windows). In the Flatpak, the program
-runs on the host: give its path on the host. The
-[configuration reference](config.md#commands) tells how kukka finds a program.
+New panes start your login shell. To start another program, set the command. On Linux, in
+Preferences > Terminal > Command, "Path to command" is the program, for example
+`/bin/zsh`. "Add Argument" adds "Argument 1", "Argument 2" and so on, for example `-l`.
+Each argument goes to the program as it is: no shell splits it at its spaces, so put each
+argument in its own row. On Windows the Command field of the settings takes the items
+separated by commas (`pwsh.exe, -NoLogo`). In the file (also on macOS) this is
+`terminal.command = ["/bin/zsh", "-l"]`.
+
+If kukka cannot start the program (for example, the path is wrong), the pane starts your
+login shell, and on macOS and Linux the banner tells why. If the program ends right after
+it starts (for example, an argument that the program does not accept), the pane keeps its
+output, a line under it names the command and its exit status, and the pane runs your login
+shell. The banner, and on Linux the Command row of the preferences, show the command, its
+exit status and its last line of output. Thus a wrong command never stops kukka from
+opening a window. A program that you end yourself (`exit`, Ctrl+D) closes its pane as
+before. The settings window checks the program before it saves the command, and shows the
+problem on the row (Linux) or in its status line (Windows). A program typed together with
+its arguments (`zsh -l`) is not a program: Linux offers "Split into Arguments", Windows
+tells how to write it. In the Flatpak, the program runs on the host: give its path on the
+host. The [configuration reference](config.md#commands) tells how kukka finds a program and
+what happens when a program ends at once.
+
+With `close_on_exit = false` (Terminal > Close on exit), a pane stays when its program
+ends, with a line that tells how it ended: Enter starts the program again, Ctrl+D closes
+the pane.
 
 ## Default shortcuts
 
