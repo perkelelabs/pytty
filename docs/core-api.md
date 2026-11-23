@@ -928,22 +928,25 @@ ws.config().option("font.size")   // one option
 `Choice(&[Choice { value, label }])`, `Color`, `FontFamily`, `Shortcut`, `ColorScheme`
 (offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in, file),
 `Profile` (the name of a `[profiles.<name>]` table: offer `config.profile_choices(&value)`,
-see below), `TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file
-only).
+see below), `TextList`, `ColorList` (the 16 ANSI colours), `Environment` (environment
+variables: `terminal.env` and the `env` of a profile; the value is a `Table` of names and
+values, written as an inline table; names are not empty and have no `=` or control
+character) and `Table` (edited in the file only).
 `ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
 `Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
-string-only bridges.
+string-only bridges (`{ EDITOR = "vim" }` is a `Table`).
 
 A `Profile` option (`default_profile`, `hotkey.profile`) is a choice, never free text: a
 name that is not a profile only causes a warning. `config.profile_choices(&option.value)`
 gives `ProfileChoices { profiles, missing, selected }`: `labels()` are "None", the profile
 names (sorted) and last "<name> (Missing)" when the value names no profile; `value(entry)`
 is what selecting an entry writes (`Unset` for "None", the name of a profile, `None` for
-the missing entry: write nothing); `note()` tells what to do when there is no profile or
-the profile is missing (first line the problem, then what to do with an example table).
-Profiles are added in the file (by hand, or by an import from iTerm2 or Windows Terminal).
-The C ABI gives the same entries as `choices` of a `KUKKA_OPTION_KIND_PROFILE` option
-(value `""` for "None"), with `note` and `missing`.
+the missing entry: write nothing); `note()` tells in one short paragraph what to do when
+there is no profile or the profile is missing, and sends the user to the Profiles page of
+the settings window (show it below the drop-down, with a way to that page). Profiles are
+made on that page (see "Profiles" below), in the file, or by an import from iTerm2 or
+Windows Terminal. The C ABI gives the same entries as `choices` of a
+`KUKKA_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
 
 Sections are declared with the `section!` macro in `config.rs`, which emits the serde
 struct, its `Default` and its schema from one declaration, so they cannot drift; tests
@@ -967,6 +970,63 @@ The write is atomic (temporary file and rename, permissions kept, symlinks follo
 dotfiles link survives). The new config applies immediately (`ConfigReloaded` follows) and
 the watcher skips the write, so there is no reload loop. `ConfigFile` offers the same
 without a workspace (`load`, `set`, `watch`, `create_if_missing`).
+
+### Profiles
+
+A settings window makes and edits profiles through the core, with the same writer as
+`set_config` (comments kept, the whole file must load, nothing written otherwise):
+
+```rust
+config::PROFILES_DESCRIPTION                     // what a profile is, for the page's top
+config.check_profile_name("My Work", None)?;     // Err("A profile with this name exists")
+ws.create_profile("My Work")?;                   // empty [profiles."My Work"] after the last profile
+ws.duplicate_profile("My Work", "My Work Copy")?;
+ws.rename_profile("My Work", "Office")?;         // also default_profile, hotkey.profile, triggers
+ws.delete_profile("Office")?;                    // removes those references and its triggers
+ws.config().profile_options("work")              // the fields as Vec<ConfigOption>
+ws.set_config("profiles.work.font_size", 16.0)?; // a field; ConfigValue::Unset removes it
+ws.set_profile_rules("work", &[ProfileRule { host: Some("*.prod".into()), ..Default::default() }])?;
+ws.config().profile_uses("work")                 // ProfileUses { default, hotkey, triggers, rules }
+```
+
+`Config::check_profile_name(name, renaming)` refuses an empty name, a space at the start or
+end, a control character, and the name of another profile in any case (`renaming` is the
+profile being renamed, so a change of case is allowed). Every other name is valid: the
+file quotes a name that is not a bare TOML key (`[profiles."My Work"]`). The `ConfigFile`
+methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profile`,
+`set_profile_rules`) check the name again and fail with `ConfigError::Invalid`.
+
+- Create and duplicate put the new table after the last profile; when it is the last table
+  of the file, below the comments that end the file (they belong to the table above).
+  Duplicate copies the settings and the `when` rules, not the triggers.
+- Rename keeps the table in its place with its comments, and changes `default_profile`,
+  `hotkey.profile` and the `profile` of `[[triggers]]` that name the old name. A change of
+  case only is allowed.
+- Delete removes the table, `default_profile` and `hotkey.profile` when they name it, and
+  the triggers that run only in it (they cannot run without it). Comments above the table
+  stay in the file (above the next table).
+- The workspace methods also give the open panes of the profile the new name, or the
+  default profile after a delete, then apply the config (`ConfigReloaded`).
+
+`Config::profile_options(name)` gives each field of the profile (all but `when`) as a
+`ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,
+`profiles.work.colors.background`), so `Config::option(key)`, `set_config(key, value)` and
+`kukka_app_config_get` / `kukka_app_set_config` work with it. Its `section` is the group to
+show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
+font_family, font_size, badge, background_image, timestamps; `colors`: the colours of
+`[colors]`). `value` is what the profile sets (`Unset` when nothing, also for an empty
+table or colour list); `default` is what applies when the profile does not set the field:
+the value in effect of the general option (`theme.dark` for `dark_theme`, `font.size` for
+`font_size`), or `Unset` (badge, env, colours). `help` ends with "Not set: ..." when the
+profile does not set the field; the help of `command` and `env` tells what applies without
+them, because a list editor shows its help in both states. A field of a profile that does not exist fails with
+"no profile named `x`".
+
+`ProfileRule::check()` tells why a rule of `when` cannot apply (no field, or a pattern that
+is not valid); `set_profile_rules` refuses such a rule with the key
+`profiles.<name>.when.<index>.<field>`. `ProfileUses::summary()` is a short text for a list
+of profiles ("Default profile, hotkey window, switches automatically, 2 triggers"), and
+`delete_text()` the body of the question before a delete.
 
 ### Problems
 

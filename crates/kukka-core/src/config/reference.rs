@@ -105,11 +105,18 @@ see.
 ## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
-the one new sessions use, `hotkey.profile` the one for the hotkey window. To add a profile,
-edit this file, or import the profiles of iTerm2 or Windows Terminal (below). The settings
-windows show `default_profile` and `hotkey.profile` as a list of the profiles of this file
-and \"None\" (unset). When there is no profile, they tell how to add one. A name that is
-not a profile is a warning, and the settings windows show it as missing.
+the one new sessions use, `hotkey.profile` the one for the hotkey window. The Profiles page
+of the settings window makes, edits, renames and deletes profiles in this file, with your
+comments kept; you can also edit this file, or import the profiles of iTerm2 or Windows
+Terminal (below). The settings windows show `default_profile` and `hotkey.profile` as a
+list of the profiles of this file and \"None\" (unset). A name that is not a profile is a
+warning, and the settings windows show it as missing.
+
+A rename changes the name also in `default_profile`, `hotkey.profile` and the `profile` of
+`[[triggers]]`. A delete removes these entries when they name the profile, and the
+triggers that run only in it. A profile name can be any text without a control character
+or a space at the start or end, and two profiles cannot have names that differ only in
+case. A name that is not a bare TOML key is quoted: `[profiles.\"My Work\"]`.
 
 ```toml
 [profiles.work]

@@ -144,15 +144,44 @@ Shift+=, thus `Ctrl+=` and `Ctrl+Shift+=` also make the text bigger.
 
 ## Profiles and automatic switching
 
-A profile is a named set of overrides for new sessions: command, directory, environment,
-colour schemes, font, badge. You add a profile as a `[profiles.<name>]` table in the config
-file. `default_profile` names the one new tabs use, `hotkey.profile` the one of the hotkey
-window. In the settings window, "Default profile" and the hotkey window's "Profile" select
-one of the profiles of the file, or "None" for the top-level settings: they do not give a
-name to a profile. When there is no profile, the settings window tells how to add one and
-opens the config file. When the file names a profile that does not exist, a banner shows
-the problem, and the settings window shows the name as "(Missing)": select "None" or a
-profile to repair it.
+A profile is a named set of settings, such as a command, a directory, environment
+variables, colour schemes, a font or a badge, that replaces the general settings in the
+panes that use it. A setting that a profile does not set uses the general setting.
+
+Make and edit profiles on the Profiles page of the settings window (Linux):
+
+1. Open Settings > Profiles and click "New Profile". Type a name: the dialog tells at once
+   when a name cannot be used (empty, or the name of another profile in any case). Any
+   other text is a valid name, also with spaces.
+2. The page of the new profile opens. Each row shows the setting in effect. A row that the
+   profile does not set says "Not set: uses the general setting" (an empty text field says
+   "(not set)"). Change a row to set it for this profile. The reset button (the arrow at
+   the end of the row) removes the setting from the profile again.
+3. "Automatic Switching" adds rules that switch a pane to the profile by itself (see
+   below). "Rename…", "Duplicate…" and "Delete" are at the top of the page.
+
+A profile is used in these places:
+
+- Settings > Terminal > General > "Default profile": the profile of new windows and tabs.
+  "None" uses the general settings.
+- Settings > Hotkey Window > "Profile": the profile of the hotkey window. "None" uses the
+  default profile.
+- The command palette lists each profile: select one to open a new tab with it.
+- The rules of a profile switch a pane to it automatically.
+
+The two drop-downs only select a profile. When there is no profile, or the file names a
+profile that does not exist, their text tells what to do, and "Manage Profiles" opens the
+Profiles page. A missing profile shows as "(Missing)" and a banner shows the problem:
+select "None" or a profile, or create a profile with that name.
+
+A rename also changes the name in "Default profile", in the hotkey window and in the
+triggers that run only in the profile, and the open panes keep the profile. A delete asks
+first and tells what else changes: "Default profile" and the hotkey window go back to
+"None", the triggers that run only in the profile are removed, and the open panes of the
+profile use the default profile.
+
+In the config file a profile is a `[profiles.<name>]` table, and the page writes there,
+with your comments kept:
 
 ```toml
 default_profile = "home"
@@ -170,7 +199,12 @@ With `when` rules a pane switches to the profile by itself while a rule matches 
 colours, scheme, font, badge and timestamps apply) and back when none does. Rules match the
 host and user the shell reports, the working directory (`cwd = "~/work/**"`) and the program
 running in the foreground (`command = "*vim"`). They need shell integration for host, user
-and directory.
+and directory. On the page of a profile, "Automatic Switching" > "Add Rule" adds a rule
+with these four fields; an empty field matches everything.
+
+The page does not edit the 16 ANSI colours of a profile: choose its colour schemes, or
+duplicate a scheme on the Color Schemes page and edit the copy. When the file sets single
+colours of a profile (`colors = { ... }`), a row of the page names them and removes them.
 
 ## Colours and appearance
 

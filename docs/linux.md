@@ -36,7 +36,10 @@ config; GTK mirrors it:
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
-| `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a row that tells what to do when there is no profile or it is missing |
+| `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
+| `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
+| `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
+| `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
 | `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
 | `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
@@ -110,27 +113,60 @@ page scrolls to its header, so its items can be below the visible part.
   `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
   `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
   row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
-  hotkey"), `TextList` to a list editor and `Profile` to a profile picker (see below);
-  colour lists and tables are edited in the file. Every edit is `ws.set_config(key,
+  hotkey"), `TextList` to a list editor, `Environment` to an environment editor and
+  `Profile` to a profile picker (see below); colour lists and tables are edited in the
+  file. Every edit is `ws.set_config(key,
   value)`: validated, written with the user's comments kept, applied at once
   (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
   `ConfigFailed` the window updates the scheme pickers, the scheme cards, the open scheme
-  page, the preview, the colour override row, the list editors, the profile pickers and
-  the shortcut rows; the other rows keep what they showed. After a rejected edit, a scheme
-  picker shows the scheme in use again.
+  page, the preview, the colour override row, the list and environment editors, the
+  profile pickers, the Profiles page and the shortcut rows; the other rows keep what they
+  showed. After a rejected edit, a scheme picker shows the scheme in use again. A scheme
+  picker writes in an idle callback after the selection, as the profile picker does.
 - **Profile picker** (`profile_picker.rs`): a `Profile` option (`default_profile`,
   `hotkey.profile`) names a `[profiles.<name>]` table. It is an `AdwComboRow` of
   `ws.config().profile_choices(value)`: "None" (writes `ConfigValue::Unset`), the profiles
   of the config, and last the name of the config when no profile has it, as
   "<name> (Missing)". That entry writes nothing, and the row then has the style class
   `error`. There is no free text, because a name that is not a profile only causes a
-  warning (the banner). A second row below the drop-down shows `ProfileChoices::note` when
-  the config has no profiles or names a missing one: the first line is its title, the
-  rest (what to do, with an example table) its selectable subtitle. Its "Open in Text
-  Editor" button runs `open_config`; profiles are added in the file only. Every refresh
+  warning (the banner). The subtitle of the drop-down is `ProfileChoices::note` when the
+  config has no profiles or names a missing one ("There are no profiles yet. Create one on
+  the Profiles page."), else the help of the option. An `AdwButtonRow` "Manage Profiles"
+  below it opens the Profiles page: profiles are made in one place only. Every refresh
   reads the profiles again, so a profile added in the file shows at once. The write runs
   in an idle callback after the selection: the refresh that follows can replace the
   entries, and GTK must not lose the model while it handles the selection.
+- **Profiles page** (`profiles_page.rs`), after Terminal in the sidebar: the description is
+  `config::PROFILES_DESCRIPTION` (what a profile is and where it is used). A list of the
+  profiles of the config, each with `ProfileUses::summary` as subtitle ("Default profile,
+  switches automatically"), and "New Profile". The name dialog (`color_schemes::name_dialog`,
+  shared with the Color Schemes page) checks the name with `Config::check_profile_name` at
+  each key press and enables "Create" only for a valid name; `ws.create_profile` writes it
+  and the page of the new profile opens. The page of a profile (`prefs profile:<name>`)
+  has "Rename…", "Duplicate…" and "Delete" (an `AdwAlertDialog` with
+  `ProfileUses::delete_text`), then a group per section of `Config::profile_options`: each
+  field has the row of the main pages for its kind (`option_row`, `SchemePicker`,
+  `ListEditor`, `EnvEditor`) and writes `set_config("profiles.<name>.<field>", value)`. A
+  row shows the value in effect: the profile's value, else the general value
+  (`option.default`); a text field that the profile does not set is empty and its title
+  ends with "(not set)". The help of the option ends with "Not set: ..." for a field that
+  the profile does not set; the command row (a `ListEditor`) shows its own help, or the
+  problem of the command (for example a program that ended right after it started). A set
+  field has a reset button (`edit-undo-symbolic`) that
+  writes `Unset`. The rows of `option_row` show a value from outside only when they are
+  built again: a refresh builds the page again in place when such a row must show another
+  value than it wrote (a reset, a change in the file). Profile colours are chosen through
+  schemes: the page has no colour rows, only the colour override row of the Appearance page
+  for the `colors` of the profile. "Automatic Switching" (`profile_rules.rs`) has an
+  `AdwExpanderRow` per rule with "Host", "User", "Directory" and "Program" entry rows; a
+  field is applied with Enter, and all rules are written with `ws.set_profile_rules`
+  (rules without a field are left out). A pattern that the core refuses shows on its row
+  in the error style. Search finds the page, "New Profile" and the field titles
+  ("Profiles › Appearance"); the search result shows the Profiles page.
+- **Environment editor** (`env_editor.rs`): an `Environment` option is an
+  `AdwExpanderRow` with a row "NAME=value" per variable, a Remove button and "Add
+  Variable". A row is written when it is applied (all variables as one table) and when it
+  is removed; a row without `=` gets the error style and is not written.
 - **List editor** (`list_editor.rs`): a `TextList` option (`terminal.command`, the font
   lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
   suffix. It has one `AdwEntryRow` for each item, in list order, with a Remove button, and
@@ -213,7 +249,8 @@ page scrolls to its header, so its items can be below the visible part.
   `set_config(key, Unset)` for each of them, as an edit does; the row is hidden when the
   config sets none. The row finds them in `ws.config().options()`: an option is set when
   its value is not its default (an absent `palette` is an empty list, not `Unset`).
-  Profile colours are edited in the file. The samples use the rules of the frame builder
+  The page of a profile has the same row for the `colors` of the profile. The samples use
+  the rules of the frame builder
   (`Theme::selected`, `cursor_colors`, `ensure_contrast`), so `terminal.minimum_contrast`
   shows in this preview. A scheme page shows the scheme alone, without the config.
 - **Color Schemes page** (`color_schemes.rs`): every scheme of the scheme list as a card
@@ -1105,6 +1142,8 @@ tab, and a window resize with reflow.
   schemas are read: KDE, Sway and others show kukka's own conflicts only.
 - The GNOME check compares accelerators by keyval: a GNOME accelerator written with a
   shifted symbol (`<Control>question`) does not match kukka's `ctrl+shift+/`.
+- The 16 ANSI colours and the single colours of a profile have no editor: the page selects
+  its colour schemes, and removes the colours that the file sets.
 - The GNOME custom shortcut of the hotkey window was tested with gsettings and dconf in the
   container only, not on a GNOME Shell session. When the user removes it in GNOME
   Settings, the status still says "Active" until kukka starts again or the shortcut
