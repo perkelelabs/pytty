@@ -24,6 +24,7 @@ mod features;
 mod import;
 mod input;
 mod latency;
+mod lists;
 mod search;
 mod snapshot;
 mod surface;

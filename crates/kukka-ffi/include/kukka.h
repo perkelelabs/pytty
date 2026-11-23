@@ -797,6 +797,8 @@ typedef struct {
   uint64_t content_present;
 } KukkaSurfaceTimeline;
 
+typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -1586,6 +1588,36 @@ void kukka_surface_debug_record_presents(KukkaSurface *surface, bool on);
  * `surface` is live.
  */
 char *kukka_surface_debug_presents_take(KukkaSurface *surface);
+
+/**
+ * The title of item `index` (from 0) of the list option `key`: "Path to command", then
+ * "Argument 1", "Argument 2" for a command (`terminal.command`, `profiles.<name>.command`),
+ * "Family 1" for `font.fallback`, "Item 1" for an unknown key (owned,
+ * `kukka_string_free`).
+ *
+ * # Safety
+ * `key` is NULL or a valid string.
+ */
+char *kukka_list_item_title(const char *key, size_t index);
+
+/**
+ * The label of the button that adds an item to the `count` items of the list option `key`:
+ * "Add Path to Command" for an empty command, "Add Argument" (owned, `kukka_string_free`).
+ *
+ * # Safety
+ * `key` is NULL or a valid string.
+ */
+char *kukka_list_add_label(const char *key, size_t count);
+
+/**
+ * Calls `callback` with each item of `literal`, a list of strings as a TOML literal, as
+ * `KukkaConfigOption` gives values (`["/bin/zsh", "-l"]`); the item is valid during the
+ * call. Nothing for another value.
+ *
+ * # Safety
+ * `literal` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_list_items(const char *literal, KukkaListItemCallback callback, void *userdata);
 
 /**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
