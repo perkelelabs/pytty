@@ -685,6 +685,11 @@ fn add_pages(
                     _ => row(option, weak.clone()),
                 },
             };
+            if let (Some(note), Some(row)) =
+                (quick_note(option), row.downcast_ref::<adw::ActionRow>())
+            {
+                row.set_subtitle(&format!("{}\n{note}", option.help));
+            }
             group.add(&row);
             if option.kind == OptionKind::Profile
                 && let Some(picker) = profile_pickers.last()
@@ -1228,6 +1233,13 @@ pub fn config_file_buttons(path: &std::path::Path) -> [gtk::Button; 2] {
 /// Shows `message` in the open preferences window; false when no window is open.
 pub fn toast(message: &str) -> bool {
     current().inspect(|prefs| prefs.toast(message)).is_some()
+}
+
+/// For a `[hotkey]` option that has no effect on this desktop, the sentence that says so and
+/// what happens instead (`quick::Desktop::note`).
+fn quick_note(option: &ConfigOption) -> Option<&'static str> {
+    let key = option.key.strip_prefix("hotkey.")?;
+    super::quick::Desktop::current().note(key)
 }
 
 /// How the global shortcut is registered, and the command to bind by hand, above the

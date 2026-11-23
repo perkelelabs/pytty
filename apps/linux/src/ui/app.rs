@@ -22,7 +22,7 @@ use kukka_core::{
 
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
-use super::{debug, hotkey, preferences};
+use super::{debug, hotkey, preferences, quick};
 use crate::APP_ID;
 
 /// The app's action (and option) that toggles the quick terminal.
@@ -313,6 +313,9 @@ impl KukkaApplication {
             AppearanceMode::Dark => adw::ColorScheme::ForceDark,
             AppearanceMode::Light => adw::ColorScheme::ForceLight,
         });
+        if let Some(win) = self.quick_window() {
+            quick::config_changed(&win);
+        }
         let imp = self.imp();
         if *imp.hotkey_shortcut.borrow() == registered && imp.hotkey_task.borrow().is_some() {
             return;
@@ -621,79 +624,10 @@ impl KukkaApplication {
         if self.imp().quick_pending.take() {
             self.imp().quick.set(Some(id));
             with_ws(|ws| ws.set_hotkey_window(id));
-            self.setup_quick_window(&win);
+            quick::setup(&win);
         }
         debug::install(self, &win);
         win.present();
-    }
-
-    /// `[hotkey]` for the quick terminal. Where the compositor has wlr-layer-shell (KDE,
-    /// wlroots compositors, Hyprland) it becomes a layer surface anchored to `position` on the
-    /// chosen screen; GNOME/Mutter has no layer-shell and X11 none at all, so there it stays a
-    /// normal window of the configured size, placed by the window manager. Focus-loss hiding
-    /// applies everywhere.
-    fn setup_quick_window(&self, win: &KukkaWindow) {
-        use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-        use kukka_core::config::{HotkeyPosition, HotkeyScreen};
-
-        win.add_css_class("quick-terminal");
-        win.set_hide_on_close(true);
-        let hotkey = with_ws(|ws| ws.config().hotkey.clone());
-        let monitors = gdk::Display::default().map(|d| d.monitors());
-        let primary = monitors
-            .and_then(|m| m.item(0))
-            .and_downcast::<gdk::Monitor>();
-        let (width, height) = primary.as_ref().map_or((1200, 800), |m| {
-            (m.geometry().width(), m.geometry().height())
-        });
-        let percent = |total: i32| total * i32::from(hotkey.size) / 100;
-        let (w, h) = match hotkey.position {
-            HotkeyPosition::Top | HotkeyPosition::Bottom => (width, percent(height)),
-            HotkeyPosition::Left | HotkeyPosition::Right => (percent(width), height),
-            HotkeyPosition::Center => (percent(width), percent(height)),
-            HotkeyPosition::Fullscreen => (width, height),
-        };
-        win.set_default_size(w, h);
-        // Asking on X11 trips a GLib assertion inside gtk4-layer-shell.
-        let wayland = gdk::Display::default().is_some_and(|d| d.backend().is_wayland());
-        let layer_shell = wayland && gtk4_layer_shell::is_supported();
-        glib::g_info!(
-            "kukka",
-            "quick terminal: {}",
-            if layer_shell {
-                "layer surface"
-            } else {
-                "plain window (no layer-shell)"
-            }
-        );
-        if layer_shell {
-            win.init_layer_shell();
-            win.set_namespace(Some("kukka-quick-terminal"));
-            win.set_layer(Layer::Top);
-            win.set_keyboard_mode(KeyboardMode::OnDemand);
-            let anchors: &[Edge] = match hotkey.position {
-                HotkeyPosition::Top => &[Edge::Top, Edge::Left, Edge::Right],
-                HotkeyPosition::Bottom => &[Edge::Bottom, Edge::Left, Edge::Right],
-                HotkeyPosition::Left => &[Edge::Left, Edge::Top, Edge::Bottom],
-                HotkeyPosition::Right => &[Edge::Right, Edge::Top, Edge::Bottom],
-                HotkeyPosition::Center => &[],
-                HotkeyPosition::Fullscreen => &[Edge::Top, Edge::Bottom, Edge::Left, Edge::Right],
-            };
-            for edge in anchors {
-                win.set_anchor(*edge, true);
-            }
-            // `pointer` and `focused` leave the choice to the compositor (its focused output).
-            if hotkey.screen == HotkeyScreen::Primary {
-                win.set_monitor(primary.as_ref());
-            }
-        }
-        if hotkey.hide_on_focus_loss {
-            win.connect_is_active_notify(|win| {
-                if !win.is_active() && win.is_visible() {
-                    win.set_visible(false);
-                }
-            });
-        }
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {
@@ -1115,13 +1049,13 @@ impl KukkaApplication {
             return;
         };
         if win.is_visible() && win.is_active() {
-            win.set_visible(false);
+            quick::hide(&win);
             return;
         }
         if let Some(token) = token {
             win.set_startup_id(token);
         }
-        win.present();
+        quick::present(&win);
     }
 
     fn setup_actions(&self) {

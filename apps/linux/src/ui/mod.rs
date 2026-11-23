@@ -14,6 +14,7 @@ mod menus;
 mod palette;
 mod preferences;
 mod profile_picker;
+mod quick;
 mod render;
 mod scheme_preview;
 mod shortcuts_page;

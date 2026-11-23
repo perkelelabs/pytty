@@ -30,6 +30,8 @@ ashpd = { version = "0.13.13", default-features = false, features = ["async-io",
 futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
 gtk4-layer-shell = "0.8.1"
 libc = "0.2.191"
+# The X11 quick terminal: its window id and Xlib (`x11-dl`, already built for ashpd).
+gdk4-x11 = { version = "0.11.5", features = ["xlib"] }
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
 # binary as `kukka`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
