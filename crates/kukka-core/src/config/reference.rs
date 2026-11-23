@@ -9,6 +9,17 @@ use super::{Config, color_schemes};
 const PLATFORM_DEFAULTS: &[(&str, &str)] =
     &[("font.size", "`13` on macOS, `11` on Windows and Linux")];
 
+/// Notes under the table of a section: what a platform does not support.
+const SECTION_NOTES: &[(&str, &str)] = &[(
+    "hotkey",
+    "On Linux the desktop limits some options; the settings window says so on each row. On \
+GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
+only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \
+`all_workspaces` have no effect. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` \
+both let the desktop choose the screen, and the window is on every workspace. On X11 every \
+option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).",
+)];
+
 const INTRO: &str = "# Configuration reference
 
 <!-- Generated from the schema in crates/kukka-core/src/config.rs by the
@@ -203,6 +214,7 @@ pub fn markdown() -> String {
     let mut section = None;
     for option in Config::schema() {
         if section != Some(option.section) {
+            write_note(&mut out, section);
             section = Some(option.section);
             let header = if option.section.is_empty() {
                 "Top level".to_owned()
@@ -229,6 +241,7 @@ pub fn markdown() -> String {
             option.help.replace('|', "\\|")
         );
     }
+    write_note(&mut out, section);
     out.push('\n');
     out.push_str(OUTRO);
     for scheme in color_schemes(None) {
@@ -239,6 +252,13 @@ pub fn markdown() -> String {
         let _ = writeln!(out, "- `{}`: {} ({appearance})", scheme.name, scheme.title);
     }
     out
+}
+
+/// The note of `section` ([`SECTION_NOTES`]) after its table, if it has one.
+fn write_note(out: &mut String, section: Option<&str>) {
+    if let Some((_, note)) = SECTION_NOTES.iter().find(|(s, _)| Some(*s) == section) {
+        let _ = write!(out, "\n{note}\n");
+    }
 }
 
 fn default_text(value: &ConfigValue) -> String {

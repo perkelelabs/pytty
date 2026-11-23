@@ -155,6 +155,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
 | `profile` | profile name | unset | Profile that its sessions use: a `[profiles.<name>]` table of the config file. Unset uses the default profile. |
 
+On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
+
 ## `[notifications]` Notifications
 
 | Option | Type | Default | Description |

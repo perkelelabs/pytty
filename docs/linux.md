@@ -27,7 +27,7 @@ config; GTK mirrors it:
 | `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/shell.rs` | POSIX quoting for dropped file paths |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
-| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
+| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
 | `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
@@ -44,6 +44,7 @@ config; GTK mirrors it:
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
 | `src/ui/scheme_preview.rs` | Sample session in a scheme's colours, palette swatches, run-time CSS for both |
 | `src/ui/hotkey.rs` | Global hotkey: GlobalShortcuts portal client (ashpd), else a GNOME custom shortcut; the toggle commands |
+| `src/ui/quick.rs` | Quick terminal: `[hotkey]` on each kind of desktop (layer-shell, X11 through Xlib, GNOME and other Wayland desktops), the slide, and `Desktop::note` for the rows of options without effect |
 | `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
 | `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
 | `../../docker/a11y-check.py` | AT-SPI check run from the `a11y` preset |
@@ -634,18 +635,68 @@ and placement, with different support on each desktop.
    not active. The dialog names GNOME's shortcuts that use the chord,
    but not kukka's own custom shortcut, and a kukka action that has the chord ("The
    hotkey takes it first"; Set Anyway).
-5. **Drop-down placement**: Wayland gives clients no window positioning, so a quake-style
-   panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland support but
-   **GNOME/Mutter does not** (Ghostty documents the same limitation). Where
-   `gtk_layer_is_supported()` (`gtk4-layer-shell` 0.8 over the C library 1.3), the quick
-   terminal is a layer surface on the top layer, keyboard on demand, anchored per
-   `hotkey.position` (an edge spanning the screen, centred, or full screen) and sized by
-   `hotkey.size` percent of the monitor; `hotkey.screen = primary` pins it to the first
-   monitor, `pointer`/`focused` leave it to the compositor. Elsewhere (GNOME, X11) it is a
-   plain window of the same size, placed by the window manager (GTK 4 cannot position
-   windows on X11 either). On X11 the layer-shell probe is skipped: gtk4-layer-shell asserts
-   on a non-Wayland display. `hide_on_focus_loss` hides it on deactivation everywhere.
-   `animation_ms` and `all_workspaces` need compositor support we do not have yet.
+5. **Drop-down placement** (`src/ui/quick.rs`). Wayland gives clients no window position;
+   a quake-style panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland
+   support but **GNOME/Mutter does not** (Ghostty documents the same limit). What each
+   `[hotkey]` option does, by `quick::Desktop` (decided once from the GDK backend,
+   `gtk_layer_is_supported()` and `XDG_CURRENT_DESKTOP`):
+
+   | Option | layer-shell (KDE, Sway, Hyprland) | X11 (any EWMH window manager) | GNOME on Wayland, other Wayland |
+   |---|---|---|---|
+   | `position` | anchors: an edge spanning the screen, centred, or all four edges | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
+   | `size` | percent of the screen | percent of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`) | percent of the screen; Mutter keeps the window in the work area |
+   | `screen` | `primary` is the first screen; `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
+   | `animation_ms` | slide: the margin of the anchored edge | slide: the window moves in from its edge | no effect: the compositor animates the window |
+   | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
+   | `hide_on_focus_loss` | yes | yes | yes |
+
+   On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
+   bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
+   `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no
+   API for the pointer or another app's window, so `quick::x11` uses Xlib through `x11-dl`
+   (`gdk4-x11` with its `xlib` feature, which `ashpd` already builds): `XMoveWindow` on the
+   window's XID after each map, as the window manager places each new map itself. The slide
+   moves the window on X11, and on layer-shell the margin of the anchored edge, from one
+   pixel row in view (a surface out of view gets no frame callbacks, and GTK's frame clock
+   would stop) to 0, eased, over `animation_ms`; it hides the same way. A change of the
+   config applies at once to a quick terminal on screen (`quick::config_changed` from
+   `ConfigReloaded`), and to a hidden one when it shows. On GNOME and other Wayland
+   desktops the size follows the screen that the window enters (`enter-monitor`), and the
+   size from before full screen comes back first when the window leaves it, so kukka sets
+   its size again after that.
+
+   **GNOME (Mutter 46, the source of Ubuntu 24.04's mutter 46.2)**: a client cannot choose
+   the place of a new toplevel. `meta_window_place` (`src/core/place.c`) centres a Wayland
+   window over its transient parent (`xdg_toplevel.set_parent`, lines 845 to 879), centres
+   dialogs and, with `center-new-windows`, normal windows (`window_place_centered`,
+   lines 378 to 388), and else tries the window centred in the work area, then below or to
+   the right of other windows, then cascades from the top-left corner (`find_first_fit`,
+   lines 559 to 685; lines 966 to 973). The monitor is the one with the pointer
+   (`meta_backend_native_get_current_logical_monitor`, `src/backends/native/
+   meta-backend-native.c` lines 261 to 271). Auto-maximize never applies, as Mutter
+   marks every Wayland window undecorated (`src/wayland/meta-window-wayland.c` line 853;
+   `place.c` line 941). `constrain_fully_onscreen` (`src/core/constraints.c`, lines 1733
+   to 1758) shrinks a new window that asks for more than the work area to fit in it. Requests that
+   look like ways to place a window, and why kukka does not use them: `xdg_positioner` is
+   only for popups, which need a parent surface, take the keyboard only with a grab, and
+   close on a click elsewhere; `xdg_toplevel.set_maximized` fills the whole work area and
+   Mutter ignores the maximum size of a maximized window (`constraints.c` line 1245); the
+   tiled states are only sent by the compositor, there is no request for them;
+   `xdg_toplevel.set_fullscreen(output)` moves the window to that monitor
+   (`src/wayland/meta-wayland-xdg-shell.c` lines 493 to 520), but only for full screen;
+   `gtk_surface1.set_modal` makes a modal dialog, which Mutter centres, a side effect of a
+   modal hint that kukka must not depend on. GNOME 46 has no D-Bus or portal interface
+   that places another app's window (`org.gnome.Shell.Eval` works only in unsafe mode).
+   Measured with headless GNOME Shell 50.6 (`COMPOSITOR=gnome`, `quick-gnome` preset):
+   main c0ac456 put the quick terminal in the centre for each position and did not go
+   full screen (`fullscreen` gave 0,32 1600x968, a normal window); now the size follows
+   the position (`top` 1600x400, `left` 640x968 in the 1600x968 work area), `fullscreen`
+   is the full-screen state, and on a second screen the size is that screen's. GNOME 50
+   places a window differently from 46 (it cascades from the centre), and a window that
+   maps without an activation token gets the focus only now and then; the preset gives it
+   the focus through the shell. In the preferences, the rows of `position`, `screen`,
+   `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
+   (`Desktop::note`).
 
 ## X11
 
@@ -662,8 +713,10 @@ EGL (llvmpipe), and the pane still gets the dmabuf texture path.
   line. ibus commits a finished pre-edit *during* `filter_keypress` of a key it does not
   take, so that text goes to the shell before the key (`TerminalWidget::on_key`).
 - **Hotkey fallback**: an openbox key binding (Ctrl+grave) runs `kukka
-  --toggle-quick-terminal`: the first press shows the quick terminal (plain window, 45 %
-  of the screen high, focused), the second hides it.
+  --toggle-quick-terminal`: the first press shows the quick terminal (45 % of the screen
+  high, at the top, focused), the second hides it. The `quick-x11` preset checks the place
+  of each position from the X server (`xdotool`), the taskbar and desktop hints (`xprop`),
+  a change in the preferences while it is open, and the slide.
 
 ## Packaging and Flatpak
 
@@ -859,7 +912,12 @@ scripts/linux.sh screenshot config-file      # config file row: Copy Path (paste
                                              # container: the toast gives the error), Shortcuts page
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
-COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
+COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal: slide, sizes per
+                                             # position, notes (build/linux/quick-output*.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot quick-x11  # quick terminal on X11: place per position,
+                                             # hints, hot reload, slide (quick-x11-*.png)
+COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell: size per position,
+                                             # full screen, second screen, notes (quick-gnome-*.png)
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
 COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
                                              # "pane" (disabled actions dimmed, last), the
@@ -947,11 +1005,18 @@ and the grid fills the pane (`stty size`: 52x176 at 1, 40x144 at 1.25, 32x121 at
 `screenshot` starts headless weston (desktop shell, so windows can be resized; no
 layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-shell;
 `grim` captures the whole output), with `COMPOSITOR=x11` Xvfb and openbox
-(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), or with
+(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), with
 `COMPOSITOR=mutter` headless Mutter, GNOME's compositor (window placement, size limits and
 automatic maximize as on GNOME; one virtual monitor per size in `KUKKA_MONITORS`, default
 `1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
-address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), runs the
+address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or with
+`COMPOSITOR=gnome` headless GNOME Shell (image `kukka-linux-gnome:dev` from
+`docker/linux-gnome.Dockerfile`, built on the main image, which keeps its tag; Mutter with
+the top bar and its work area; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+`KUKKA_SCALE` as for mutter; the shell on its own session bus and a private stand-in for
+the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
+mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
+frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
 `XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
@@ -968,6 +1033,14 @@ maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
 `# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
 `<name>-relaunch2`... Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
+
+Which GNOME option: `mutter` is in the main image and starts fast; use it for checks that
+the app makes itself (window size, state, grid, quit) where GNOME's placement and size rules
+matter but the top bar does not. `gnome` adds the whole shell (about 500 MB more, in its
+own image, so the GNOME schemas it brings never reach the main image): use it when a check
+needs the top bar's work area, the frame of a window as the shell sees it, the keyboard
+focus (a virtual keyboard), the pointer on a second screen, or a capture of the screen
+(`quick-gnome`).
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

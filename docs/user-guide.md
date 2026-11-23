@@ -249,6 +249,22 @@ other desktops, bind the command in Settings > Hotkey Window > Toggle Command
 (`kukka --toggle-quick-terminal`, or `flatpak run dev.kukka.Kukka --toggle-quick-terminal`
 for the Flatpak) as a custom shortcut in your desktop's keyboard settings.
 
+On Linux the desktop decides how much of the placement kukka can do. Settings says so under
+each option that has no effect on your desktop.
+
+- **X11** (any desktop): every option works. The window opens at the chosen edge of the
+  chosen screen and slides in.
+- **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in. It is
+  on every workspace. With "Screen with the Pointer" or "Screen with the Focused Window",
+  the desktop chooses the screen.
+- **GNOME on Wayland**: GNOME chooses where a new window opens, on the screen with the
+  pointer, so the position sets only the shape of the window: wide for Top and Bottom, tall
+  for Left and Right, smaller for Center, or the whole screen for Full Screen. The
+  animation and "On all workspaces" have no effect: GNOME animates the window and opens it
+  on the workspace in use.
+
+On Linux a change in Settings applies at once, also to a hotkey window that is open.
+
 ## Triggers
 
 `[[triggers]]` match a regular expression against the output and act on it: highlight the
