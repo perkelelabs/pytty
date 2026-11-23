@@ -615,7 +615,14 @@ fn ask_name(prefs: &Rc<Prefs>, source: &str, appearance: Appearance, duplicate: 
         })
         .find(|name| check_new_scheme(&dir, name).is_ok())
         .unwrap_or(base);
-    let (dialog, entry) = name_dialog(&heading, &dir, &suggestion);
+    let body = format!(
+        "The scheme is saved as a file in {}, named after the scheme.",
+        dir.display()
+    );
+    let check_dir = dir.clone();
+    let (dialog, entry) = name_dialog(&heading, &body, "Create", &suggestion, move |name| {
+        check_new_scheme(&check_dir, name)
+    });
     let source = source.to_owned();
     let weak = Rc::downgrade(prefs);
     dialog.connect_response(
@@ -645,19 +652,23 @@ fn ask_name(prefs: &Rc<Prefs>, source: &str, appearance: Appearance, duplicate: 
     entry.grab_focus();
 }
 
-/// A dialog that asks for the name of a new scheme in `dir`; "Create" is enabled only for
-/// a name the core accepts (`check_new_scheme`).
-fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog, gtk::Entry) {
+/// A dialog that asks for a name, with `suggestion` in its entry. The response "create"
+/// (labelled `action`) is enabled only for a name that `check` accepts; below the entry the
+/// dialog tells why `check` refuses a name.
+pub fn name_dialog(
+    heading: &str,
+    body: &str,
+    action: &str,
+    suggestion: &str,
+    check: impl Fn(&str) -> Result<(), String> + 'static,
+) -> (adw::AlertDialog, gtk::Entry) {
     let dialog = adw::AlertDialog::builder()
         .heading(heading)
-        .body(format!(
-            "The scheme is saved as a file in {}, named after the scheme.",
-            dir.display()
-        ))
+        .body(body)
         .default_response("create")
         .close_response("cancel")
         .build();
-    dialog.add_responses(&[("cancel", "Cancel"), ("create", "Create")]);
+    dialog.add_responses(&[("cancel", "Cancel"), ("create", action)]);
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     let entry = gtk::Entry::builder().activates_default(true).build();
     let problem = gtk::Label::builder()
@@ -669,12 +680,11 @@ fn name_dialog(heading: &str, dir: &Path, suggestion: &str) -> (adw::AlertDialog
     content.append(&entry);
     content.append(&problem);
     dialog.set_extra_child(Some(&content));
-    let dir = dir.to_owned();
     entry.connect_changed(glib::clone!(
         #[weak]
         dialog,
         move |entry| {
-            let result = check_new_scheme(&dir, entry.text().trim());
+            let result = check(entry.text().trim());
             problem.set_label(result.as_ref().err().map_or("", String::as_str));
             problem.set_visible(result.is_err());
             dialog.set_response_enabled("create", result.is_ok());

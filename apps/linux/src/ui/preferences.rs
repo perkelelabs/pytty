@@ -3,8 +3,9 @@
 //! `Workspace::set_config`, which validates, keeps the file's comments and applies at once.
 //! It is a separate window with a sidebar, so the terminal stays in view and shows each
 //! change. Decided here: the grouping of sections into pages, the colour scheme preview
-//! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`.
-//! Colours are chosen through schemes, so the window has no rows for `OVERRIDE_SECTIONS`.
+//! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`, the
+//! Profiles page in `profiles_page`. Colours are chosen through schemes, so the window has no
+//! rows for `OVERRIDE_SECTIONS`.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -16,13 +17,15 @@ use kukka_core::config::{
     ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, load_color_schemes,
 };
 use kukka_core::frame_types::Rgb;
-use kukka_core::{Appearance, Config, Theme};
+use kukka_core::{Appearance, Config, ConfigError, Theme, Workspace};
 
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
+use super::env_editor::EnvEditor;
 use super::list_editor::ListEditor;
 use super::profile_picker::ProfilePicker;
+use super::profiles_page::ProfilesPage;
 use super::scheme_preview::{SchemePreview, swatch_factory};
 use super::shortcuts_page::ShortcutsPage;
 
@@ -52,6 +55,9 @@ const PAGES: &[(&str, &str, &str, &[&str])] = &[
 
 /// The stack name of the Keyboard Shortcuts page, which comes after the Hotkey Window page.
 const SHORTCUTS_PAGE: &str = "shortcuts";
+
+/// The stack name of the Profiles page, which comes after the Terminal page.
+pub const PROFILES_PAGE: &str = "profiles";
 
 /// Sections whose colours replace the colours of the schemes in use. They are not on any
 /// page: only `ColorOverrides` shows the options that the config sets, to remove them.
@@ -218,9 +224,11 @@ pub struct Prefs {
     overrides: ColorOverrides,
     pickers: Vec<SchemePicker>,
     lists: Vec<Rc<ListEditor>>,
+    envs: Vec<Rc<EnvEditor>>,
     profile_pickers: Vec<ProfilePicker>,
     editor: Option<Rc<EditorChooser>>,
     schemes_page: SchemesPage,
+    profiles_page: ProfilesPage,
     shortcuts: Rc<ShortcutsPage>,
     search: Vec<SearchItem>,
     /// What the scheme lists show, to rebuild them only after a change.
@@ -242,10 +250,18 @@ impl Prefs {
                 .build();
             let stack = adw::ViewStack::new();
             let schemes_page = SchemesPage::new(weak.clone());
-            let overrides = ColorOverrides::new(weak.clone());
+            let profiles_page = ProfilesPage::new(weak.clone());
+            let overrides = ColorOverrides::new(weak.clone(), overridden_colors);
             let shortcuts = ShortcutsPage::new(weak.clone());
-            let (preview, pickers, lists, profile_pickers, editor, search) =
-                add_pages(app, weak, &stack, &schemes_page, &shortcuts, &overrides);
+            let (preview, pickers, lists, envs, profile_pickers, editor, search) = add_pages(
+                app,
+                weak,
+                &stack,
+                &schemes_page,
+                &profiles_page,
+                &shortcuts,
+                &overrides,
+            );
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -286,6 +302,7 @@ impl Prefs {
             content.connect_popped(move |_, page| {
                 if let Some(prefs) = prefs.upgrade() {
                     prefs.schemes_page.forget(page);
+                    prefs.profiles_page.forget(page);
                 }
             });
             let content_page = adw::NavigationPage::builder()
@@ -443,9 +460,11 @@ impl Prefs {
                 overrides,
                 pickers,
                 lists,
+                envs,
                 profile_pickers,
                 editor,
                 schemes_page,
+                profiles_page,
                 shortcuts,
                 search,
                 shown: RefCell::new(None),
@@ -471,6 +490,10 @@ impl Prefs {
         &self.schemes_page
     }
 
+    pub fn profiles_page(&self) -> &ProfilesPage {
+        &self.profiles_page
+    }
+
     pub fn add_toast(&self, toast: adw::Toast) {
         self.toasts.add_toast(toast);
     }
@@ -490,8 +513,18 @@ impl Prefs {
     /// here makes a scheme picker show the scheme in use again. No scheme file changes, so
     /// these refreshes do not read the scheme files again.
     pub fn set(&self, key: &str, value: ConfigValue) {
+        self.edit_config(|ws| ws.set_config(key, value));
+    }
+
+    /// [`Prefs::set`] for any edit of the config file through the workspace, such as
+    /// `Workspace::create_profile`. Returns whether the edit was applied.
+    pub fn edit_config(
+        &self,
+        edit: impl FnOnce(&mut Workspace) -> Result<(), ConfigError>,
+    ) -> bool {
         self.config_only.set(true);
-        if let Err(err) = with_ws(|ws| ws.set_config(key, value)) {
+        let result = with_ws(edit);
+        if let Err(err) = &result {
             self.toast(&err.to_string());
             self.refresh();
         }
@@ -499,6 +532,7 @@ impl Prefs {
             app.pump();
         }
         self.config_only.set(false);
+        result.is_ok()
     }
 
     /// Shows the current config and schemes. The scheme pickers and cards are rebuilt
@@ -535,6 +569,9 @@ impl Prefs {
         for list in &self.lists {
             list.update();
         }
+        for env in &self.envs {
+            env.update();
+        }
         for picker in &self.profile_pickers {
             picker.update();
         }
@@ -542,10 +579,12 @@ impl Prefs {
             editor.update();
         }
         self.shortcuts.update();
+        self.profiles_page.update(&list, rebuild);
     }
 
-    /// Shows a page by stack name, a scheme's page with `scheme:<name>`, the results of
-    /// `search:<text>`, or with `sidebar` the page list of the narrow layout.
+    /// Shows a page by stack name, a scheme's page with `scheme:<name>`, a profile's page
+    /// with `profile:<name>`, the results of `search:<text>`, or with `sidebar` the page list
+    /// of the narrow layout.
     pub fn show(&self, target: &str) {
         if target == "sidebar" {
             self.split.set_show_content(false);
@@ -556,6 +595,12 @@ impl Prefs {
             if let Some(entry) = self.search_bar.child().and_downcast::<gtk::SearchEntry>() {
                 entry.set_text(text);
             }
+            return;
+        }
+        if let Some(profile) = target.strip_prefix("profile:") {
+            self.stack.set_visible_child_name(PROFILES_PAGE);
+            self.profiles_page.open(profile);
+            self.split.set_show_content(true);
             return;
         }
         match target.strip_prefix("scheme:") {
@@ -610,24 +655,27 @@ type PageRows = (
     Rc<SchemePreview>,
     Vec<SchemePicker>,
     Vec<Rc<ListEditor>>,
+    Vec<Rc<EnvEditor>>,
     Vec<ProfilePicker>,
     Option<Rc<EditorChooser>>,
     Vec<SearchItem>,
 );
 
-/// Adds the pages generated from the schema, and the Color Schemes page after
-/// Appearance, to `stack`.
+/// Adds the pages generated from the schema, the Color Schemes page after Appearance and
+/// the Profiles page after Terminal, to `stack`.
 fn add_pages(
     app: &KukkaApplication,
     weak: &Weak<Prefs>,
     stack: &adw::ViewStack,
     schemes_page: &SchemesPage,
+    profiles_page: &ProfilesPage,
     shortcuts: &Rc<ShortcutsPage>,
     overrides: &ColorOverrides,
 ) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
     let mut lists = Vec::new();
+    let mut envs = Vec::new();
     let mut profile_pickers = Vec::new();
     let mut editor: Option<Rc<EditorChooser>> = None;
     let mut search = Vec::new();
@@ -680,7 +728,7 @@ fn add_pages(
             };
             let row = match option.kind {
                 OptionKind::ColorScheme => {
-                    let picker = SchemePicker::new(option, weak.clone());
+                    let picker = SchemePicker::new(option, committer(option, weak.clone()));
                     let row = picker.row.clone().upcast();
                     pickers.push(picker);
                     row
@@ -689,6 +737,12 @@ fn add_pages(
                     let list = ListEditor::new(option, committer(option, weak.clone()));
                     let row = list.row.clone().upcast();
                     lists.push(list);
+                    row
+                }
+                OptionKind::Environment => {
+                    let env = EnvEditor::new(option, committer(option, weak.clone()));
+                    let row = env.row.clone().upcast();
+                    envs.push(env);
                     row
                 }
                 OptionKind::Profile => {
@@ -720,7 +774,7 @@ fn add_pages(
             if option.kind == OptionKind::Profile
                 && let Some(picker) = profile_pickers.last()
             {
-                group.add(&picker.note);
+                group.add(&picker.manage);
             }
             if option.key == editor_chooser::EDITOR
                 && let Some(chooser) = &editor
@@ -749,6 +803,22 @@ fn add_pages(
                 "applications-graphics-symbolic",
             );
         }
+        if name == "terminal" {
+            stack.add_titled_with_icon(
+                &profiles_page.page,
+                Some(PROFILES_PAGE),
+                "Profiles",
+                "system-users-symbolic",
+            );
+            for (title, subtitle, row) in profiles_page.search_rows() {
+                search.push(SearchItem {
+                    title,
+                    subtitle,
+                    page: PROFILES_PAGE,
+                    row,
+                });
+            }
+        }
         if name == "hotkey" {
             stack.add_titled_with_icon(
                 &shortcuts.page,
@@ -766,7 +836,15 @@ fn add_pages(
             }
         }
     }
-    (preview, pickers, lists, profile_pickers, editor, search)
+    (
+        preview,
+        pickers,
+        lists,
+        envs,
+        profile_pickers,
+        editor,
+        search,
+    )
 }
 
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
@@ -784,6 +862,14 @@ pub fn debug_shortcut_click(id: &str, what: &str) -> bool {
 pub fn debug_show(target: &str) {
     if let Some(prefs) = current() {
         prefs.show(target);
+    }
+}
+
+/// Shows the Profiles page of the open window: the rows that name a profile send the user
+/// there to make and edit profiles.
+pub fn show_profiles() {
+    if let Some(prefs) = current() {
+        prefs.show(PROFILES_PAGE);
     }
 }
 
@@ -867,10 +953,11 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
     (bar, entry, view.upcast())
 }
 
-/// A `theme.dark` / `theme.light` picker: the schemes with their swatches.
-struct SchemePicker {
-    row: adw::ComboRow,
-    help: String,
+/// A picker of a `ColorScheme` option (`theme.dark`, `theme.light`, the `dark_theme` and
+/// `light_theme` of a profile): the schemes with their swatches.
+pub struct SchemePicker {
+    pub row: adw::ComboRow,
+    key: String,
     /// The scheme in use when it is not in the list.
     missing: RefCell<Option<String>>,
     appearance: Appearance,
@@ -879,32 +966,35 @@ struct SchemePicker {
 }
 
 impl SchemePicker {
-    fn new(option: &ConfigOption, prefs: Weak<Prefs>) -> Self {
+    pub fn new(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static) -> Self {
         let row = adw::ComboRow::builder()
             .title(option.title)
             .subtitle(&option.help)
             .build();
         let names: Rc<RefCell<Vec<String>>> = Rc::default();
         let updating = Rc::new(Cell::new(false));
-        let key = option.key.clone();
+        let commit = Rc::new(commit);
         row.connect_selected_notify(glib::clone!(
             #[strong]
             names,
             #[strong]
             updating,
-            #[strong]
-            key,
             move |row| {
                 let name = names.borrow().get(row.selected() as usize).cloned();
-                if let (false, Some(name), Some(prefs)) = (updating.get(), name, prefs.upgrade()) {
-                    prefs.set(&key, ConfigValue::Text(name));
+                if let (false, Some(name)) = (updating.get(), name) {
+                    // After the drop-down's own selection handling: the refresh that follows
+                    // the write can replace its entries (a missing scheme goes away).
+                    let commit = commit.clone();
+                    glib::idle_add_local_once(move || commit(ConfigValue::Text(name)));
                 }
             }
         ));
+        let light =
+            option.key == scheme_key(Appearance::Light) || option.key.ends_with(".light_theme");
         Self {
-            help: option.help.clone(),
+            key: option.key.clone(),
             missing: RefCell::new(None),
-            appearance: if option.key == scheme_key(Appearance::Light) {
+            appearance: if light {
                 Appearance::Light
             } else {
                 Appearance::Dark
@@ -916,9 +1006,12 @@ impl SchemePicker {
     }
 
     /// Selects the scheme in use; with `rebuild` also lists the schemes again.
-    fn update(&self, list: &SchemeList, rebuild: bool) {
+    pub fn update(&self, list: &SchemeList, rebuild: bool) {
+        let Some(option) = with_ws(|ws| ws.config().option(&self.key)) else {
+            return;
+        };
         self.updating.set(true);
-        let name = list.in_use.get(self.appearance);
+        let name = &text_of(current_value(&option));
         let selected = list.position(name);
         // A scheme that is gone (or never was) gets an entry of its own, last.
         let missing = selected.is_none().then(|| name.clone());
@@ -931,7 +1024,7 @@ impl SchemePicker {
             self.row.set_selected(position);
         }
         self.row.set_subtitle(&match selected {
-            Some(_) => self.help.clone(),
+            Some(_) => option.help,
             // `AdwComboRow` shows its subtitle without markup.
             None => format!("The scheme “{name}” is missing. Pick another one."),
         });
@@ -952,15 +1045,19 @@ impl SchemePicker {
     }
 }
 
-/// One row, below the preview, for a config that sets options of `OVERRIDE_SECTIONS`: it
-/// names them, and "Remove" removes them from the file. Hidden when the config sets none.
-struct ColorOverrides {
-    group: adw::PreferencesGroup,
+/// One row, below the preview, for a config that sets options of `OVERRIDE_SECTIONS` (or
+/// on the page of a profile, colours of the profile): it names them, and "Remove" removes
+/// them from the file. Hidden when the config sets none.
+pub struct ColorOverrides {
+    pub group: adw::PreferencesGroup,
     row: adw::ActionRow,
+    /// The keys of the colour options that the config sets.
+    keys: Rc<dyn Fn() -> Vec<String>>,
 }
 
 impl ColorOverrides {
-    fn new(prefs: Weak<Prefs>) -> Self {
+    pub fn new(prefs: Weak<Prefs>, keys: impl Fn() -> Vec<String> + 'static) -> Self {
+        let keys: Rc<dyn Fn() -> Vec<String>> = Rc::new(keys);
         let remove = gtk::Button::builder()
             .child(
                 &adw::ButtonContent::builder()
@@ -970,13 +1067,17 @@ impl ColorOverrides {
             )
             .valign(gtk::Align::Center)
             .build();
-        remove.connect_clicked(move |_| {
-            if let Some(prefs) = prefs.upgrade() {
-                for key in overridden_colors() {
-                    prefs.set(&key, ConfigValue::Unset);
+        remove.connect_clicked(glib::clone!(
+            #[strong]
+            keys,
+            move |_| {
+                if let Some(prefs) = prefs.upgrade() {
+                    for key in keys() {
+                        prefs.set(&key, ConfigValue::Unset);
+                    }
                 }
             }
-        });
+        ));
         let warning = gtk::Image::builder()
             .icon_name("dialog-warning-symbolic")
             .css_classes(["warning"])
@@ -989,11 +1090,11 @@ impl ColorOverrides {
         row.add_suffix(&remove);
         let group = adw::PreferencesGroup::new();
         group.add(&row);
-        Self { group, row }
+        Self { group, row, keys }
     }
 
-    fn update(&self) {
-        let keys = overridden_colors();
+    pub fn update(&self) {
+        let keys = (self.keys)();
         self.row.set_subtitle(&format!(
             "These colors replace the colors of the schemes in use: {}",
             keys.join(", ")
@@ -1027,7 +1128,7 @@ pub fn current_value(option: &ConfigOption) -> &ConfigValue {
     }
 }
 
-fn text_of(value: &ConfigValue) -> String {
+pub fn text_of(value: &ConfigValue) -> String {
     match value {
         ConfigValue::Text(s) => s.clone(),
         ConfigValue::Integer(i) => i.to_string(),
@@ -1059,7 +1160,12 @@ fn committer(option: &ConfigOption, prefs: Weak<Prefs>) -> impl Fn(ConfigValue) 
 }
 
 fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
-    let commit = committer(option, prefs);
+    option_row(option, committer(option, prefs))
+}
+
+/// The row of `option` by its kind, showing its value (its default when unset), that writes
+/// a new value with `commit`.
+pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static) -> gtk::Widget {
     let value = current_value(option);
     match &option.kind {
         OptionKind::Bool => {
@@ -1172,23 +1278,22 @@ fn row(option: &ConfigOption, prefs: Weak<Prefs>) -> gtk::Widget {
             });
             row.upcast()
         }
-        // Handled by `SchemePicker`, `ListEditor`, `ProfilePicker` and
+        // Handled by `SchemePicker`, `ListEditor`, `EnvEditor`, `ProfilePicker` and
         // `ShortcutsPage::hotkey_row`.
         OptionKind::ColorScheme
         | OptionKind::TextList
+        | OptionKind::Environment
         | OptionKind::Profile
         | OptionKind::Shortcut => {
             unreachable!(
                 "scheme pickers, list editors, profile pickers and shortcut rows are built separately"
             )
         }
-        OptionKind::ColorList | OptionKind::Table | OptionKind::Environment => {
-            adw::ActionRow::builder()
-                .title(option.title)
-                .subtitle(format!("{} Edit in the configuration file.", option.help))
-                .build()
-                .upcast()
-        }
+        OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
+            .title(option.title)
+            .subtitle(format!("{} Edit in the configuration file.", option.help))
+            .build()
+            .upcast(),
     }
 }
 
@@ -1212,7 +1317,7 @@ pub fn config_file_path() -> PathBuf {
 fn config_file_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Configuration File")
-        .description("Everything here is saved to one TOML file, with your comments kept. Profiles, key bindings and colour lists are edited there.")
+        .description("Everything here is saved to one TOML file, with your comments kept. Triggers, link rules and colour lists are edited there.")
         .build();
     let path = config_file_path();
     let [copy, open] = config_file_buttons(&path);

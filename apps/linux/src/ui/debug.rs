@@ -23,15 +23,18 @@
 //! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
-//! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
+//! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
+//! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
-//! | `prefs <page>` / `prefs scheme:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, search results or the narrow layout's page list in the open preferences window |
+//! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
+//! | `prefs-click <title> > <button>` | Click the button labelled `button` (or with that tooltip) in the row titled `title` |
+//! | `prefs-text <title> = <text>` | Put `text` in the entry row titled `title` and apply it, or `text` as the value of the spin row titled `title` |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
 //! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
 //! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
@@ -361,7 +364,12 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no alert dialog open"),
             },
-            "dialog-text" => match gtk::prelude::RootExt::focus(win).and_downcast::<gtk::Text>() {
+            "dialog-text" => match gtk::prelude::RootExt::focus(win)
+                .and_downcast::<gtk::Text>()
+                .or_else(|| {
+                    let prefs = preferences::debug_window()?;
+                    gtk::prelude::RootExt::focus(&prefs).and_downcast::<gtk::Text>()
+                }) {
                 Some(text) => {
                     text.set_text(arg);
                     // Search fields fire `search-changed` after their search delay (150 ms).
@@ -412,6 +420,59 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
+            "dialog-shows" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (text, wanted) = match (rest.strip_prefix("!= "), rest.strip_prefix("= ")) {
+                    (Some(text), _) => (text, false),
+                    (None, Some(text)) => (text, true),
+                    _ => (rest, true),
+                };
+                let shown = win
+                    .visible_dialog()
+                    .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                    .map(|dialog| shown_text(dialog.upcast_ref()));
+                let ok = shown
+                    .as_deref()
+                    .map_or(!wanted, |shown| shown.contains(text) == wanted);
+                check(screenshot, what, ok, &format!("{shown:?}"));
+            }
+            "prefs-click" => {
+                let (title, button) = arg.split_once(" > ").unwrap_or((arg, ""));
+                let found = preferences_row(title).and_then(|row| {
+                    find(&row, &|w| {
+                        w.is_mapped()
+                            && (w.downcast_ref::<gtk::Button>().is_some_and(|b| {
+                                b.label().as_deref() == Some(button)
+                                    || b.tooltip_text().as_deref() == Some(button)
+                            }) || w
+                                .downcast_ref::<adw::ButtonContent>()
+                                .is_some_and(|content| content.label() == button))
+                    })
+                });
+                let found = found.and_then(|w| match w.downcast::<adw::ButtonContent>() {
+                    Ok(content) => content.parent(),
+                    Err(widget) => Some(widget),
+                });
+                match found.and_downcast::<gtk::Button>() {
+                    Some(button) => button.emit_clicked(),
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-click {arg:?}: no such button"),
+                }
+            }
+            "prefs-text" => {
+                let (title, text) = arg.split_once(" = ").unwrap_or((arg, ""));
+                let row = preferences_row(title);
+                if let Some(row) = row.as_ref().and_then(|r| r.downcast_ref::<adw::EntryRow>()) {
+                    row.set_text(text);
+                    row.emit_by_name::<()>("apply", &[]);
+                } else if let (Some(row), Ok(value)) = (
+                    row.as_ref().and_then(|r| r.downcast_ref::<adw::SpinRow>()),
+                    text.parse(),
+                ) {
+                    row.set_value(value);
+                } else {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: prefs-text {arg:?}: no entry or spin row");
+                }
+            }
             "prefs-focus" => match preferences_row(arg) {
                 Some(row) => {
                     row.grab_focus();

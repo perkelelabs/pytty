@@ -398,8 +398,9 @@ impl ProfileUses {
 
     /// The body of the question before a delete: what the delete changes.
     pub fn delete_text(&self) -> String {
-        let mut text =
-            String::from("The profile and its settings are removed from the configuration file.");
+        let mut text = String::from(
+            "The profile and its settings are removed from the configuration file. This cannot be undone.",
+        );
         if self.default {
             text.push_str(
                 " It is the default profile: new windows and tabs then use the general settings.",
@@ -1262,7 +1263,7 @@ mod tests {
         assert_eq!(none.summary(), "");
         assert_eq!(
             none.delete_text(),
-            "The profile and its settings are removed from the configuration file."
+            "The profile and its settings are removed from the configuration file. This cannot be undone."
         );
         let all = ProfileUses {
             default: true,
@@ -1276,7 +1277,7 @@ mod tests {
         );
         assert_eq!(
             all.delete_text(),
-            "The profile and its settings are removed from the configuration file. It is the default profile: new windows and tabs then use the general settings. The hotkey window then uses the default profile. The 2 triggers that run only in this profile are removed too."
+            "The profile and its settings are removed from the configuration file. This cannot be undone. It is the default profile: new windows and tabs then use the general settings. The hotkey window then uses the default profile. The 2 triggers that run only in this profile are removed too."
         );
         let one = ProfileUses {
             triggers: 1,

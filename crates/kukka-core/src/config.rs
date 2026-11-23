@@ -335,7 +335,7 @@ section! {
         hide_on_focus_loss: bool = true, "Hide on focus loss";
         /// Show it on every workspace / Space and over full-screen apps.
         all_workspaces: bool = true, "On all workspaces";
-        /// Profile that its sessions use: a `[profiles.<name>]` table of the config file. Unset uses the default profile.
+        /// Profile that the hotkey window uses. None: the default profile.
         profile: Option<String> = None, "Profile", OptionKind::Profile;
     }
 }
@@ -708,9 +708,7 @@ impl Config {
             GENERAL,
             "default_profile",
             "Default profile",
-            &[
-                "Profile that new sessions use: a `[profiles.<name>]` table of the config file. Unset uses the top-level settings.",
-            ],
+            &["Profile that new windows and tabs use. None: the general settings."],
             OptionKind::Profile,
             defaults.default_profile.to_value(),
             default_profile.to_value(),

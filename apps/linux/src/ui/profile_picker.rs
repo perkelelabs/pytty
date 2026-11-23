@@ -1,9 +1,9 @@
 //! The rows of an option that names a profile (`OptionKind::Profile`: `default_profile`,
 //! `hotkey.profile`): a drop-down of "None" and the profiles of the config, not free text.
 //! A name that no profile has is the last entry, "(Missing)", and the row has the error style.
-//! When the config has no profiles or names a missing one, a second row below tells the
-//! problem (title) and what to do (subtitle), and its button opens the config file, where
-//! profiles are added.
+//! When the config has no profiles or names a missing one, the subtitle of the drop-down says
+//! what to do. A "Manage Profiles" row below it opens the Profiles page, the one place where
+//! profiles are made and edited.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,13 +13,14 @@ use gtk::glib;
 use kukka_core::config::{ConfigOption, ConfigValue, ProfileChoices};
 
 use super::app::with_ws;
-use super::preferences::{config_file_buttons, config_file_path};
+use super::preferences::show_profiles;
 
 pub struct ProfilePicker {
     pub row: adw::ComboRow,
-    /// Below `row`: what to do when there is no profile or the profile is missing.
-    pub note: adw::ActionRow,
+    /// Below `row`: opens the Profiles page.
+    pub manage: adw::ButtonRow,
     key: String,
+    help: String,
     /// What the rows show; `None` before the first update.
     shown: Rc<RefCell<Option<ProfileChoices>>>,
     /// True while `update` changes the drop-down, so that its selection writes nothing.
@@ -34,14 +35,11 @@ impl ProfilePicker {
             .subtitle(&option.help)
             .use_markup(false)
             .build();
-        let [_, open] = config_file_buttons(&config_file_path());
-        let note = adw::ActionRow::builder()
-            .use_markup(false)
-            .subtitle_selectable(true)
-            .activatable_widget(&open)
-            .visible(false)
+        let manage = adw::ButtonRow::builder()
+            .title("Manage Profiles")
+            .end_icon_name("go-next-symbolic")
             .build();
-        note.add_suffix(&open);
+        manage.connect_activated(|_| show_profiles());
         let shown: Rc<RefCell<Option<ProfileChoices>>> = Rc::default();
         let updating = Rc::new(Cell::new(false));
         let commit = Rc::new(commit);
@@ -68,8 +66,9 @@ impl ProfilePicker {
         ));
         Self {
             row,
-            note,
+            manage,
             key: option.key.clone(),
+            help: option.help.clone(),
             shown,
             updating,
         }
@@ -99,14 +98,8 @@ impl ProfilePicker {
         if self.row.selected() != choices.selected as u32 {
             self.row.set_selected(choices.selected as u32);
         }
-        let note = choices.note();
-        let (problem, what_to_do) = note
-            .as_deref()
-            .and_then(|note| note.split_once('\n'))
-            .unwrap_or_default();
-        self.note.set_title(problem);
-        self.note.set_subtitle(what_to_do);
-        self.note.set_visible(note.is_some());
+        self.row
+            .set_subtitle(&choices.note().unwrap_or_else(|| self.help.clone()));
         if choices.missing.is_some() {
             self.row.add_css_class("error");
         } else {
