@@ -33,7 +33,7 @@
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
 //! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
-//! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
+//! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
 //! | `quick-size <what> <w>x<h>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal has this size (logical pixels) within 5 s |
@@ -44,6 +44,7 @@
 //! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
+//! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
@@ -369,6 +370,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "prefs" => preferences::debug_show(arg),
             "prefs-close" => preferences::debug_window().iter().for_each(|p| p.close()),
+            "prefs-search" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (ok, detail) = search_state(want == "open");
+                check(screenshot, what, ok, &detail);
+            }
             "prefs-row" => match preferences_row(arg) {
                 Some(row) => {
                     if let Some(row) = row.downcast_ref::<adw::ButtonRow>() {
@@ -406,9 +412,13 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let text = text.trim();
                 let start = Instant::now();
                 let (done, subtitle) = loop {
-                    let subtitle = preferences_row(title)
-                        .and_downcast::<adw::ActionRow>()
-                        .map(|row| row.subtitle().unwrap_or_default().to_string());
+                    let subtitle = preferences_row(title).and_then(|row| {
+                        let subtitle = match row.downcast::<adw::ActionRow>() {
+                            Ok(row) => row.subtitle().unwrap_or_default(),
+                            Err(row) => row.downcast::<adw::ExpanderRow>().ok()?.subtitle(),
+                        };
+                        Some(subtitle.to_string())
+                    });
                     let done = subtitle.as_deref().is_some_and(|s| {
                         if text.is_empty() {
                             s.is_empty()
@@ -644,6 +654,26 @@ fn combo_items(row: &adw::ComboRow) -> Vec<String> {
         .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
         .map(|item| item.string().into())
         .collect()
+}
+
+/// For `prefs-search`: whether the preferences window is open and its search is `open`
+/// with the focus in the search entry, or closed; and what it is.
+fn search_state(open: bool) -> (bool, String) {
+    let Some(window) = preferences::debug_window() else {
+        return (false, "no preferences window".to_owned());
+    };
+    let bar =
+        find(window.upcast_ref(), &|w| w.is::<gtk::SearchBar>()).and_downcast::<gtk::SearchBar>();
+    let searching = bar.is_some_and(|bar| bar.is_search_mode());
+    let in_entry = gtk::prelude::GtkWindowExt::focus(&window)
+        .and_then(|focus| focus.ancestor(gtk::SearchEntry::static_type()))
+        .is_some();
+    let ok = if open {
+        searching && in_entry
+    } else {
+        !searching
+    };
+    (ok, format!("search={searching} focus-in-entry={in_entry}"))
 }
 
 /// The first widget under `root` (depth first) that `matches`.

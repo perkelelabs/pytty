@@ -998,6 +998,13 @@ COMPOSITOR=x11 scripts/linux.sh screenshot bad-command  # terminal.command that 
                                              # reload -> banner, new tab and split run the login
                                              # shell, relaunch opens the window (.steps2);
                                              # prints "bad-command-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot command-args  # command rows ("Path to command",
+                                             # "Argument 1"), "Split into Arguments", Ctrl+F
+                                             # and Escape in the preferences; a command that
+                                             # ends at once: new tab, split, the problem on the
+                                             # Command row, a held pane (Enter, Ctrl+D) and a
+                                             # relaunch (.steps2); prints
+                                             # "command-args-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Links) with fake
                                              # `code` and `nvim`: known editors, a Ctrl-click
                                              # at a line, custom commands that are refused,
