@@ -379,8 +379,8 @@ impl Prefs {
                 }
             ));
 
-            // Esc goes back from a scheme page, then closes the window (the search bar
-            // takes it first while it is open).
+            // Esc closes the search, goes back from a scheme page, then closes the window
+            // (the search entry takes it first while it has the focus).
             let escape = gtk::ShortcutController::new();
             escape.add_shortcut(gtk::Shortcut::new(
                 gtk::ShortcutTrigger::parse_string("Escape"),
@@ -389,10 +389,14 @@ impl Prefs {
                     content,
                     #[weak]
                     window,
+                    #[weak]
+                    search_bar,
                     #[upgrade_or]
                     glib::Propagation::Proceed,
                     move |_, _| {
-                        if !content.pop() {
+                        if search_bar.is_search_mode() {
+                            search_bar.set_search_mode(false);
+                        } else if !content.pop() {
                             window.close();
                         }
                         glib::Propagation::Stop
@@ -400,6 +404,28 @@ impl Prefs {
                 ))),
             ));
             window.add_controller(escape);
+            // Ctrl+F opens the search as the magnifying glass does, with the focus in its
+            // entry. In the bubble phase: a shortcut recorder that has the focus gets the
+            // key first, and a text field does not use it.
+            let find = gtk::ShortcutController::new();
+            find.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Control>f"),
+                Some(gtk::CallbackAction::new(glib::clone!(
+                    #[weak]
+                    search_bar,
+                    #[weak]
+                    search_entry,
+                    #[upgrade_or]
+                    glib::Propagation::Proceed,
+                    move |_, _| {
+                        search_bar.set_search_mode(true);
+                        search_entry.grab_focus();
+                        search_entry.select_region(0, -1);
+                        glib::Propagation::Stop
+                    }
+                ))),
+            ));
+            window.add_controller(find);
             window.connect_close_request(|_| {
                 PREFS.take();
                 glib::Propagation::Proceed

@@ -81,8 +81,14 @@ AdwWindow "Preferences"                       one at a time; the action presents
                                                Keyboard Shortcuts, Other
 ```
 
-Escape in Preferences closes the search first, then goes back from a scheme page, then
-closes the window.
+Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
+the search entry (also when the search is open). Its shortcut controller on the window
+runs in the bubble phase: a text field does not use Ctrl+F, so the key comes through from
+an entry row, and the shortcut recorder dialog takes keys in the capture phase first.
+Typing in an entry row stays in the row (the search bar captures keys only when the focus
+is not in a text field). Escape in Preferences closes the search first (also when the
+focus is not in the search entry), then goes back from a scheme page, then closes the
+window.
 
 Search in Preferences finds the option rows and the rows of the Keyboard Shortcuts page by
 title, page and section. A click on a result (`Prefs::reveal`) closes the search, shows the
