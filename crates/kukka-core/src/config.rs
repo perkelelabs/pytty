@@ -168,7 +168,7 @@ choice! {
 section! {
     /// `[terminal]`.
     pub struct TerminalConfig {
-        /// Program and arguments; empty runs your login shell.
+        /// The program that each new terminal starts, then its arguments, one in each item. Each argument goes to the program as it is: no shell splits it at spaces. Empty: your login shell.
         command: Vec<String> = Vec::new(), "Command";
         /// Starting directory; `~` is your home (the default).
         cwd: Option<String> = None, "Working directory";
@@ -187,7 +187,7 @@ section! {
         timestamps: bool = false, "Timestamps";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
-        /// Close a pane when its program exits.
+        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell.
         close_on_exit: bool = true, "Close on exit";
         /// Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027).
         grapheme_clustering: bool = true, "Grapheme clustering";

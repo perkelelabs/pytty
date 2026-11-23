@@ -33,7 +33,10 @@
 
 [terminal]
 # command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"], ["~/bin/fish"]
-#                             # a program that cannot start: the login shell, and a warning
+#                             # the program, then each argument as one item (no shell
+#                             # splits an item at its spaces)
+#                             # a program that cannot start or that ends at once: the
+#                             # login shell, and a warning
 # cwd = "~"
 # env = { EDITOR = "nvim" }
 # scrollback_mb = 64          # memory budget per session
@@ -42,7 +45,8 @@
 # cursor_guide = false       # highlight the cursor's row
 # timestamps = false          # when each line was printed; none in full-screen programs
 # option_as_alt = "none"      # macOS: none, left, right, both
-# close_on_exit = true        # close a pane when its program exits
+# close_on_exit = true        # close a pane when its program ends; not when it ends
+#                             # in 3 s, before you type: the pane tells why
 # grapheme_clustering = true  # emoji sequences as one character (mode 2027)
 # bold_is_bright = false
 # minimum_contrast = 1.0      # WCAG ratio, e.g. 4.5; 1.0 is off

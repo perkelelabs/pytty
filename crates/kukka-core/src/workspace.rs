@@ -11,6 +11,7 @@
 
 mod broadcast;
 mod command_check;
+mod ended;
 mod restore;
 mod tmux;
 
@@ -292,6 +293,8 @@ struct Pane {
     timestamps: Option<bool>,
     /// The tmux pane it shows, for panes of a tmux client.
     tmux: Option<tmux::TmuxPane>,
+    /// How its program started; `None` for a tmux pane, which has no program here.
+    start: Option<ended::Start>,
 }
 
 struct Window {
@@ -369,6 +372,9 @@ pub struct Workspace {
     /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
     broadcast_source: Option<PaneId>,
     command_problems: command_check::CommandProblems,
+    /// A program that ends sooner than this after its start ended at once
+    /// ([`ended::QUICK_EXIT`]; tests change it).
+    quick_exit: std::time::Duration,
 }
 
 impl Workspace {
@@ -403,6 +409,7 @@ impl Workspace {
             broadcast_all: false,
             broadcast_source: None,
             command_problems: Default::default(),
+            quick_exit: ended::QUICK_EXIT,
         };
         workspace.set_reported_warnings(&warnings);
         workspace.check_commands();
@@ -970,6 +977,10 @@ impl Workspace {
         if let Some(action) = self.lookup_key(event) {
             self.consumed_keys.insert(event.code);
             self.perform(action, pane)?;
+            return Ok(true);
+        }
+        if self.ended_pane_key(pane, event) {
+            self.consumed_keys.insert(event.code);
             return Ok(true);
         }
         let Some(session) = self.session(pane) else {
@@ -1686,8 +1697,9 @@ impl Workspace {
     // ---- events -------------------------------------------------------------------
 
     /// Drain everything that happened since the last call: session events from every pane
-    /// (exited panes are closed when `close_on_exit` is set), config reloads, and the
-    /// workspace's own events. Call it on every notification.
+    /// (exited panes are closed when `close_on_exit` is set, unless the program ended right
+    /// after it started: then the pane stays), config reloads, and the workspace's own events.
+    /// Call it on every notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
         let reloaded = self.reloaded.lock().take();
@@ -1706,7 +1718,7 @@ impl Workspace {
                     continue;
                 }
                 match &event {
-                    Event::ChildExited(_) => exited.push(pane),
+                    Event::ChildExited(status) => exited.push((pane, *status)),
                     // Where the pane is or what runs in it may have changed.
                     Event::Semantic(_) => {
                         self.prompt_panes.insert(pane);
@@ -1735,10 +1747,8 @@ impl Workspace {
         for pane in moved {
             self.refresh_badge(pane);
         }
-        if self.config.terminal.close_on_exit {
-            for pane in exited {
-                self.close_pane(pane);
-            }
+        for (pane, status) in exited {
+            self.program_ended(pane, status);
         }
         self.poll_tmux();
         std::mem::take(&mut self.events)
@@ -1886,7 +1896,7 @@ impl Workspace {
             Err(Error::Spawn(err)) if spawn.command.is_none() && !config.command.is_empty() => {
                 self.command_failed(profile, &config.command[0], &err);
                 config.command.clear();
-                self.start_session(config, wakeup, contents)?
+                self.start_session(config.clone(), wakeup, contents)?
             }
             result => result?,
         };
@@ -1894,6 +1904,7 @@ impl Workspace {
         // a window that is not key draws the hollow cursor.
         session.focus(false);
         let session = Arc::new(session);
+        let start = ended::Start::new(spawn, &config);
         self.panes.insert(
             pane,
             Pane {
@@ -1903,6 +1914,7 @@ impl Workspace {
                 badge: None,
                 timestamps: None,
                 tmux: None,
+                start: Some(start),
             },
         );
         self.refresh_badge(pane);

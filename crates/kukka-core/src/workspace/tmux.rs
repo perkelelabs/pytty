@@ -314,6 +314,7 @@ impl Workspace {
                     gateway: gateway_pane,
                     pane: tmux_pane,
                 }),
+                start: None,
             },
         );
         Ok(pane)

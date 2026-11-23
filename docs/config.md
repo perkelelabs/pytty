@@ -68,7 +68,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `command` | list of strings | `[]` | Program and arguments; empty runs your login shell. |
+| `command` | list of strings | `[]` | The program that each new terminal starts, then its arguments, one in each item. Each argument goes to the program as it is: no shell splits it at spaces. Empty: your login shell. |
 | `cwd` | string | unset | Starting directory; `~` is your home (the default). |
 | `env` | table | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
 | `scrollback_mb` | integer, 0 to 65536 | `64` | Scrollback memory budget per session, in MiB; 0 keeps no scrollback. |
@@ -77,7 +77,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor_guide` | bool | `false` | Highlight the cursor's row (colour: `colors.cursor_guide`). |
 | `timestamps` | bool | `false` | Show when each line was printed. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
-| `close_on_exit` | bool | `true` | Close a pane when its program exits. |
+| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
 | `bold_is_bright` | bool | `false` | Bold text in colours 0-7 uses the bright variants. |
 | `minimum_contrast` | number, 1 to 21 | `1.0` | Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA. |
@@ -223,7 +223,14 @@ On Linux the desktop limits some options; the settings window says so on each ro
 ## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its
-arguments. An empty list starts your login shell. The program is one of these:
+arguments. An empty list starts your login shell. Each argument is one item, and the
+program gets it as it is: no shell splits it at its spaces. Thus `["/bin/zsh", "-l"]`
+starts zsh with the argument `-l`, but `["/bin/zsh", "echo hi"]` gives zsh the one
+argument `echo hi`, which zsh reads as the name of a script file. To run a shell command,
+give it to the shell's `-c`: `["/bin/zsh", "-c", "echo hi; exec zsh"]`. The Linux
+preferences call the items "Path to command", "Argument 1", "Argument 2"; the Windows
+settings show the same names in the empty field, where commas separate the items. The
+program is one of these:
 
 - An absolute path, such as `/bin/zsh`.
 - A path that starts with `~/`, your home directory.
@@ -241,8 +248,31 @@ When the program cannot start (the file does not exist, it is a directory, it is
 executable, or the name is not in `PATH`), the pane starts your login shell, and the config
 problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
 when it loads the file, and again when a pane cannot start one, so it also finds a program
-that you remove later. The settings windows check the program (the first item) before they
-write the command; they do not check the arguments.
+that you remove later. The settings windows of Linux and Windows check the program (the
+first item) before they write the command; they do not check the arguments. A program typed
+with its arguments in the first item (`zsh -l`) is not found; these settings windows then
+show how to write it as items (Linux: a "Split into Arguments" button, Windows: the
+status line).
+
+When a command of this file or your login shell ends less than 3 seconds after it starts,
+before you type in its pane, kukka does not close the pane, also with `close_on_exit`:
+that is a wrong command or argument, not an exit that you wanted. The pane keeps the output
+of the program and adds a line that names the command and its exit status (or signal).
+Then:
+
+- A command of this file gives its place to your login shell, in the same pane, and the
+  config problem banner names the command, its exit status and its last line of output.
+  This applies at start, in new tabs and splits, in restored windows and after a reload.
+  The banner line goes when the file has another command.
+- Your login shell (no command, or in the place of one) stays ended. Enter starts it again,
+  Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
+  same.
+
+A command that a script or the editor of a link gives closes its pane as before. Typed
+input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
+one second after it started. The exit status does not decide: `exit` gives the status of
+the last command, and a program such as `true` ends with status 0 but leaves nothing to
+see.
 
 ## Profiles
 

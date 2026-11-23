@@ -31,6 +31,8 @@ pub(crate) struct ConfiguredCommand {
     pub keys: Vec<String>,
     /// The first item, as the config has it.
     pub program: String,
+    /// All items, as the config has them.
+    pub argv: Vec<String>,
     command: kukka_pty::Command,
 }
 
@@ -74,6 +76,7 @@ impl Config {
                 Some(ConfiguredCommand {
                     keys: self.command_keys(profile),
                     program: session.command.first()?.clone(),
+                    argv: session.command.clone(),
                     command: pty_command(&session),
                 })
             })

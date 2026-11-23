@@ -403,6 +403,8 @@ struct Shared {
     remote: Mutex<HostTracker>,
     /// Reads of output so far, for telling idle sessions ([`Compressor`]).
     output_count: AtomicU64,
+    /// When the child process ended.
+    ended_at: Mutex<Option<Instant>>,
     /// Output arrived since the scrollback was last compressed.
     compress_due: AtomicBool,
     /// tmux control mode runs on this session's PTY ([`crate::tmux`]).
@@ -472,6 +474,7 @@ impl Shared {
                 pending: Vec::new(),
             }),
             output_count: AtomicU64::new(0),
+            ended_at: Mutex::new(None),
             // A new session's first pass finds what a restored snapshot brought.
             compress_due: AtomicBool::new(true),
             remote: Mutex::new(HostTracker::default()),
@@ -783,6 +786,8 @@ pub struct Session {
     tmux_view: Mutex<Option<(u16, u16)>>,
     epoch: Instant,
     double_click: Duration,
+    /// Input went to the program (typing, a paste, [`Session::write`]).
+    input_sent: AtomicBool,
 }
 
 /// Where a session's program runs.
@@ -844,6 +849,7 @@ impl Session {
             let child = child.clone();
             move || {
                 if let Ok(status) = child.wait() {
+                    *shared.ended_at.lock() = Some(Instant::now());
                     // Report the exit after the child's last output, so its final title,
                     // notifications and text arrive first.
                     shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
@@ -921,6 +927,7 @@ impl Session {
             tmux_view: Mutex::new(None),
             epoch: Instant::now(),
             double_click: config.double_click,
+            input_sent: AtomicBool::new(false),
         })
     }
 
@@ -959,6 +966,15 @@ impl Session {
     /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
+            self.input_sent.store(true, Ordering::Release);
+            self.send(bytes.to_vec());
+        }
+    }
+
+    /// Bytes that answer the program (focus reports, clipboard reads): not input of the
+    /// user ([`Session::had_input`]).
+    fn reply(&self, bytes: &[u8]) {
+        if !bytes.is_empty() {
             self.send(bytes.to_vec());
         }
     }
@@ -977,6 +993,7 @@ impl Session {
         // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
         if let Some(gateway) = self.tmux_gateway() {
             if event.code == KeyCode::Escape && event.action == KeyAction::Press {
+                self.input_sent.store(true, Ordering::Release);
                 gateway.send("detach-client", crate::tmux::Request::Ignore);
             }
             return Ok(true);
@@ -995,6 +1012,7 @@ impl Session {
         if bytes.is_empty() {
             return Ok(false);
         }
+        self.input_sent.store(true, Ordering::Release);
         self.send(bytes);
         self.shared.update_status(StatusTracker::seen);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
@@ -1261,7 +1279,7 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
-        self.write(&bytes);
+        self.reply(&bytes);
         self.shared.mark_dirty();
     }
 
@@ -1757,7 +1775,7 @@ impl Session {
         clipboard.pending.remove(index);
         drop(clipboard);
         if let Some(text) = text {
-            self.write(&kukka_vt::clipboard_reply(target, text));
+            self.reply(&kukka_vt::clipboard_reply(target, text));
         }
         true
     }
@@ -1871,6 +1889,47 @@ impl Session {
             Program::Pty { child, .. } => child.exit_status(),
             Program::Tmux => None,
         }
+    }
+
+    /// How long the program ran, once it ended.
+    pub fn lifetime(&self) -> Option<Duration> {
+        let ended = (*self.shared.ended_at.lock())?;
+        Some(ended.saturating_duration_since(self.epoch))
+    }
+
+    /// Whether input went to the program: typing, a paste, a mouse report,
+    /// [`Session::write`]. Focus reports and clipboard replies are not input.
+    pub fn had_input(&self) -> bool {
+        self.input_sent.load(Ordering::Acquire)
+    }
+
+    /// The last line of text that the program printed, if it printed text. Restored
+    /// contents are not output.
+    pub(crate) fn last_output_line(&self) -> Option<String> {
+        if self.shared.output_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let text = self.text(false).ok()?;
+        let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+        Some(line.to_owned())
+    }
+
+    /// Write `text` (lines separated by `\n`) in bold below the output, from the start of a
+    /// line, as kukka's own: for a program that ended. Leaves the alternate screen first, so
+    /// the text stays (also in a snapshot).
+    pub(crate) fn show_notice(&self, text: &str) {
+        let mut vt = self.shared.vt.lock();
+        if vt.alt_screen() {
+            vt.feed(b"\x1b[?1049l");
+        }
+        if vt.cursor().col > 0 {
+            vt.feed(b"\r\n");
+        }
+        for line in text.lines() {
+            vt.feed(format!("\x1b[0;1m{line}\x1b[0m\r\n").as_bytes());
+        }
+        drop(vt);
+        self.shared.mark_dirty();
     }
 
     /// Hang up the child, as when its window is closed. Dropping the session does this too.

@@ -1259,3 +1259,23 @@ fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
     );
     h.wait_for_text("^[[A");
 }
+
+/// A program that ends right after it started with no input keeps its pane
+/// (`Workspace`); a focus report that the program asked for is not input.
+#[cfg(unix)]
+#[test]
+fn focus_reports_are_not_input_but_typing_is() {
+    let Some(mut h) =
+        Harness::spawn(&["/bin/sh", "-c", "printf '\\033[?1004h'; echo ready; cat -v"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.focus(false);
+    h.session.focus(true);
+    h.wait_for_text("^[[O^[[I");
+    assert!(!h.session.had_input(), "focus reports");
+
+    h.type_text("x");
+    assert!(h.session.had_input(), "typing");
+}

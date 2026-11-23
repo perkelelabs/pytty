@@ -1,7 +1,9 @@
 //! The commands of the config (`terminal.command`, the profiles' `command`), checked on a
-//! worker thread after each config change, and the commands that did not start: lines for
-//! the config problem banner. A pane whose command cannot start runs the login shell instead
-//! ([`Workspace::spawn_pane`]), so a bad command never keeps a window from opening.
+//! worker thread after each config change, and the commands that did not start or that
+//! ended right after they started: lines for the config problem banner. A pane whose
+//! command cannot start runs the login shell instead ([`Workspace::spawn_pane`]), so a bad
+//! command never keeps a window from opening; one that ends at once is replaced by the login
+//! shell (`super::ended`).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -32,6 +34,9 @@ pub(super) struct CommandProblems {
 struct Problem {
     keys: Vec<String>,
     program: String,
+    /// The whole command, for a problem that its arguments can cause: it stays only while
+    /// the config has the same command.
+    argv: Option<Vec<String>>,
     message: String,
 }
 
@@ -63,9 +68,11 @@ impl Workspace {
         let problems = &mut self.command_problems;
         problems.generation += 1;
         let still_set = |problem: &Problem| {
-            commands
-                .iter()
-                .any(|c| c.keys == problem.keys && c.program == problem.program)
+            commands.iter().any(|c| {
+                c.keys == problem.keys
+                    && c.program == problem.program
+                    && problem.argv.as_ref().is_none_or(|argv| *argv == c.argv)
+            })
         };
         problems.checked.retain(still_set);
         problems.failed.retain(still_set);
@@ -88,6 +95,7 @@ impl Workspace {
                         message: message(&command.program, &error),
                         keys: command.keys,
                         program: command.program,
+                        argv: None,
                     })
                 })
                 .collect();
@@ -126,8 +134,47 @@ impl Workspace {
         let problem = Problem {
             keys: self.config.command_keys(profile),
             program: program.to_owned(),
+            argv: None,
             message,
         };
+        self.add_failed(problem);
+    }
+
+    /// The `command` of the config for `profile` started and `ended` (how and when, for
+    /// example "ended right after it started (exit status 127)"): its pane runs the login
+    /// shell instead. The line goes when the config has another command; nothing when it
+    /// has another one already (a reload while the program ran).
+    pub(super) fn command_ended(&mut self, profile: Option<&str>, command: &[String], ended: &str) {
+        let size = kukka_vt::GridSize::new(1, 1);
+        let configured = self.config.session_config(profile, self.appearance, size);
+        let Some(program) = command.first().filter(|_| configured.command == command) else {
+            return;
+        };
+        let problem = Problem {
+            keys: self.config.command_keys(profile),
+            program: program.clone(),
+            argv: Some(command.to_vec()),
+            message: format!(
+                "command `{}` {ended}; {FALLBACK}",
+                super::ended::display_command(command)
+            ),
+        };
+        self.add_failed(problem);
+    }
+
+    /// The `command` of the config for `profile` ran for a while: the line of an earlier
+    /// start that ended at once goes.
+    pub(super) fn command_worked(&mut self, profile: Option<&str>, command: &[String]) {
+        let keys = self.config.command_keys(profile);
+        let failed = &mut self.command_problems.failed;
+        let before = failed.len();
+        failed.retain(|p| p.keys != keys || p.argv.as_deref() != Some(command));
+        if failed.len() != before {
+            self.report_config_warnings();
+        }
+    }
+
+    fn add_failed(&mut self, problem: Problem) {
         let failed = &mut self.command_problems.failed;
         failed.retain(|p| !p.same_command(&problem));
         failed.push(problem);
@@ -157,6 +204,12 @@ impl Workspace {
     pub(super) fn push_config_warnings(&mut self, warnings: Vec<ConfigDiagnostic>) {
         self.command_problems.reported = warnings.clone();
         self.push(WorkspaceEvent::ConfigReloaded { warnings });
+    }
+
+    /// The warnings of the last `ConfigReloaded` (the config problem banner), for a settings
+    /// window that shows the problem of an option at its row ([`ConfigDiagnostic::key`]).
+    pub fn config_warnings_shown(&self) -> &[ConfigDiagnostic] {
+        &self.command_problems.reported
     }
 
     /// Remember `warnings` as the ones that the frontend shows.

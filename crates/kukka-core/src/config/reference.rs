@@ -51,7 +51,14 @@ and profile names are warnings: the entry is skipped and the rest applies.
 const OUTRO: &str = "## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its
-arguments. An empty list starts your login shell. The program is one of these:
+arguments. An empty list starts your login shell. Each argument is one item, and the
+program gets it as it is: no shell splits it at its spaces. Thus `[\"/bin/zsh\", \"-l\"]`
+starts zsh with the argument `-l`, but `[\"/bin/zsh\", \"echo hi\"]` gives zsh the one
+argument `echo hi`, which zsh reads as the name of a script file. To run a shell command,
+give it to the shell's `-c`: `[\"/bin/zsh\", \"-c\", \"echo hi; exec zsh\"]`. The Linux
+preferences call the items \"Path to command\", \"Argument 1\", \"Argument 2\"; the Windows
+settings show the same names in the empty field, where commas separate the items. The
+program is one of these:
 
 - An absolute path, such as `/bin/zsh`.
 - A path that starts with `~/`, your home directory.
@@ -69,8 +76,31 @@ When the program cannot start (the file does not exist, it is a directory, it is
 executable, or the name is not in `PATH`), the pane starts your login shell, and the config
 problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
 when it loads the file, and again when a pane cannot start one, so it also finds a program
-that you remove later. The settings windows check the program (the first item) before they
-write the command; they do not check the arguments.
+that you remove later. The settings windows of Linux and Windows check the program (the
+first item) before they write the command; they do not check the arguments. A program typed
+with its arguments in the first item (`zsh -l`) is not found; these settings windows then
+show how to write it as items (Linux: a \"Split into Arguments\" button, Windows: the
+status line).
+
+When a command of this file or your login shell ends less than 3 seconds after it starts,
+before you type in its pane, kukka does not close the pane, also with `close_on_exit`:
+that is a wrong command or argument, not an exit that you wanted. The pane keeps the output
+of the program and adds a line that names the command and its exit status (or signal).
+Then:
+
+- A command of this file gives its place to your login shell, in the same pane, and the
+  config problem banner names the command, its exit status and its last line of output.
+  This applies at start, in new tabs and splits, in restored windows and after a reload.
+  The banner line goes when the file has another command.
+- Your login shell (no command, or in the place of one) stays ended. Enter starts it again,
+  Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
+  same.
+
+A command that a script or the editor of a link gives closes its pane as before. Typed
+input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
+one second after it started. The exit status does not decide: `exit` gives the status of
+the last command, and a program such as `true` ends with status 0 but leaves nothing to
+see.
 
 ## Profiles
 

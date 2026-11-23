@@ -262,7 +262,17 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PaneAppearanceChanged { pane }` | A profile rule switched the pane's profile, or its badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
-`ChildExited` event.
+`ChildExited` event, unless the program ended at once: less than 3 s after its start
+(`Session::lifetime`) and before any input went to it (`Session::had_input`: typing, a
+paste, `Session::write`). Such a pane stays, with the output and a bold notice line
+(`workspace/ended.rs`). A command of the config gives its place to the login shell: a new
+pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), below the
+contents of the old one, and a config warning names the command (see [Problems](#problems)).
+The login shell, and with `close_on_exit = false` any program, stays ended: `key` takes
+Enter (start it again, a new pane in the same place) and Ctrl+D (close the pane) for it.
+A command given through `SpawnOptions::command` closes as before. Thus the pane id of a
+pane can change after its `ChildExited`: frontends drop the views of panes that leave the
+layout and make views for new ones, as for tmux.
 
 Inactive-pane dimming is drawn by the frontend, not baked into frames: over every pane that
 is not its tab's focused pane, a veil of the pane's background colour at opacity
@@ -986,6 +996,14 @@ path with a directory is `ProgramError::Relative`. `config::COMMAND_OPTIONS` lis
 list options whose first item is a program. `ProgramError` (`Empty`, `Relative`,
 `NotFound`, `NotInPath(path)`, `Directory`, `NotExecutable`, `Unchecked(reason)`) displays
 as the end of "the program ...".
+
+A command of the config that starts but ends at once (see [Events](#events)) gets a
+warning at its entry too, for example
+``command `/bin/zsh "echo toinen"` ended right after it started (exit status 127, last output `zsh: can't open input file: echo toinen`); panes start your login shell instead``.
+The line stays while the config has the same command (program and arguments) and goes
+with the next config change that gives another one. `ws.config_warnings_shown()` returns
+the warnings of the last `ConfigReloaded`, for a settings window that shows the problem of
+an option at its row (`ConfigDiagnostic::key`).
 
 Settings UIs title the items of a list option with
 `config::schema::ListLabels::of(key)`: `title(index)` ("Path to command", "Argument 1" for
