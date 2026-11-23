@@ -223,12 +223,12 @@ for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down 
 schema), `Float`/`Text` edit, `Shortcut` recorder button (below), `TextList` comma-separated edit, `Choice` drop-down
 list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
 `themes\`), `Profile` drop-down of `config.profile_choices()` ("None", the profiles of the
-config, a missing name as "(Missing)", which writes nothing) and an "Open config file" button;
-when there is no profile or it is missing, the help adds what to do (`ProfileChoices::note`,
-in the error colour for a missing one), `FontFamily` editable combo of the system's monospaced
-families (DirectWrite `IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
-(`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
-banner shows it) and write `Unset`; an empty `TextList` field without default items shows
+config, a missing name as "(Missing)", which writes nothing) and a "Manage profiles" button
+that shows the Profiles page; when there is no profile or it is missing, the help adds what
+to do (`ProfileChoices::note`, in the error colour for a missing one), `FontFamily` editable
+combo of the system's monospaced families (DirectWrite `IsMonospacedFont`), `Color` hex edit
++ swatch opening the system colour picker (`ChooseColorW`), `ColorList`/`Table`/`Environment`
+"Edit in config file". Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
 selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
@@ -248,6 +248,24 @@ except the focused one (a profile drop-down also when focused: a selection can r
 "(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
 `DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
+
+The Profiles page (after Terminal in the navigation list, `settings_model::profile_page`)
+edits one profile at a time. Its first card is a drop-down of the profiles (the page edits
+the selected one) with `config::PROFILES_DESCRIPTION` as help and a "New profile" button,
+which makes a profile with a free name ("New Profile", "New Profile 2"...) through
+`ws.create_profile` and focuses its name. The second card is the name: an edit that renames
+the profile when it loses the focus or on Enter (`ws.rename_profile`; a name that
+`Config::check_profile_name` refuses shows in the status line and the edit shows the old
+name again), and "Delete…", a task dialog with `ProfileUses::delete_text` before
+`ws.delete_profile`. Then the fields of `config.profile_options(name)` with the controls of
+the other pages; they write `set_config("profiles.<name>.<field>", value)`. A field that the
+profile does not set shows the general setting: an empty edit (cue banner "Not set:
+<general value>"), the third state of a checkbox (`BS_AUTO3STATE`), or the first entry "Not
+set (<general scheme>)" of a scheme drop-down; selecting these writes `Unset`. A change of
+the profiles (also in the file) builds the page again; the rebuild is posted
+(`WM_APP + 2`), so that no control is destroyed while it handles its own notification.
+Not on Windows yet: Duplicate, the automatic switching rules (`when`) and the environment
+variables of a profile (both "Edit in config file" or the file only).
 
 The `Shortcut` button (`hotkey.shortcut`) shows the shortcut (`Ctrl+``, or "Off"). A click
 or Enter starts the recording: a subclass of the button asks for all keys (`WM_GETDLGCODE`,

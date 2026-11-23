@@ -1,10 +1,12 @@
 //! The Settings window's model, built from the core's config schema (platform independent,
 //! unit-tested): sections for the navigation list, text <-> value conversion for the edit
-//! fields, and the texts of the shortcut recorder.
+//! fields, the texts of the shortcut recorder, and the Profiles page.
 
+use kukka_core::Config;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError,
+    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, ProfileChoices,
+    ProgramError, SchemeInfo,
 };
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
@@ -13,6 +15,13 @@ use kukka_core::{KeyChord, Platform};
 pub const EDITOR: &str = "links.editor";
 pub const IN_TERMINAL: &str = "links.editor_in_terminal";
 
+/// The section of the Profiles page; it has no options of the schema.
+pub const PROFILES: &str = "profiles";
+/// The keys of the two rows on top of the Profiles page: the profile that the page edits
+/// (with "New profile"), and its name (with "Delete…"). They are not option keys.
+pub const PROFILE_SELECT: &str = "#profile";
+pub const PROFILE_NAME: &str = "#profile-name";
+
 pub struct Section {
     pub key: &'static str,
     pub title: &'static str,
@@ -20,6 +29,7 @@ pub struct Section {
 }
 
 /// Group options by section, keeping the schema's order. Top-level options are "General".
+/// The Profiles page comes after Terminal.
 pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     for option in options {
@@ -36,7 +46,113 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
             }),
         }
     }
+    let after = out
+        .iter()
+        .position(|s| s.key == "terminal")
+        .map_or(out.len(), |i| i + 1);
+    out.insert(
+        after,
+        Section {
+            key: PROFILES,
+            title: "Profiles",
+            options: Vec::new(),
+        },
+    );
     out
+}
+
+/// The rows of the Profiles page for `profile` (the profile that the page edits): the
+/// profile drop-down, its name, then its fields (`Config::profile_options`). Without a
+/// profile only the drop-down, whose help says that there are none.
+pub fn profile_page(config: &Config, profile: Option<&str>) -> Vec<ConfigOption> {
+    let row = |key: &str, title: &'static str, help: &str, value: Option<&str>| ConfigOption {
+        key: key.to_owned(),
+        section: PROFILES,
+        section_title: "Profiles",
+        title,
+        help: help.to_owned(),
+        kind: OptionKind::Text,
+        default: ConfigValue::Unset,
+        value: value.map_or(ConfigValue::Unset, ConfigValue::from),
+    };
+    let Some(name) = profile.filter(|name| config.profiles.contains_key(*name)) else {
+        let help =
+            format!("{PROFILES_DESCRIPTION}\nThere are no profiles yet: New profile makes one.");
+        return vec![row(PROFILE_SELECT, "Profile", &help, None)];
+    };
+    let mut rows = vec![
+        row(PROFILE_SELECT, "Profile", PROFILES_DESCRIPTION, Some(name)),
+        row(
+            PROFILE_NAME,
+            "Name",
+            "Type a new name to rename the profile. The default profile, the hotkey window and the triggers that use it get the new name too.",
+            Some(name),
+        ),
+    ];
+    rows.extend(config.profile_options(name));
+    rows
+}
+
+/// Whether `option` is a field of a profile: its value can be "not set" (the general
+/// setting applies).
+pub fn is_profile_field(option: &ConfigOption) -> bool {
+    option.key.starts_with("profiles.")
+}
+
+/// `base`, or `base 2`, `base 3`...: the first name that no profile of `config` has.
+pub fn free_profile_name(config: &Config, base: &str) -> String {
+    (1..100)
+        .map(|n| match n {
+            1 => base.to_owned(),
+            n => format!("{base} {n}"),
+        })
+        .find(|name| config.check_profile_name(name, None).is_ok())
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// The entries of a colour scheme drop-down as (name, label). A field of a profile starts
+/// with "Not set", which writes `Unset` (its name is empty).
+pub fn scheme_entries(option: &ConfigOption, schemes: &[SchemeInfo]) -> Vec<(String, String)> {
+    let not_set = is_profile_field(option).then(|| {
+        let general = option.default.as_str().unwrap_or_default();
+        let title = schemes
+            .iter()
+            .find(|s| s.name == general)
+            .map_or(general, |s| s.title.as_str());
+        (String::new(), format!("Not set ({title})"))
+    });
+    not_set
+        .into_iter()
+        .chain(schemes.iter().map(|s| (s.name.clone(), s.title.clone())))
+        .collect()
+}
+
+/// The name of the scheme that a scheme drop-down selects: empty ("Not set") for a field
+/// of a profile that is not set, else the value or the default.
+pub fn scheme_selection(option: &ConfigOption) -> String {
+    match &option.value {
+        ConfigValue::Unset if is_profile_field(option) => String::new(),
+        ConfigValue::Unset => option.default.as_str().unwrap_or_default().to_owned(),
+        value => value.as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// The state of a checkbox: 0 off, 1 on, 2 (the third state) for a field of a profile
+/// that is not set.
+pub fn switch_state(option: &ConfigOption) -> usize {
+    if is_profile_field(option) && option.value == ConfigValue::Unset {
+        2
+    } else {
+        usize::from(bool_value(option))
+    }
+}
+
+/// What a checkbox in `state` writes: the third state is "not set".
+pub fn switch_value(state: usize) -> ConfigValue {
+    match state {
+        2 => ConfigValue::Unset,
+        state => ConfigValue::Bool(state == 1),
+    }
 }
 
 /// What an edit field shows for a value; empty for `Unset` (the cue banner shows the default).
@@ -50,18 +166,22 @@ pub fn value_text(value: &ConfigValue) -> String {
     }
 }
 
-/// The cue banner of an empty field: the default, or "Default" when that is unset too. A
-/// list without default items shows what its items are, separated by commas ("Path to
-/// command, Argument 1, Argument 2").
+/// The cue banner of an empty field: the default, or "Default" when that is unset too. An
+/// empty field of a profile is not set: the general setting applies. A list without default
+/// items shows what its items are, separated by commas ("Path to command, Argument 1,
+/// Argument 2").
 pub fn default_hint(option: &ConfigOption) -> String {
-    match value_text(&option.default) {
-        text if !text.is_empty() => format!("Default: {text}"),
-        _ if option.kind == OptionKind::TextList => {
+    let default = value_text(&option.default);
+    match (is_profile_field(option), default.is_empty()) {
+        (true, true) => "Not set".to_owned(),
+        (true, false) => format!("Not set: {default}"),
+        (false, false) => format!("Default: {default}"),
+        (false, true) if option.kind == OptionKind::TextList => {
             let labels = ListLabels::of(&option.key);
             let items: Vec<String> = (0..3).map(|index| labels.title(index)).collect();
             items.join(", ")
         }
-        _ => "Default".to_owned(),
+        (false, true) => "Default".to_owned(),
     }
 }
 
@@ -245,6 +365,9 @@ mod tests {
     fn sections_keep_order_and_name_general() {
         let s = sections(kukka_core::Config::schema());
         assert_eq!(s[0].title, "General");
+        let terminal = s.iter().position(|s| s.key == "terminal").unwrap();
+        assert_eq!(s[terminal + 1].title, "Profiles");
+        assert!(s[terminal + 1].options.is_empty());
         assert!(
             s.iter()
                 .any(|s| s.key == "font" && s.options.iter().any(|o| o.key == "font.size"))
@@ -386,6 +509,75 @@ mod tests {
         assert!(
             editor_problem("kukka-no-such-editor {path}")
                 .is_some_and(|problem| problem.contains("kukka-no-such-editor"))
+        );
+    }
+
+    #[test]
+    fn the_profiles_page_edits_one_profile() {
+        let config = Config::from_toml(
+            "[theme]\ndark = \"nord\"\n[profiles.work]\ntimestamps = false\n[profiles.home]\n",
+        )
+        .unwrap();
+        let none = profile_page(&Config::default(), None);
+        assert_eq!(none.len(), 1);
+        assert!(
+            none[0].help.contains("There are no profiles yet"),
+            "{}",
+            none[0].help
+        );
+        let gone = profile_page(&config, Some("gone"));
+        assert_eq!(gone.len(), 1, "a profile that is gone shows no fields");
+
+        let rows = profile_page(&config, Some("work"));
+
+        assert_eq!(rows[0].key, PROFILE_SELECT);
+        assert_eq!(rows[0].value, ConfigValue::from("work"));
+        assert_eq!(rows[1].key, PROFILE_NAME);
+        assert_eq!(rows[2].key, "profiles.work.command");
+        let field = |key: &str| rows.iter().find(|o| o.key == key).unwrap();
+        let timestamps = field("profiles.work.timestamps");
+        assert_eq!(switch_state(timestamps), 0);
+        let size = field("profiles.work.font_size");
+        assert!(is_profile_field(size));
+        assert!(!is_profile_field(&rows[0]));
+        assert_eq!(
+            default_hint(size),
+            format!("Not set: {}", value_text(&size.default))
+        );
+        assert_eq!(default_hint(field("profiles.work.badge")), "Not set");
+        let schemes = kukka_core::config::color_schemes(None);
+        let dark = field("profiles.work.dark_theme");
+        let entries = scheme_entries(dark, &schemes);
+        assert_eq!(entries[0], (String::new(), "Not set (Nord)".to_owned()));
+        assert_eq!(entries.len(), schemes.len() + 1);
+        assert_eq!(scheme_selection(dark), "");
+        assert_eq!(
+            scheme_entries(&option("theme.dark"), &schemes).len(),
+            schemes.len()
+        );
+        assert_eq!(scheme_selection(&option("theme.dark")), "kukka-dark");
+    }
+
+    #[test]
+    fn a_profile_switch_has_a_third_state_for_not_set() {
+        let config = Config::from_toml("[profiles.work]\n").unwrap();
+        let mut timestamps = config.option("profiles.work.timestamps").unwrap();
+        assert_eq!(switch_state(&timestamps), 2);
+        timestamps.value = ConfigValue::Bool(true);
+        assert_eq!(switch_state(&timestamps), 1);
+        assert_eq!(switch_state(&option("font.ligatures")), 1);
+        assert_eq!(switch_value(2), ConfigValue::Unset);
+        assert_eq!(switch_value(1), ConfigValue::Bool(true));
+        assert_eq!(switch_value(0), ConfigValue::Bool(false));
+    }
+
+    #[test]
+    fn a_new_profile_gets_a_free_name() {
+        let config = Config::from_toml("[profiles.\"New Profile\"]\n").unwrap();
+        assert_eq!(free_profile_name(&config, "New Profile"), "New Profile 2");
+        assert_eq!(
+            free_profile_name(&Config::default(), "New Profile"),
+            "New Profile"
         );
     }
 

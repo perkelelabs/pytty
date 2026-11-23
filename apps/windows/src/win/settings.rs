@@ -8,12 +8,17 @@
 //! Controls: switch -> checkbox, number -> edit (+ up-down for integers), choice and colour
 //! scheme -> drop-down list, font family -> editable combo of the system's monospaced fonts,
 //! colour -> edit + swatch opening the system colour picker, profile -> drop-down list of the
-//! config's profiles + "Open config file" (the help tells what to do when there is no profile
-//! or it is missing), text / list -> edit (lists comma-separated), shortcut -> a button that
-//! records the next key press (Escape cancels, Backspace turns it off), the 16-colour
-//! palette and tables -> "Edit in file". The editor (`links.editor`) -> edit + a button with
-//! the installed editors and an Open dialog. The status line names a hotkey that does not
-//! work.
+//! config's profiles + "Manage profiles", which shows the Profiles page (the help tells what
+//! to do when there is no profile or it is missing), text / list -> edit (lists
+//! comma-separated), shortcut -> a button that records the next key press (Escape cancels,
+//! Backspace turns it off), the 16-colour palette, tables and environment variables -> "Edit
+//! in file". The editor (`links.editor`) -> edit + a button with the installed editors and an
+//! Open dialog. The status line names a hotkey that does not work.
+//!
+//! The Profiles page (after Terminal) edits one profile: a drop-down of the profiles with
+//! "New profile", its name (an edit that renames it) with "Delete…", then its fields
+//! (`Config::profile_options`) with the controls above. An empty field, the third state of a
+//! checkbox and "Not set" of a scheme list mean that the profile does not set the field.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -36,7 +41,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX};
 use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, DRAWITEMSTRUCT, EM_SETCUEBANNER, ICC_LINK_CLASS, ICC_STANDARD_CLASSES,
+    DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, ICC_LINK_CLASS, ICC_STANDARD_CLASSES,
     ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CLICK,
     NM_RETURN, NMHDR, NMLINK, ODS_SELECTED, SetWindowTheme, UDM_SETBUDDY, UDM_SETPOS32,
     UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_HOTTRACK, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
@@ -44,7 +49,7 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE,
+    EnableWindow, GetFocus, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -85,6 +90,9 @@ const ID_ROW: u16 = 100;
 
 /// Posted by the worker thread of a program check (`check_then_commit`).
 const WM_PROGRAM_CHECKED: u32 = WM_APP + 1;
+/// Posted after a profile was made, renamed or deleted: the rows are built again when the
+/// control that started it has finished its notification.
+const WM_REBUILD_ROWS: u32 = WM_APP + 2;
 
 /// What a program check found, for the option it was made for.
 struct ProgramChecked {
@@ -150,10 +158,11 @@ struct Row {
     help: HWND,
     /// The main control (checkbox, edit, combo, button).
     control: HWND,
-    /// Up-down for integers, swatch for colours, "Open config file" for profiles, the
-    /// choices of the editor (`links.editor`).
+    /// Up-down for integers, swatch for colours, "Manage profiles" for profiles, the choices
+    /// of the editor (`links.editor`), "New profile" and "Delete…" on the Profiles page.
     extra: Option<HWND>,
-    /// Scheme names behind a colour-scheme combo's entries.
+    /// The names behind the entries of a colour-scheme combo (empty: "Not set") or of the
+    /// profile combo of the Profiles page.
     schemes: Vec<String>,
     /// The entries of a profile combo, from the loaded config.
     profiles: Option<ProfileChoices>,
@@ -219,6 +228,12 @@ pub struct Settings {
     checked: Arc<Mutex<Option<ProgramChecked>>>,
     /// The row whose shortcut button records the next key press.
     recording: Cell<Option<usize>>,
+    /// The profile that the Profiles page edits.
+    profile: RefCell<Option<String>>,
+    /// The profile names that the Profiles page shows.
+    shown_profiles: RefCell<Vec<String>>,
+    /// After the next rebuild of the rows, focus the name of the profile (a new profile).
+    focus_name: Cell<bool>,
 }
 
 impl Settings {
@@ -274,6 +289,9 @@ impl Settings {
             checks: Cell::new(0),
             checked: Arc::default(),
             recording: Cell::new(None),
+            profile: RefCell::default(),
+            shown_profiles: RefCell::default(),
+            focus_name: Cell::new(false),
         });
         let raw = Rc::into_raw(settings.clone());
         let title = wide("kukka Settings");
@@ -609,6 +627,12 @@ impl Settings {
     }
 
     fn select(&self, index: usize) {
+        self.show_section(index);
+        self.build_rows();
+    }
+
+    /// Selects section `index` in the navigation list and shows its title.
+    fn show_section(&self, index: usize) {
         self.current.set(index);
         // SAFETY: our own list box.
         unsafe { SendMessageW(self.nav.get(), LB_SETCURSEL, Some(WPARAM(index)), None) };
@@ -616,7 +640,6 @@ impl Settings {
         let text = wide(title);
         // SAFETY: our own label.
         let _ = unsafe { SetWindowTextW(self.title.get(), pcwstr(&text)) };
-        self.build_rows();
     }
 
     /// Recreate the page's controls for the current section.
@@ -641,12 +664,15 @@ impl Settings {
             }
         }
         self.scroll.set(0);
-        let options: Vec<ConfigOption> = self
-            .sections
-            .borrow()
-            .get(self.current.get())
-            .map(|s| s.options.clone())
-            .unwrap_or_default();
+        let options: Vec<ConfigOption> = if self.on_profiles_page() {
+            self.profile_page()
+        } else {
+            self.sections
+                .borrow()
+                .get(self.current.get())
+                .map(|s| s.options.clone())
+                .unwrap_or_default()
+        };
         let hinstance = self
             .app
             .upgrade()
@@ -662,7 +688,13 @@ impl Settings {
         for (i, option) in options.into_iter().enumerate() {
             let id = ID_ROW + (i as u16) * 4;
             match make_row(page, hinstance, id, option, body, small, dark) {
-                Ok(row) => {
+                Ok(mut row) => {
+                    if row.option.key == settings_model::PROFILE_SELECT {
+                        row.schemes = self.shown_profiles.borrow().clone();
+                        for name in &row.schemes {
+                            add_combo_item(row.control, name);
+                        }
+                    }
                     if matches!(row.option.kind, OptionKind::Shortcut) {
                         // SAFETY: the page's buttons live shorter than `self`, which owns the
                         // window (the same borrowed pointer as the page's GWLP_USERDATA).
@@ -682,6 +714,141 @@ impl Settings {
         self.layout_rows();
     }
 
+    fn on_profiles_page(&self) -> bool {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .is_some_and(|s| s.key == settings_model::PROFILES)
+    }
+
+    /// The rows of the Profiles page; the page edits the profile it edited before, else the
+    /// first one.
+    fn profile_page(&self) -> Vec<ConfigOption> {
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        let ws = app.ws();
+        let config = ws.config();
+        let names: Vec<String> = config.profiles.keys().cloned().collect();
+        let profile = self
+            .profile
+            .borrow()
+            .clone()
+            .filter(|name| names.contains(name))
+            .or_else(|| names.first().cloned());
+        let rows = settings_model::profile_page(config, profile.as_deref());
+        *self.profile.borrow_mut() = profile;
+        *self.shown_profiles.borrow_mut() = names;
+        rows
+    }
+
+    /// Shows the Profiles page (the "Manage profiles" button of a profile option). The rows
+    /// are built again after the button has handled its click.
+    fn show_profiles(&self) {
+        let index = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key == settings_model::PROFILES);
+        if let Some(index) = index {
+            self.show_section(index);
+            self.post_rebuild();
+        }
+    }
+
+    /// Makes a profile with a free name and edits it on the page, its name focused.
+    fn new_profile(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let name = settings_model::free_profile_name(app.ws().config(), "New Profile");
+        let result = app.ws().create_profile(&name);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = Some(name);
+                self.focus_name.set(true);
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    /// The name edit lost the focus (or Enter): rename the profile if the name changed. A
+    /// name that the core refuses is not written; the edit shows the name again.
+    fn rename_profile(&self, index: usize, name: &str) {
+        let (Some(app), Some(old)) = (self.app.upgrade(), self.profile.borrow().clone()) else {
+            return;
+        };
+        let new = name.trim();
+        if new == old {
+            return;
+        }
+        let result = app.ws().rename_profile(&old, new);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = Some(new.to_owned());
+                self.set_status("", false);
+                self.post_rebuild();
+            }
+            Err(err) => {
+                self.set_status(&err.to_string(), true);
+                if let Some(row) = self.rows.borrow().get(index) {
+                    set_control_value(row);
+                }
+            }
+        }
+        app.pump();
+    }
+
+    /// Asks, then deletes the profile that the page edits.
+    fn delete_profile(&self) {
+        let (Some(app), Some(name)) = (self.app.upgrade(), self.profile.borrow().clone()) else {
+            return;
+        };
+        let text = app.ws().config().profile_uses(&name).delete_text();
+        if !super::dialogs::confirm_delete_profile(Some(self.hwnd()), &name, &text) {
+            return;
+        }
+        let result = app.ws().delete_profile(&name);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = None;
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn post_rebuild(&self) {
+        // SAFETY: posting to our own window.
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_REBUILD_ROWS, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// `WM_REBUILD_ROWS`: build the rows again, then focus the name of a new profile.
+    fn rebuild_rows(&self) {
+        self.build_rows();
+        if !self.focus_name.replace(false) {
+            return;
+        }
+        let name = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|r| r.option.key == settings_model::PROFILE_NAME)
+            .map(|r| r.control);
+        if let Some(name) = name {
+            // SAFETY: our own edit.
+            unsafe {
+                let _ = SetFocus(Some(name));
+                SendMessageW(name, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        }
+    }
+
     fn layout_rows(&self) {
         let page = self.page.get();
         let mut rect = RECT::default();
@@ -699,9 +866,15 @@ impl Settings {
         for row in rows.iter() {
             let (x, inner) = (pad + self.px(16.0), self.px(16.0));
             let editor = row.option.key == settings_model::EDITOR;
+            // The two rows on top of the Profiles page: a control and a button, as a profile.
+            let profile_row = matches!(
+                row.option.key.as_str(),
+                settings_model::PROFILE_SELECT | settings_model::PROFILE_NAME
+            );
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
                 OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
+                _ if profile_row => self.px(CONTROL_W + 6.0 + OPEN_W),
                 _ if editor => self.px(EDITOR_W),
                 _ => self.px(CONTROL_W),
             };
@@ -732,6 +905,7 @@ impl Settings {
                 let (w, extra_w) = match (&row.option.kind, row.extra) {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
                     (OptionKind::Profile, Some(_)) => (self.px(CONTROL_W), self.px(OPEN_W)),
+                    (_, Some(_)) if profile_row => (self.px(CONTROL_W), self.px(OPEN_W)),
                     (_, Some(_)) if editor => {
                         let button = self.px(EDITOR_BUTTON_W);
                         (control_w - button - self.px(6.0), button)
@@ -830,8 +1004,17 @@ impl Settings {
     }
 
     /// Re-read sections (profiles appear or disappear) after a reload, keeping the selection.
-    /// A profile row's help can change, and its card height with it.
+    /// A profile row's help can change, and its card height with it. The Profiles page is
+    /// built again when the profiles changed.
     pub fn config_reloaded(&self) {
+        let profiles_changed = self.on_profiles_page()
+            && self.app.upgrade().is_some_and(|app| {
+                let names: Vec<String> = app.ws().config().profiles.keys().cloned().collect();
+                names != *self.shown_profiles.borrow()
+            });
+        if profiles_changed {
+            self.post_rebuild();
+        }
         self.refresh_values();
         self.layout_rows();
         self.show_hotkey_problem();
@@ -912,6 +1095,14 @@ impl Settings {
         };
         if !changed {
             return;
+        }
+        let is_name = self
+            .rows
+            .borrow()
+            .get(index)
+            .is_some_and(|row| row.option.key == settings_model::PROFILE_NAME);
+        if is_name {
+            return self.rename_profile(index, &text);
         }
         if let Some(row) = self.rows.borrow().get(index) {
             *row.committed.borrow_mut() = text.clone();
@@ -1008,22 +1199,36 @@ impl Settings {
         let Some(index) = self.row_of(control) else {
             return;
         };
-        let (kind, is_extra, editor) = {
+        let (kind, is_extra, key) = {
             let rows = self.rows.borrow();
             let row = &rows[index];
             (
                 row.option.kind,
                 row.extra == Some(control),
-                row.option.key == settings_model::EDITOR,
+                row.option.key.clone(),
             )
         };
+        let editor = key == settings_model::EDITOR;
         match (kind, code) {
             (_, BN_CLICKED) if is_extra && editor => self.choose_editor(index),
+            (_, BN_CLICKED) if is_extra && key == settings_model::PROFILE_SELECT => {
+                self.new_profile()
+            }
+            (_, BN_CLICKED) if is_extra && key == settings_model::PROFILE_NAME => {
+                self.delete_profile()
+            }
+            (_, CBN_SELCHANGE) if key == settings_model::PROFILE_SELECT => {
+                let name = combo_selection(control)
+                    .and_then(|i| self.rows.borrow()[index].schemes.get(i).cloned());
+                if name.is_some() {
+                    *self.profile.borrow_mut() = name;
+                    self.post_rebuild();
+                }
+            }
             (OptionKind::Bool, BN_CLICKED) => {
                 // SAFETY: our own checkbox.
-                let on = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
-                    == BST_CHECKED.0 as isize;
-                self.commit(index, ConfigValue::Bool(on));
+                let state = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0;
+                self.commit(index, settings_model::switch_value(state as usize));
             }
             (OptionKind::Choice(choices), CBN_SELCHANGE) => {
                 if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
@@ -1033,8 +1238,11 @@ impl Settings {
             (OptionKind::ColorScheme, CBN_SELCHANGE) => {
                 let name = combo_selection(control)
                     .and_then(|i| self.rows.borrow()[index].schemes.get(i).cloned());
-                if let Some(name) = name {
-                    self.commit(index, ConfigValue::Text(name));
+                match name {
+                    // "Not set" of a field of a profile.
+                    Some(name) if name.is_empty() => self.commit(index, ConfigValue::Unset),
+                    Some(name) => self.commit(index, ConfigValue::Text(name)),
+                    None => {}
                 }
             }
             (OptionKind::FontFamily, CBN_SELCHANGE) => {
@@ -1057,7 +1265,7 @@ impl Settings {
                     self.commit(index, value);
                 }
             }
-            (OptionKind::Profile, BN_CLICKED) if is_extra => self.open_config_file(),
+            (OptionKind::Profile, BN_CLICKED) if is_extra => self.show_profiles(),
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
             (OptionKind::Shortcut, BN_CLICKED) => self.start_recording(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
@@ -1472,6 +1680,10 @@ impl Settings {
                 self.program_checked();
                 Some(LRESULT(0))
             }
+            WM_REBUILD_ROWS => {
+                self.rebuild_rows();
+                Some(LRESULT(0))
+            }
             WM_GETMINMAXINFO => {
                 // SAFETY: lParam is the system's MINMAXINFO.
                 let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
@@ -1765,11 +1977,58 @@ fn make_row(
         let tab = WS_TABSTOP.0;
         let edit_style = tab | ES_AUTOHSCROLL as u32;
         let (control, extra, schemes) = match option.kind {
+            // The profile that the Profiles page edits (`Settings::build_rows` fills it).
+            _ if option.key == settings_model::PROFILE_SELECT => {
+                let combo = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                let new = create(
+                    w!("BUTTON"),
+                    "New profile",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    new,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (combo, Some(new), Vec::new())
+            }
+            // The name of that profile: an edit that renames it.
+            _ if option.key == settings_model::PROFILE_NAME => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let delete = create(
+                    w!("BUTTON"),
+                    "Delete\u{2026}",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    delete,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (edit, Some(delete), Vec::new())
+            }
+            // A field of a profile has a third state: not set.
             OptionKind::Bool => (
                 create(
                     w!("BUTTON"),
                     "",
-                    tab | BS_AUTOCHECKBOX as u32,
+                    tab | if settings_model::is_profile_field(&option) {
+                        BS_AUTO3STATE
+                    } else {
+                        BS_AUTOCHECKBOX
+                    } as u32,
                     WINDOW_EX_STYLE(0),
                     id + 2,
                 )?,
@@ -1798,10 +2057,15 @@ fn make_row(
                     id + 2,
                 )?;
                 let schemes = kukka_core::config::color_schemes(themes_dir().as_deref());
-                for s in &schemes {
-                    add_combo_item(combo, &s.title);
+                let entries = settings_model::scheme_entries(&option, &schemes);
+                for (_, label) in &entries {
+                    add_combo_item(combo, label);
                 }
-                (combo, None, schemes.into_iter().map(|s| s.name).collect())
+                (
+                    combo,
+                    None,
+                    entries.into_iter().map(|(name, _)| name).collect(),
+                )
             }
             // The entries come from the loaded config: `set_control_value` fills them.
             OptionKind::Profile => {
@@ -1814,7 +2078,7 @@ fn make_row(
                 )?;
                 let open = create(
                     w!("BUTTON"),
-                    "Open config file",
+                    "Manage profiles",
                     tab | BS_PUSHBUTTON as u32,
                     WINDOW_EX_STYLE(0),
                     id + 3,
@@ -1989,12 +2253,18 @@ fn set_control_value(row: &Row) {
     // SAFETY: setting state of our own controls.
     unsafe {
         match row.option.kind {
+            _ if row.option.key == settings_model::PROFILE_SELECT => {
+                let name = row.option.value.as_str();
+                let index = row
+                    .schemes
+                    .iter()
+                    .position(|s| Some(s.as_str()) == name)
+                    .unwrap_or(usize::MAX);
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
+                let _ = EnableWindow(control, !row.schemes.is_empty());
+            }
             OptionKind::Bool => {
-                let state = if settings_model::bool_value(&row.option) {
-                    1
-                } else {
-                    0
-                };
+                let state = settings_model::switch_state(&row.option);
                 SendMessageW(control, BM_SETCHECK, Some(WPARAM(state)), None);
             }
             OptionKind::Choice(_) => {
@@ -2002,12 +2272,11 @@ fn set_control_value(row: &Row) {
                 SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
             }
             OptionKind::ColorScheme => {
-                let name = match &row.option.value {
-                    ConfigValue::Unset => row.option.default.as_str().map(str::to_owned),
-                    value => value.as_str().map(str::to_owned),
-                };
-                let index = name
-                    .and_then(|n| row.schemes.iter().position(|s| *s == n))
+                let name = settings_model::scheme_selection(&row.option);
+                let index = row
+                    .schemes
+                    .iter()
+                    .position(|s| *s == name)
                     .unwrap_or(usize::MAX);
                 SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
             }
