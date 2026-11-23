@@ -38,7 +38,7 @@ impl Setting for Vec<LinkRuleConfig> {
     fn to_value(&self) -> ConfigValue {
         ConfigValue::Table(
             self.iter()
-                .map(|rule| (rule.name.clone(), rule.regex.clone()))
+                .map(|rule| (rule.name.clone(), rule.regex.to_value()))
                 .collect(),
         )
     }
@@ -48,7 +48,7 @@ impl Setting for Vec<LinkRuleConfig> {
 #[derive(Clone, Debug)]
 pub(crate) struct CompiledLinks {
     pub(crate) rules: Arc<LinkRules>,
-    pub(crate) problems: Vec<(usize, &'static str, String)>,
+    pub(crate) problems: Vec<ConfigDiagnostic>,
 }
 
 impl CompiledLinks {
@@ -57,10 +57,9 @@ impl CompiledLinks {
         let mut problems = Vec::new();
         for (index, rule) in config.links.rules.iter().enumerate() {
             if rule.url.is_some() && rule.action.is_some() {
-                problems.push((
-                    index,
-                    "action",
-                    "set `url` or `action`, not both; using `url`".to_owned(),
+                problems.push(config.diagnostic(
+                    &["links", "rules", &index.to_string(), "action"],
+                    "set `url` or `action`, not both; using `url`",
                 ));
             }
             let action = match (&rule.url, rule.action.unwrap_or_default()) {
@@ -72,14 +71,35 @@ impl CompiledLinks {
             };
             match LinkRule::new(rule.name.clone(), &rule.regex, action) {
                 Ok(compiled) => extra.push(compiled),
-                Err(err) => problems.push((index, "regex", format!("invalid regex: {err}"))),
+                Err(err) => problems.push(config.diagnostic(
+                    &["links", "rules", &index.to_string(), "regex"],
+                    format!("invalid regex: {err}"),
+                )),
+            }
+        }
+        let mut handlers = std::collections::BTreeMap::new();
+        for (scheme, argv) in &config.links.handlers {
+            if valid_scheme(scheme) && argv.first().is_some_and(|p| !p.is_empty()) {
+                handlers.insert(scheme.clone(), argv.clone());
+            } else {
+                problems.push(config.diagnostic(
+                    &["links", "handlers", scheme],
+                    "expected a lowercase URI scheme and a command starting with a program name",
+                ));
             }
         }
         Self {
-            rules: Arc::new(LinkRules::with_defaults(extra)),
+            rules: Arc::new(LinkRules::with_defaults(extra).with_handlers(handlers)),
             problems,
         }
     }
+}
+
+fn valid_scheme(scheme: &str) -> bool {
+    scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        && scheme
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+.-".contains(&c))
 }
 
 impl Config {
@@ -89,15 +109,7 @@ impl Config {
     }
 
     pub(crate) fn link_diagnostics(&self) -> Vec<ConfigDiagnostic> {
-        self.source
-            .links(self)
-            .problems
-            .iter()
-            .map(|(index, field, message)| {
-                let index = index.to_string();
-                self.diagnostic(&["links", "rules", &index, field], message.clone())
-            })
-            .collect()
+        self.source.links(self).problems.clone()
     }
 
     /// The command (program and arguments) that opens `path` at `line`/`column` per

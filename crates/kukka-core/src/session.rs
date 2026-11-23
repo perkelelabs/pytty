@@ -1709,13 +1709,19 @@ impl Session {
     }
 
     /// Open the link at a viewport cell; with `None` the underlined one, else the selection
-    /// when it names a URL or an existing file. Emits [`Event::OpenUrl`] or
+    /// when it names a URL or an existing file. Runs an OSC 8 handler or emits [`Event::OpenUrl`] or
     /// [`Event::OpenFile`]; returns whether there was something to open.
     pub fn open_link(&self, at: Option<CellPoint>) -> bool {
         let Some(target) = self.link_target(at) else {
             return false;
         };
         self.shared.push_events([match target {
+            LinkTarget::Handler(argv) => {
+                if let Err(err) = kukka_pty::spawn_detached(&argv) {
+                    eprintln!("kukka: hyperlink handler {}: {err}", argv[0]);
+                }
+                return true;
+            }
             LinkTarget::Url(url) => Event::OpenUrl(url),
             LinkTarget::File { path, line, column } => Event::OpenFile { path, line, column },
         }]);

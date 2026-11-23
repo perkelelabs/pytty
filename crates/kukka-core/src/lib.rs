@@ -29,7 +29,7 @@ pub use config::{
 };
 pub use kukka_frame as frame_types;
 pub use kukka_frame::Frame;
-pub use kukka_pty::{ExitStatus, ProcessInfo};
+pub use kukka_pty::{ExitStatus, ProcessInfo, spawn_detached};
 pub use kukka_vt::{
     AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize,
     KeyAction, KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent,

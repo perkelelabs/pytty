@@ -153,15 +153,7 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         .chain(command.args.iter().map(OsString::as_os_str))
         .map(c_string)
         .collect::<io::Result<Vec<_>>>()?;
-    let envp = environment
-        .iter()
-        .map(|(key, value)| {
-            let mut pair = key.clone();
-            pair.push("=");
-            pair.push(value);
-            c_string(&pair)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let envp = env_strings(&environment)?;
     let cwd = command
         .working_dir()
         .map(|dir| c_string(dir.as_os_str()))
@@ -196,6 +188,33 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
     #[cfg(not(target_os = "macos"))]
     let spawned = posix_spawn_child(&c_string(&program)?, &argv, &envp, tty, cwd.as_deref());
     spawned
+}
+
+/// Start a process in its own session with no terminal. Reap it off the UI thread.
+pub(crate) fn spawn_detached(argv: &[String]) -> io::Result<()> {
+    let argv = argv
+        .iter()
+        .map(|arg| c_string(OsStr::new(arg)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let envp = env_strings(&std::env::vars_os().collect::<Vec<_>>())?;
+    let pid = posix_spawn_child(&argv[0], &argv, &envp, c"/dev/null", None)?;
+    std::thread::Builder::new()
+        .name("kukka-detached".into())
+        .spawn(move || {
+            let _ = retry_eintr(|| rustix::process::waitpid(Some(pid), WaitOptions::empty()));
+        })?;
+    Ok(())
+}
+
+fn env_strings(vars: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
+    vars.iter()
+        .map(|(key, value)| {
+            let mut pair = key.clone();
+            pair.push("=");
+            pair.push(value);
+            c_string(&pair)
+        })
+        .collect()
 }
 
 /// `posix_spawn` (`posix_spawnp` for a bare name) in a new session, with `tty` as stdin,

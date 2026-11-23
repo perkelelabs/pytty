@@ -3,6 +3,7 @@
 //! file paths with `:line:column` (semantic history, only when the file exists), git hashes
 //! and IP addresses, after any configured rules.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -54,16 +55,43 @@ impl LinkRule {
 
 /// Rules in priority order: the first with a match covering the cell wins.
 #[derive(Clone, Debug)]
-pub struct LinkRules(Vec<LinkRule>);
+pub struct LinkRules {
+    rules: Vec<LinkRule>,
+    handlers: BTreeMap<String, Vec<String>>,
+}
 
 impl LinkRules {
     /// `extra` (configured rules) first, then the built-in ones.
     pub fn with_defaults(extra: Vec<LinkRule>) -> Self {
-        Self(extra.into_iter().chain(BUILT_IN.iter().cloned()).collect())
+        Self {
+            rules: extra.into_iter().chain(BUILT_IN.iter().cloned()).collect(),
+            handlers: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn with_handlers(mut self, handlers: BTreeMap<String, Vec<String>>) -> Self {
+        self.handlers = handlers;
+        self
+    }
+
+    fn hyperlink_target(&self, uri: String) -> LinkTarget {
+        if let Some((scheme, _)) = uri.split_once(':')
+            && let Some(command) = self.handlers.get(&scheme.to_ascii_lowercase())
+            && let Some((program, args)) = command.split_first()
+        {
+            let mut argv = vec![program.clone()];
+            argv.extend(args.iter().map(|arg| arg.replace("{url}", &uri)));
+            if !args.iter().any(|arg| arg.contains("{url}")) {
+                argv.push(uri);
+            }
+            LinkTarget::Handler(argv)
+        } else {
+            LinkTarget::Url(uri)
+        }
     }
 
     pub fn rules(&self) -> &[LinkRule] {
-        &self.0
+        &self.rules
     }
 }
 
@@ -111,6 +139,8 @@ static BUILT_IN: LazyLock<Vec<LinkRule>> = LazyLock::new(|| {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
     Url(String),
+    /// The configured program and arguments for an OSC 8 hyperlink.
+    Handler(Vec<String>),
     File {
         path: PathBuf,
         line: Option<u32>,
@@ -155,7 +185,7 @@ pub(crate) fn hit_test(
             text: uri.clone(),
             start,
             end,
-            target: Some(LinkTarget::Url(uri)),
+            target: Some(rules.hyperlink_target(uri)),
             rule: "osc8".to_owned(),
         });
     }
@@ -389,6 +419,45 @@ mod tests {
             target,
             Some(LinkTarget::Url("https://issues.example/KUK/42".into()))
         );
+    }
+
+    #[test]
+    fn handlers_only_apply_to_explicit_hyperlinks() {
+        let config = crate::Config::from_toml(
+            r#"
+            [links.handlers]
+            "test+issue" = ["viewer", "uri={url}", "{url}"]
+            https = ["web viewer"]
+            empty = []
+        "#,
+        )
+        .unwrap();
+        assert_eq!(config.link_diagnostics().len(), 1);
+        let rules = config.link_rules();
+        let uri = "TeSt+Issue:open/a%20b?x=$HOME&y=2";
+        let mut vt = Vt::new(80, 4).unwrap();
+        vt.feed(format!("\x1b]8;;{uri}\x07issue\x1b]8;;\x07 https://example.org").as_bytes());
+        let target = |col| {
+            hit_test(&vt, CellPoint { col, row: 0 }, &rules, None, true)
+                .unwrap()
+                .target
+                .unwrap()
+        };
+        assert_eq!(
+            target(1),
+            LinkTarget::Handler(vec!["viewer".into(), format!("uri={uri}"), uri.into()])
+        );
+        assert_eq!(target(9), LinkTarget::Url("https://example.org".into()));
+        assert_eq!(
+            rules.hyperlink_target("https:x".into()),
+            LinkTarget::Handler(vec!["web viewer".into(), "https:x".into()])
+        );
+        for uri in ["other:foo", "empty:foo"] {
+            assert_eq!(
+                rules.hyperlink_target(uri.into()),
+                LinkTarget::Url(uri.into())
+            );
+        }
     }
 
     #[test]

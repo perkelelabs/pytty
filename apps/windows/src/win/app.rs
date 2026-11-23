@@ -737,12 +737,8 @@ impl App {
             }
             return;
         }
-        let Some((program, args)) = command.split_first() else {
-            return;
-        };
-        // A detached editor process; it outlives us.
-        if let Err(err) = std::process::Command::new(program).args(args).spawn() {
-            log!("starting the editor `{program}` failed: {err}");
+        if let Err(err) = kukka_core::spawn_detached(&command) {
+            log!("starting the editor failed: {err}");
         }
     }
 

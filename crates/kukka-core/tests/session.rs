@@ -471,6 +471,49 @@ fn links_are_underlined_opened_and_smart_selected() {
     h.session.write(b"\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn opening_an_osc8_link_runs_the_handler_with_the_original_uri() {
+    let output = std::env::temp_dir().join(format!("kukka-link-click-{}", std::process::id()));
+    let _ = std::fs::remove_file(&output);
+    let mut config = kukka_core::Config::default();
+    config.links.handlers.insert(
+        "example".into(),
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"printf '%s\n' "$1" > "$2""#.into(),
+            "sh".into(),
+            "{url}".into(),
+            output.to_str().unwrap().into(),
+        ],
+    );
+    let uri = "Example:abc%20d?x=$HOME&y=2";
+    let Some(mut h) = Harness::spawn_with(
+        &[
+            "/bin/sh",
+            "-c",
+            r#"mkfifo "$2" && printf '\033]8;;%s\007open\033]8;;\007\n' "$1"; cat "$2"; read x"#,
+            "sh",
+            uri,
+            output.to_str().unwrap(),
+        ],
+        |session| session.link_rules = config.link_rules(),
+    ) else {
+        return;
+    };
+    h.wait_for_text("open");
+    assert!(h.session.open_link(Some(CellPoint { col: 1, row: 0 })));
+    // The handler writes its argument to the pipe the terminal is reading.
+    h.wait_for_text(uri);
+    assert!(
+        !h.events
+            .iter()
+            .any(|event| matches!(event, Event::OpenUrl(_)))
+    );
+    std::fs::remove_file(output).unwrap();
+}
+
 // Semantic history resolves paths against the directory the shell reports (OSC 7).
 #[cfg(unix)]
 #[test]

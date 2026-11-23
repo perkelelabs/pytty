@@ -34,7 +34,7 @@ pub enum OptionKind {
     TextList,
     /// A list of colours (the 16 ANSI colours).
     ColorList,
-    /// A table of string pairs; edited in the file only.
+    /// A table of named values; edited in the file only.
     Table,
 }
 
@@ -58,7 +58,7 @@ pub enum ConfigValue {
     Float(f64),
     Text(String),
     List(Vec<String>),
-    Table(Vec<(String, String)>),
+    Table(Vec<(String, ConfigValue)>),
 }
 
 impl ConfigValue {
@@ -89,10 +89,16 @@ impl ConfigValue {
         })
     }
 
-    /// The value as a TOML value for the file; `None` for `Unset` and tables.
+    /// The TOML representation of a set value.
     pub(crate) fn to_toml(&self) -> Option<toml_edit::Value> {
         Some(match self {
-            Self::Unset | Self::Table(_) => return None,
+            Self::Unset => return None,
+            Self::Table(pairs) => toml_edit::Value::InlineTable(
+                pairs
+                    .iter()
+                    .filter_map(|(key, value)| Some((key.as_str(), value.to_toml()?)))
+                    .collect(),
+            ),
             Self::Bool(b) => (*b).into(),
             Self::Integer(i) => (*i).into(),
             Self::Float(f) => (*f).into(),
@@ -114,26 +120,10 @@ impl ConfigValue {
 impl fmt::Display for ConfigValue {
     /// As TOML (`Unset` is empty).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unset => Ok(()),
-            Self::Table(pairs) => {
-                let items: Vec<String> = pairs
-                    .iter()
-                    .map(|(k, v)| {
-                        format!(
-                            "{} = {}",
-                            toml_edit::Key::new(k),
-                            toml_edit::Value::from(v.as_str())
-                        )
-                    })
-                    .collect();
-                write!(f, "{{ {} }}", items.join(", "))
-            }
-            other => match other.to_toml() {
-                Some(value) => write!(f, "{}", value.to_string().trim()),
-                None => Ok(()),
-            },
+        if let Some(value) = self.to_toml() {
+            write!(f, "{}", value.to_string().trim())?;
         }
+        Ok(())
     }
 }
 
@@ -275,12 +265,12 @@ impl Setting for Vec<String> {
     }
 }
 
-impl<K: ToString, V: ToString> Setting for BTreeMap<K, V> {
+impl<K: ToString, V: Setting> Setting for BTreeMap<K, V> {
     const KIND: OptionKind = OptionKind::Table;
     fn to_value(&self) -> ConfigValue {
         ConfigValue::Table(
             self.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), v.to_value()))
                 .collect(),
         )
     }

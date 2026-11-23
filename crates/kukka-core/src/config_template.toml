@@ -111,6 +111,7 @@
 # osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
 
 [links]
+# handlers = { issue = ["tracker", "open", "{url}"] }  # OSC 8 only, detached
 # editor = "code --goto {path}:{line}:{column}"  # opens clicked paths; default: system handler
 # editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
 # rules = []                  # or [[links.rules]] tables, tried before the built-in rules:

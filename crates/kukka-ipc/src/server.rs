@@ -432,12 +432,9 @@ fn to_json(value: &ConfigValue) -> Value {
         ConfigValue::Float(f) => json!(f),
         ConfigValue::Text(s) => json!(s),
         ConfigValue::List(items) => json!(items),
-        ConfigValue::Table(pairs) => Value::Object(
-            pairs
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
-        ),
+        ConfigValue::Table(pairs) => {
+            Value::Object(pairs.iter().map(|(k, v)| (k.clone(), to_json(v))).collect())
+        }
     }
 }
 

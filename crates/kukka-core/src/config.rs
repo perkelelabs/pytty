@@ -408,6 +408,9 @@ section! {
         editor: String = String::new(), "Editor";
         /// Run the editor in a new tab (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";
+        /// Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`.
+        /// Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended.
+        handlers: BTreeMap<String, Vec<String>> = BTreeMap::new(), "Hyperlink handlers";
         /// Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones.
         rules: Vec<LinkRuleConfig> = Vec::new(), "Rules";
     }
@@ -1225,13 +1228,7 @@ impl ColorLayer {
         for option in fields {
             let field = option.key.as_str();
             match option.value {
-                ConfigValue::Table(pairs) if !pairs.is_empty() => {
-                    let table: toml_edit::InlineTable = pairs
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), toml_edit::Value::from(v.as_str())))
-                        .collect();
-                    doc[field] = toml_edit::value(table);
-                }
+                ConfigValue::Table(pairs) if pairs.is_empty() => {}
                 ConfigValue::List(items) if items.is_empty() => {}
                 value => {
                     if let Some(v) = value.to_toml() {

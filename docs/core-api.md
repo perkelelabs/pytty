@@ -493,7 +493,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 - `Hit { text, start, end, target: Option<LinkTarget>, rule }`: `start`/`end` are the
   first and last cell in screen coordinates (`ScreenPoint { col, row }`, rows from the top
   of the scrollback, so they stay valid while scrolling; `session.to_viewport(p)`
-  converts). `target` is `LinkTarget::Url(String)` or `LinkTarget::File { path, line,
+  converts). A configured OSC 8 link has `LinkTarget::Handler(argv)`. Other targets are
+  `LinkTarget::Url(String)` or `LinkTarget::File { path, line,
   column }`; `None` for select-only matches. `rule` is the rule name, `osc8` for
   hyperlinks.
 - `ws.hit_test(pane, cell)` answers without side effects (context menus, tooltips).
@@ -504,7 +505,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
   a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
   or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
-  with the system handler and files in the configured editor.
+  with the system handler and files in the configured editor. The core runs configured
+  OSC 8 handlers itself when the link is opened.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
   the pointer (any rule, also git hashes and addresses).
 - `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`

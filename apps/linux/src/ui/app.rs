@@ -610,8 +610,7 @@ impl KukkaApplication {
                 self.pump();
             }
             Some(command) => {
-                let argv: Vec<&std::ffi::OsStr> = command.iter().map(std::ffi::OsStr::new).collect();
-                if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+                if let Err(err) = kukka_core::spawn_detached(&command) {
                     glib::g_warning!("kukka", "editor {command:?}: {err}");
                 }
             }

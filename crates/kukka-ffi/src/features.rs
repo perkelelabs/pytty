@@ -142,15 +142,7 @@ pub unsafe extern "C" fn kukka_app_open_file(
         )
         .unwrap_or(false);
     }
-    let Some((program, args)) = command.split_first() else {
-        return false;
-    };
-    // std spawns with posix_spawn on macOS (never fork from this multithreaded app).
-    log_err(
-        "editor",
-        std::process::Command::new(program).args(args).spawn(),
-    )
-    .is_some()
+    log_err("editor", kukka_core::spawn_detached(&command)).is_some()
 }
 
 // ---- input method -------------------------------------------------------------------

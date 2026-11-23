@@ -187,6 +187,31 @@ pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     sys::spawn(command, size)
 }
 
+/// Start a configured program outside the terminal and return without waiting for it.
+pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
+    if argv.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
+    }
+    #[cfg(unix)]
+    {
+        unix::spawn_detached(argv)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        Command::new(&argv[0])
+            .args(&argv[1..])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+}
+
 /// Blocking reader for the child's output. Returns `Ok(0)` once the terminal is closed.
 ///
 /// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
