@@ -5,7 +5,7 @@
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
-#                                             (COMPOSITOR=weston, sway or x11)
+#                                             (COMPOSITOR=weston, sway, x11 or mutter)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
@@ -54,7 +54,7 @@ run() {
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
 }
@@ -119,10 +119,13 @@ case "$cmd" in
         else
             export KUKKA_DEBUG_SCRIPT=""
         fi
-        # `<name>.steps2`: a second launch in the same container (session restore).
+        # `<name>.steps2`: a second launch in the same container (session restore). Its line
+        # `# relaunches: <n>` runs it n times (KUKKA_RELAUNCHES wins).
         if [[ -f "${preset}2" ]]; then
             KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2")"
             export KUKKA_DEBUG_SCRIPT2
+            relaunches="$(sed -n 's/^# relaunches: *\([0-9]*\)$/\1/p' "${preset}2")"
+            export KUKKA_RELAUNCHES="${KUKKA_RELAUNCHES:-${relaunches:-1}}"
         fi
         case "${3:-dark}" in
             light) export ADW_DEBUG_COLOR_SCHEME=prefer-light ;;

@@ -65,3 +65,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
 
 # Benchmark (`scripts/linux.sh bench`): script(1) runs the PTY floor, a PTY with no terminal.
 RUN dnf -y install --setopt=install_weak_deps=False util-linux-script && dnf clean all
+
+# GNOME's compositor for `COMPOSITOR=mutter`: window placement, size limits and the automatic
+# maximize of large windows as GNOME users get them (headless, gdctl for monitor scales).
+RUN dnf -y install --setopt=install_weak_deps=False mutter && dnf clean all

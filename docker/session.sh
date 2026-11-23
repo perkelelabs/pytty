@@ -3,6 +3,7 @@
 #   weston (default; GNOME-like: no layer-shell)
 #   sway   (wlroots: layer-shell; `grim` captures the whole output)
 #   x11    (Xvfb + openbox, GDK_BACKEND=x11; `xwd -root` captures the screen)
+#   mutter (GNOME's compositor: its window placement, size limits and automatic maximize)
 # Needs $app (the kukka binary) for the X11 hotkey binding. Kills the server on exit.
 
 export XDG_RUNTIME_DIR="$(mktemp -d)"
@@ -35,6 +36,17 @@ case "${COMPOSITOR:-weston}" in
         export DISPLAY=:99 GDK_BACKEND=x11 GTK_IM_MODULE=ibus
         Xvfb "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp > "$log" 2>&1 &
         ;;
+    mutter)
+        # Headless, one virtual monitor per size in KUKKA_MONITORS. Mutter has its own bus;
+        # its address is in $XDG_RUNTIME_DIR/mutter-bus for gdctl (monitor scale, layout).
+        export WAYLAND_DISPLAY=kukka-mutter
+        bus="$(dbus-daemon --session --fork --print-address)"
+        echo "$bus" > "$XDG_RUNTIME_DIR/mutter-bus"
+        monitors=()
+        for size in ${KUKKA_MONITORS:-1600x1000}; do monitors+=(--virtual-monitor "$size"); done
+        DBUS_SESSION_BUS_ADDRESS="$bus" mutter --headless --wayland --no-x11 \
+            --wayland-display="$WAYLAND_DISPLAY" "${monitors[@]}" > "$log" 2>&1 &
+        ;;
     *) echo "unknown COMPOSITOR=$COMPOSITOR" >&2; exit 2 ;;
 esac
 compositor_pid=$!
@@ -51,6 +63,12 @@ for _ in $(seq 250); do
     sleep 0.02
 done
 [[ -S "$socket" ]] || { cat "$log"; exit 1; }
+
+# KUKKA_SCALE on Mutter: the scale of the first monitor.
+if [[ "${COMPOSITOR:-}" == mutter && -n "${KUKKA_SCALE:-}" ]]; then
+    DBUS_SESSION_BUS_ADDRESS="$bus" gdctl set --logical-monitor --primary --monitor Meta-0 \
+        --scale "$KUKKA_SCALE" >> "$log" 2>&1
+fi
 
 if [[ "${COMPOSITOR:-}" == x11 ]]; then
     # The window manager, with the hotkey fallback users set up on X11: a key binding that

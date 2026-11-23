@@ -13,6 +13,10 @@
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
+//! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
+//! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
+//! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
+//! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
 //! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
@@ -176,6 +180,49 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 win.close();
             }
+            "close-all" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                for window in app.kukka_windows() {
+                    window.close();
+                }
+            }
+            "window-state" => match arg {
+                "maximize" => win.maximize(),
+                "unmaximize" => win.unmaximize(),
+                "fullscreen" => win.fullscreen(),
+                "unfullscreen" => win.unfullscreen(),
+                _ => eprintln!("KUKKA_DEBUG_SCRIPT: window-state {arg:?}"),
+            },
+            "check-size" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    let (width, height) = win.default_size();
+                    format!("{width}x{height} {}", window_state(win))
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
+            "check-grid" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    app.kukka_windows()
+                        .into_iter()
+                        .max_by_key(|w| w.id().map(|id| id.get()))
+                        .and_then(|newest| newest.focused_pane())
+                        .and_then(|pane| with_ws(|ws| ws.session(pane).map(|s| s.size())))
+                        .map_or_else(String::new, |g| format!("{}x{}", g.cols, g.rows))
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
             "check-window" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
                 let windows = app.kukka_windows();
@@ -236,13 +283,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "windows" => {
                 for w in app.kukka_windows() {
+                    let (normal_width, normal_height) = w.default_size();
                     eprintln!(
-                        "window {:?}: visible={} mapped={} size={}x{} classes={:?}",
+                        "window {:?}: visible={} mapped={} size={}x{} normal={normal_width}x{normal_height} {} classes={:?}",
                         w.id(),
                         w.is_visible(),
                         w.is_mapped(),
                         w.width(),
                         w.height(),
+                        window_state(&w),
                         w.css_classes()
                     );
                 }
@@ -538,6 +587,16 @@ fn in_view(row: &gtk::Widget) -> Result<String, String> {
         Ok(detail)
     } else {
         Err(detail)
+    }
+}
+
+fn window_state(win: &KukkaWindow) -> &'static str {
+    if win.is_fullscreen() {
+        "fullscreen"
+    } else if win.is_maximized() {
+        "maximized"
+    } else {
+        "normal"
     }
 }
 

@@ -18,8 +18,13 @@ else
     KUKKA_SCREENSHOT="$out" timeout 90 dbus-run-session -- "$app"
 fi
 test -s "$out"
-# A second launch in the same container (same state directory): session restore checks.
+# Later launches in the same container (same state directory): session restore checks.
+# KUKKA_RELAUNCHES runs the second script that many times (close and open cycles).
 if [[ -n "${KUKKA_DEBUG_SCRIPT2:-}" ]]; then
-    KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-relaunch.png" \
-        timeout 90 dbus-run-session -- "$app"
+    for run in $(seq "${KUKKA_RELAUNCHES:-1}"); do
+        suffix=relaunch
+        [[ "$run" == 1 ]] || suffix="relaunch$run"
+        KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-$suffix.png" \
+            timeout 90 dbus-run-session -- "$app"
+    done
 fi
