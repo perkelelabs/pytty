@@ -264,15 +264,29 @@ page scrolls to its header, so its items can be below the visible part.
   sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
   and is not asked again.
 - **Session restore**: the first activation calls the core's `restore_on_launch()` (it
-  checks `[restore]`); otherwise it opens a new window. A restored window gets its size from
-  `window_frame` before it is presented (X11 maps it at once; Wayland gives clients no
-  position). Window size changes (`default-width`/`default-height`, also when the user
-  resizes) go to `set_window_frame`; `shutdown` calls `save_on_quit()`. The app ends when
-  its last window closes, and the core keeps that window for the save, so the close button
-  restores like Quit. The quick terminal is marked with `set_hotkey_window` and never saved.
-  An open quick terminal keeps the app running after the last terminal window closes; a
-  later quit still saves that window, unless a new one opened. The app has no session-end
-  handler: a logout that ends the process does not save.
+  checks `[restore]`); otherwise it opens a new window. A restored window gets its normal
+  size from `window_frame` and its state from `window_state` (`maximize()`, `fullscreen()`)
+  before it is presented (X11 maps it at once; Wayland gives clients no position). Window
+  size changes (`default-width`/`default-height`, which GTK does not change while the window
+  is maximized, full screen or tiled) go to `set_window_frame`, `maximized` and
+  `fullscreened` go to `set_window_state`; `shutdown` calls `save_on_quit()`. The app ends
+  when its last window closes, and the core keeps that window for the save, so the close
+  button restores like Quit. The quick terminal is marked with `set_hotkey_window` and never
+  saved. An open quick terminal keeps the app running after the last terminal window
+  closes; a later quit still saves that window, unless a new one opened.
+- **Quit from the desktop**: GNOME Shell's "Quit" (app menu, Alt+Tab) activates the
+  exported `app.quit` action (`shell_app_request_quit` in `src/shell-app.c`, GNOME Shell 46).
+  The Ubuntu Dock's "Quit" and GNOME Shell without that action ask each window to close
+  (`closeAllWindows` in the dock's `appIcons.js`). The close requests of one main-loop turn
+  go to the core together (`close_windows`), which takes a request for every open window as
+  a quit: one question about running programs, and all windows come back.
+- **Session end**: GTK quits the app when the desktop session ends (GTK 4.20 and later
+  through the Inhibit portal; older GTK with `register-session`). SIGTERM, SIGHUP and SIGINT
+  quit too (GLib's signal source, `g_unix_signal_add`): `shutdown` then saves the session.
+- **New window size**: the terminal measures its natural size with the cell size of its
+  current scale (the renderer gets a new scale at once, not at the next frame) and rounds
+  the padding to device pixels as the renderer does, so a new window holds exactly
+  `window.columns` x `window.rows` at any scale (Mutter at 1, 1.25, 1.5, 1.75 and 2).
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.
@@ -864,6 +878,15 @@ scripts/linux.sh screenshot timestamps-launch  # the option at start, restored c
 scripts/linux.sh screenshot last-window      # close button + confirm, relaunch: size, tabs and
                                              # screen back; "last-window-relaunch-check
                                              # <name>: ok|FAIL" (weston sizes)
+scripts/linux.sh screenshot quit-all         # "Quit" in the GNOME dock with three windows and a
+                                             # program: one question, all windows come back
+scripts/linux.sh screenshot quit-action      # app.quit over D-Bus (GNOME Shell's Quit) asks first
+scripts/linux.sh screenshot sigterm          # SIGTERM saves both windows; relaunch check
+COMPOSITOR=mutter scripts/linux.sh screenshot window-size   # new window 100x30 cells, then
+                                             # the same size over three launches (also with
+                                             # KUKKA_SCALE=2 KUKKA_MONITORS=3200x2000)
+COMPOSITOR=mutter scripts/linux.sh screenshot window-state  # maximized over three launches,
+                                             # normal size kept
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
@@ -923,8 +946,12 @@ and the grid fills the pane (`stty size`: 52x176 at 1, 40x144 at 1.25, 32x121 at
 
 `screenshot` starts headless weston (desktop shell, so windows can be resized; no
 layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-shell;
-`grim` captures the whole output), or with `COMPOSITOR=x11` Xvfb and openbox
-(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), runs the
+`grim` captures the whole output), with `COMPOSITOR=x11` Xvfb and openbox
+(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), or with
+`COMPOSITOR=mutter` headless Mutter, GNOME's compositor (window placement, size limits and
+automatic maximize as on GNOME; one virtual monitor per size in `KUKKA_MONITORS`, default
+`1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
+address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
 `XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
@@ -933,9 +960,13 @@ content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commi
 `find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
-`close-window` (the close button; saves the final screenshot first), `check-window` /
-`check-text` (print `<name>-check <what>: ok|FAIL`), `shot <name>`. A
-`<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
+`close-window` (the close button; saves the final screenshot first), `close-all` (every
+window asked to close at once, as the GNOME dock's "Quit" does), `window-state
+maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
+`check-size` / `check-grid` (print `<name>-check <what>: ok|FAIL`), `shot <name>`. A
+`<name>.steps2` file runs a second launch in the same container (session restore); its line
+`# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
+`<name>-relaunch2`... Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
@@ -947,9 +978,11 @@ tab, and a window resize with reflow.
 
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
-- Session restore cannot place windows: Wayland lets clients choose only their size.
-- Scaling has been verified on headless sway with the software renderer only; real GPUs
-  and GNOME's fractional scaling remain to be checked.
+- Session restore cannot place windows: Wayland lets clients choose only their size, and
+  GTK 4 has no call that moves a window on X11 (kukka does not use Xlib for it).
+- Scaling has been verified on headless sway, and the size of a new window on headless
+  Mutter at 1, 1.25, 1.5, 1.75 and 2, with the software renderer only; real GPUs and a
+  real GNOME session remain to be checked.
 - The shortcut editor changes only the shown (first) shortcut of an action. A second
   shortcut for one action is written in the file. Keypad keys cannot be recorded (the
   shortcut syntax has no names for them).

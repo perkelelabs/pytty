@@ -364,10 +364,12 @@ reason.
 ## Session restore and privacy
 
 kukka reopens your windows, tabs, splits and their directories at the next launch
-(`restore.enabled`), with the size of each window:
+(`restore.enabled`), with the size of each window, and maximized or full screen if it was:
 
-- Quit (menu, shortcut; also logout on macOS and Windows): every window that is open comes
-  back.
+- Quit (kukka's menu or shortcut, "Quit" in the GNOME dock or app menu, "Close all windows"
+  in the Windows taskbar, "Quit" in the macOS Dock, also logout and shutdown): every window
+  that is open comes back. When programs still run, kukka asks one question for all
+  windows; Cancel keeps all of them open.
 - On Linux and Windows kukka ends when you close its last window. That window comes back,
   also when you closed it with its close button and confirmed the question about running
   programs. If you cancel the question, nothing closes.
@@ -376,6 +378,21 @@ kukka reopens your windows, tabs, splits and their directories at the next launc
 - The hotkey window does not come back: the hotkey opens a new one.
 - On macOS kukka stays open when you close its last window, so only the windows open when
   you quit come back.
+
+The size of a window:
+
+- A window that comes back gets the size it had, and it is maximized or full screen again
+  if it was. On the same display its normal size stays the same over any number of quits
+  and launches.
+- A new window (New Window, or a launch with nothing to restore) gets the Columns and Rows
+  of the Window settings (Appearance > Window on Linux; `window.columns`, `window.rows`), at
+  the scale of its display.
+- macOS and Windows put a restored window back where it was. On Linux the desktop places
+  each window; on Wayland no program can choose its position. GNOME opens a window on the
+  display under the pointer, at a free place or near the top left corner. If the saved size
+  is larger than that display, the window gets smaller and keeps the smaller size. GNOME
+  maximizes a new window that covers more than 80 % of the free area of the display (GNOME
+  setting `org.gnome.mutter auto-maximize`).
 
 It does not save what was on screen unless you turn on
 `restore.contents`: scrollback often holds passwords or tokens a command printed, so keeping

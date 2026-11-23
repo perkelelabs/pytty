@@ -56,8 +56,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `columns` | integer, 10 to 1000 | `100` | Initial width in cells. |
-| `rows` | integer, 4 to 500 | `30` | Initial height in cells. |
+| `columns` | integer, 10 to 1000 | `100` | Width of a new window in cells. A restored window keeps its own size. |
+| `rows` | integer, 4 to 500 | `30` | Height of a new window in cells. A restored window keeps its own size. |
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
@@ -201,7 +201,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config). |
+| `enabled` | bool | `true` | Reopen the windows of the last session at launch, with their tabs, splits, directories, size and maximized or full screen state: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config). |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
 
 ## `[shell_integration]` Shell Integration

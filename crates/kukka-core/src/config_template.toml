@@ -23,7 +23,7 @@
 # variations = ["wdth=87.5"]  # variable font axes, "tag=value"
 
 [window]
-# columns = 100
+# columns = 100               # size of a new window; a restored window keeps its own
 # rows = 30
 # padding = 6                 # points around the grid
 # opacity = 1.0

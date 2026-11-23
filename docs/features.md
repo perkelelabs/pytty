@@ -20,10 +20,12 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste, and a
   warning before a multi-line paste into a program that has not turned it on, OSC 52
   clipboard (write allowed, read asks)
-- Window/session restore: the windows open at quit come back. On Linux and Windows the app
-  ends with its last window; when the user closes that window, it comes back too. A window
-  closed while others stay open, the hotkey window and a window that ends with its last
-  pane (`exit`, Close Tab) do not come back
+- Window/session restore: the windows open at quit come back (also "Quit" in the GNOME dock
+  and "Close all windows" in the Windows taskbar, which ask each window to close), with
+  their size and maximized or full screen state. On Linux and Windows the app ends with its
+  last window; when the user closes that window, it comes back too. A window closed while
+  others stay open, the hotkey window and a window that ends with its last pane (`exit`,
+  Close Tab) do not come back
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating

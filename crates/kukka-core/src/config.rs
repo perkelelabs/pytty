@@ -129,9 +129,9 @@ section! {
 section! {
     /// `[window]`.
     pub struct WindowConfig {
-        /// Initial width in cells.
+        /// Width of a new window in cells. A restored window keeps its own size.
         columns: u16 = 100, "Columns", int(10, 1000);
-        /// Initial height in cells.
+        /// Height of a new window in cells. A restored window keeps its own size.
         rows: u16 = 30, "Rows", int(4, 500);
         /// Space around the grid, in points.
         padding: u16 = 6, "Padding", int(0, 100);
@@ -402,7 +402,7 @@ section! {
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
-        /// Reopen the windows, tabs, splits and directories of the last session at launch: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
+        /// Reopen the windows of the last session at launch, with their tabs, splits, directories, size and maximized or full screen state: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
         enabled: bool = true, "Restore windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";

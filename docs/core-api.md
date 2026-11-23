@@ -558,11 +558,19 @@ config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, b
 // launch: the last session when `[restore] enabled` (default on)
 let restored = ws.restore_on_launch()?;
 if restored.is_empty() { ws.open_window(None)?; }
-for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
-// whenever a window moves or resizes
+for window in restored {
+    /* WindowOpened follows; place it at ws.window_frame(window), then show it as
+       ws.window_state(window) says (Normal, Maximized, Fullscreen) */
+}
+// whenever a window moves or resizes while it is shown normally
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
+// whenever it is maximized, made full screen or shown normally again
+ws.set_window_state(window, WindowState::Maximized);
 // the hotkey window is never saved
 ws.set_hotkey_window(window);
+// the desktop asks several windows to close at once (GNOME dock "Quit", Windows taskbar
+// "Close all windows"): every open window at once is a quit, else each one closes
+ws.close_windows(&[first, second])?;
 // quit, and when the app ends because its last window closed: with each terminal's screen
 // and scrollback when `[restore] contents` (default off); with restore off, a saved
 // session is removed instead
@@ -583,9 +591,14 @@ Which windows are saved:
   On macOS the app stays open, so nothing is kept and only the windows open at quit are
   saved.
 - A cancelled close (`confirm_close(id, false)`) changes nothing.
+- `close_windows(windows)` tells "the user closed a window" from "the desktop quits the
+  app": some desktops quit an app by asking each of its windows to close. Give it the
+  close requests that arrive together. When they are every open saved window, and more than
+  one, it performs `quit` (one `ConfirmClose` for all running programs, then `Quit`, and all
+  windows are saved); otherwise it performs `close_window` on each one.
 
-- `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
-  and each tab's split tree in pre-order with every pane's directory
+- `session.toml` holds the windows (normal frame, state, font size, active tab), their
+  tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
   (`working_directory()`), profile and focus. Restored panes start their profile's shell
   in that directory.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
