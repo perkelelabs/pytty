@@ -1,0 +1,7 @@
+# Next launch: all three windows come back, the first with its two tabs and, with
+# restore.contents, its screen (quit-all-relaunch.png).
+expect-windows 3
+exec cat ~/.local/state/kukka/session.toml
+windows
+check-window layout windows=3 tabs=4 panes=4 size=912x598
+check-text contents kukka-42

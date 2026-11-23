@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
-use crate::action::Platform;
+use crate::action::{Action, Platform};
 use crate::layout::{Axis, Node, PaneId, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use kukka_vt::GridSize;
@@ -242,6 +242,33 @@ impl Workspace {
             ClosedWindow { window, snapshots }
         });
         self.closed_window = closed;
+    }
+
+    /// The desktop asks to close `windows` together: "Quit" in the GNOME dock and "Close all
+    /// windows" in the Windows taskbar ask each window of the app to close, one after the
+    /// other. When `windows` are all the open saved windows, and more than one, that is a
+    /// quit ([`Action::Quit`]): one question for the programs that still run, and every
+    /// window comes back at the next launch. Otherwise each window closes as with its close
+    /// button ([`Action::CloseWindow`]).
+    pub fn close_windows(&mut self, windows: &[WindowId]) -> Result<()> {
+        let saved: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|w| self.is_saved(w))
+            .map(|w| w.id)
+            .collect();
+        if saved.len() > 1 && saved.iter().all(|w| windows.contains(w)) {
+            if let Some(pane) = self.focused_pane(saved[0]) {
+                self.perform(Action::Quit, pane)?;
+            }
+            return Ok(());
+        }
+        for &window in windows {
+            if let Some(pane) = self.focused_pane(window) {
+                self.perform(Action::CloseWindow, pane)?;
+            }
+        }
+        Ok(())
     }
 
     fn save_pane(

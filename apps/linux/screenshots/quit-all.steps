@@ -1,0 +1,16 @@
+# "Quit" in the GNOME dock with three windows: the desktop asks every window to close at
+# once (close-all), and a program runs in the first window. kukka asks one question for
+# all of them (quit-all-dialog.png). quit-all.steps2 is the next launch.
+exec mkdir -p ~/.config/kukka && printf '[restore]\ncontents = true\n' > ~/.config/kukka/config.toml
+do reload_config
+type sleep 600\n
+do new_tab
+type echo kukka-$((6*7))\n
+expect kukka-42
+do new_window
+do new_window
+expect-windows 3
+windows
+close-all
+shot dialog
+dialog-response close

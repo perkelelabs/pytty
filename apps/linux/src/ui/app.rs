@@ -57,6 +57,8 @@ mod imp {
         pub start_quick: Cell<bool>,
         /// Session restore runs once, on the first activation.
         pub restore_tried: Cell<bool>,
+        /// Windows asked to close in this main-loop turn (`request_close`).
+        pub closing: RefCell<Vec<WindowId>>,
     }
 
     impl Default for KukkaApplication {
@@ -76,6 +78,7 @@ mod imp {
                 quick_pending: Cell::default(),
                 start_quick: Cell::default(),
                 restore_tried: Cell::default(),
+                closing: RefCell::default(),
             }
         }
     }
@@ -396,6 +399,39 @@ impl KukkaApplication {
 
     pub fn window(&self, id: WindowId) -> Option<KukkaWindow> {
         self.imp().windows.borrow().get(&id)?.upgrade()
+    }
+
+    /// The user or the desktop asks to close window `id` (close button, Alt+F4, "Quit" in
+    /// the dock). The requests of one main-loop turn go to the core together: GNOME's dock
+    /// asks every window at once, and the core takes that as a quit.
+    pub fn request_close(&self, id: WindowId) {
+        let mut closing = self.imp().closing.borrow_mut();
+        if closing.contains(&id) {
+            return;
+        }
+        closing.push(id);
+        if closing.len() == 1 {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = app)]
+                self,
+                move || {
+                    let windows = app.imp().closing.take();
+                    if let Err(err) = with_ws(|ws| ws.close_windows(&windows)) {
+                        glib::g_warning!("kukka", "close windows: {err}");
+                    }
+                    app.pump();
+                }
+            ));
+        }
+    }
+
+    /// The `quit` action (GNOME Shell's "Quit"): as the Quit menu item, it asks first when
+    /// programs still run.
+    fn request_quit(&self) {
+        match self.main_window().and_then(|win| win.focused_pane()) {
+            Some(pane) => self.perform("quit", Some(pane)),
+            None => self.quit(),
+        }
     }
 
     /// The native window was closed by the user: forget it (the core closes its sessions).
@@ -1068,6 +1104,11 @@ impl KukkaApplication {
                 .build(),
             Entry::builder(TOGGLE_QUICK)
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))
+                .build(),
+            // GNOME Shell's "Quit" (app menu, Alt+Tab) activates `app.quit` when the app has
+            // it; without it, the Shell asks each window to close.
+            Entry::builder("quit")
+                .activate(|app: &Self, _, _| app.request_quit())
                 .build(),
         ]);
     }

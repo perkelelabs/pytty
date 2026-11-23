@@ -95,9 +95,8 @@ impl Harness {
         }
     }
 
-    /// Wait for the busy state of `panes`, perform `action` on the first one and give the
-    /// close confirmation `answer`.
-    fn close_and_answer(&mut self, action: Action, panes: &[PaneId], answer: bool) {
+    /// Wait until a program runs in each pane of `panes`.
+    fn wait_busy(&mut self, panes: &[PaneId]) {
         let deadline = Instant::now() + TIMEOUT;
         while !panes
             .iter()
@@ -108,6 +107,12 @@ impl Harness {
             assert!(!left.is_zero(), "the panes never became busy");
             let _ = self.woken.recv_timeout(left);
         }
+    }
+
+    /// Wait for the busy state of `panes`, perform `action` on the first one and give the
+    /// close confirmation `answer`.
+    fn close_and_answer(&mut self, action: Action, panes: &[PaneId], answer: bool) {
+        self.wait_busy(panes);
         assert!(self.ws.perform(action, panes[0]).unwrap());
         let id = self
             .ws
@@ -278,6 +283,91 @@ fn the_hotkey_window_is_never_saved() {
     assert_eq!(h.next_launch(false), expected);
     assert!(h.ws.perform(Action::ClosePane, hotkey_panes[0]).unwrap());
     assert_eq!(h.next_launch(false), expected);
+}
+
+/// The close confirmation that `perform` or `close_windows` queued: its action and how
+/// many busy panes it names.
+fn confirmation(
+    ws: &mut Workspace,
+) -> Option<(kukka_core::workspace::CloseRequestId, Action, usize)> {
+    let events = ws.poll_events();
+    let mut asked = events.iter().filter_map(|event| match event {
+        WorkspaceEvent::Ui {
+            ui: AppUi::ConfirmClose(id),
+            ..
+        } => Some(*id),
+        _ => None,
+    });
+    let id = asked.next()?;
+    assert_eq!(asked.next(), None, "one question");
+    let request = ws.close_request(id).unwrap();
+    Some((id, request.action, request.busy.len()))
+}
+
+#[test]
+fn the_desktop_closing_every_window_at_once_is_a_quit() {
+    // GNOME's dock "Quit" asks each window to close, in one go.
+    let mut h = Harness::new("close-all", "read x", |_| {});
+    let (first, _) = h.window(2);
+    let (second, _) = h.window(1);
+    let (third, _) = h.window(3);
+    h.ws.close_windows(&[third, first, second]).unwrap();
+    assert!(h.ws.poll_events().contains(&WorkspaceEvent::Quit));
+    assert_eq!(h.ws.windows().len(), 3, "the frontend quits");
+    assert_eq!(h.next_launch(false), [2, 1, 3]);
+}
+
+#[test]
+fn the_desktop_closing_every_window_asks_once_for_running_programs() {
+    let mut h = Harness::new("close-all-busy", BUSY, |_| {});
+    let (first, first_panes) = h.window(1);
+    let (second, second_panes) = h.window(1);
+    h.wait_busy(&[first_panes[0], second_panes[0]]);
+    h.ws.close_windows(&[first, second]).unwrap();
+    let (id, action, busy) = confirmation(&mut h.ws).expect("a question");
+    assert_eq!((action, busy), (Action::Quit, 2));
+    assert!(h.ws.confirm_close(id, true));
+    assert!(h.ws.poll_events().contains(&WorkspaceEvent::Quit));
+    assert_eq!(h.next_launch(false), [1, 1]);
+}
+
+#[test]
+fn the_desktop_closing_some_windows_closes_each_one() {
+    let mut h = Harness::new("close-some", "read x", |_| {});
+    let (first, _) = h.window(2);
+    let (second, _) = h.window(1);
+    h.window(3);
+    h.ws.close_windows(&[first, second]).unwrap();
+    assert!(!h.ws.poll_events().contains(&WorkspaceEvent::Quit));
+    assert_eq!(h.next_launch(false), [3], "closed while another stays open");
+}
+
+#[test]
+fn one_window_closed_by_the_desktop_is_closed_as_its_close_button_does() {
+    let mut h = Harness::new("close-one", "read x", |_| {});
+    let (first, _) = h.window(2);
+    let (second, _) = h.window(1);
+    h.ws.close_windows(&[first]).unwrap();
+    assert_eq!(h.ws.windows(), [second]);
+    // The last window: the app ends with it, and it comes back.
+    h.ws.close_windows(&[second]).unwrap();
+    assert!(!h.ws.poll_events().contains(&WorkspaceEvent::Quit));
+    assert!(h.ws.windows().is_empty());
+    let expected: &[usize] = if KEEPS_LAST_WINDOW { &[1] } else { &[] };
+    assert_eq!(h.next_launch(false), expected);
+}
+
+#[test]
+fn the_hotkey_window_does_not_stop_a_desktop_quit() {
+    let mut h = Harness::new("close-all-hotkey", "read x", |_| {});
+    let (first, _) = h.window(1);
+    let (second, _) = h.window(2);
+    let (hotkey, _) = h.window(1);
+    h.ws.set_hotkey_window(hotkey);
+    // The desktop does not ask the hidden hotkey window.
+    h.ws.close_windows(&[first, second]).unwrap();
+    assert!(h.ws.poll_events().contains(&WorkspaceEvent::Quit));
+    assert_eq!(h.next_launch(false), [1, 2]);
 }
 
 #[test]

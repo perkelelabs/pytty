@@ -79,23 +79,23 @@ impl KukkaWindow {
             .build();
         win.build_ui();
         win.setup_actions();
-        // The close button is the `close_window` action: the core closes the window (asking
-        // first, `AppUi::ConfirmClose`, when programs still run) and `WindowClosed` destroys it.
+        // The close button goes to the core (`KukkaApplication::request_close`): it closes the
+        // window (asking first, `AppUi::ConfirmClose`, when programs still run) and
+        // `WindowClosed` destroys it.
         win.connect_close_request(|win| {
             let imp = win.imp();
-            if win.hides_on_close() || imp.core_closed.get() || imp.id.get().is_none() {
+            if win.hides_on_close() || imp.core_closed.get() {
                 return glib::Propagation::Proceed;
             }
-            match win.focused_pane() {
-                Some(pane) => {
-                    glib::idle_add_local_once(glib::clone!(
-                        #[weak]
-                        win,
-                        move || win.perform("close_window", Some(pane))
-                    ));
+            let Some(id) = imp.id.get() else {
+                return glib::Propagation::Proceed;
+            };
+            match (win.focused_pane(), KukkaApplication::get()) {
+                (Some(_), Some(app)) => {
+                    app.request_close(id);
                     glib::Propagation::Stop
                 }
-                None => {
+                _ => {
                     win.close_and_forget();
                     glib::Propagation::Proceed
                 }
