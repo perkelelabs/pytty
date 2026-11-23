@@ -228,6 +228,57 @@ impl ConfigOption {
     }
 }
 
+/// What a settings UI calls the items of a list option ([`OptionKind::TextList`]): the
+/// title of each item row and the label of the button that adds one. A command
+/// (`terminal.command`, `profiles.<name>.command`) has the program first, then the
+/// arguments: "Path to command", "Argument 1", "Argument 2".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListLabels {
+    /// The noun of an item, numbered in its title from 1.
+    item: &'static str,
+    /// A first item of its own: its title and the label of the button that adds it.
+    first: Option<(&'static str, &'static str)>,
+}
+
+impl ListLabels {
+    pub const COMMAND: Self = Self {
+        item: "Argument",
+        first: Some(("Path to command", "Add Path to Command")),
+    };
+
+    /// The labels of the list option `key`.
+    pub fn of(key: &str) -> Self {
+        let is_profile_command = key.starts_with("profiles.") && key.ends_with(".command");
+        let item = match key {
+            "terminal.command" => return Self::COMMAND,
+            _ if is_profile_command => return Self::COMMAND,
+            "font.fallback" => "Family",
+            "font.features" | "shell_integration.features" => "Feature",
+            "font.files" => "File",
+            "font.variations" => "Variation",
+            _ => "Item",
+        };
+        Self { item, first: None }
+    }
+
+    /// The title of the item at `index` (from 0): "Path to command", "Argument 1".
+    pub fn title(&self, index: usize) -> String {
+        match (self.first, index) {
+            (Some((title, _)), 0) => title.to_owned(),
+            (Some(_), n) => format!("{} {n}", self.item),
+            (None, n) => format!("{} {}", self.item, n + 1),
+        }
+    }
+
+    /// The label of the button that adds an item to `count` items: "Add Argument".
+    pub fn add(&self, count: usize) -> String {
+        match self.first {
+            Some((_, add)) if count == 0 => add.to_owned(),
+            _ => format!("Add {}", self.item),
+        }
+    }
+}
+
 /// A type that can be an option's value.
 pub trait Setting {
     const KIND: OptionKind;
@@ -495,6 +546,31 @@ fn check_color(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_lists_the_path_then_the_arguments() {
+        for key in ["terminal.command", "profiles.work.command"] {
+            let labels = ListLabels::of(key);
+            assert_eq!(labels.title(0), "Path to command");
+            assert_eq!(labels.title(1), "Argument 1");
+            assert_eq!(labels.title(2), "Argument 2");
+            assert_eq!(labels.add(0), "Add Path to Command");
+            assert_eq!(labels.add(1), "Add Argument");
+        }
+    }
+
+    #[test]
+    fn other_lists_number_their_own_nouns() {
+        let fallback = ListLabels::of("font.fallback");
+        assert_eq!(fallback.title(0), "Family 1");
+        assert_eq!(fallback.title(1), "Family 2");
+        assert_eq!(fallback.add(0), "Add Family");
+        assert_eq!(
+            ListLabels::of("shell_integration.features").title(0),
+            "Feature 1"
+        );
+        assert_eq!(ListLabels::of("profiles.work.cwd").title(0), "Item 1");
+    }
 
     #[test]
     fn parses_literals() {

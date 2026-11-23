@@ -31,7 +31,7 @@ use kukka_vt::{CursorStyle, GridSize, OptionAsAlt};
 use serde::{Deserialize, Serialize};
 
 pub use auto::{AutoProfiles, PaneContext, ProfileRule};
-pub use command::{COMMAND_OPTIONS, ProgramError};
+pub use command::{COMMAND_OPTIONS, ProgramError, split_command_line};
 pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};

@@ -13,6 +13,17 @@ use crate::session::pty_command;
 /// [`Config::find_program`] before they write the list; the arguments are not checked.
 pub const COMMAND_OPTIONS: &[&str] = &["terminal.command"];
 
+/// A program typed together with its arguments (`zsh -l`), as separate items: the words
+/// between the spaces. `None` for one word, and for text with quotes or backslashes, where
+/// the words would be a guess.
+pub fn split_command_line(text: &str) -> Option<Vec<String>> {
+    if text.contains(['"', '\'', '\\']) {
+        return None;
+    }
+    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    (words.len() > 1).then_some(words)
+}
+
 /// The command that new panes of a profile start, and the entry that sets it.
 #[derive(Clone, Debug)]
 pub(crate) struct ConfiguredCommand {
@@ -206,5 +217,19 @@ mod tests {
             ],
             "the login shell of `login` is left out"
         );
+    }
+
+    #[test]
+    fn splits_a_command_line_only_when_the_words_are_clear() {
+        let words = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect());
+
+        assert_eq!(split_command_line("zsh -l"), words(&["zsh", "-l"]));
+        assert_eq!(
+            split_command_line("  /bin/zsh   -l -i "),
+            words(&["/bin/zsh", "-l", "-i"])
+        );
+        assert_eq!(split_command_line("/bin/zsh"), None);
+        assert_eq!(split_command_line("sh -c 'echo hi'"), None);
+        assert_eq!(split_command_line(r"C:\Program Files\x.exe"), None);
     }
 }

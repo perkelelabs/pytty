@@ -987,6 +987,15 @@ list options whose first item is a program. `ProgramError` (`Empty`, `Relative`,
 `NotFound`, `NotInPath(path)`, `Directory`, `NotExecutable`, `Unchecked(reason)`) displays
 as the end of "the program ...".
 
+Settings UIs title the items of a list option with
+`config::schema::ListLabels::of(key)`: `title(index)` ("Path to command", "Argument 1" for
+`terminal.command` and `profiles.<name>.command`; "Family 1", "Feature 1" for the font and
+feature lists; "Item 1" for others) and `add(count)` for the button that adds one ("Add Path
+to Command" for an empty command, "Add Argument"). `config::split_command_line(text)` splits
+a program typed with its arguments (`zsh -l`) into items, or `None` for one word or text
+with quotes or backslashes; settings windows offer it when the whole text is not a program
+but its first word is.
+
 ### Fonts
 
 `ws.font_config(window) -> kukka_text::FontConfig` (the type `kukka_render` re-exports)
