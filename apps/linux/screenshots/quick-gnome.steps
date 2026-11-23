@@ -1,0 +1,60 @@
+# Quick terminal on GNOME: COMPOSITOR=gnome (headless GNOME Shell, no layer-shell; screens
+# 1600x1000 with the top bar and 1280x800 at its right). GNOME places each new window itself,
+# so the checks read only the size of the quick terminal, from the shell: the share of the
+# screen for each position, kept in the work area under the top bar (1600x968), or full
+# screen. A change in the preferences applies at once to the open window. The rows of the
+# options without effect here say so. GNOME Shell 50 gives a new window without an
+# activation token the focus only now and then, so the preset gives it the focus through the
+# shell before a toggle must hide it. Checks print "quick-gnome-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+exec /src/docker/quick-frame.sh --pointer 800 500
+do reload_config
+gaction app.toggle-quick-terminal
+expect-windows 2
+exec sleep 0.5; /src/docker/quick-frame.sh --activate
+expect-quick shown shown
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome top '*,* 1600x400'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-top.png
+do preferences
+prefs hotkey
+prefs-subtitle note-position Position: GNOME chooses the place; this sets the shape.
+prefs-subtitle note-screen Screen: No effect: GNOME uses the pointer's screen.
+prefs-subtitle note-animation Animation (ms): No effect: GNOME has its own animation.
+prefs-subtitle note-workspaces On all workspaces: No effect: GNOME opens it on the workspace in use.
+prefs-shows size-works Size (%) != No effect
+prefs-shows focus-works Hide on focus loss != No effect
+prefs-combo position-value Position=[Top]|Bottom|Left|Right|Center|Full Screen
+shot notes
+prefs-choose Position=Left
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome left '*,* 640x968'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-left.png
+prefs-choose Position=Center
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome center '*,* 640x400'
+prefs-choose Position=Full Screen
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome fullscreen '0,0 1600x1000 fullscreen'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-fullscreen.png
+prefs-choose Position=Bottom
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome bottom '*,* 1600x400'
+# The file changes too: a size of 50 %.
+exec sed -i 's/^hide_on_focus_loss.*/&\nsize = 50/' ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome size '*,* 1600x500'
+# Hidden and shown again: a new window for GNOME, the same size.
+prefs-close
+exec /src/docker/quick-frame.sh --activate
+expect-quick active shown
+gaction app.toggle-quick-terminal
+expect-quick hide hidden
+gaction app.toggle-quick-terminal
+expect-quick show-again visible
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome again-size '*,* 1600x500'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-again.png
+# GNOME opens a new window on the screen with the pointer: kukka sizes it for that screen.
+exec /src/docker/quick-frame.sh --pointer 2200 400; sleep 0.5; /src/docker/quick-frame.sh --activate
+expect-quick active-again shown
+gaction app.toggle-quick-terminal
+expect-quick hide-again hidden
+gaction app.toggle-quick-terminal
+expect-quick show-second visible
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome second-screen '1600,* 1280x400'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-second.png

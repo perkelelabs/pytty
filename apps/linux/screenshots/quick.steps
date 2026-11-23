@@ -1,10 +1,35 @@
-# Quick terminal: run with COMPOSITOR=sway (layer-shell). The main window fills with numbers
-# first, so the quick terminal (top 45 %, fresh prompt) is visible over it in the grim capture.
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nsize = 45\n' > ~/.config/kukka/config.toml
+# Quick terminal: run with COMPOSITOR=sway (layer-shell, output 1600x1000). The main window
+# fills with numbers first, so the quick terminal (top 45 %, fresh prompt) is visible over it
+# in the grim captures. It slides in from the top edge in one second: the first capture shows
+# only its lower part at the top of the screen. A change in the preferences applies at once to
+# the open quick terminal, and the rows say what has no effect here. Headless sway gives the
+# layer surface no keyboard focus, so a toggle cannot hide it here (quick-x11 and quick-gnome
+# check hiding). Checks print "quick-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nsize = 45\nanimation_ms = 1000\n' > ~/.config/kukka/config.toml
 do reload_config
 type seq 1 60\n
 expect 60
 gaction app.toggle-quick-terminal
+exec sleep 0.1; grim /src/build/linux/quick-output-slide.png
 expect-windows 2
+exec sleep 1.2; grim /src/build/linux/quick-output.png
 windows
-exec grim /src/build/linux/quick-output.png
+quick-size top 1600x450
+exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
+do reload_config
+do preferences
+prefs hotkey
+prefs-subtitle no-note Position: Screen edge it slides in from, or centred or full screen.
+prefs-subtitle note-screen Screen: The desktop chooses for Pointer and Focused.
+prefs-subtitle note-workspaces On all workspaces: No effect: it shows on every workspace here.
+prefs-shows animation-works Animation (ms) != No effect
+prefs-choose Position=Left
+quick-size left 720x1000
+exec sleep 0.3; grim /src/build/linux/quick-output-left.png
+prefs-choose Position=Center
+quick-size center 720x450
+prefs-choose Position=Bottom
+quick-size bottom 1600x450
+exec sleep 0.3; grim /src/build/linux/quick-output-bottom.png
+prefs-choose Position=Top
+quick-size top-again 1600x450

@@ -36,6 +36,7 @@
 //! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
+//! | `quick-size <what> <w>x<h>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal has this size (logical pixels) within 5 s |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
 //! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
@@ -60,6 +61,8 @@ use super::preferences;
 use super::window::KukkaWindow;
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// A new size takes a round trip to the compositor.
+const QUICK_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(16);
 /// Consecutive quiet polls (no pending frame or event) before a screenshot.
 const SETTLE_POLLS: u32 = 6;
@@ -443,6 +446,20 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     "{}-check {what}: {result} (visible={visible} active={active})",
                     stem(screenshot)
                 );
+            }
+            "quick-size" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let size = loop {
+                    let size = app
+                        .quick_window()
+                        .map(|w| format!("{}x{}", w.width(), w.height()));
+                    if size.as_deref() == Some(want) || start.elapsed() > QUICK_SIZE_TIMEOUT {
+                        break size.unwrap_or_else(|| "no quick terminal".into());
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                check(screenshot, what, size == want, &size);
             }
             "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" => {
                 let what = step.trim_start_matches("shortcut-");
