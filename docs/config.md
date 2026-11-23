@@ -198,6 +198,12 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `opacity` | number, 0 to 1 | `0.5` | How much the image covers the background colour, 0.0 to 1.0 (window opacity applies on top). |
 | `fit` | `cover`, `contain`, `stretch`, `tile` | `"cover"` | How the image fills the pane. |
 
+## `[startup]` Startup
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `run` | list of strings | `[]` | Program and arguments to run detached once after the initial windows are ready, including session restore. Empty disables it. A bare program is found on the app's PATH. The command gets the app's scripting socket when available. |
+
 ## `[restore]` Session Restore
 
 | Option | Type | Default | Description |

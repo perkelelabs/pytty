@@ -189,12 +189,17 @@ pub fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
 
 /// Start a configured program outside the terminal and return without waiting for it.
 pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
+    spawn_detached_with_env(argv, &[])
+}
+
+/// Like [`spawn_detached`], with overrides for the inherited environment.
+pub fn spawn_detached_with_env(argv: &[String], env: &[(String, String)]) -> io::Result<()> {
     if argv.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
     }
     #[cfg(unix)]
     {
-        unix::spawn_detached(argv)
+        unix::spawn_detached(argv, env)
     }
     #[cfg(windows)]
     {
@@ -203,6 +208,7 @@ pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
         use windows::Win32::System::Threading::CREATE_NO_WINDOW;
         Command::new(&argv[0])
             .args(&argv[1..])
+            .envs(env.iter().map(|(key, value)| (key, value)))
             .creation_flags(CREATE_NO_WINDOW.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

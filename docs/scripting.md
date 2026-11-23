@@ -43,6 +43,10 @@ and the app reports whether prompts were seen), whether the app answers on its s
 `TERM` with its terminfo entry, and the GPU adapter the renderer would use (warning on a
 software one). It exits with status 1 when something needs fixing.
 
+A `startup.run` command can call the CLI as soon as the initial windows open. It runs
+once per app launch, after session restore, and inherits `KUKKA_SOCKET` for this instance
+when its scripting server is available.
+
 ## The binary
 
 | Platform | `kukka` is |

@@ -71,6 +71,7 @@ pub struct Config {
     pub badge: BadgeConfig,
     pub background: BackgroundConfig,
     pub restore: RestoreConfig,
+    pub startup: StartupConfig,
     pub shell_integration: ShellIntegrationConfig,
     pub images: ImagesConfig,
     pub profiles: BTreeMap<String, Profile>,
@@ -418,6 +419,15 @@ section! {
 }
 
 section! {
+    /// A command to run when the app starts.
+    pub struct StartupConfig {
+        /// Program and arguments to run detached once after the initial windows are ready, including session restore.
+        /// Empty disables it. A bare program is found on the app's PATH. The command gets the app's scripting socket when available.
+        run: Vec<String> = Vec::new(), "Startup command";
+    }
+}
+
+section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
         /// Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config).
@@ -688,6 +698,7 @@ impl Config {
             badge,
             background,
             restore,
+            startup,
             shell_integration,
             images,
             profiles: _,
@@ -746,6 +757,7 @@ impl Config {
             section("background", "Background Image"),
             &mut out,
         );
+        startup.collect_options(&defaults.startup, section("startup", "Startup"), &mut out);
         restore.collect_options(
             &defaults.restore,
             section("restore", "Session Restore"),

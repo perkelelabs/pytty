@@ -1150,6 +1150,9 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
         return Ok(1);
     }
     app.pump();
+    if let Err(err) = app.ws().finish_startup() {
+        log!("startup command: {err}");
+    }
     // First launch with Windows Terminal installed: offer its settings once the window is up.
     if !testing && super::import::should_offer(app.ws().config_path()) {
         // SAFETY: posting to our own message window.

@@ -494,6 +494,7 @@ extension Core {
     }
 
     /// Reopens the last session (`[restore]`); how many windows came back.
+    func finishStartup() { kukka_app_finish_startup(handle) }
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
     func saveOnQuit() { kukka_app_save_on_quit(handle) }
 

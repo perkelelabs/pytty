@@ -120,7 +120,7 @@ mod imp {
             if self.start_quick.take() {
                 obj.toggle_quick_terminal(None);
             } else if !self.restore_tried.replace(true) && obj.restore_session() {
-                // The first launch reopened the last session's windows.
+                obj.finish_startup();
             } else {
                 // Like other GNOME terminals, launching again opens another window.
                 obj.open_window();
@@ -328,9 +328,18 @@ impl KukkaApplication {
         self.pump();
     }
 
+    fn finish_startup(&self) {
+        if let Err(err) = with_ws(Workspace::finish_startup) {
+            glib::g_warning!("kukka", "startup command: {err}");
+        }
+    }
+
     pub fn open_window(&self) {
         match with_ws(|ws| ws.open_window(None)) {
-            Ok(_) => self.pump(),
+            Ok(_) => {
+                self.pump();
+                self.finish_startup();
+            }
             Err(err) => glib::g_critical!("kukka", "cannot open a terminal window: {err}"),
         }
     }

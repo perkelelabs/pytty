@@ -1311,6 +1311,14 @@ KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
 uint32_t kukka_app_restore_on_launch(KukkaApp *app);
 
 /**
+ * Run the configured startup command once the initial windows are ready.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` on the main thread.
+ */
+void kukka_app_finish_startup(KukkaApp *app);
+
+/**
  * On quit: saves the session for the next launch per `[restore]` (or removes the saved
  * one when restoring is off).
  *

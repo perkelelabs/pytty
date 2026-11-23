@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The windows of the sessions started in init.
         LaunchTrace.mark("windows_start")
         windows.start()
+        core.finishStartup()
         offerITerm2Import()
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()

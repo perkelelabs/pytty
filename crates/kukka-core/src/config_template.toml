@@ -129,6 +129,9 @@
 # memory_limit_mb = 320       # inline images (kitty, iTerm2, sixel) per screen; 0 turns them off
 # downloads = "ask"           # files programs send (it2dl): ask, deny
 
+[startup]
+# run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
+
 [restore]
 # enabled = true              # reopen last session's windows, tabs and splits
 # contents = false            # with each terminal's screen and scrollback (state dir)

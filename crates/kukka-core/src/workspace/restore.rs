@@ -103,6 +103,16 @@ impl Workspace {
         self.restore_from(default_state_dir().as_deref())
     }
 
+    /// Called after launch has restored or opened the initial windows. Even if the command
+    /// fails, later activations and config reloads do not run it again.
+    pub fn finish_startup(&mut self) -> io::Result<()> {
+        if std::mem::replace(&mut self.startup_finished, true) || self.config.startup.run.is_empty()
+        {
+            return Ok(());
+        }
+        kukka_pty::spawn_detached_with_env(&self.config.startup.run, &self.session_env)
+    }
+
     /// On quit: save the session to the state directory for
     /// [`Workspace::restore_on_launch`], with each terminal's contents when
     /// `[restore] contents`. With `[restore] enabled` off, a saved session is removed
@@ -418,6 +428,44 @@ fn is_snapshot_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_attempts_the_command_once_even_after_an_error() {
+        let mut config = crate::Config::default();
+        config.startup.run = vec!["kukka-no-such-startup-program".into()];
+        let (mut ws, _) = Workspace::new(config, std::sync::Arc::new(|_| {}));
+        assert!(ws.finish_startup().is_err());
+        assert!(ws.finish_startup().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_passes_the_workspace_environment_and_literal_arguments() {
+        let path = std::env::temp_dir().join(format!("kukka-startup-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut config = crate::Config::default();
+        config.startup.run = [
+            "/bin/sh",
+            "-c",
+            r#"printf '%s' "$1" > "$KUKKA_TEST_OUTPUT""#,
+            "sh",
+            "a b $HOME",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (mut ws, _) = Workspace::new(config, std::sync::Arc::new(|_| {}));
+        ws.set_session_env("KUKKA_TEST_OUTPUT", path.to_str().unwrap());
+        ws.finish_startup().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::fs::read(&path).ok().as_deref() != Some(b"a b $HOME") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup command did not write its argument"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn the_file_is_readable_toml() {

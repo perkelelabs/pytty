@@ -342,6 +342,16 @@ pub unsafe extern "C" fn kukka_app_restore_on_launch(app: *mut KukkaApp) -> u32 
     log_err("restore session", app.ws.restore_on_launch()).map_or(0, |w| w.len() as u32)
 }
 
+/// Run the configured startup command once the initial windows are ready.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_finish_startup(app: *mut KukkaApp) {
+    let app = unsafe { self::app(app) };
+    log_err("startup command", app.ws.finish_startup());
+}
+
 /// On quit: saves the session for the next launch per `[restore]` (or removes the saved
 /// one when restoring is off).
 ///

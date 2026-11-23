@@ -286,6 +286,7 @@ pub struct Workspace {
     prompt_panes: HashSet<PaneId>,
     /// Extra environment for new sessions (e.g. `KUKKA_SOCKET`).
     session_env: Vec<(String, String)>,
+    startup_finished: bool,
     close_requests: Vec<(CloseRequestId, CloseRequest)>,
     next_close_request: u64,
     /// tmux clients in control mode (`tmux -CC`).
@@ -320,6 +321,7 @@ impl Workspace {
             auto_profiles: AutoProfiles::default(),
             prompt_panes: HashSet::new(),
             session_env: Vec::new(),
+            startup_finished: false,
             close_requests: Vec::new(),
             next_close_request: 0,
             tmux: Vec::new(),

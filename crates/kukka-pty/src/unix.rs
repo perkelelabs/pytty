@@ -148,7 +148,7 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
             (shell, argv0)
         }
     };
-    let environment = environment(command);
+    let environment = environment(command.env_changes());
     let argv = std::iter::once(argv0.as_os_str())
         .chain(command.args.iter().map(OsString::as_os_str))
         .map(c_string)
@@ -191,12 +191,13 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
 }
 
 /// Start a process in its own session with no terminal. Reap it off the UI thread.
-pub(crate) fn spawn_detached(argv: &[String]) -> io::Result<()> {
+pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::Result<()> {
     let argv = argv
         .iter()
         .map(|arg| c_string(OsStr::new(arg)))
         .collect::<io::Result<Vec<_>>>()?;
-    let envp = env_strings(&std::env::vars_os().collect::<Vec<_>>())?;
+    let changes = env.iter().map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
+    let envp = env_strings(&environment(changes))?;
     let pid = posix_spawn_child(&argv[0], &argv, &envp, c"/dev/null", None)?;
     std::thread::Builder::new()
         .name("kukka-detached".into())
@@ -397,9 +398,11 @@ fn resolve_program(
 }
 
 /// The inherited environment with the command's changes applied in order.
-fn environment(command: &Command) -> Vec<(OsString, OsString)> {
+fn environment<'a>(
+    changes: impl Iterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
+) -> Vec<(OsString, OsString)> {
     let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    for (key, value) in command.env_changes() {
+    for (key, value) in changes {
         vars.retain(|(k, _)| k != key);
         if let Some(value) = value {
             vars.push((key.to_owned(), value.to_owned()));
