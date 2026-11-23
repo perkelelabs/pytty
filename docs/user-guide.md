@@ -36,6 +36,10 @@ tab numbers), so plain Ctrl keys keep reaching the shell. Change any of them in
 
 The command palette lists every action with its shortcut and finds them by name.
 
+With `window.tab_order = "attention"`, Cmd+1 through Cmd+9 (Alt+1 through Alt+9 on
+Windows and Linux) select the first nine tabs in attention order. In manual order,
+Cmd+9 and Alt+9 select the last tab.
+
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
 | Action | macOS | Windows and Linux |
 |---|---|---|

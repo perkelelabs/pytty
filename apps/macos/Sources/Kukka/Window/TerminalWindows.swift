@@ -41,9 +41,18 @@ final class TerminalWindows: CoreDelegate {
     private var status: [PaneID: PaneStatus] = [:]
     private var tabGroupObservations: [NSKeyValueObservation] = []
     private var reconcileScheduled = false
+    private(set) var trackingTabWindow: UInt64?
+    private var tabMouseMonitor: Any?
+    private var releaseCheck: Timer?
 
     init(core: Core) {
         self.core = core
+        // AppKit owns the tab strip and tracks its mouse-up in a nested event loop.
+        tabMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            nonisolated(unsafe) let event = event
+            MainActor.assumeIsolated { self?.beginTabGesture(event) }
+            return event
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(nativeTabsMayHaveChanged), name: NSWindow.didBecomeKeyNotification, object: nil)
     }
@@ -136,6 +145,10 @@ final class TerminalWindows: CoreDelegate {
 
     /// Frees every renderer before the core goes away.
     func closeAll() {
+        if let tabMouseMonitor { NSEvent.removeMonitor(tabMouseMonitor) }
+        tabMouseMonitor = nil
+        releaseCheck?.invalidate()
+        trackingTabWindow = nil
         groups.values.forEach { $0.close() }
         groups.removeAll()
         collectGarbage()
@@ -337,6 +350,30 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
+    private func beginTabGesture(_ event: NSEvent) {
+        finishTabGesture()
+        guard let window = event.window, let group = (window.windowController as? TabWindowController)?.group,
+              let native = window.tabGroup, native.isOverviewVisible ||
+                (native.isTabBarVisible && !window.contentLayoutRect.contains(event.locationInWindow)) else { return }
+        trackingTabWindow = group.id
+        core.setTabDragging(group.id, true)
+        releaseCheck = Timer.scheduledTimer(timeInterval: 0.03, target: self,
+                                           selector: #selector(checkTabRelease), userInfo: nil, repeats: true)
+    }
+
+    @objc private func checkTabRelease() {
+        if NSEvent.pressedMouseButtons & 1 == 0 { finishTabGesture() }
+    }
+
+    private func finishTabGesture() {
+        guard let id = trackingTabWindow else { return }
+        releaseCheck?.invalidate()
+        releaseCheck = nil
+        trackingTabWindow = nil
+        reconcileNativeTabs()
+        core.setTabDragging(id, false)
+    }
+
     @objc private func nativeTabsMayHaveChanged() {
         guard !reconcileScheduled else { return }
         reconcileScheduled = true
@@ -352,6 +389,7 @@ final class TerminalWindows: CoreDelegate {
     /// asks the core to move that tab. The core's layout change brings the native side in
     /// line, which triggers another (by then empty) pass.
     private func reconcileNativeTabs() {
+        guard trackingTabWindow == nil else { return }
         func coreWindow(of window: NSWindow) -> UInt64? {
             tabID(of: window).flatMap { tab in
                 groups.values.first { $0.layout?.tabs.contains { $0.id == tab } == true }?.id
@@ -376,9 +414,17 @@ final class TerminalWindows: CoreDelegate {
             }
             guard let first = tabs[coreOrder[0]]?.window, let native = first.tabbedWindows else { continue }
             let nativeOrder = native.compactMap(tabID(of:)).filter(coreOrder.contains)
-            guard nativeOrder.count == coreOrder.count, nativeOrder != coreOrder else { continue }
-            for (index, tab) in nativeOrder.enumerated() where coreOrder[index] != tab {
-                core.moveTab(tab, to: group.id, index: index) // reordered by drag
+            guard nativeOrder.count == coreOrder.count,
+                  let firstDifference = nativeOrder.indices.first(where: { nativeOrder[$0] != coreOrder[$0] }) else { continue }
+            // A move in either direction shifts the intervening tabs. Removing the one
+            // that moved makes the two orders match. For adjacent tabs prefer the selection.
+            let selected = first.tabGroup?.selectedWindow.flatMap(tabID(of:))
+            let candidates = [selected, nativeOrder[firstDifference], coreOrder[firstDifference]].compactMap { $0 }
+            let moved = candidates.first { tab in
+                coreOrder.filter { $0 != tab } == nativeOrder.filter { $0 != tab }
+            } ?? nativeOrder[firstDifference]
+            if let index = nativeOrder.firstIndex(of: moved) {
+                core.moveTab(moved, to: group.id, index: index)
                 return
             }
         }

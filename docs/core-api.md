@@ -63,7 +63,8 @@ Rules:
 | `focused_pane(window)`, `window_of(pane)`, `pane_title(pane)` | Lookups. |
 | `focus_pane(pane)` | Focus a pane (selects its tab). Clicks do this automatically through `mouse`. |
 | `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). |
-| `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab becomes the destination's active tab and keeps its panes, splits and title. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
+| `set_tab_dragging(window, dragging)` | Hold automatic ordering during a native tab drag. Report the drop before clearing the hold, including when the tab crosses windows. Clear it on cancellation too. |
+| `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab keeps its panes, splits and title. It becomes active except for moves within an attention-ordered window, which preserve selection. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane's title again. |
 | `move_pane(pane, target, dir) -> bool` | A pane dragged by its title bar and dropped on `target`: it moves to the `dir` side of `target`, sharing its space. `PaneRect::drop_side(x, y)` turns the pointer position into `dir` (the nearest side). Works across tabs and windows (`LayoutChanged` for both, `WindowClosed` for a window left empty); a tab left empty closes. A pinned pane moved this way is unpinned; `false` for the same pane, a pinned target and panes of a tmux client. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
@@ -218,7 +219,7 @@ tab for `select_tab:N`).
 | `split:right` `split:down` `split:left` `split:up` | Split Right... | `LayoutChanged`; new pane gets focus |
 | `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed`; asks first (`Ui { ui: AppUi::ConfirmClose(id) }`) when programs would end |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
-| `select_tab:1`...`select_tab:8`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
+| `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Move Divider Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on the pinned pane), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |

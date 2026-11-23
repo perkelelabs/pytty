@@ -285,7 +285,7 @@ impl Action {
             Action::MoveTab(-1),
             Action::MoveTab(1),
         ];
-        all.extend((1..=8).map(Action::SelectTab));
+        all.extend((1..=9).map(Action::SelectTab));
         all.push(Action::SelectTab(0));
         all.extend([
             Action::FocusPane(Left),

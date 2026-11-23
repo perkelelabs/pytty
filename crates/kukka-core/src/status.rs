@@ -31,14 +31,36 @@ pub struct PaneStatus {
 impl PaneStatus {
     /// The record that needs the user most: blocked, then error, done, working, idle.
     pub fn attention(&self) -> Option<&ProgramRecord> {
-        let rank = |state: ProgramState| match state {
-            ProgramState::Blocked => 0,
-            ProgramState::Error => 1,
-            ProgramState::Done => 2,
-            ProgramState::Working => 3,
-            ProgramState::Idle | ProgramState::Clear => 4,
-        };
-        self.records.iter().min_by_key(|r| rank(r.state))
+        self.records.iter().min_by_key(|r| {
+            (
+                AttentionGroup::from(r.state),
+                r.state != ProgramState::Working,
+            )
+        })
+    }
+
+    pub(crate) fn group(&self) -> AttentionGroup {
+        self.attention().map(|r| r.state.into()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum AttentionGroup {
+    Blocked,
+    Error,
+    Done,
+    #[default]
+    Other,
+}
+
+impl From<ProgramState> for AttentionGroup {
+    fn from(state: ProgramState) -> Self {
+        match state {
+            ProgramState::Blocked => Self::Blocked,
+            ProgramState::Error => Self::Error,
+            ProgramState::Done => Self::Done,
+            ProgramState::Working | ProgramState::Idle | ProgramState::Clear => Self::Other,
+        }
     }
 }
 

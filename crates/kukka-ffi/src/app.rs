@@ -268,9 +268,25 @@ pub unsafe extern "C" fn kukka_app_select_tab(app: *mut KukkaApp, window: u64, t
         .select_tab(WindowId::from_raw(window), TabId::from_raw(tab))
 }
 
+/// Hold automatic tab ordering until the native tab drag ends or is cancelled.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_tab_dragging(
+    app: *mut KukkaApp,
+    window: u64,
+    dragging: bool,
+) {
+    unsafe { self::app(app) }
+        .ws
+        .set_tab_dragging(WindowId::from_raw(window), dragging);
+}
+
 /// Moves a tab (native tab drag, "Move Tab to New Window", "Merge All Windows") to
 /// `window` at `index` (clamped); `window` 0 creates a new window. The tab becomes the
-/// destination's active tab. Returns the destination window, or 0 for an unknown tab or
+/// destination's active tab except for a reorder within an attention-ordered window.
+/// Returns the destination window, or 0 for an unknown tab or
 /// window. `LAYOUT_CHANGED` follows for both windows, plus `WINDOW_OPENED` /
 /// `WINDOW_CLOSED` as needed.
 ///

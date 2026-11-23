@@ -36,7 +36,14 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Automatic profile switching (host / user / directory)
 - Command palette / open quickly
 - Folding command output blocks
-- Session status for agent workflows: OSC 9;4, OSC 7501, OSC 21337 ("which session waits for me")
+- Session status for agent workflows: OSC 9;4, OSC 7501, OSC 21337 ("which session waits for me").
+  With `window.tab_order = "attention"`, numbered shortcuts (Cmd+1 through Cmd+9 on macOS)
+  reach blocked tabs first, then errors, then unseen completions. Each tab uses its most
+  urgent OSC 7501 record across all its panes. A pinned pane counts in every tab of the
+  window. Typing in a pane clears its errors and completions. Groups keep your manual
+  order, including moves made while grouping is on. Regrouping waits until a drag ends
+  and preserves the selected tab. Session restore uses the manual order. The default is
+  `"manual"`.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

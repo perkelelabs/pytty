@@ -61,6 +61,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
 | `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
+| `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 
 ## `[terminal]` Terminal

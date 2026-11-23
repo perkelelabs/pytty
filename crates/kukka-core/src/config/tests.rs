@@ -371,3 +371,33 @@ fn user_guide_shortcuts_are_current() {
         "docs/user-guide.md shortcuts are stale: run `KUKKA_BLESS=1 cargo test -p kukka-core user_guide`"
     );
 }
+
+#[test]
+fn ninth_tab_shortcut_follows_order_and_explicit_bindings_win() {
+    let mut config = Config::default();
+    let last = Action::SelectTab(0);
+    let ninth = Action::SelectTab(9);
+    for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+        config.window.tab_order = TabOrder::Manual;
+        let chord = config.keybindings(platform).0.chord_for(last).unwrap();
+        config.window.tab_order = TabOrder::Attention;
+        assert_eq!(config.keybindings(platform).0.chord_for(ninth), Some(chord));
+    }
+    config
+        .keybindings
+        .insert("cmd+9".into(), "select_tab:0".into());
+    assert!(
+        config
+            .keybindings(Platform::MacOs)
+            .0
+            .chord_for(last)
+            .is_some()
+    );
+    assert!(
+        config
+            .keybindings(Platform::MacOs)
+            .0
+            .chord_for(ninth)
+            .is_none()
+    );
+}

@@ -10,6 +10,7 @@ use super::{Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction};
 use crate::layout::{Axis, Node, PaneId, SplitId, Tab, TabId, WindowId, WindowLayout};
 use crate::session::{Result, Session};
+use crate::status::AttentionGroup;
 use crate::tmux::layout::Cell;
 use crate::tmux::{Gateway, Incoming, Message, Request, WINDOW_INFO, WindowInfo};
 use kukka_frame::CellRect;
@@ -215,6 +216,7 @@ impl Workspace {
                 });
             } else {
                 self.windows.push(Window {
+                    tab_dragging: false,
                     id: window,
                     layout: WindowLayout::from_tab(tab),
                     font_size: self.config.font.size,
@@ -304,6 +306,7 @@ impl Workspace {
         self.panes.insert(
             pane,
             Pane {
+                attention: AttentionGroup::Other,
                 session: Arc::new(session),
                 window,
                 profile,

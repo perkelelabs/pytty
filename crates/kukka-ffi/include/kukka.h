@@ -982,9 +982,18 @@ bool kukka_app_focus_pane(KukkaApp *app, uint64_t pane);
 bool kukka_app_select_tab(KukkaApp *app, uint64_t window, uint64_t tab);
 
 /**
+ * Hold automatic tab ordering until the native tab drag ends or is cancelled.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_tab_dragging(KukkaApp *app, uint64_t window, bool dragging);
+
+/**
  * Moves a tab (native tab drag, "Move Tab to New Window", "Merge All Windows") to
  * `window` at `index` (clamped); `window` 0 creates a new window. The tab becomes the
- * destination's active tab. Returns the destination window, or 0 for an unknown tab or
+ * destination's active tab except for a reorder within an attention-ordered window.
+ * Returns the destination window, or 0 for an unknown tab or
  * window. `LAYOUT_CHANGED` follows for both windows, plus `WINDOW_OPENED` /
  * `WINDOW_CLOSED` as needed.
  *

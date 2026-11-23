@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::action::Direction;
+use crate::status::AttentionGroup;
 
 macro_rules! define_id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -273,6 +274,15 @@ pub struct TabSnapshot {
 }
 
 impl Node {
+    fn attention(&self, group: &impl Fn(PaneId) -> AttentionGroup) -> AttentionGroup {
+        match self {
+            Self::Pane(id) => group(*id),
+            Self::Split { first, second, .. } => {
+                first.attention(group).min(second.attention(group))
+            }
+        }
+    }
+
     fn contains(&self, pane: PaneId) -> bool {
         match self {
             Node::Pane(id) => *id == pane,
@@ -500,6 +510,8 @@ impl Node {
 /// One tab: a tree of split panes with one focused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
+    /// Position in its window before grouping by attention.
+    manual_index: usize,
     id: TabId,
     root: Node,
     focused: PaneId,
@@ -520,6 +532,7 @@ pub enum Closed {
 impl Tab {
     pub fn new(pane: PaneId) -> Self {
         Self {
+            manual_index: 0,
             id: TabId::new(),
             root: Node::Pane(pane),
             focused: pane,
@@ -535,6 +548,7 @@ impl Tab {
         root.panes(&mut panes);
         let first = panes[0];
         Self {
+            manual_index: 0,
             id: TabId::new(),
             focused: focused.filter(|p| panes.contains(p)).unwrap_or(first),
             zoomed: zoomed && panes.len() > 1,
@@ -892,15 +906,14 @@ impl WindowLayout {
 
     /// A layout holding one existing tab (e.g. one dragged out of another window).
     pub fn from_tab(tab: Tab) -> Self {
-        Self {
-            tabs: vec![tab],
-            active: 0,
-            pinned: None,
-        }
+        Self::from_tabs(vec![tab], 0).expect("one tab")
     }
 
     /// A layout of existing tabs (a restored window); `None` without any.
-    pub fn from_tabs(tabs: Vec<Tab>, active: usize) -> Option<Self> {
+    pub fn from_tabs(mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            tab.manual_index = index;
+        }
         (!tabs.is_empty()).then(|| Self {
             active: active.min(tabs.len() - 1),
             tabs,
@@ -910,6 +923,27 @@ impl WindowLayout {
 
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
+    }
+
+    pub(crate) fn manual_tabs(&self) -> Vec<&Tab> {
+        let mut tabs: Vec<_> = self.tabs.iter().collect();
+        tabs.sort_unstable_by_key(|tab| tab.manual_index);
+        tabs
+    }
+
+    /// Apply the visible order without changing keyboard focus or the saved manual order.
+    pub(crate) fn order_tabs(&mut self, group: impl Fn(PaneId) -> AttentionGroup) -> bool {
+        let pinned = self.pinned.map(|p| group(p.pane)).unwrap_or_default();
+        let key = |tab: &Tab| (pinned.min(tab.root.attention(&group)), tab.manual_index);
+        if self.tabs.iter().is_sorted_by_key(&key) {
+            return false;
+        }
+        let active = self.active_tab().id;
+        self.tabs.sort_by_cached_key(key);
+        self.active = self
+            .tab_index(active)
+            .expect("the active tab stayed in the window");
+        true
     }
 
     pub fn active_index(&self) -> usize {
@@ -1000,6 +1034,7 @@ impl WindowLayout {
         let pinned = self.pinned.filter(|_| index == self.active)?;
         let tab = self.tabs.get(index)?;
         Some(Tab {
+            manual_index: tab.manual_index,
             id: tab.id,
             root: pinned.wrap(tab.root.clone()),
             focused: self.focused(),
@@ -1278,7 +1313,7 @@ impl WindowLayout {
         if index >= self.tabs.len() {
             return None;
         }
-        let tab = self.tabs.remove(index);
+        let tab = self.remove_at(index);
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -1293,10 +1328,35 @@ impl WindowLayout {
     /// Insert a tab at `index` (clamped to the end) and select it.
     pub fn insert_tab(&mut self, index: usize, tab: Tab) -> usize {
         let index = index.min(self.tabs.len());
-        self.tabs.insert(index, tab);
+        let manual = match self.tabs.get(index) {
+            Some(_) if index == 0 => 0,
+            Some(next) => next.manual_index,
+            None => self.tabs.len(),
+        };
+        self.insert_at(index, manual, tab);
         self.active = index;
         self.focus_tabs();
         index
+    }
+
+    fn remove_at(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
+        for other in &mut self.tabs {
+            if other.manual_index > tab.manual_index {
+                other.manual_index -= 1;
+            }
+        }
+        tab
+    }
+
+    fn insert_at(&mut self, index: usize, manual: usize, mut tab: Tab) {
+        for other in &mut self.tabs {
+            if other.manual_index >= manual {
+                other.manual_index += 1;
+            }
+        }
+        tab.manual_index = manual;
+        self.tabs.insert(index, tab);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1356,12 +1416,29 @@ impl WindowLayout {
 
     /// Move tab `from` to position `index` (clamped to the end) and select it.
     pub fn place_tab(&mut self, from: usize, index: usize) -> bool {
-        if from >= self.tabs.len() {
+        let Some(index) = self.reorder_tab(from, index) else {
             return false;
-        }
-        let tab = self.tabs.remove(from);
-        self.insert_tab(index, tab);
+        };
+        self.active = index;
+        self.focus_tabs();
         true
+    }
+
+    /// Move within the manual order while keeping the current tab and pane focused.
+    pub(crate) fn reorder_tab(&mut self, from: usize, index: usize) -> Option<usize> {
+        self.tabs.get(from)?;
+        let active = self.active_tab().id;
+        let index = index.min(self.tabs.len() - 1);
+        // Place relative to the tab under the pointer, even when groups separate the two
+        // in manual order. Moving right lands after the target, moving left before it.
+        let slot = self.tabs[index].manual_index + usize::from(from < index);
+        let tab = self.remove_at(from);
+        let manual = slot - usize::from(tab.manual_index < slot);
+        self.insert_at(index, manual, tab);
+        self.active = self
+            .tab_index(active)
+            .expect("the active tab stayed in the window");
+        Some(index)
     }
 
     /// Move the active tab by `delta` places, clamped to the ends.
@@ -1371,10 +1448,7 @@ impl WindowLayout {
             return;
         }
         let target = self.active.saturating_add_signed(delta).min(len - 1);
-        let focus = self.pinned;
-        self.place_tab(self.active, target);
-        // The same tab is still the one shown: the focus stays where it was.
-        self.pinned = focus;
+        self.reorder_tab(self.active, target);
     }
 }
 
@@ -1590,6 +1664,25 @@ mod tests {
         layout.active_tab_mut().split(a, Direction::Right, b);
         layout.add_tab(c);
         (layout, [a, b, c])
+    }
+
+    #[test]
+    fn pinned_status_counts_for_each_tab_and_focus_survives_grouping() {
+        use AttentionGroup::{Blocked, Done, Other};
+        let (mut window, [_, pinned, last]) = two_tabs();
+        window.pin(pinned, None);
+        window.focus(pinned);
+        let active = window.active_tab().id();
+        let group = |pane| if pane == last { Done } else { Other };
+        assert!(window.order_tabs(group));
+        assert_eq!(window.active_index(), 0);
+        assert_eq!(window.active_tab().id(), active);
+        assert_eq!(window.focused(), pinned);
+        assert!(!window.order_tabs(group));
+        // A blocked pinned pane puts every tab in the same group.
+        assert!(window.order_tabs(|p| if p == pinned { Blocked } else { group(p) }));
+        assert_eq!(window.active_index(), 1);
+        assert_eq!(window.focused(), pinned);
     }
 
     fn window_rects(layout: &WindowLayout, tab: usize) -> Vec<(PaneId, Rect)> {

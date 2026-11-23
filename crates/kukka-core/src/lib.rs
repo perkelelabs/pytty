@@ -25,7 +25,7 @@ pub mod workspace;
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
 pub use config::{
     Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
-    ConfigWatcher, OptionKind, PaneContext, PaneTitleBars,
+    ConfigWatcher, OptionKind, PaneContext, PaneTitleBars, TabOrder,
 };
 pub use kukka_frame as frame_types;
 pub use kukka_frame::Frame;

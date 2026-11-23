@@ -129,6 +129,14 @@ choice! {
     }
 }
 
+choice! {
+    /// How tabs are ordered within a window.
+    pub enum TabOrder {
+        Manual => "manual", "Manual";
+        Attention => "attention", "Attention";
+    }
+}
+
 section! {
     /// `[window]`.
     pub struct WindowConfig {
@@ -146,6 +154,8 @@ section! {
         dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
+        /// Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order.
+        tab_order: TabOrder = TabOrder::Manual, "Tab order";
         /// A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane.
         pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
     }
@@ -934,6 +944,12 @@ impl Config {
     /// reported and skipped.
     pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {
         let mut bindings = KeyBindings::defaults(platform);
+        if self.window.tab_order == TabOrder::Attention {
+            use crate::action::Action::SelectTab;
+            for chord in bindings.chords_for(SelectTab(0)) {
+                bindings.bind(chord, SelectTab(9));
+            }
+        }
         let mut problems = Vec::new();
         for (chord, action) in &self.keybindings {
             for message in bindings.apply([(chord.as_str(), action.as_str())]) {

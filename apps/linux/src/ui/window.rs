@@ -8,7 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use kukka_core::{Action, KeyAction, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -40,6 +40,8 @@ mod imp {
         pub find_pane: Cell<Option<PaneId>>,
         /// Set while applying a snapshot, so view signals are not sent back to the core.
         pub syncing: Cell<bool>,
+        /// The tab strip or overview is tracking a press or transferring a page.
+        pub tab_dragging: Cell<bool>,
         /// The core already closed this window (or was told to).
         pub core_closed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
@@ -494,6 +496,7 @@ impl KukkaWindow {
             }
         ));
         self.set_content(Some(&overview));
+        self.track_tab_drags(&overview, &tab_bar, &tab_view);
 
         tab_view.connect_selected_page_notify(glib::clone!(
             #[weak(rename_to = win)]
@@ -663,6 +666,74 @@ impl KukkaWindow {
         imp.find_regex.set(regex).expect("once");
         imp.find_case.set(case).expect("once");
         bar
+    }
+
+    /// libadwaita reorders locally before starting a transfer between windows. Observe
+    /// the press without claiming it, and let its drop handler report the final index.
+    fn track_tab_drags(&self, overview: &adw::TabOverview, bar: &adw::TabBar, view: &adw::TabView) {
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        pointer.connect_event(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            overview,
+            #[weak]
+            bar,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, event| {
+                let primary = event.downcast_ref::<gdk::ButtonEvent>().is_some_and(|b| b.button() == 1);
+                match event.event_type() {
+                    gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease if !primary => {}
+                    gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+                        let on_tab = event.position()
+                            .and_then(|(x, y)| win.pick(x, y, gtk::PickFlags::DEFAULT))
+                            .is_some_and(|widget| widget.is_ancestor(&bar) || widget == *bar.upcast_ref::<gtk::Widget>());
+                        if overview.is_open() || on_tab {
+                            win.set_tab_dragging(true);
+                        }
+                    }
+                    gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd
+                    | gdk::EventType::TouchCancel | gdk::EventType::GrabBroken => win.finish_tab_gesture(),
+                    _ => {}
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.add_controller(pointer);
+        view.connect_is_transferring_page_notify(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |view| {
+                if view.is_transferring_page() {
+                    win.set_tab_dragging(true);
+                } else {
+                    win.finish_tab_gesture();
+                }
+            }
+        ));
+    }
+
+    fn set_tab_dragging(&self, dragging: bool) {
+        if let Some(id) = self.id() && self.imp().tab_dragging.replace(dragging) != dragging {
+            with_ws(|ws| ws.set_tab_dragging(id, dragging));
+        }
+    }
+
+    fn finish_tab_gesture(&self) {
+        if !self.imp().tab_dragging.get() {
+            return;
+        }
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move || {
+                if !win.tab_view().is_transferring_page() {
+                    win.set_tab_dragging(false);
+                }
+            }
+        ));
     }
 
     /// A tab was dragged to `position` within this window.

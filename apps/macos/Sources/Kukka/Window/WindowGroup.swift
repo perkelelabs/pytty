@@ -19,6 +19,7 @@ final class WindowGroup {
     private(set) var layout: WindowLayout?
     /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
     private var panelController: TabWindowController?
+    private var applyingLayout = false
 
     var core: Core { windows.core }
 
@@ -66,6 +67,7 @@ final class WindowGroup {
     }
 
     func tabDidBecomeKey(_ controller: TabWindowController) {
+        guard !applyingLayout else { return }
         core.setWindowFocused(id, true)
         if let active = activeTab, active.id != controller.tabID,
            layout?.tabs.contains(where: { $0.id == controller.tabID }) == true {
@@ -88,6 +90,8 @@ final class WindowGroup {
 
     func apply(_ layout: WindowLayout) {
         let isFirst = self.layout == nil
+        applyingLayout = true
+        defer { applyingLayout = false }
         self.layout = layout
         let views = windows.views(for: layout)
         switch presentation {
@@ -112,6 +116,16 @@ final class WindowGroup {
         func nativeTabs(_ window: NSWindow) -> [NSWindow]? {
             window.tabbedWindows?.filter { windows.tabID(of: $0).map(live.contains) ?? true }
         }
+        // Reorder an existing group in place. Background windows keep their stacking
+        // order and the selected window keeps its first responder.
+        let desired = tabWindows
+        let nativeGroup = desired.first?.tabGroup
+        let sameGroup = desired.count == layout.tabs.count && nativeGroup.map { Set($0.windows) == Set(desired) } == true
+        if sameGroup, let nativeGroup, windows.trackingTabWindow != id {
+            for (index, window) in desired.enumerated() where nativeGroup.windows[index] !== window {
+                nativeGroup.insertWindow(window, at: index)
+            }
+        }
         var previous: NSWindow?
         for tab in layout.tabs {
             let controller = windows.tabs[tab.id] ?? {
@@ -126,7 +140,7 @@ final class WindowGroup {
                             tmux: tmuxLayout(tab, views: views, window: controller.window))
             LaunchTrace.mark("views_shown")
             controller.applyWindowConfig(core)
-            guard let window = controller.window else { continue }
+            guard !sameGroup, let window = controller.window else { continue }
             if let previous {
                 // Keep the native tab order equal to the core's.
                 let native = nativeTabs(previous) ?? [previous]
@@ -155,7 +169,7 @@ final class WindowGroup {
         guard let active = activeTab, let controller = windows.tabs[active.id],
               let window = controller.window else { return }
         showPinned(in: controller, by: "core")
-        if isFirst || hasKeyWindow || !window.isVisible {
+        if !sameGroup && (isFirst || hasKeyWindow || !window.isVisible) {
             FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
             window.tabGroup?.selectedWindow = window

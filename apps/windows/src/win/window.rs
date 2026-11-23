@@ -1963,6 +1963,7 @@ impl Window {
                             start: (x, y),
                             dragging: false,
                         });
+                        self.app.ws().set_tab_dragging(self.core, true);
                         // SAFETY: capture for our own window so a drag-out reports its release.
                         unsafe { SetCapture(self.hwnd()) };
                         // WinUI selects on press, not release.
@@ -2158,24 +2159,28 @@ impl Window {
     }
 
     fn on_button_up(&self, button: MouseButton, lp: LPARAM) {
+        if button != MouseButton::Left && self.state.borrow().tab_drag.is_some() {
+            return;
+        }
+        // ReleaseCapture sends WM_CAPTURECHANGED synchronously. Keep the drop target
+        // in the displayed order until finish_tab_drag has reported it.
+        let tab_drag = self.state.borrow_mut().tab_drag.take();
         // SAFETY: releasing our own capture.
         let _ = unsafe { ReleaseCapture() };
+        if let Some(drag) = tab_drag {
+            self.state.borrow_mut().pressed = ChromeHit::None;
+            if drag.dragging && button == MouseButton::Left {
+                self.finish_tab_drag(drag.tab, lp);
+            }
+            self.app.ws().set_tab_dragging(self.core, false);
+            self.invalidate();
+            return;
+        }
         let (x, y) = Self::client_point(lp);
         if self.state.borrow_mut().divider_drag.take().is_some() {
             return;
         }
         if self.bar_release(x, y) {
-            return;
-        }
-        let tab_drag = self.state.borrow_mut().tab_drag.take();
-        if let Some(drag) = tab_drag
-            && button == MouseButton::Left
-        {
-            self.state.borrow_mut().pressed = ChromeHit::None;
-            if drag.dragging {
-                self.finish_tab_drag(drag.tab, lp);
-            }
-            self.invalidate();
             return;
         }
         if button == MouseButton::Left {
@@ -2762,6 +2767,14 @@ impl Window {
                     self.invalidate();
                 }
                 Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED => {
+                if self.state.borrow_mut().tab_drag.take().is_some() {
+                    self.state.borrow_mut().pressed = ChromeHit::None;
+                    self.app.ws().set_tab_dragging(self.core, false);
+                    self.invalidate();
+                }
+                None
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
                 self.on_button_down(mouse_button(msg), lp);

@@ -27,7 +27,7 @@ use parking_lot::Mutex;
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
-    ConfigWatcher, PaneContext, PaneTitleBars,
+    ConfigWatcher, PaneContext, PaneTitleBars, TabOrder,
 };
 use crate::layout::{
     LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
@@ -35,6 +35,7 @@ use crate::layout::{
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::status::AttentionGroup;
 
 /// What a notification is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -224,6 +225,7 @@ pub struct ActionInfo {
 }
 
 struct Pane {
+    attention: AttentionGroup,
     session: Arc<Session>,
     window: WindowId,
     /// The profile it was started with (`None`: the default profile).
@@ -235,6 +237,7 @@ struct Pane {
 }
 
 struct Window {
+    tab_dragging: bool,
     id: WindowId,
     layout: WindowLayout,
     font_size: f32,
@@ -525,6 +528,7 @@ impl Workspace {
         let window = WindowId::new();
         let pane = self.spawn_pane(window, size, None, spawn)?;
         self.windows.push(Window {
+            tab_dragging: false,
             id: window,
             layout: WindowLayout::new(pane),
             font_size: self.config.font.size,
@@ -680,10 +684,10 @@ impl Workspace {
                 self.windows.retain(|w| w.id != source);
                 self.push(WorkspaceEvent::WindowClosed(source));
             } else {
-                self.push(WorkspaceEvent::LayoutChanged(source));
+                self.layout_changed(source);
             }
         }
-        self.push(WorkspaceEvent::LayoutChanged(destination));
+        self.layout_changed(destination);
         self.sync_focus(&focused_before, &touched);
         true
     }
@@ -790,10 +794,24 @@ impl Workspace {
         })
     }
 
+    /// Hold automatic tab ordering during a native tab drag. Report the drop (or cancel)
+    /// before releasing the hold so its index still refers to the order the user saw.
+    pub fn set_tab_dragging(&mut self, window: WindowId, dragging: bool) {
+        let Some(w) = self.window_mut(window) else {
+            return;
+        };
+        if w.tab_dragging != dragging {
+            w.tab_dragging = dragging;
+            if !dragging {
+                self.refresh_tab_order(window);
+            }
+        }
+    }
+
     /// Move a tab to position `index` (clamped) of `window`, or into a new window when
     /// `None` (drag-out, "Move Tab to New Window"). Moving within the same window reorders.
-    /// The moved tab becomes the destination's active tab; a source window left without
-    /// tabs closes. Emits `LayoutChanged` for both windows, plus `WindowOpened` /
+    /// The moved tab becomes active except when reordering within an attention-ordered
+    /// window, which keeps its selection. A source window left without tabs closes. Emits `LayoutChanged` for both windows, plus `WindowOpened` /
     /// `WindowClosed` as needed. Returns the destination window.
     pub fn move_tab_to(
         &mut self,
@@ -809,11 +827,13 @@ impl Workspace {
         let focused_before = self.keyboard_focus(&touched);
         let font_size = self.window(source)?.font_size;
         if window == Some(source) {
+            let order = self.config.window.tab_order;
             return self
                 .change_layout(source, |layout| {
-                    layout
-                        .tab_index(tab)
-                        .is_some_and(|from| layout.place_tab(from, index))
+                    layout.tab_index(tab).is_some_and(|from| match order {
+                        TabOrder::Manual => layout.place_tab(from, index),
+                        TabOrder::Attention => layout.reorder_tab(from, index).is_some(),
+                    })
                 })
                 .then_some(source);
         }
@@ -831,6 +851,7 @@ impl Workspace {
             None => {
                 let id = WindowId::new();
                 self.windows.push(Window {
+                    tab_dragging: false,
                     id,
                     layout: WindowLayout::from_tab(moved),
                     font_size,
@@ -857,10 +878,10 @@ impl Workspace {
                 self.windows.retain(|w| w.id != source);
                 self.push(WorkspaceEvent::WindowClosed(source));
             } else {
-                self.push(WorkspaceEvent::LayoutChanged(source));
+                self.layout_changed(source);
             }
         }
-        self.push(WorkspaceEvent::LayoutChanged(destination));
+        self.layout_changed(destination);
         self.sync_focus(&focused_before, &[source, destination]);
         Some(destination)
     }
@@ -1636,7 +1657,8 @@ impl Workspace {
         let mut exited = Vec::new();
         let mut moved = Vec::new();
         let mut badges = Vec::new();
-        for (&pane, state) in &self.panes {
+        let mut regroup = HashSet::new();
+        for (&pane, state) in &mut self.panes {
             for event in state.session.poll_events() {
                 if let Event::SearchUpdated(status) = event {
                     self.events
@@ -1644,6 +1666,14 @@ impl Workspace {
                     continue;
                 }
                 match &event {
+                    Event::StatusChanged(status) => {
+                        let group = status.group();
+                        if std::mem::replace(&mut state.attention, group) != group
+                            && self.config.window.tab_order == TabOrder::Attention
+                        {
+                            regroup.insert(state.window);
+                        }
+                    }
                     Event::ChildExited(_) => exited.push(pane),
                     // Where the pane is or what runs in it may have changed.
                     Event::Semantic(_) => {
@@ -1679,6 +1709,9 @@ impl Workspace {
             }
         }
         self.poll_tmux();
+        for window in regroup {
+            self.refresh_tab_order(window);
+        }
         std::mem::take(&mut self.events)
     }
 
@@ -1725,6 +1758,35 @@ impl Workspace {
         }
     }
 
+    fn order_tabs(&mut self, window: WindowId) -> bool {
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == window) else {
+            return false;
+        };
+        if w.tab_dragging {
+            return false;
+        }
+        match self.config.window.tab_order {
+            TabOrder::Manual => w.layout.order_tabs(|_| AttentionGroup::Other),
+            TabOrder::Attention => w
+                .layout
+                .order_tabs(|id| self.panes.get(&id).map(|p| p.attention).unwrap_or_default()),
+        }
+    }
+
+    fn refresh_tab_order(&mut self, window: WindowId) {
+        if self.order_tabs(window) {
+            self.push(WorkspaceEvent::LayoutChanged(window));
+        }
+    }
+
+    fn layout_changed(&mut self, window: WindowId) {
+        // Splitting, moving or closing panes can change a tab's group too.
+        if self.config.window.tab_order == TabOrder::Attention {
+            self.order_tabs(window);
+        }
+        self.push(WorkspaceEvent::LayoutChanged(window));
+    }
+
     /// Mutate a window's layout. When `f` reports a change, focus moves between sessions
     /// as needed and a `LayoutChanged` event is queued.
     fn change_layout(
@@ -1742,7 +1804,7 @@ impl Workspace {
         w.prune_broadcast();
         self.sync_broadcast(window);
         self.sync_focus(&before, &[window]);
-        self.push(WorkspaceEvent::LayoutChanged(window));
+        self.layout_changed(window);
         true
     }
 
@@ -1839,6 +1901,7 @@ impl Workspace {
         self.panes.insert(
             pane,
             Pane {
+                attention: AttentionGroup::Other,
                 session,
                 window,
                 profile: spawn.profile.clone(),
@@ -1919,10 +1982,12 @@ impl Workspace {
         match result {
             Ok(config) => {
                 let old_size = self.config.font.size;
-                let old_title_bars = self.config.window.pane_title_bars;
+                let bars_changed =
+                    self.config.window.pane_title_bars != config.window.pane_title_bars;
+                let order_changed = self.config.window.tab_order != config.window.tab_order;
                 self.config = config;
-                if self.config.window.pane_title_bars != old_title_bars {
-                    for window in self.windows() {
+                for window in self.windows() {
+                    if (order_changed && self.order_tabs(window)) || bars_changed {
                         self.push(WorkspaceEvent::LayoutChanged(window));
                     }
                 }
@@ -2743,6 +2808,141 @@ mod tests {
         off.save_to(Some(&dir)).unwrap();
         assert!(!saved("session.toml"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn report(ws: &Workspace, pane: PaneId, state: &str) {
+        ws.session(pane)
+            .unwrap()
+            .output_sink()
+            .feed(format!("\x1b]7501;state={state}\x07").as_bytes());
+    }
+
+    fn tab_panes(ws: &Workspace, window: WindowId) -> Vec<PaneId> {
+        ws.snapshot(window)
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.focused)
+            .collect()
+    }
+
+    fn set_order(ws: &mut Workspace, order: TabOrder) {
+        let mut config = ws.config.clone();
+        config.window.tab_order = order;
+        ws.apply_config(Ok(config));
+    }
+
+    #[test]
+    fn attention_groups_use_every_pane_and_keep_manual_order() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        let [b, c, d, e] = std::array::from_fn(|_| {
+            ws.perform(Action::NewTab, a).unwrap();
+            ws.focused_pane(window).unwrap()
+        });
+        ws.perform(Action::Split(Direction::Right), e).unwrap();
+        let split = ws.focused_pane(window).unwrap();
+        ws.focus_pane(a);
+        ws.poll_events();
+        for (pane, state) in [(d, "blocked"), (c, "error"), (b, "done"), (e, "blocked")] {
+            report(&ws, pane, state);
+        }
+        assert!(
+            !ws.poll_events()
+                .contains(&WorkspaceEvent::LayoutChanged(window))
+        );
+        assert_eq!(tab_panes(&ws, window), [a, b, c, d, split]);
+
+        set_order(&mut ws, TabOrder::Attention);
+        assert_eq!(tab_panes(&ws, window), [d, split, c, b, a]);
+        assert_eq!(ws.focused_pane(window), Some(a));
+        ws.poll_events();
+
+        report(&ws, e, "blocked:kind=permission");
+        report(&ws, split, "done");
+        report(&ws, a, "working:progress=50");
+        assert!(
+            !ws.poll_events()
+                .contains(&WorkspaceEvent::LayoutChanged(window))
+        );
+        ws.perform(Action::SelectTab(1), a).unwrap();
+        assert_eq!(ws.focused_pane(window), Some(d));
+
+        report(&ws, e, "clear");
+        ws.poll_events();
+        assert_eq!(tab_panes(&ws, window), [d, c, b, split, a]);
+        ws.key(b, &KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a"))
+            .unwrap();
+        ws.poll_events();
+        assert_eq!(tab_panes(&ws, window), [d, c, split, a, b]);
+        ws.close_pane(split);
+        assert_eq!(tab_panes(&ws, window), [d, c, a, b, e]);
+        set_order(&mut ws, TabOrder::Manual);
+        assert_eq!(tab_panes(&ws, window), [a, b, c, d, e]);
+        assert_eq!(ws.focused_pane(window), Some(d));
+    }
+
+    #[test]
+    fn attention_resumes_after_drag_and_saves_the_users_moves() {
+        let (mut ws, _) = workspace();
+        let w = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(w).unwrap();
+        ws.perform(Action::NewTab, a).unwrap();
+        let b = ws.focused_pane(w).unwrap();
+        ws.perform(Action::NewTab, a).unwrap();
+        let c = ws.focused_pane(w).unwrap();
+        for (tab, title) in ws.snapshot(w).unwrap().tabs.iter().zip(["a", "b", "c"]) {
+            ws.set_tab_title(tab.id, Some(title.into()));
+        }
+        set_order(&mut ws, TabOrder::Attention);
+        report(&ws, b, "done");
+        ws.poll_events();
+        assert_eq!(tab_panes(&ws, w), [b, a, c]);
+        ws.focus_pane(a);
+        ws.set_tab_dragging(w, true);
+        report(&ws, c, "error");
+        ws.poll_events();
+        assert_eq!(tab_panes(&ws, w), [b, a, c]);
+
+        let tab = ws.snapshot(w).unwrap().tabs[2].id;
+        ws.move_tab_to(tab, Some(w), 1);
+        assert_eq!(tab_panes(&ws, w), [b, c, a]);
+        ws.set_tab_dragging(w, false);
+        assert_eq!(tab_panes(&ws, w), [c, b, a]);
+        assert_eq!(
+            ws.focused_pane(w),
+            Some(a),
+            "moving an inactive tab keeps focus"
+        );
+
+        // Move b before c. They belong to different groups, so the change first shows
+        // when the groups go away. Restore also uses that manual order and active id.
+        ws.focus_pane(b);
+        ws.perform(Action::MoveTab(-1), b).unwrap();
+        assert_eq!(tab_panes(&ws, w), [c, b, a]);
+        let dir = std::env::temp_dir().join(format!("kukka-tab-order-{}", std::process::id()));
+        ws.save_session(&dir, false).unwrap();
+        let (mut next, _) = workspace();
+        let restored = next.restore_session(&dir).unwrap()[0];
+        let snapshot = next.snapshot(restored).unwrap();
+        assert_eq!(
+            snapshot
+                .tabs
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "c", "a"]
+        );
+        assert_eq!(snapshot.active_tab, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        ws.set_tab_dragging(w, true);
+        set_order(&mut ws, TabOrder::Manual);
+        assert_eq!(tab_panes(&ws, w), [c, b, a]);
+        ws.set_tab_dragging(w, false);
+        assert_eq!(tab_panes(&ws, w), [b, c, a]);
+        assert_eq!(ws.focused_pane(w), Some(b));
     }
 
     #[test]

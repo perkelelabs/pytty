@@ -145,12 +145,20 @@ impl Workspace {
         let windows = self
             .windows
             .iter()
-            .filter(|window| window.layout.tabs().iter().any(|tab| local(&tab)))
-            .map(|window| SavedWindow {
-                active_tab: window.layout.tabs()[..window.layout.active_index()]
+            .filter_map(|window| {
+                let mut tabs = window.layout.manual_tabs();
+                let active = window.layout.tabs().get(window.layout.active_index())?.id();
+                let active_tab = tabs
                     .iter()
+                    .copied()
+                    .take_while(|t| t.id() != active)
                     .filter(local)
-                    .count(),
+                    .count();
+                tabs.retain(local);
+                (!tabs.is_empty()).then_some((window, tabs, active_tab))
+            })
+            .map(|(window, tabs, active_tab)| SavedWindow {
+                active_tab,
                 font_size: window.font_size,
                 frame: window.frame,
                 pinned: window.layout.pinned().map(|pinned| {
@@ -164,11 +172,8 @@ impl Workspace {
                         contents,
                     }
                 }),
-                tabs: window
-                    .layout
-                    .tabs()
-                    .iter()
-                    .filter(local)
+                tabs: tabs
+                    .into_iter()
                     .map(|tab| {
                         let mut nodes = Vec::new();
                         let mut save_pane = |pane: PaneId| {
@@ -299,6 +304,7 @@ impl Workspace {
                 layout.set_pinned(Pinned::new(pane, edge, saved.share));
             }
             self.windows.push(Window {
+                tab_dragging: false,
                 id,
                 layout,
                 font_size: window.font_size,

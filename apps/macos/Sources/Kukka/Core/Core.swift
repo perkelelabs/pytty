@@ -141,6 +141,9 @@ final class Core {
     @discardableResult func focus(_ pane: PaneID) -> Bool { kukka_app_focus_pane(handle, pane.raw) }
     func selectTab(window: UInt64, tab: UInt64) { kukka_app_select_tab(handle, window, tab) }
     func setRatio(_ split: SplitID, _ ratio: Double) { kukka_app_set_split_ratio(handle, split.raw, Float(ratio)) }
+    func setTabDragging(_ window: UInt64, _ dragging: Bool) {
+        kukka_app_set_tab_dragging(handle, window, dragging)
+    }
     /// `window` nil: into a new window.
     func moveTab(_ tab: UInt64, to window: UInt64?, index: Int) {
         kukka_app_move_tab(handle, tab, window ?? 0, max(0, index))
