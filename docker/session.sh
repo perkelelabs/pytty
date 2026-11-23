@@ -3,7 +3,14 @@
 #   weston (default; GNOME-like: no layer-shell)
 #   sway   (wlroots: layer-shell; `grim` captures the whole output)
 #   x11    (Xvfb + openbox, GDK_BACKEND=x11; `xwd -root` captures the screen)
-#   mutter (GNOME's compositor: its window placement, size limits and automatic maximize)
+#   mutter (headless Mutter alone, in the main image: GNOME's window placement, size limits
+#           and automatic maximize; no shell, so no top bar. Window checks from the app)
+#   gnome  (headless GNOME Shell 50, image kukka-linux-gnome:dev: Mutter with the top bar
+#           and its work area, XDG_CURRENT_DESKTOP=GNOME; docker/quick-frame.sh reads window
+#           frames, moves the pointer and captures the screen. Default two monitors)
+# mutter and gnome take KUKKA_MONITORS (one virtual monitor per size) and KUKKA_SCALE (the
+# scale of the first monitor, with gdctl on the bus in $XDG_RUNTIME_DIR/mutter-bus; gdctl
+# keeps only the monitors it names, so use KUKKA_SCALE with one monitor).
 # Needs $app (the kukka binary) for the X11 hotkey binding. Kills the server on exit.
 
 export XDG_RUNTIME_DIR="$(mktemp -d)"
@@ -47,6 +54,24 @@ case "${COMPOSITOR:-weston}" in
         DBUS_SESSION_BUS_ADDRESS="$bus" mutter --headless --wayland --no-x11 \
             --wayland-display="$WAYLAND_DISPLAY" "${monitors[@]}" > "$log" 2>&1 &
         ;;
+    gnome)
+        # The shell has its own session bus (the app runs in dbus-run-session), which
+        # docker/quick-frame.sh finds in KUKKA_SHELL_BUS and gdctl in mutter-bus, and a
+        # private stand-in for the system bus.
+        export WAYLAND_DISPLAY=wayland-gnome XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
+        bus="unix:path=$XDG_RUNTIME_DIR/shell_bus"
+        export KUKKA_SHELL_BUS="$bus"
+        echo "$bus" > "$XDG_RUNTIME_DIR/mutter-bus"
+        system_bus="unix:path=$XDG_RUNTIME_DIR/system_bus"
+        dbus-daemon --session --address="$bus" --fork >/dev/null
+        dbus-daemon --session --address="$system_bus" --fork >/dev/null
+        monitors=()
+        for size in ${KUKKA_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monitor "$size"); done
+        DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus" \
+            gnome-shell --headless --wayland --no-x11 --wayland-display="$WAYLAND_DISPLAY" \
+            "${monitors[@]}" \
+            --automation-script="$(dirname "${BASH_SOURCE[0]}")/gnome-shell-test.js" > "$log" 2>&1 &
+        ;;
     *) echo "unknown COMPOSITOR=$COMPOSITOR" >&2; exit 2 ;;
 esac
 compositor_pid=$!
@@ -64,8 +89,19 @@ for _ in $(seq 250); do
 done
 [[ -S "$socket" ]] || { cat "$log"; exit 1; }
 
-# KUKKA_SCALE on Mutter: the scale of the first monitor.
-if [[ "${COMPOSITOR:-}" == mutter && -n "${KUKKA_SCALE:-}" ]]; then
+if [[ "${COMPOSITOR:-}" == gnome ]]; then
+    # Ready when Eval answers (unsafe mode from gnome-shell-test.js); leave the overview
+    # that the shell shows at start.
+    for _ in $(seq 300); do
+        DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
+            --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'Main.overview.hide()' \
+            2>/dev/null | grep -q true && break
+        sleep 0.1
+    done
+fi
+
+# KUKKA_SCALE on Mutter and GNOME Shell: the scale of the first monitor.
+if [[ ("${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome) && -n "${KUKKA_SCALE:-}" ]]; then
     DBUS_SESSION_BUS_ADDRESS="$bus" gdctl set --logical-monitor --primary --monitor Meta-0 \
         --scale "$KUKKA_SCALE" >> "$log" 2>&1
 fi

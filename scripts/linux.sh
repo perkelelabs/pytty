@@ -5,7 +5,8 @@
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
-#                                             (COMPOSITOR=weston, sway, x11 or mutter)
+#                                             (COMPOSITOR=weston, sway, x11, mutter or gnome;
+#                                             gnome runs in the image kukka-linux-gnome:dev)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
@@ -27,7 +28,13 @@ IMAGE=kukka-linux:dev
 build_image() {
     [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] || docker build -q -f "$ROOT/docker/$1" -t "$2" "$ROOT/docker" >/dev/null
 }
-image() { build_image linux.Dockerfile "$IMAGE"; }
+image() {
+    build_image linux.Dockerfile "$IMAGE"
+    if [[ "${COMPOSITOR:-}" == gnome ]]; then
+        build_image linux-gnome.Dockerfile kukka-linux-gnome:dev
+        IMAGE=kukka-linux-gnome:dev
+    fi
+}
 
 # Image and target volume for `run`; the deb packaging run switches both. Every worktree
 # mounts at /src, so two worktrees that build at the same time need a volume each:
