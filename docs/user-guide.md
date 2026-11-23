@@ -159,7 +159,8 @@ A profile is a named set of settings, such as a command, a directory, environmen
 variables, colour schemes, a font or a badge, that replaces the general settings in the
 panes that use it. A setting that a profile does not set uses the general setting.
 
-Make and edit profiles on the Profiles page of the settings window (Linux; Windows below):
+Make and edit profiles on the Profiles page of the settings window (Linux; Windows and
+macOS below):
 
 1. Open Settings > Profiles and click "New Profile". Type a name: the dialog tells at once
    when a name cannot be used (empty, or the name of another profile in any case). Any
@@ -176,6 +177,11 @@ click "New profile". Type in "Name" to rename it; "Delete…" asks first. An emp
 checkbox in its third state and "Not set" in a scheme list mean that the profile does not
 set the setting. Duplicate, the environment variables and the automatic switching rules of
 a profile are in the config file on Windows.
+
+On macOS, Settings > Profiles has a picker of the profiles with "New Profile…",
+"Rename…", "Duplicate…" and "Delete…", and the settings of the selected profile. "Reset"
+removes a setting from the profile. The command, the environment variables and the
+automatic switching rules of a profile are in the config file on macOS.
 
 A profile is used in these places:
 

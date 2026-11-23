@@ -191,7 +191,7 @@ config. The Swift side mirrors it and does platform work only:
   highlights. New output refreshes the count (`kukka_app_search_status`). cmd+e (Use
   Selection for Find) searches the selection and puts it on the system find pasteboard.
 - **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
-  config section (General, Font, Window, Terminal, Theme, Colors, Hotkey Window,
+  config section (General, Font, Window, Terminal, Profiles, Theme, Colors, Hotkey Window,
   Notifications, Clipboard), each a grouped SwiftUI form generated from the core's schema
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value, note,
   missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
@@ -200,8 +200,17 @@ config. The Swift side mirrors it and does platform work only:
   registered, the reason shows under it), text field; lists and tables get "Edit in Config File". A
   profile option (`default_profile` on General, `hotkey.profile`) is a picker of the core's
   choices: "None", the profiles of the file, and a name that no profile has as
-  "(Missing)", which writes nothing. When there is no profile or the profile is missing,
-  the core's note (red for a missing one) and "Open Config File" show below it. Every change goes
+  "(Missing)", which writes nothing. Below it the core's note (when there is no profile or
+  the profile is missing, red for a missing one) and "Manage Profiles…", which selects the
+  Profiles tab. The Profiles tab (`ProfilesView.swift`) is the one place where profiles are
+  made: `kukka_profiles_description`, a picker of the profiles (`kukka_app_profiles`, with
+  what uses each), "New Profile…", "Rename…" and "Duplicate…" (a sheet that checks the name
+  with `kukka_app_check_profile_name` at each key press) and "Delete…" (an alert with
+  `kukka_app_profile_delete_text`). Then the fields of the selected profile
+  (`kukka_app_profile_options`) by group, each with the row of its kind (`OptionRow`) and
+  "Reset" when the profile sets it; an empty text field shows "Not set: <general value>".
+  The command, the environment and the `when` rules of a profile are edited in the config
+  file on macOS. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
@@ -464,7 +473,8 @@ EOF
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
 directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
 interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
-not come back), the profile choosers and the hotkey problem of Settings (`options:`), the
+not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
+(`options:`), the
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
