@@ -2,7 +2,10 @@
 //! unit-tested): sections for the navigation list, text <-> value conversion for the edit
 //! fields, and the texts of the shortcut recorder.
 
-use kukka_core::config::{COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices};
+use kukka_core::config::schema::ListLabels;
+use kukka_core::config::{
+    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError,
+};
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
 
@@ -47,11 +50,36 @@ pub fn value_text(value: &ConfigValue) -> String {
     }
 }
 
-/// The cue banner of an empty field: the default, or "Default" when that is unset too.
+/// The cue banner of an empty field: the default, or "Default" when that is unset too. A
+/// list without default items shows what its items are, separated by commas ("Path to
+/// command, Argument 1, Argument 2").
 pub fn default_hint(option: &ConfigOption) -> String {
     match value_text(&option.default) {
-        text if text.is_empty() => "Default".to_owned(),
-        text => format!("Default: {text}"),
+        text if !text.is_empty() => format!("Default: {text}"),
+        _ if option.kind == OptionKind::TextList => {
+            let labels = ListLabels::of(&option.key);
+            let items: Vec<String> = (0..3).map(|index| labels.title(index)).collect();
+            items.join(", ")
+        }
+        _ => "Default".to_owned(),
+    }
+}
+
+/// The status line for a program that cannot start. A program typed with its arguments
+/// (`zsh -l`), whose first word is a program, gets how to write it.
+pub fn program_problem(
+    key: &str,
+    program: &str,
+    error: &ProgramError,
+    split: Option<&[String]>,
+) -> String {
+    let problem = format!("{key}: the program `{program}` {error}");
+    match split {
+        Some(words) => format!(
+            "{problem}. Separate the program and each argument with a comma: {}",
+            words.join(", ")
+        ),
+        None => problem,
     }
 }
 
@@ -262,6 +290,39 @@ mod tests {
         let none = config.profile_choices(&hotkey.value);
         assert!(help_text(&hotkey, Some(&none)).contains("There are no profiles yet."));
         assert_eq!(help_text(&hotkey, None), hotkey.help);
+    }
+
+    #[test]
+    fn an_empty_list_field_shows_what_its_items_are() {
+        assert_eq!(
+            default_hint(&option("terminal.command")),
+            "Path to command, Argument 1, Argument 2"
+        );
+        assert_eq!(
+            default_hint(&option("font.fallback")),
+            "Family 1, Family 2, Family 3"
+        );
+        assert!(default_hint(&option("shell_integration.features")).starts_with("Default: "));
+    }
+
+    #[test]
+    fn a_program_with_its_arguments_in_one_item_gets_how_to_write_it() {
+        let split = ["pwsh".to_owned(), "-NoLogo".to_owned()];
+
+        assert_eq!(
+            program_problem(
+                "terminal.command",
+                "pwsh -NoLogo",
+                &ProgramError::NotFound,
+                Some(&split)
+            ),
+            "terminal.command: the program `pwsh -NoLogo` does not exist. Separate the \
+             program and each argument with a comma: pwsh, -NoLogo"
+        );
+        assert_eq!(
+            program_problem("terminal.command", "x", &ProgramError::NotFound, None),
+            "terminal.command: the program `x` does not exist"
+        );
     }
 
     #[test]

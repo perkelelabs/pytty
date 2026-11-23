@@ -19,7 +19,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError};
+use kukka_core::config::schema::ListLabels;
+use kukka_core::config::{
+    ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError, split_command_line,
+};
 use kukka_core::{Action, KeyChord, Platform};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -91,6 +94,8 @@ struct ProgramChecked {
     program: String,
     value: ConfigValue,
     found: Result<(), ProgramError>,
+    /// The program typed with its arguments, as items, when its first word is a program.
+    split: Option<Vec<String>>,
 }
 
 /// Win11 Settings colours.
@@ -833,9 +838,20 @@ impl Settings {
     }
 
     /// The status line names a hotkey that does not work (another app has it, or the keyboard
-    /// layout has no such key); else it is empty.
+    /// layout has no such key), else a command that cannot start or that ended right after
+    /// it started (Windows has no config problem banner); else it is empty.
     fn show_hotkey_problem(&self) {
-        let problem = self.app.upgrade().and_then(|app| app.hotkey_problem());
+        let problem = self.app.upgrade().and_then(|app| {
+            app.hotkey_problem().or_else(|| {
+                let ws = app.ws();
+                let command = ws.config_warnings_shown().iter().find(|w| {
+                    w.key
+                        .as_deref()
+                        .is_some_and(|key| ListLabels::of(key) == ListLabels::COMMAND)
+                });
+                command.map(ToString::to_string)
+            })
+        });
         self.set_status(problem.as_deref().unwrap_or_default(), problem.is_some());
     }
 
@@ -931,6 +947,8 @@ impl Settings {
         let hwnd = self.hwnd().0 as isize;
         std::thread::spawn(move || {
             let found = config.find_program(None, &program).map(|_| ());
+            let split = split_command_line(&program)
+                .filter(|words| found.is_err() && config.find_program(None, &words[0]).is_ok());
             *checked.lock().unwrap_or_else(PoisonError::into_inner) = Some(ProgramChecked {
                 check,
                 index,
@@ -938,6 +956,7 @@ impl Settings {
                 program,
                 value,
                 found,
+                split,
             });
             // SAFETY: posting to the settings window from another thread; a window that
             // closed meanwhile only makes the post fail.
@@ -973,7 +992,12 @@ impl Settings {
         }
         match checked.found {
             Err(error) if !matches!(error, ProgramError::Unchecked(_)) => self.set_status(
-                &format!("{}: the program `{}` {error}", checked.key, checked.program),
+                &settings_model::program_problem(
+                    &checked.key,
+                    &checked.program,
+                    &error,
+                    checked.split.as_deref(),
+                ),
                 true,
             ),
             _ => self.commit(checked.index, checked.value),

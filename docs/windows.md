@@ -228,15 +228,22 @@ when there is no profile or it is missing, the help adds what to do (`ProfileCho
 in the error colour for a missing one), `FontFamily` editable combo of the system's monospaced
 families (DirectWrite `IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
 (`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
-banner shows it) and write `Unset`. Changes commit on selection, click, Enter or leaving the
-field through `Workspace::set_config` (validated, comments kept, applied at once); a rejected
-value shows the core's message and the field reverts. A `terminal.command` with a new
-program (its first item; `settings_model::program_to_check`) is written only after
-`Config::find_program` finds it, on a worker thread that posts `WM_APP + 1` back to the
-window; else the status line says why (``terminal.command: the program `x` is not in PATH
-(...)``), nothing is written and the field keeps the text. Windows has no config problem
-banner: config warnings, also a command that cannot start (the pane runs the default shell),
-go to the debug log only. `ConfigReloaded` refreshes every field
+banner shows it) and write `Unset`; an empty `TextList` field without default items shows
+what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
+`terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
+selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
+comments kept, applied at once); a rejected value shows the core's message and the field
+reverts. A `terminal.command` with a new program (its first item;
+`settings_model::program_to_check`) is written only after `Config::find_program` finds it,
+on a worker thread that posts `WM_APP + 1` back to the window; else the status line says
+why (``terminal.command: the program `x` is not in PATH (...)``), nothing is written and
+the field keeps the text. A program typed with its arguments in the first item
+(`pwsh -NoLogo`), whose first word is a program, gets how to write it: "Separate the
+program and each argument with a comma: pwsh, -NoLogo" (`settings_model::program_problem`).
+Windows has no config problem banner: config warnings go to the debug log. The status line
+shows the line of a command that cannot start or that ended right after it started (the
+pane runs the default shell, see [config](config.md#commands)) when the window opens and
+after each reload, unless the hotkey has a problem. `ConfigReloaded` refreshes every field
 except the focused one (a profile drop-down also when focused: a selection can remove its
 "(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
@@ -592,7 +599,9 @@ The app-level steps run even when the test step failed.
   loads, the workspace opens a window, the native window is created, the shell is spawned
   through the kernel32 pseudo console and exits at once with status 0 (Wine gives ConPTY
   clients no console handles, so no output arrives), `close_on_exit` closes the pane, the core
-  sends `WindowClosed`, the app quits cleanly. With the sideloaded `conpty.dll` Wine fails the
+  sends `WindowClosed`, the app quits cleanly. (Result before 2026-11-23: now a login shell
+  that ends at once keeps its pane with a notice, so the window stays until the smoke
+  time ends; not run again.) With the sideloaded `conpty.dll` Wine fails the
   spawn with `STATUS_INVALID_PARAMETER`; the app shows its error box and exits. Also Wine-only:
   `RegisterDragDrop` fails with `E_NOINTERFACE` (the same `#[implement(IDropTarget)]` pattern
   works on Windows, e.g. in Zed), and `windows::core::Error::new` aborts (Wine lacks
