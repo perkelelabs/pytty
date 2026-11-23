@@ -1,0 +1,8 @@
+# SIGTERM (the end of the desktop session) while the quick terminal shows: kukka quits as
+# Quit does and saves the normal windows, not the quick terminal. quick-sigterm.steps2 is the
+# next launch. Checks print "quick-sigterm-check <name>: ok|FAIL".
+gaction app.toggle-quick-terminal
+expect-quick visible visible
+do new_tab
+expect-windows 2
+sigterm

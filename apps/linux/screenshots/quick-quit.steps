@@ -1,0 +1,13 @@
+# "Quit" in the GNOME dock while the quick terminal shows: the desktop asks every window to
+# close at once (close-all). The quick terminal hides and is no close request of its own,
+# so the two normal windows are all the saved windows and kukka quits. quick-quit.steps2 is
+# the next launch: only the normal windows come back. Run with COMPOSITOR=mutter (GNOME) or
+# the default weston. Checks print "quick-quit-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-quick visible visible
+do new_window
+expect-windows 3
+windows
+close-all

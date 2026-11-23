@@ -918,6 +918,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot quick-x11  # quick terminal on X11: p
                                              # hints, hot reload, slide (quick-x11-*.png)
 COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell: size per position,
                                              # full screen, second screen, notes (quick-gnome-*.png)
+COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
+                                             # quick terminal at a scale (also 2400x1500 at 1.5)
+scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
+                                             # quick-sigterm, quick-last (last normal window
+                                             # closed, then app.quit): never saved
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
 COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
                                              # "pane" (disabled actions dimmed, last), the
