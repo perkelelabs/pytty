@@ -27,10 +27,10 @@ use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, IsDialogMessageW,
-    LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MSG,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNORMAL, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY,
-    WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
+    KillTimer, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
+    MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNORMAL,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -52,6 +52,10 @@ const WM_APP_NOTIFY: u32 = WM_APP + 1;
 const WM_APP_OFFER_IMPORT: u32 = WM_APP + 2;
 const HOTKEY_DROPDOWN: i32 = 1;
 const TIMER_SMOKE_EXIT: usize = 1;
+const TIMER_CLOSE_REQUESTS: usize = 2;
+/// How long close requests are collected to go to the core together: "Close all windows"
+/// in the taskbar sends one to each window.
+const CLOSE_REQUESTS_MS: u32 = 100;
 /// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
 /// after that many milliseconds (Wine and CI smoke runs).
 const SMOKE_EXIT_ENV: &str = "KUKKA_SMOKE_EXIT_MS";
@@ -85,6 +89,8 @@ pub struct App {
     settings: RefCell<Option<Rc<Settings>>>,
     /// Scripting server (`kukka-ipc`), polled on every notification.
     ipc: RefCell<Option<kukka_ipc::Server>>,
+    /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
+    closing: RefCell<Vec<WindowId>>,
 }
 
 impl App {
@@ -111,6 +117,7 @@ impl App {
             hotkey_problem: RefCell::new(None),
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
+            closing: RefCell::new(Vec::new()),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -396,6 +403,39 @@ impl App {
         if let Err(err) = opened {
             log!("failed to open dropdown window: {err}");
             self.dropdown_pending.set(false);
+        }
+        self.pump();
+    }
+
+    /// The user or the desktop asks to close window `id` (WM_CLOSE). The requests of a short
+    /// time go to the core together: "Close all windows" in the taskbar asks every window,
+    /// and the core takes that as a quit.
+    pub fn request_close(&self, id: WindowId) {
+        let mut closing = self.closing.borrow_mut();
+        if closing.contains(&id) {
+            return;
+        }
+        closing.push(id);
+        if closing.len() == 1 {
+            // SAFETY: a timer on our own message window.
+            unsafe {
+                SetTimer(
+                    Some(self.message_hwnd.get()),
+                    TIMER_CLOSE_REQUESTS,
+                    CLOSE_REQUESTS_MS,
+                    None,
+                )
+            };
+        }
+    }
+
+    fn close_requested(self: &Rc<Self>) {
+        // SAFETY: the timer of `request_close` on our own message window.
+        let _ = unsafe { KillTimer(Some(self.message_hwnd.get()), TIMER_CLOSE_REQUESTS) };
+        let windows = self.closing.take();
+        let closed = self.ws().close_windows(&windows);
+        if let Err(err) = closed {
+            log!("closing windows failed: {err}");
         }
         self.pump();
     }
@@ -1086,6 +1126,7 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 app.import_windows_terminal(owner, true);
             }
             WM_HOTKEY if wp.0 as i32 == HOTKEY_DROPDOWN => app.toggle_dropdown(),
+            WM_TIMER if wp.0 == TIMER_CLOSE_REQUESTS => app.close_requested(),
             WM_TIMER if wp.0 == TIMER_SMOKE_EXIT => {
                 app.smoke_report();
                 log!("smoke test: exiting");

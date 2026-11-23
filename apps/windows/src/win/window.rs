@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 use kukka_core::frame_types::Rgb;
+use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
     MouseEvent, MouseOutcome, PaneId, SearchCase, SearchQuery, Session, TabId, WindowId,
@@ -391,6 +392,8 @@ impl Window {
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
                 let saved = app.ws().window_frame(core);
+                // Before SetWindowPos, which records the normal state.
+                let state = app.ws().window_state(core);
                 let (x, y, keep_pos) = match app.take_next_window_position() {
                     Some(at) => (
                         at.x - s.px(48.0) as i32,
@@ -425,7 +428,15 @@ impl Window {
                         );
                     }
                 }
-                let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+                // The saved frame is the normal one; the state comes back on top of it.
+                let show = match state {
+                    WindowState::Maximized => SW_SHOWMAXIMIZED,
+                    _ => SW_SHOWDEFAULT,
+                };
+                let _ = ShowWindow(hwnd, show);
+                if state == WindowState::Fullscreen {
+                    window.toggle_fullscreen();
+                }
             }
         }
         log!(
@@ -2240,6 +2251,26 @@ impl Window {
         }
     }
 
+    /// Maximized and full screen are states for session restore, on top of the normal
+    /// frame. A minimized window keeps the state it had.
+    fn remember_state(&self) {
+        let hwnd = self.hwnd();
+        // SAFETY: plain queries on our own window.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            return;
+        }
+        let state = if self.state.borrow().fullscreen.is_some() {
+            WindowState::Fullscreen
+        } else if unsafe { IsZoomed(hwnd) }.as_bool() {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        };
+        if let Some(mut ws) = self.app.try_ws() {
+            ws.set_window_state(self.core, state);
+        }
+    }
+
     fn on_wheel(&self, wp: WPARAM, lp: LPARAM, horizontal: bool) {
         let delta = wparam_hiword_signed(wp);
         // Wheel messages carry screen coordinates.
@@ -2776,11 +2807,12 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
-                // The core's close_window asks first when programs still run
-                // (`AppUi::ConfirmClose`), then answers with WindowClosed -> destroy().
-                // The core keeps the last window for the save in `window_destroyed`.
+                // The core closes the window (`App::request_close`), asking first when
+                // programs still run (`AppUi::ConfirmClose`), then answers with
+                // WindowClosed -> destroy(). The core keeps the last window for the save in
+                // `window_destroyed`.
                 match self.focused_pane() {
-                    Some(pane) => self.perform("close_window", Some(pane)),
+                    Some(_) => self.app.request_close(self.core),
                     None => {
                         self.app.ws().close_window(self.core);
                         self.app.pump();
@@ -2795,6 +2827,7 @@ impl Window {
             }
             WM_WINDOWPOSCHANGED if self.kind == WindowKind::Normal => {
                 self.remember_frame();
+                self.remember_state();
                 None
             }
             WM_DESTROY => {
