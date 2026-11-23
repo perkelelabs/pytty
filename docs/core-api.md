@@ -1028,6 +1028,17 @@ is not valid); `set_profile_rules` refuses such a rule with the key
 of profiles ("Default profile, hotkey window, switches automatically, 2 triggers"), and
 `delete_text()` the body of the question before a delete.
 
+The C ABI gives the same to Swift (`crates/kukka-ffi/src/profiles.rs`):
+`kukka_profiles_description`, `kukka_app_profiles` (name and summary of each profile),
+`kukka_app_profile_options` (the fields as `KukkaConfigOption`, written with
+`kukka_app_set_config`), `kukka_app_check_profile_name` (NULL or why not),
+`kukka_app_create_profile`, `kukka_app_duplicate_profile`, `kukka_app_rename_profile`,
+`kukka_app_delete_profile` (false and an owned message on failure),
+`kukka_app_profile_delete_text`, `kukka_app_profile_rules` and
+`kukka_app_set_profile_rules` (`KukkaProfileRule`, NULL for a field that a rule does not
+set). `KUKKA_OPTION_KIND_ENVIRONMENT` is the last value of `KukkaOptionKind`, so the others
+keep their numbers.
+
 ### Problems
 
 Config errors never crash. `ConfigFailed(ConfigDiagnostic)` means the file did not load

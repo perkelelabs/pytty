@@ -804,6 +804,32 @@ typedef struct {
 
 typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
 
+/**
+ * One profile of the config. Strings valid during the callback.
+ */
+typedef struct {
+  const char *name;
+  /**
+   * What uses the profile ("Default profile, hotkey window"); empty when only the
+   * command palette can use it.
+   */
+  const char *summary;
+} KukkaProfile;
+
+typedef void (*KukkaProfileCallback)(void *userdata, const KukkaProfile *profile);
+
+/**
+ * One rule of a profile's `when` list: NULL for a field that the rule does not set.
+ */
+typedef struct {
+  const char *host;
+  const char *user;
+  const char *cwd;
+  const char *command;
+} KukkaProfileRule;
+
+typedef void (*KukkaProfileRuleCallback)(void *userdata, const KukkaProfileRule *rule);
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -1623,6 +1649,113 @@ char *kukka_list_add_label(const char *key, size_t count);
  * `literal` is NULL or a valid string; `callback` is valid.
  */
 void kukka_list_items(const char *literal, KukkaListItemCallback callback, void *userdata);
+
+/**
+ * What a profile is and where kukka uses one, for the top of a profiles page (owned,
+ * `kukka_string_free`).
+ */
+char *kukka_profiles_description(void);
+
+/**
+ * Calls `callback` for each profile of the config, sorted by name.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_profiles(KukkaApp *app, KukkaProfileCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each field of profile `name` as a config option (key
+ * `profiles.<name>.<field>`, `section` the group to show it in, `default_value` what applies
+ * when the profile does not set the field). Nothing for a profile that does not exist.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `callback` is valid.
+ */
+void kukka_app_profile_options(KukkaApp *app,
+                               const char *name,
+                               KukkaConfigOptionCallback callback,
+                               void *userdata);
+
+/**
+ * Why a new profile, or profile `renaming` (NULL: none) after a rename, cannot be called
+ * `name` (owned, `kukka_string_free`); NULL when it can.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string, `renaming` NULL or a
+ * valid string.
+ */
+char *kukka_app_check_profile_name(KukkaApp *app, const char *name, const char *renaming);
+
+/**
+ * Adds an empty profile and applies the config. On failure returns false and, if `error` is
+ * not NULL, stores an owned message there (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `error` is NULL or
+ * writable.
+ */
+bool kukka_app_create_profile(KukkaApp *app, const char *name, char **error);
+
+/**
+ * Adds a copy of profile `source` called `name`, like `kukka_app_create_profile`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `source` is a valid string.
+ */
+bool kukka_app_duplicate_profile(KukkaApp *app, const char *source, const char *name, char **error);
+
+/**
+ * Renames profile `old` to `new`, also where the config names it, like
+ * `kukka_app_create_profile`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `old` and `new` are valid strings.
+ */
+bool kukka_app_rename_profile(KukkaApp *app, const char *old, const char *new_, char **error);
+
+/**
+ * Deletes profile `name` and the references to it, like `kukka_app_create_profile`. Ask
+ * first with `kukka_app_profile_delete_text`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`.
+ */
+bool kukka_app_delete_profile(KukkaApp *app, const char *name, char **error);
+
+/**
+ * What a delete of profile `name` changes, for the question before it (owned,
+ * `kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string.
+ */
+char *kukka_app_profile_delete_text(KukkaApp *app, const char *name);
+
+/**
+ * Calls `callback` for each `when` rule of profile `name`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `callback` is valid.
+ */
+void kukka_app_profile_rules(KukkaApp *app,
+                             const char *name,
+                             KukkaProfileRuleCallback callback,
+                             void *userdata);
+
+/**
+ * Replaces the `when` rules of profile `name` with `count` rules at `rules` (0: none), like
+ * `kukka_app_create_profile`. A rule must set a field, and its patterns must be valid.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `rules` points to `count` rules whose fields are NULL or
+ * valid strings.
+ */
+bool kukka_app_set_profile_rules(KukkaApp *app,
+                                 const char *name,
+                                 const KukkaProfileRule *rules,
+                                 size_t count,
+                                 char **error);
 
 /**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
