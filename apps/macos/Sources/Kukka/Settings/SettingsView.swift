@@ -112,8 +112,10 @@ private struct OptionRow: View {
             TextRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_PROFILE:
             ProfileRow(model: model, option: option) { label }
+        case KUKKA_OPTION_KIND_TEXT_LIST:
+            ListRow(model: model, option: option) { label }
         default:
-            // Lists and tables: edited in the file.
+            // Colour lists and tables: edited in the file.
             LabeledContent {
                 Button("Edit in Config File") { model.openConfigFile() }
             } label: { label }
