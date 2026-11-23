@@ -127,9 +127,17 @@ page scrolls to its header, so its items can be below the visible part.
   entries, and GTK must not lose the model while it handles the selection.
 - **List editor** (`list_editor.rs`): a `TextList` option (`terminal.command`, the font
   lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
-  suffix. It has one `AdwEntryRow` for each item ("Item 1", "Item 2", in list order) with a
-  Remove button, and an "Add" row at the end, which adds an empty item and gives it the
-  focus. The row starts open when the list has items. The text of an item is one array
+  suffix. It has one `AdwEntryRow` for each item, in list order, with a Remove button, and
+  an "Add" row at the end, which adds an empty item and gives it the focus. The titles come
+  from `kukka_core::config::schema::ListLabels::of(key)`: a command (`terminal.command`,
+  `profiles.<name>.command`) has "Path to command", then "Argument 1", "Argument 2", and
+  its button says "Add Path to Command" for an empty list, else "Add Argument". The other
+  lists number a noun of their own ("Family 1", "Feature 1", "File 1", "Variation 1",
+  "Add Family"); an unknown key gets "Item 1" and "Add Item". The help of the option is the
+  subtitle; while the config problem banner has a line for the key of the option
+  (`Workspace::config_warnings_shown`, for example a command that ended right after it
+  started), that line is the subtitle, with a warning icon in front.
+  The row starts open when the list has items. The text of an item is one array
   item of the file: a comma or a space does not divide it. The list is written when an item
   is applied (Enter or the apply button) and when an item is removed, not while the user
   types, because a write is applied at once. Items are trimmed, an item without text is
@@ -142,13 +150,18 @@ page scrolls to its header, so its items can be below the visible part.
   it builds the item rows again only when the two are different. Thus its own writes and
   changes of other options keep the focus and a half-typed item. A change of the same list
   in the file replaces the rows, and an item that is not applied is lost.
-  For a command (`kukka_core::config::COMMAND_OPTIONS`: `terminal.command`), a write that
-  changes the program (the first item, also after a removal) waits for
-  `Config::find_program` on a worker thread (`gio::spawn_blocking`): in the Flatpak it asks
-  the host. When the program cannot start, nothing is written, and the row of the program
-  gets the `error` style, the reason in its title ("Item 1: the program does not exist"),
-  the same text as tooltip (a long PATH does not fit) and the invalid accessible state. A
-  change of its text clears the error. Arguments are not checked.
+  For a command (`kukka_core::config::COMMAND_OPTIONS`: `terminal.command`, and
+  `profiles.<name>.command` with the `PATH` of that profile), a write that changes the
+  program (the first item, also after a removal) waits for `Config::find_program` on a
+  worker thread (`gio::spawn_blocking`): in the Flatpak it asks the host. When the program
+  cannot start, nothing is written, and the row of the program gets the `error` style, the
+  reason in its title ("Path to command: the program does not exist"), the same text as
+  tooltip (a long PATH does not fit) and the invalid accessible state. A change of its text
+  clears the error. Arguments are not checked: an argument can be any text. A program typed
+  with its arguments (`zsh -l`; `config::split_command_line`: words between spaces, none
+  with quotes or backslashes) whose first word is found gets a "Split into Arguments"
+  button; it puts the words in the program row and new argument rows (in front of the
+  arguments that are there) and writes them.
 - **Editor chooser** (`editor_chooser.rs`, Other > Links): `links.editor` is an
   `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
   the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
