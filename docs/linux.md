@@ -1005,6 +1005,15 @@ COMPOSITOR=x11 scripts/linux.sh screenshot command-args  # command rows ("Path t
                                              # Command row, a held pane (Enter, Ctrl+D) and a
                                              # relaunch (.steps2); prints
                                              # "command-args-check <name>: ok|FAIL"
+scripts/linux.sh screenshot ended-quit        # a command that ends at once in two windows,
+                                             # dock Quit (close-all), relaunch: both windows
+                                             # back with the notice and a shell
+COMPOSITOR=mutter scripts/linux.sh screenshot ended-state  # the pane in the place of a
+                                             # command that ended at once keeps the window
+                                             # maximized, also after a relaunch
+COMPOSITOR=x11 scripts/linux.sh screenshot ended-quick  # the quick terminal with that
+                                             # command: it stays, no loop, a shell answers
+                                             # after 4 s ("ended-*-check <name>: ok|FAIL")
 COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Links) with fake
                                              # `code` and `nvim`: known editors, a Ctrl-click
                                              # at a line, custom commands that are refused,

@@ -20,6 +20,7 @@
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
 //! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
+//! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
@@ -146,6 +147,32 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 if let Some(pane) = win.focused_pane() {
                     with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
                 }
+            }
+            "type-all" => {
+                for pane in app
+                    .kukka_windows()
+                    .iter()
+                    .filter_map(KukkaWindow::focused_pane)
+                {
+                    with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
+                }
+            }
+            "check-text-all" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || {
+                    let windows = app.kukka_windows();
+                    let all = windows.iter().all(|w| {
+                        w.focused_terminal()
+                            .is_some_and(|t| t.screen_text().contains(text))
+                    });
+                    (all && !windows.is_empty(), windows.len())
+                };
+                while !shows().0 && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let (ok, windows) = shows();
+                check(screenshot, what, ok, &format!("windows={windows}: {text}"));
             }
             "expect" => {
                 let start = Instant::now();
