@@ -4,7 +4,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 
-use kukka_core::workspace::WindowFrame;
+use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{
     Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
 };
@@ -336,6 +336,46 @@ pub unsafe extern "C" fn kukka_app_window_frame(
             width: f.width,
             height: f.height,
         })
+}
+
+/// A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
+pub const KUKKA_WINDOW_NORMAL: u32 = 0;
+/// A maximized window.
+pub const KUKKA_WINDOW_MAXIMIZED: u32 = 1;
+/// A full screen window.
+pub const KUKKA_WINDOW_FULLSCREEN: u32 = 2;
+
+/// Remembers how a window is shown (`KUKKA_WINDOW_*`) for session restore. Full screen and
+/// maximized are states: the frame (`kukka_app_set_window_frame`) keeps the normal size.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_state(app: *mut KukkaApp, window: u64, state: u32) {
+    let state = match state {
+        KUKKA_WINDOW_MAXIMIZED => WindowState::Maximized,
+        KUKKA_WINDOW_FULLSCREEN => WindowState::Fullscreen,
+        _ => WindowState::Normal,
+    };
+    unsafe { self::app(app) }
+        .ws
+        .set_window_state(WindowId::from_raw(window), state);
+}
+
+/// How a restored window was shown (`KUKKA_WINDOW_*`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_state(app: *mut KukkaApp, window: u64) -> u32 {
+    match unsafe { self::app(app) }
+        .ws
+        .window_state(WindowId::from_raw(window))
+    {
+        WindowState::Normal => KUKKA_WINDOW_NORMAL,
+        WindowState::Maximized => KUKKA_WINDOW_MAXIMIZED,
+        WindowState::Fullscreen => KUKKA_WINDOW_FULLSCREEN,
+    }
 }
 
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)

@@ -13,6 +13,21 @@
 #define KUKKA_ABI_VERSION 10
 
 /**
+ * A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
+ */
+#define KUKKA_WINDOW_NORMAL 0
+
+/**
+ * A maximized window.
+ */
+#define KUKKA_WINDOW_MAXIMIZED 1
+
+/**
+ * A full screen window.
+ */
+#define KUKKA_WINDOW_FULLSCREEN 2
+
+/**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
  */
 #define KUKKA_MODS_SHIFT (1 << 0)
@@ -1325,6 +1340,23 @@ void kukka_app_set_window_frame(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread).
  */
 KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
+
+/**
+ * Remembers how a window is shown (`KUKKA_WINDOW_*`) for session restore. Full screen and
+ * maximized are states: the frame (`kukka_app_set_window_frame`) keeps the normal size.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_state(KukkaApp *app, uint64_t window, uint32_t state);
+
+/**
+ * How a restored window was shown (`KUKKA_WINDOW_*`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint32_t kukka_app_window_state(KukkaApp *app, uint64_t window);
 
 /**
  * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
