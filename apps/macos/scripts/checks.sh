@@ -318,6 +318,27 @@ grep -q '^banners: \[true' "$tmp/command-problem.txt" \
   || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
 echo "checks: bad terminal.command ok"
 
+# A `terminal.command` that ends right after it started (sh reads the argument as a script
+# file and ends with 127): the window stays, the pane runs the login shell, and the banner
+# names the command.
+cat > "$KUKKA_CONFIG" <<TOML
+[terminal]
+command = ["/bin/sh", "echo toinen"]
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+type:clear; echo "sum:\$((40+2))"
+enter
+wait:0.5
+ax:$tmp/ax.txt
+problem:$tmp/quick-problem.txt
+quit
+STEPS
+screen | grep -q 'sum:42' || fail "no shell after a command that ends at once: $(screen | tr '\n' ' ')"
+grep -q '^problem: .*ended right after it started (exit status 127' "$tmp/quick-problem.txt" \
+  || fail "no banner for a command that ends at once: $(cat "$tmp/quick-problem.txt")"
+echo "checks: command that ends at once ok"
+
 # A command that is only in the `PATH` of `terminal.env` starts.
 mkdir "$tmp/bin"
 printf '#!/bin/sh\nKUKKA_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/kukka-check-shell"
