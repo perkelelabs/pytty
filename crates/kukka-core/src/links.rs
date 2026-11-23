@@ -191,7 +191,6 @@ pub(crate) fn hit_test(
     }
     let (line, byte) = vt.line_at(at)?;
     let text = line.text();
-    let base = cwd.map(|cwd| cwd.path.as_path());
     for rule in rules.rules() {
         if openable_only && rule.action == LinkAction::Select {
             continue;
@@ -204,7 +203,7 @@ pub(crate) fn hit_test(
             if whole.end() <= byte {
                 continue;
             }
-            let Some((range, target)) = resolve(&rule.action, &caps, base) else {
+            let Some((range, target)) = resolve(&rule.action, &caps, cwd) else {
                 continue;
             };
             if !range.contains(&byte) {
@@ -227,7 +226,6 @@ pub(crate) fn hit_test(
 /// matches all of it and can be opened.
 pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<LinkTarget> {
     let text = text.trim();
-    let base = cwd.map(|cwd| cwd.path.as_path());
     rules
         .rules()
         .iter()
@@ -238,7 +236,7 @@ pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> O
             if whole.range() != (0..text.len()) {
                 return None;
             }
-            resolve(&rule.action, &caps, base)?.1
+            resolve(&rule.action, &caps, cwd)?.1
         })
 }
 
@@ -247,7 +245,7 @@ pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> O
 fn resolve(
     action: &LinkAction,
     caps: &Captures<'_>,
-    cwd: Option<&Path>,
+    cwd: Option<&Cwd>,
 ) -> Option<(Range<usize>, Option<LinkTarget>)> {
     let whole = caps.get(0)?;
     let text = whole.as_str();
@@ -270,7 +268,10 @@ fn resolve(
             )
         }
         LinkAction::File => {
-            let (len, target) = file_target(text, cwd)?;
+            if cwd.is_some_and(|c| !c.is_local()) {
+                return None;
+            }
+            let (len, target) = file_target(text, cwd.map(|c| c.path.as_path()))?;
             (at(len), Some(target))
         }
         LinkAction::Template(template) => {
@@ -402,6 +403,51 @@ mod tests {
         let absolute = dir.join("src/main.rs");
         assert!(file_target(absolute.to_str().unwrap(), None).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_directory_disables_file_rules_until_a_local_directory_report() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let rules = LinkRules::default();
+        let mut vt = Vt::new(80, 3).unwrap();
+        vt.feed(b"Cargo.toml \x1b]8;;issue:42\x07Cargo.toml\x1b]8;;\x07");
+        for (host, local) in [("other.invalid", false), ("localhost", true), ("", true)] {
+            vt.feed(
+                format!(
+                    "\x1b]7;file://{host}/tmp\x07\x1b]1337;CurrentDir={}\x07",
+                    path.parent().unwrap().display()
+                )
+                .as_bytes(),
+            );
+            let cwd = Cwd::reported(&vt);
+            assert_eq!(
+                hit_test(
+                    &vt,
+                    CellPoint { col: 1, row: 0 },
+                    &rules,
+                    cwd.as_ref(),
+                    false
+                )
+                .is_some(),
+                local
+            );
+            assert_eq!(
+                text_target(path.to_str().unwrap(), &rules, cwd.as_ref()).is_some(),
+                local
+            );
+            assert_eq!(
+                hit_test(
+                    &vt,
+                    CellPoint { col: 12, row: 0 },
+                    &rules,
+                    cwd.as_ref(),
+                    true
+                )
+                .unwrap()
+                .target,
+                Some(LinkTarget::Url("issue:42".into()))
+            );
+        }
     }
 
     #[test]

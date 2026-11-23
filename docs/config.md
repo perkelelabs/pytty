@@ -181,7 +181,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `editor` | string | `""` | Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
 | `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `handlers` | table | `{}` | Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`. Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended. |
-| `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. |
+| `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host. |
 
 ## `[badge]` Badge
 

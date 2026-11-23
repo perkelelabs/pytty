@@ -479,8 +479,13 @@ rule with a match covering the cell, tried in order: configured rules, then the 
 `url` (`http(s)`, `ftp`, `sftp`, `ssh`, `git`, `file`, `mailto:`, `www.`; trailing
 sentence punctuation and unbalanced closing brackets dropped), `email`, `file` (a path with
 optional `:line` or `:line:column`, absolute, `~/`, or relative to the directory the shell
-reported with OSC 7; only when the file exists), `git_hash`, `ipv4`, `ipv6`. Rules match
+reported with OSC 7, on a local host and only when the file exists), `git_hash`, `ipv4`, `ipv6`. Rules match
 the logical line, so a link wrapped over several rows is one link.
+
+For file rules, an absent host, `localhost`, a loopback address, and the machine's full
+or short hostname count as local. An unqualified machine name also matches its `.local`
+name. Host comparisons ignore ASCII case and a trailing dot. A plain OSC 1337
+`CurrentDir` updates the path and keeps the last OSC 7 host.
 
 ```rust
 let modifier = ws.link_modifier();                  // Cmd on macOS, Ctrl elsewhere

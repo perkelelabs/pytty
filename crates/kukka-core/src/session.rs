@@ -291,6 +291,17 @@ pub struct Cwd {
 }
 
 impl Cwd {
+    /// A plain CurrentDir can follow OSC 7 in the same prompt. Keep the URI's host.
+    pub(crate) fn reported(vt: &Vt) -> Option<Self> {
+        let mut cwd = Self::parse(&vt.pwd())?;
+        cwd.host = cwd.host.or_else(|| vt.pwd_host());
+        Some(cwd)
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.host.as_deref().is_none_or(is_local_host)
+    }
+
     /// Parse `file://host/path` (percent-encoded, as OSC 7 sends it), other
     /// `scheme://host/path` URLs, or a plain path.
     pub fn parse(raw: &str) -> Option<Self> {
@@ -1229,7 +1240,7 @@ impl Session {
                 input.clicks = if repeated { input.clicks % 4 + 1 } else { 1 };
                 input.last_click = Some((now, at));
                 if input.clicks == 4 {
-                    let cwd = Cwd::parse(&vt.pwd());
+                    let cwd = Cwd::reported(vt);
                     if let Some(hit) = links::hit_test(vt, at, &input.links, cwd.as_ref(), false) {
                         vt.select_cells(hit.start, hit.end, false)?;
                         input.smart_selected = true;
@@ -1689,7 +1700,7 @@ impl Session {
     pub fn hit_test(&self, at: CellPoint) -> Option<Hit> {
         let links = self.pointer.lock().links.clone();
         let vt = self.shared.vt.lock();
-        links::hit_test(&vt, at, &links, Cwd::parse(&vt.pwd()).as_ref(), false)
+        links::hit_test(&vt, at, &links, Cwd::reported(&vt).as_ref(), false)
     }
 
     /// Underline the link at a viewport cell (only links that can be opened), or nothing
@@ -1698,7 +1709,7 @@ impl Session {
         let mut input = self.pointer.lock();
         let hit = at.and_then(|at| {
             let vt = self.shared.vt.lock();
-            links::hit_test(&vt, at, &input.links, Cwd::parse(&vt.pwd()).as_ref(), true)
+            links::hit_test(&vt, at, &input.links, Cwd::reported(&vt).as_ref(), true)
         });
         if hit != input.hover {
             input.hover.clone_from(&hit);
@@ -1732,10 +1743,16 @@ impl Session {
     pub fn link_target(&self, at: Option<CellPoint>) -> Option<LinkTarget> {
         let input = self.pointer.lock();
         let vt = self.shared.vt.lock();
-        let cwd = Cwd::parse(&vt.pwd());
+        let cwd = Cwd::reported(&vt);
         match at {
             Some(at) => links::hit_test(&vt, at, &input.links, cwd.as_ref(), true)?.target,
             None => match &input.hover {
+                Some(hit)
+                    if matches!(hit.target, Some(LinkTarget::File { .. }))
+                        && cwd.as_ref().is_some_and(|c| !c.is_local()) =>
+                {
+                    None
+                }
                 Some(hit) => hit.target.clone(),
                 None => links::text_target(&vt.selection_text()?, &input.links, cwd.as_ref()),
             },
@@ -1809,7 +1826,7 @@ impl Session {
     }
 
     pub fn cwd(&self) -> Option<Cwd> {
-        Cwd::parse(&self.shared.vt.lock().pwd())
+        Cwd::reported(&self.shared.vt.lock())
     }
 
     /// The program in the foreground: the shell itself when nothing else runs. `None`
@@ -1844,7 +1861,7 @@ impl Session {
     pub fn working_directory(&self) -> Option<PathBuf> {
         let reported = self
             .cwd()
-            .filter(|cwd| cwd.host.as_deref().is_none_or(is_local_host))
+            .filter(Cwd::is_local)
             .map(|cwd| cwd.path)
             .filter(|path| path.is_dir());
         reported.or_else(|| {
@@ -2000,10 +2017,19 @@ impl Drop for Session {
 /// Whether an OSC 7 host is this machine: empty, `localhost`, or this host's name (short
 /// or full).
 fn is_local_host(host: &str) -> bool {
-    let short = |name: &str| name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
     host.is_empty()
         || host.eq_ignore_ascii_case("localhost")
-        || kukka_pty::hostname().is_some_and(|name| short(&name) == short(host))
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || kukka_pty::hostname().is_some_and(|name| {
+            let name = name.trim_end_matches('.');
+            host.eq_ignore_ascii_case(name)
+                || host.eq_ignore_ascii_case(name.split('.').next().unwrap_or(name))
+                || (!name.contains('.') && host.eq_ignore_ascii_case(&format!("{name}.local")))
+        })
 }
 
 /// The notification for a long command that finished.

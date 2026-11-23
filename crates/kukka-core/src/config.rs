@@ -412,6 +412,7 @@ section! {
         /// Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended.
         handlers: BTreeMap<String, Vec<String>> = BTreeMap::new(), "Hyperlink handlers";
         /// Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones.
+        /// The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host.
         rules: Vec<LinkRuleConfig> = Vec::new(), "Rules";
     }
 }

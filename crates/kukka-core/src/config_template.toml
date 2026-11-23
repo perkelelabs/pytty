@@ -114,6 +114,7 @@
 # handlers = { issue = ["tracker", "open", "{url}"] }  # OSC 8 only, detached
 # editor = "code --goto {path}:{line}:{column}"  # opens clicked paths; default: system handler
 # editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
+# Plain file paths are detected only with a local or unknown OSC 7 host.
 # rules = []                  # or [[links.rules]] tables, tried before the built-in rules:
 # [[links.rules]]
 # name = "jira"

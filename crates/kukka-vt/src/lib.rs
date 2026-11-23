@@ -239,6 +239,8 @@ pub enum MouseShape {
 /// State shared with the engine's callbacks. All clones of the `Rc` live inside the `Vt`.
 #[derive(Default)]
 struct Effects {
+    // A following OSC 1337 CurrentDir can update the path without naming a host.
+    pwd_host: Option<String>,
     replies: Vec<u8>,
     events: Vec<VtEvent>,
     render_held: bool,
@@ -883,6 +885,11 @@ impl Vt {
 
     pub fn pwd(&self) -> String {
         self.term.pwd().unwrap_or_default().to_owned()
+    }
+
+    /// The host from the last directory URI, even after a plain directory report.
+    pub fn pwd_host(&self) -> Option<String> {
+        self.effects.borrow().pwd_host.clone()
     }
 
     /// Cursor position in the active area.
@@ -1544,11 +1551,16 @@ fn install_effects(
         })?;
     }
     {
-        let push = push(effects);
+        let effects = effects.clone();
         term.on_pwd_changed(move |term| {
-            push(VtEvent::PwdChanged(
-                term.pwd().unwrap_or_default().to_owned(),
-            ));
+            let pwd = term.pwd().unwrap_or_default();
+            let mut effects = effects.borrow_mut();
+            if let Some((_, rest)) = pwd.split_once("://")
+                && let Some((host, _)) = rest.split_once('/')
+            {
+                effects.pwd_host = (!host.is_empty()).then(|| host.to_owned());
+            }
+            effects.events.push(VtEvent::PwdChanged(pwd.to_owned()));
         })?;
     }
     {
