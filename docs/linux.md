@@ -1007,12 +1007,11 @@ layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-s
 `grim` captures the whole output), with `COMPOSITOR=x11` Xvfb and openbox
 (`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), with
 `COMPOSITOR=mutter` headless Mutter, GNOME's compositor (window placement, size limits and
-automatic maximize as on GNOME; one virtual monitor per size in `KUKKA_MONITORS`, default
+automatic maximize as on GNOME; image `kukka-linux-gnome:dev`, see below; one virtual
+monitor per size in `KUKKA_MONITORS`, default
 `1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
 address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or with
-`COMPOSITOR=gnome` headless GNOME Shell (image `kukka-linux-gnome:dev` from
-`docker/linux-gnome.Dockerfile`, built on the main image, which keeps its tag; Mutter with
-the top bar and its work area; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+`COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
 `KUKKA_SCALE` as for mutter; the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
@@ -1034,13 +1033,15 @@ maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
 `<name>-relaunch2`... Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
-Which GNOME option: `mutter` is in the main image and starts fast; use it for checks that
-the app makes itself (window size, state, grid, quit) where GNOME's placement and size rules
-matter but the top bar does not. `gnome` adds the whole shell (about 500 MB more, in its
-own image, so the GNOME schemas it brings never reach the main image): use it when a check
-needs the top bar's work area, the frame of a window as the shell sees it, the keyboard
-focus (a virtual keyboard), the pointer on a second screen, or a capture of the screen
-(`quick-gnome`).
+Both GNOME options run in the image `kukka-linux-gnome:dev` (`docker/linux-gnome.Dockerfile`:
+Mutter and GNOME Shell on top of the main image, which keeps its tag). Mutter brings
+gnome-settings-daemon and its schemas; in the main image they made the `hotkey` preset's
+check `gsettings-error` fail, as that check removes the stand-in schema and expects an
+error. Which one: `mutter` starts fast; use it for checks that the app makes itself (window
+size, state, grid, quit), where GNOME's placement and size rules matter but the top bar
+does not. `gnome` adds the whole shell: use it when a check needs the top bar's work area,
+the frame of a window as the shell sees it, the keyboard focus (a virtual keyboard), the
+pointer on a second screen, or a capture of the screen (`quick-gnome`).
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

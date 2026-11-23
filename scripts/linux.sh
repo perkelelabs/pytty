@@ -6,7 +6,8 @@
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
 #                                             (COMPOSITOR=weston, sway, x11, mutter or gnome;
-#                                             gnome runs in the image kukka-linux-gnome:dev)
+#                                             mutter and gnome run in the image
+#                                             kukka-linux-gnome:dev)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
@@ -30,7 +31,8 @@ build_image() {
 }
 image() {
     build_image linux.Dockerfile "$IMAGE"
-    if [[ "${COMPOSITOR:-}" == gnome ]]; then
+    # Mutter and GNOME Shell bring GNOME's schemas, so they are in an image of their own.
+    if [[ "${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome ]]; then
         build_image linux-gnome.Dockerfile kukka-linux-gnome:dev
         IMAGE=kukka-linux-gnome:dev
     fi

@@ -3,11 +3,13 @@
 #   weston (default; GNOME-like: no layer-shell)
 #   sway   (wlroots: layer-shell; `grim` captures the whole output)
 #   x11    (Xvfb + openbox, GDK_BACKEND=x11; `xwd -root` captures the screen)
-#   mutter (headless Mutter alone, in the main image: GNOME's window placement, size limits
-#           and automatic maximize; no shell, so no top bar. Window checks from the app)
-#   gnome  (headless GNOME Shell 50, image kukka-linux-gnome:dev: Mutter with the top bar
-#           and its work area, XDG_CURRENT_DESKTOP=GNOME; docker/quick-frame.sh reads window
-#           frames, moves the pointer and captures the screen. Default two monitors)
+#   mutter (headless Mutter alone: GNOME's window placement, size limits and automatic
+#           maximize; no shell, so no top bar. Fast; for checks that the app makes itself)
+#   gnome  (headless GNOME Shell 50: Mutter with the top bar and its work area,
+#           XDG_CURRENT_DESKTOP=GNOME; docker/quick-frame.sh reads window frames, moves the
+#           pointer and captures the screen. Default two monitors)
+# mutter and gnome run in the image kukka-linux-gnome:dev (scripts/linux.sh), not in the
+# main image: Mutter brings GNOME's schemas.
 # mutter and gnome take KUKKA_MONITORS (one virtual monitor per size) and KUKKA_SCALE (the
 # scale of the first monitor, with gdctl on the bus in $XDG_RUNTIME_DIR/mutter-bus; gdctl
 # keeps only the monitors it names, so use KUKKA_SCALE with one monitor).
