@@ -148,7 +148,7 @@ A profile is a named set of settings, such as a command, a directory, environmen
 variables, colour schemes, a font or a badge, that replaces the general settings in the
 panes that use it. A setting that a profile does not set uses the general setting.
 
-Make and edit profiles on the Profiles page of the settings window (Linux):
+Make and edit profiles on the Profiles page of the settings window (Linux; Windows below):
 
 1. Open Settings > Profiles and click "New Profile". Type a name: the dialog tells at once
    when a name cannot be used (empty, or the name of another profile in any case). Any
@@ -160,10 +160,16 @@ Make and edit profiles on the Profiles page of the settings window (Linux):
 3. "Automatic Switching" adds rules that switch a pane to the profile by itself (see
    below). "Rename…", "Duplicate…" and "Delete" are at the top of the page.
 
+On Windows, Settings > Profiles edits one profile at a time: select it in "Profile", or
+click "New profile". Type in "Name" to rename it; "Delete…" asks first. An empty field, a
+checkbox in its third state and "Not set" in a scheme list mean that the profile does not
+set the setting. Duplicate, the environment variables and the automatic switching rules of
+a profile are in the config file on Windows.
+
 A profile is used in these places:
 
-- Settings > Terminal > General > "Default profile": the profile of new windows and tabs.
-  "None" uses the general settings.
+- Settings > Terminal > General > "Default profile" (Windows: Settings > General): the
+  profile of new windows and tabs. "None" uses the general settings.
 - Settings > Hotkey Window > "Profile": the profile of the hotkey window. "None" uses the
   default profile.
 - The command palette lists each profile: select one to open a new tab with it.
@@ -171,8 +177,8 @@ A profile is used in these places:
 
 The two drop-downs only select a profile. When there is no profile, or the file names a
 profile that does not exist, their text tells what to do, and "Manage Profiles" opens the
-Profiles page. A missing profile shows as "(Missing)" and a banner shows the problem:
-select "None" or a profile, or create a profile with that name.
+Profiles page. A missing profile shows as "(Missing)" and a banner shows the problem (on
+Linux and macOS): select "None" or a profile, or create a profile with that name.
 
 A rename also changes the name in "Default profile", in the hotkey window and in the
 triggers that run only in the profile, and the open panes keep the profile. A delete asks
