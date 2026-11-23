@@ -164,14 +164,18 @@ mod imp {
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let obj = self.obj();
-            let (cell_w, cell_h) = obj.cell_size_logical();
-            let padding = obj.padding_logical();
+            let scale = self.scale.get();
+            let (cell_w, cell_h) = obj.cell_size_px();
+            // The renderer rounds the padding to device pixels on each side.
+            let padding = (obj.padding_logical() * scale).round();
             let grid = self.session.get().map(|s| s.size());
             let (cells, min_cells, len) = match orientation {
                 gtk::Orientation::Horizontal => (grid.map_or(80, |g| g.cols), 4, cell_w),
                 _ => (grid.map_or(24, |g| g.rows), 2, cell_h),
             };
-            let px = |n: u16| (f64::from(n) * len + 2.0 * padding).ceil() as i32;
+            // Whole logical pixels that hold `n` cells of device pixels at any scale.
+            let px =
+                |n: u16| ((f64::from(n) * f64::from(len) + 2.0 * padding) / scale).ceil() as i32;
             (px(min_cells), px(cells).max(px(min_cells)), -1, -1)
         }
 
@@ -550,14 +554,18 @@ impl TerminalWidget {
     }
 
     fn cell_size_logical(&self) -> (f64, f64) {
-        let imp = self.imp();
-        let scale = imp.scale.get();
-        let (cw, ch) = imp
+        let scale = self.imp().scale.get();
+        let (cw, ch) = self.cell_size_px();
+        (f64::from(cw) / scale, f64::from(ch) / scale)
+    }
+
+    /// The cell size in device pixels at the widget's scale.
+    fn cell_size_px(&self) -> (u32, u32) {
+        self.imp()
             .renderer
             .borrow()
             .as_ref()
-            .map_or((8, 16), PaneRenderer::cell_size);
-        (f64::from(cw) / scale, f64::from(ch) / scale)
+            .map_or((8, 16), PaneRenderer::cell_size)
     }
 
     /// After a renderer panic: start a fresh renderer, at most `MAX_RENDERER_FAILURES` times;
@@ -609,11 +617,29 @@ impl TerminalWidget {
         let px = |v: i32| (f64::from(v) * scale).round().max(1.0) as u32;
         let size = (px(self.width()), px(self.height()));
         if size != imp.size_px.get() || scale != imp.scale.get() {
+            let rescaled = scale != imp.scale.get();
             imp.size_px.set(size);
             imp.scale.set(scale);
             imp.needs_resize.set(true);
+            if rescaled {
+                self.rescale_renderer();
+            }
             self.queue_frame();
         }
+    }
+
+    /// The cell size depends on the scale. Give the renderer the new scale now, not at the
+    /// next frame: `measure` divides its cell size by the new scale, and a new window takes
+    /// its size from that measure (the configured columns and rows).
+    fn rescale_renderer(&self) {
+        let imp = self.imp();
+        if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
+            let padding = self.padding_logical() as f32;
+            if let Err(err) = renderer.resize(imp.size_px.get(), imp.scale.get() as f32, padding) {
+                glib::g_warning!("kukka", "resize: {err}");
+            }
+        }
+        self.queue_resize();
     }
 
     /// The frame tick: render, then let the rest of the UI catch up with what changed.

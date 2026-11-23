@@ -1,0 +1,5 @@
+# relaunches: 3
+# The restored window has its saved size, not the configured grid.
+expect-windows 1
+windows
+check-size restored 1000x650 normal
