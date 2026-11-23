@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
+use super::{SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::Platform;
 use crate::layout::{Axis, Node, PaneId, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
@@ -32,6 +32,8 @@ pub struct SavedSession {
 pub struct SavedWindow {
     pub active_tab: usize,
     pub font_size: f32,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    pub state: WindowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<WindowFrame>,
     pub tabs: Vec<SavedTab>,
@@ -195,6 +197,7 @@ impl Workspace {
                 .filter(local)
                 .count(),
             font_size: window.font_size,
+            state: window.state,
             frame: window.frame,
             tabs: window
                 .layout
@@ -304,6 +307,7 @@ impl Workspace {
                 font_size: window.font_size,
                 focused: false,
                 frame: window.frame,
+                state: window.state,
                 broadcast: None,
             });
             self.sync_broadcast(id);
@@ -394,6 +398,10 @@ fn save_tree(
     }
 }
 
+fn is_normal(state: &WindowState) -> bool {
+    *state == WindowState::Normal
+}
+
 /// A file name this module wrote, not a path somewhere else.
 /// Remove the snapshot files in `dir` that `keep` does not want.
 fn remove_snapshots(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<()> {
@@ -429,6 +437,7 @@ mod tests {
             windows: vec![SavedWindow {
                 active_tab: 0,
                 font_size: 13.0,
+                state: WindowState::Maximized,
                 frame: Some(WindowFrame {
                     x: 10.0,
                     y: 20.0,

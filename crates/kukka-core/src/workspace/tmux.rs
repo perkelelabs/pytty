@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Notify, Pane, Window, Workspace, WorkspaceEvent};
+use super::{Notify, Pane, Window, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction};
 use crate::layout::{Axis, Node, PaneId, SplitId, Tab, TabId, WindowId, WindowLayout};
 use crate::session::{Result, Session};
@@ -220,6 +220,7 @@ impl Workspace {
                     font_size: self.config.font.size,
                     focused: false,
                     frame: None,
+                    state: WindowState::Normal,
                     broadcast: None,
                 });
                 self.sync_broadcast(window);

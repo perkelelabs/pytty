@@ -301,6 +301,7 @@ struct Window {
     focused: bool,
     /// Where the frontend last put it, for restoring.
     frame: Option<WindowFrame>,
+    state: WindowState,
     /// Panes that type together ([`Workspace::set_broadcast`]).
     broadcast: Option<Broadcast>,
 }
@@ -312,6 +313,18 @@ pub struct WindowFrame {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// How a window is shown, saved with the session. Maximized and full screen are states, not
+/// sizes: the [`WindowFrame`] keeps the normal size, which the window gets back when it
+/// leaves the state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowState {
+    #[default]
+    Normal,
+    Maximized,
+    Fullscreen,
 }
 
 /// How far one `resize_pane` step moves a divider, as a share of the split.
@@ -665,6 +678,7 @@ impl Workspace {
             font_size: self.config.font.size,
             focused: true,
             frame: None,
+            state: WindowState::Normal,
             broadcast: None,
         });
         self.sync_broadcast(window);
@@ -685,6 +699,19 @@ impl Workspace {
     /// Where a window was: after [`Workspace::restore_session`], where to put it.
     pub fn window_frame(&self, window: WindowId) -> Option<WindowFrame> {
         self.window(window)?.frame
+    }
+
+    /// Remember how a window is shown (call when it is maximized, made full screen or
+    /// shown normally again); saved with the session. Its frame keeps the normal size.
+    pub fn set_window_state(&mut self, window: WindowId, state: WindowState) {
+        if let Some(w) = self.window_mut(window) {
+            w.state = state;
+        }
+    }
+
+    /// How a window was shown: after [`Workspace::restore_session`], how to show it.
+    pub fn window_state(&self, window: WindowId) -> WindowState {
+        self.window(window).map_or(WindowState::Normal, |w| w.state)
     }
 
     pub fn windows(&self) -> Vec<WindowId> {
@@ -852,6 +879,7 @@ impl Workspace {
                     font_size,
                     focused: true,
                     frame: None,
+                    state: WindowState::Normal,
                     broadcast: None,
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));

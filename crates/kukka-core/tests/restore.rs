@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use kukka_core::workspace::{AppUi, WindowFrame};
+use kukka_core::workspace::{AppUi, WindowFrame, WindowState};
 use kukka_core::{
     Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, WindowId, Workspace,
     WorkspaceEvent,
@@ -278,6 +278,44 @@ fn the_hotkey_window_is_never_saved() {
     assert_eq!(h.next_launch(false), expected);
     assert!(h.ws.perform(Action::ClosePane, hotkey_panes[0]).unwrap());
     assert_eq!(h.next_launch(false), expected);
+}
+
+#[test]
+fn a_maximized_window_comes_back_maximized_with_its_normal_size() {
+    let mut h = Harness::new("state", "read x", |_| {});
+    let (maximized, _) = h.window(1);
+    let (fullscreen, _) = h.window(1);
+    let (normal, _) = h.window(1);
+    let frame = |width| WindowFrame {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height: 600.0,
+    };
+    for (window, width) in [(maximized, 900.0), (fullscreen, 800.0), (normal, 700.0)] {
+        h.ws.set_window_frame(window, frame(width));
+    }
+    h.ws.set_window_state(maximized, WindowState::Maximized);
+    h.ws.set_window_state(fullscreen, WindowState::Fullscreen);
+    assert_eq!(h.ws.window_state(normal), WindowState::Normal);
+
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert!(text.contains("state = \"maximized\""), "{text}");
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    let shown: Vec<_> = restored
+        .iter()
+        .map(|&w| (next.window_state(w), next.window_frame(w).unwrap().width))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (WindowState::Maximized, 900.0),
+            (WindowState::Fullscreen, 800.0),
+            (WindowState::Normal, 700.0)
+        ]
+    );
 }
 
 #[test]

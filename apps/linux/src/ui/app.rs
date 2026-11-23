@@ -14,7 +14,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle};
 use kukka_core::session::Event;
-use kukka_core::workspace::{AppUi, SpawnOptions};
+use kukka_core::workspace::{AppUi, SpawnOptions, WindowState};
 use kukka_core::{
     Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, WindowId, Workspace,
     WorkspaceEvent,
@@ -537,10 +537,15 @@ impl KukkaApplication {
             return;
         }
         let win = KukkaWindow::new(self, id);
-        // A restored window gets its saved size before it maps: X11 maps it at once.
-        // Wayland lets clients choose their size, not their position.
+        // A restored window gets its saved size and state before it maps: X11 maps it at
+        // once. Wayland lets clients choose their size, not their position.
         if let Some(frame) = with_ws(|ws| ws.window_frame(id)) {
             win.set_default_size(frame.width as i32, frame.height as i32);
+        }
+        match with_ws(|ws| ws.window_state(id)) {
+            WindowState::Maximized => win.maximize(),
+            WindowState::Fullscreen => win.fullscreen(),
+            WindowState::Normal => {}
         }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();

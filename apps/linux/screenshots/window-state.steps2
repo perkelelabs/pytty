@@ -1,0 +1,8 @@
+# relaunches: 3
+expect-windows 1
+windows
+check-size restored 1000x650 maximized
+window-state unmaximize
+check-size normal 1000x650 normal
+window-state maximize
+check-size maximized-again 1000x650 maximized

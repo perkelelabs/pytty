@@ -8,6 +8,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::workspace::WindowState;
 use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -115,6 +116,22 @@ impl KukkaWindow {
         };
         win.connect_default_width_notify(track);
         win.connect_default_height_notify(track);
+        // Maximized and full screen are states: GTK keeps the normal size in the default
+        // size meanwhile.
+        let track_state = |win: &Self| {
+            if let Some(id) = win.id() {
+                let state = if win.is_fullscreen() {
+                    WindowState::Fullscreen
+                } else if win.is_maximized() {
+                    WindowState::Maximized
+                } else {
+                    WindowState::Normal
+                };
+                with_ws(|ws| ws.set_window_state(id, state));
+            }
+        };
+        win.connect_maximized_notify(track_state);
+        win.connect_fullscreened_notify(track_state);
         win.connect_is_active_notify(|win| {
             if let Some(id) = win.imp().id.get() {
                 let active = win.is_active();
