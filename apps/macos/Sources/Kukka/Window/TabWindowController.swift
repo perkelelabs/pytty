@@ -163,6 +163,14 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         if let window { group?.windowDidMoveOrResize(window) }
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        if let window { group?.setFullScreen(true, window) }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let window { group?.setFullScreen(false, window) }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         group?.tabDidBecomeKey(self)
     }

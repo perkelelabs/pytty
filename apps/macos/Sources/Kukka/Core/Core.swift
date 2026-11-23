@@ -560,6 +560,17 @@ extension Core {
         return f.valid ? NSRect(x: f.x, y: f.y, width: f.width, height: f.height) : nil
     }
 
+    /// Full screen is a state for session restore: the frame stays the normal one.
+    func setWindowFullScreen(_ window: UInt64, _ fullScreen: Bool) {
+        let state = fullScreen ? KUKKA_WINDOW_FULLSCREEN : KUKKA_WINDOW_NORMAL
+        kukka_app_set_window_state(handle, window, UInt32(state))
+    }
+
+    /// The restored window was full screen.
+    func windowWasFullScreen(_ window: UInt64) -> Bool {
+        kukka_app_window_state(handle, window) == UInt32(KUKKA_WINDOW_FULLSCREEN)
+    }
+
     /// Reopens the last session (`[restore]`); how many windows came back.
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
     func saveOnQuit() { kukka_app_save_on_quit(handle) }

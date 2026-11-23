@@ -19,6 +19,8 @@ final class WindowGroup {
     private(set) var layout: WindowLayout?
     /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
     private var panelController: TabWindowController?
+    /// In full screen, or on the way in or out of it (`setFullScreen`).
+    private var fullScreen = false
 
     var core: Core { windows.core }
 
@@ -67,9 +69,18 @@ final class WindowGroup {
         core.perform("close_tab", pane: pane)
     }
 
-    /// Remembers where the window is for session restore.
+    /// Remembers where the window is for session restore; not in full screen, which is a
+    /// state over the normal frame.
     func windowDidMoveOrResize(_ window: NSWindow) {
+        guard !fullScreen else { return }
         core.setWindowFrame(id, window.frame)
+    }
+
+    /// The window enters (before the transition) or left (after it) full screen.
+    func setFullScreen(_ on: Bool, _ window: NSWindow) {
+        fullScreen = on
+        core.setWindowFullScreen(id, on)
+        windowDidMoveOrResize(window)
     }
 
     func tabDidBecomeKey(_ controller: TabWindowController) {
@@ -196,6 +207,7 @@ final class WindowGroup {
         if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
             window.setFrame(frame, display: false)
             FocusPolicy.show(window)
+            if core.windowWasFullScreen(id) { window.toggleFullScreen(nil) }
             return
         }
         let scale = NSScreen.main?.backingScaleFactor ?? 2
