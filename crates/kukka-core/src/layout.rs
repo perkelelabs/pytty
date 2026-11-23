@@ -348,6 +348,45 @@ impl Node {
         index
     }
 
+    fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> bool {
+        let axis = Axis::of(dir);
+        let new_first = matches!(dir, Direction::Left | Direction::Up);
+        self.replace_leaf(target, &mut |leaf| {
+            let (first, second) = if new_first {
+                (Node::Pane(new), leaf)
+            } else {
+                (leaf, Node::Pane(new))
+            };
+            Node::Split {
+                id: SplitId::new(),
+                axis,
+                ratio: 0.5,
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        })
+    }
+
+    fn close(&mut self, pane: PaneId, focused: &mut PaneId) -> Option<Closed> {
+        if !self.contains(pane) {
+            return None;
+        }
+        let mut order = Vec::new();
+        self.panes(&mut order);
+        let root = std::mem::replace(self, Node::Pane(pane));
+        let Some(root) = root.remove_leaf(pane) else {
+            return Some(Closed::Tab);
+        };
+        *self = root;
+        if *focused == pane || !self.contains(*focused) {
+            let index = order.iter().position(|p| *p == pane).unwrap_or(0);
+            let mut remaining = Vec::new();
+            self.panes(&mut remaining);
+            *focused = remaining[index.saturating_sub(1).min(remaining.len() - 1)];
+        }
+        Some(Closed::Pane { focus: *focused })
+    }
+
     /// Replace the leaf `target` with `make(leaf)`. Returns whether it was found.
     fn replace_leaf(&mut self, target: PaneId, make: &mut dyn FnMut(Node) -> Node) -> bool {
         match self {
@@ -622,22 +661,7 @@ impl Tab {
 
     /// Split `target`, putting `new` on the `dir` side with half the space, and focus it.
     pub fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> bool {
-        let axis = Axis::of(dir);
-        let new_first = matches!(dir, Direction::Left | Direction::Up);
-        let found = self.root.replace_leaf(target, &mut |leaf| {
-            let (first, second) = if new_first {
-                (Node::Pane(new), leaf)
-            } else {
-                (leaf, Node::Pane(new))
-            };
-            Node::Split {
-                id: SplitId::new(),
-                axis,
-                ratio: 0.5,
-                first: Box::new(first),
-                second: Box::new(second),
-            }
-        });
+        let found = self.root.split(target, dir, new);
         if found {
             self.focused = new;
             self.zoomed = false;
@@ -647,24 +671,9 @@ impl Tab {
 
     /// Close `pane`. Focus moves to the nearest remaining pane in visual order.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
-        if !self.contains(pane) {
-            return None;
-        }
-        let order = self.panes();
-        let root = std::mem::replace(&mut self.root, Node::Pane(pane));
-        let Some(root) = root.remove_leaf(pane) else {
-            return Some(Closed::Tab);
-        };
-        self.root = root;
+        let closed = self.root.close(pane, &mut self.focused)?;
         self.zoomed = false;
-        if self.focused == pane || !self.contains(self.focused) {
-            let index = order.iter().position(|p| *p == pane).unwrap_or(0);
-            let remaining = self.panes();
-            self.focused = remaining[index.saturating_sub(1).min(remaining.len() - 1)];
-        }
-        Some(Closed::Pane {
-            focus: self.focused,
-        })
+        Some(closed)
     }
 
     pub fn focus(&mut self, pane: PaneId) -> bool {
