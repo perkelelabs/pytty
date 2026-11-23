@@ -200,7 +200,8 @@ export KUKKA_STATE_DIR=$tmp/state
 option() { grep -A2 "^option $2 " "$1"; }
 
 # Settings without profiles: General is the first tab, "Default profile" offers only None
-# and shows the example table; the editor chooser lists the editors of every Mac.
+# and its note sends the user to the Profiles page; the editor chooser lists the editors of
+# every Mac.
 : > "$KUKKA_CONFIG"
 "$here/smoke.sh" - <<STEPS
 wait:1
@@ -216,8 +217,8 @@ STEPS
 grep -q '^tabs: General, ' "$tmp/general.txt" || fail "General is not the first Settings tab: $(head -1 "$tmp/general.txt")"
 option "$tmp/general.txt" default_profile | grep -qx '  choices: None' \
   || fail "no profiles: the chooser is not only None: $(option "$tmp/general.txt" default_profile)"
-option "$tmp/general.txt" default_profile | grep -qF '[profiles.work]' \
-  || fail "no profiles: the note lacks the example table: $(option "$tmp/general.txt" default_profile)"
+option "$tmp/general.txt" default_profile | grep -qF 'Create one on the Profiles page' \
+  || fail "no profiles: the note does not send to the Profiles page: $(option "$tmp/general.txt" default_profile)"
 grep '^editors: ' "$tmp/general.txt" | grep -q 'Vim.*Nano' || fail "editors: $(grep '^editors: ' "$tmp/general.txt")"
 option "$tmp/general-late.txt" default_profile | grep -qx '  choices: None, late' \
   || fail "a profile added to the file did not show: $(option "$tmp/general-late.txt" default_profile)"
@@ -264,6 +265,34 @@ grep -qx 'default_profile = "home"' "$tmp/profiles-home.toml" \
   || fail "selecting home did not write it: $(cat "$tmp/profiles-home.toml")"
 if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
 echo "checks: profile choosers ok"
+
+# The Profiles page lists the profiles and the fields of the selected one; a field is
+# written into the profile's table, and empty removes it again.
+cat > "$KUKKA_CONFIG" <<TOML
+[profiles.home]
+
+[profiles.work]
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1
+settings:profiles
+wait:0.5
+options:$tmp/profiles-page.txt
+setconfig:profiles.home.font_size=16
+wait:0.5
+type:cp '$KUKKA_CONFIG' '$tmp/profiles-page.toml'
+enter
+wait:0.5
+setconfig:profiles.home.font_size=
+wait:0.5
+quit
+STEPS
+grep -q '^tabs: .*Terminal, Profiles, ' "$tmp/profiles-page.txt" || fail "no Profiles tab after Terminal: $(head -1 "$tmp/profiles-page.txt")"
+grep -qx 'profiles: home, work' "$tmp/profiles-page.txt" || fail "Profiles page: $(grep '^profiles' "$tmp/profiles-page.txt")"
+grep -q '^option profiles.home.font_size ' "$tmp/profiles-page.txt" || fail "no fields of home: $(cat "$tmp/profiles-page.txt")"
+grep -qx 'font_size = 16.0' "$tmp/profiles-page.toml" || fail "the field was not written: $(cat "$tmp/profiles-page.toml")"
+if grep -q 'font_size' "$KUKKA_CONFIG"; then fail "an empty field was not removed: $(cat "$KUKKA_CONFIG")"; fi
+echo "checks: profiles page ok"
 
 # A profile that does not exist: the banner shows, the chooser has it as "(Missing)", and
 # None removes the key and the banner. A hotkey that has no key on a US layout: Settings

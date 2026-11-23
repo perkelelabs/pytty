@@ -346,21 +346,31 @@ struct ColorSchemeInfo: Hashable {
     var dark: Bool
 }
 
+extension ConfigOption {
+    /// A copy of an option of a callback (its strings are valid only during the callback).
+    init(_ o: KukkaConfigOption) {
+        let choices = UnsafeBufferPointer(start: o.choices, count: o.choice_count).map {
+            (value: String(cString: $0.value), label: String(cString: $0.label))
+        }
+        self.init(
+            key: String(cString: o.key), section: String(cString: o.section),
+            sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
+            help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
+            defaultValue: String(cString: o.default_value), value: String(cString: o.value),
+            note: String(cString: o.note), missing: o.missing)
+    }
+
+    /// A field of a profile (`profiles.<name>.<field>`): unset means the general setting.
+    var isProfileField: Bool { key.hasPrefix("profiles.") }
+}
+
 extension Core {
     func configOptions() -> [ConfigOption] {
         var result: [ConfigOption] = []
         withUnsafeMutablePointer(to: &result) { sink in
             kukka_app_config_options(handle, { userdata, option in
                 guard let userdata, let o = option?.pointee else { return }
-                let choices = UnsafeBufferPointer(start: o.choices, count: o.choice_count).map {
-                    (value: String(cString: $0.value), label: String(cString: $0.label))
-                }
-                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(
-                    key: String(cString: o.key), section: String(cString: o.section),
-                    sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
-                    help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
-                    defaultValue: String(cString: o.default_value), value: String(cString: o.value),
-                    note: String(cString: o.note), missing: o.missing))
+                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(o))
             }, sink)
         }
         return result
@@ -410,6 +420,99 @@ extension Core {
 
     func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }
     var windowBlur: Bool { kukka_app_window_blur(handle) }
+}
+
+// MARK: - Profiles
+
+/// A profile of the config, for the Profiles page.
+struct ProfileInfo: Hashable {
+    var name: String
+    /// What uses it ("Default profile, hotkey window"); empty when only the palette can.
+    var summary: String
+}
+
+extension Core {
+    /// What a profile is and where kukka uses one.
+    static var profilesDescription: String {
+        guard let raw = kukka_profiles_description() else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    func profiles() -> [ProfileInfo] {
+        var result: [ProfileInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profiles(handle, { userdata, profile in
+                guard let userdata, let p = profile?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ProfileInfo].self).pointee.append(
+                    ProfileInfo(name: String(cString: p.name), summary: String(cString: p.summary)))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The fields of profile `name` as options; write them with `setConfig`.
+    func profileOptions(_ name: String) -> [ConfigOption] {
+        var result: [ConfigOption] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profile_options(handle, name, { userdata, option in
+                guard let userdata, let o = option?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(o))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Why a new profile, or profile `renaming` after a rename, cannot be called `name`;
+    /// nil when it can.
+    func checkProfileName(_ name: String, renaming: String?) -> String? {
+        let raw = if let renaming {
+            kukka_app_check_profile_name(handle, name, renaming)
+        } else {
+            kukka_app_check_profile_name(handle, name, nil)
+        }
+        guard let raw else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// What a delete of profile `name` changes, for the question before it.
+    func profileDeleteText(_ name: String) -> String {
+        guard let raw = kukka_app_profile_delete_text(handle, name) else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// These return the error message on failure.
+    @discardableResult
+    func createProfile(_ name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_create_profile(handle, name, &error), error)
+    }
+
+    @discardableResult
+    func duplicateProfile(_ source: String, as name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_duplicate_profile(handle, source, name, &error), error)
+    }
+
+    @discardableResult
+    func renameProfile(_ old: String, to new: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_rename_profile(handle, old, new, &error), error)
+    }
+
+    @discardableResult
+    func deleteProfile(_ name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_delete_profile(handle, name, &error), error)
+    }
+
+    private func profileResult(_ ok: Bool, _ error: UnsafeMutablePointer<CChar>?) -> String? {
+        if ok { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "the profile could not be changed"
+    }
 }
 
 // MARK: - Editors

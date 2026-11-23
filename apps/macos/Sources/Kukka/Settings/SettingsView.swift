@@ -53,7 +53,8 @@ private let editorKey = "links.editor"
 private let editorInTerminalKey = "links.editor_in_terminal"
 
 /// The control for one option, chosen by its kind in the schema (the editor has its own).
-private struct OptionRow: View {
+/// The Profiles page uses it for the fields of a profile too.
+struct OptionRow: View {
     let model: SettingsModel
     let option: ConfigOption
 
@@ -89,13 +90,13 @@ private struct OptionRow: View {
                 ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
             } label: { label }
         case KUKKA_OPTION_KIND_COLOR_SCHEME:
-            let light = option.key.hasSuffix("light")
+            let light = option.key.hasSuffix("light") || option.key.hasSuffix("light_theme")
             Picker(selection: Binding(get: { TOML.unquote(option.effective) }, set: { model.set(option.key, string: $0) })) {
                 ForEach(model.schemes.filter { $0.dark != light }, id: \.name) { Text($0.title).tag($0.name) }
             } label: { label }
         case KUKKA_OPTION_KIND_FONT_FAMILY:
             Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
-                Text("System Monospaced").tag("")
+                Text(option.isProfileField ? "General Setting" : "System Monospaced").tag("")
                 ForEach(SettingsModel.monospacedFamilies, id: \.self) { Text($0).tag($0) }
             } label: { label }
         case KUKKA_OPTION_KIND_COLOR:
@@ -126,7 +127,8 @@ private struct OptionRow: View {
 /// A profile option: "None" and the profiles of the config file from the core's `choices`,
 /// never free text. A name that no profile has is the core's last choice, "(Missing)";
 /// selecting it writes nothing, because `set` skips the value in effect. The core's note
-/// tells what to do when there is no profile or the profile is missing.
+/// tells what to do when there is no profile or the profile is missing, and "Manage
+/// Profiles" opens the Profiles page, the one place where profiles are made.
 private struct ProfileRow<Label: View>: View {
     let model: SettingsModel
     let option: ConfigOption
@@ -136,16 +138,13 @@ private struct ProfileRow<Label: View>: View {
         Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
             ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
         } label: { label() }
-        if !option.note.isEmpty {
-            HStack(alignment: .top) {
-                Text(option.note)
-                    .font(.caption)
-                    .foregroundStyle(option.missing ? Color.red : Color.secondary)
-                    .textSelection(.enabled)
-                Spacer()
-                Button("Open Config File") { model.openConfigFile() }
-                    .controlSize(.small)
-            }
+        HStack(alignment: .top) {
+            Text(option.note)
+                .font(.caption)
+                .foregroundStyle(option.missing ? Color.red : Color.secondary)
+            Spacer()
+            Button("Manage Profiles\u{2026}") { model.showProfiles() }
+                .controlSize(.small)
         }
     }
 }
@@ -183,12 +182,26 @@ private struct TextRow<Label: View>: View {
 
     var body: some View {
         LabeledContent {
-            TextField(option.defaultValue.isEmpty ? "Default" : TOML.unquote(option.defaultValue), text: $text)
+            TextField(placeholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 220)
                 .onSubmit { model.set(option.key, string: text) }
         } label: { label() }
         .onAppear { text = TOML.unquote(option.value) }
+        // A reset, or a change in the file.
+        .onChange(of: option.value) { text = TOML.unquote(option.value) }
+    }
+
+    /// The value that an empty field gives: the default, or for a field of a profile the
+    /// general setting.
+    private var placeholder: String {
+        let general = TOML.unquote(option.defaultValue)
+        switch (option.isProfileField, general.isEmpty) {
+        case (true, true): return "Not set"
+        case (true, false): return "Not set: \(general)"
+        case (false, true): return "Default"
+        case (false, false): return general
+        }
     }
 }
 

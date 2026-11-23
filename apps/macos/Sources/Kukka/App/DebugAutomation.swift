@@ -74,7 +74,9 @@ import KukkaCore
 ///   import:apply        click Import (writes into KUKKA_CONFIG)
 ///   options:<path>      what the Settings window shows: its tabs, the hotkey problem, the
 ///                       installed editors, and each option of the selected tab (value,
-///                       choices, note); `settings:` with no section selects General
+///                       choices, note); `settings:` with no section selects General. On the
+///                       Profiles tab (`settings:profiles`): the profiles, the selected one
+///                       and its fields
 ///   record:<shortcut>   click the shortcut recorder of the Settings tab shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
@@ -362,12 +364,20 @@ enum DebugAutomation {
             // their rows get them.
             let settings = AppDelegate.shared.settingsWindow
             let tabs = settings.window?.contentViewController as? NSTabViewController
-            let sections = settings.model.sections
-            let index = tabs?.selectedTabViewItemIndex ?? 0
+            let model = settings.model
+            let index = tabs?.selectedTabViewItemIndex ?? -1
+            // The identifier of a tab is its section's key ("profiles" for Profiles).
+            let selected = tabs.flatMap { $0.tabViewItems.indices.contains(index) ? $0.tabViewItems[index].identifier as? String : nil }
             var out = "tabs: \((tabs?.tabViewItems ?? []).map(\.label).joined(separator: ", "))\n"
-                + "hotkey problem: \(settings.model.hotkeyProblem ?? "nil")\n"
+                + "hotkey problem: \(model.hotkeyProblem ?? "nil")\n"
                 + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
-            for option in sections.indices.contains(index) ? sections[index].options : [] {
+            var options = model.sections.first { $0.id == (selected ?? "") }?.options ?? []
+            if selected == "profiles" {
+                out += "profiles: \(model.profiles.map(\.name).joined(separator: ", "))\n"
+                    + "selected profile: \(model.selectedProfile ?? "nil")\n"
+                options = model.profileOptions
+            }
+            for option in options {
                 out += "option \(option.key) kind \(option.kind.rawValue) value \(option.value) missing \(option.missing)\n"
                     + "  choices: \(option.choices.map(\.label).joined(separator: ", "))\n"
                     + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"

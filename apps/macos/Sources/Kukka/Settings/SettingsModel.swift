@@ -22,11 +22,20 @@ final class SettingsModel {
     var hotkeyProblem: String?
     /// The last rejected edit, shown under the option.
     private(set) var rejected: (key: String, message: String)?
+    /// The profiles of the config, for the Profiles page.
+    private(set) var profiles: [ProfileInfo] = []
+    /// The profile that the Profiles page edits, and its fields.
+    private(set) var selectedProfile: String?
+    private(set) var profileOptions: [ConfigOption] = []
+    /// Shows the Profiles page; the window sets it. The rows that name a profile send the
+    /// user there.
+    @ObservationIgnored var showProfiles: () -> Void = {}
 
     @ObservationIgnored private let core: Core
 
-    /// Sections edited in the file only (per-appearance colour layers, profiles, key bindings).
-    /// The top-level section ("", "General") is shown: `default_profile` picks a profile.
+    /// Sections edited in the file only (per-appearance colour layers, key bindings); the
+    /// Profiles page edits profiles. The top-level section ("", "General") is shown:
+    /// `default_profile` picks a profile.
     static let fileOnlySections: Set<String> = ["dark_colors", "light_colors", "profiles", "keybindings"]
 
     init(core: Core) {
@@ -47,10 +56,53 @@ final class SettingsModel {
         }
         sections = order.compactMap { bySection[$0] }
         schemes = core.colorSchemes()
+        profiles = core.profiles()
+        if !profiles.contains(where: { $0.name == selectedProfile }) {
+            selectedProfile = profiles.first?.name
+        }
+        profileOptions = selectedProfile.map { core.profileOptions($0) } ?? []
     }
 
     func option(_ key: String) -> ConfigOption? {
-        sections.lazy.flatMap(\.options).first { $0.key == key }
+        sections.lazy.flatMap(\.options).first { $0.key == key } ?? profileOptions.first { $0.key == key }
+    }
+
+    // MARK: Profiles
+
+    func selectProfile(_ name: String) {
+        selectedProfile = name
+        profileOptions = core.profileOptions(name)
+    }
+
+    /// Why a new profile, or profile `renaming` after a rename, cannot be called `name`.
+    func checkProfileName(_ name: String, renaming: String?) -> String? {
+        core.checkProfileName(name, renaming: renaming)
+    }
+
+    /// `base`, or `base 2`, `base 3`...: the first name that no profile has.
+    func freeProfileName(_ base: String) -> String {
+        let names = [base] + (2..<100).map { "\(base) \($0)" }
+        return names.first { checkProfileName($0, renaming: nil) == nil } ?? base
+    }
+
+    func profileDeleteText(_ name: String) -> String { core.profileDeleteText(name) }
+
+    /// These return the error message on failure; on success the page edits `select`.
+    func createProfile(_ name: String) -> String? { profileEdit(core.createProfile(name), select: name) }
+    func duplicateProfile(_ source: String, as name: String) -> String? {
+        profileEdit(core.duplicateProfile(source, as: name), select: name)
+    }
+    func renameProfile(_ old: String, to new: String) -> String? {
+        profileEdit(core.renameProfile(old, to: new), select: new)
+    }
+    func deleteProfile(_ name: String) -> String? { profileEdit(core.deleteProfile(name), select: nil) }
+
+    private func profileEdit(_ error: String?, select name: String?) -> String? {
+        if error == nil {
+            selectedProfile = name
+        }
+        reload()
+        return error
     }
 
     /// Writes a TOML literal (empty resets to the default). Writing what is already in effect
