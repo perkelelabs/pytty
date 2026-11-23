@@ -3,11 +3,13 @@
 //!
 //! A pane that renders now and then needs two buffers: the frame GTK shows and the next one.
 //! A slow compositor can hold a frame or two more for a moment, so a burst grows the pool,
-//! up to [`MAX_BUFFERS`]. The pool shrinks again in two ways: a free buffer not rendered into
-//! for [`IDLE_FRAMES`] frames goes, and [`Pool::trim`] (for a pane that stopped rendering)
-//! keeps only one free buffer.
+//! up to [`MAX_BUFFERS`]. The pool shrinks again in three ways: a free buffer not rendered into
+//! for [`IDLE_FRAMES`] frames goes, [`Pool::trim`] (for a pane that stopped rendering)
+//! keeps only one free buffer, and [`Pool::drop_spare`] (for a pane idle for long) keeps
+//! none.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// GTK shows one frame while the next is rendered; a slow compositor can hold one or two
 /// more for a moment.
@@ -94,11 +96,14 @@ impl<B> Pool<B> {
                         .min_by_key(|(_, s)| s.last_used);
                     self.slots.remove(oldest.map_or(0, |(i, _)| i));
                 }
-                let count = self.slots.len();
+                let started = Instant::now();
                 self.push(create(self.width, self.height)?);
-                if self.slots.len() > count {
-                    log::debug!("{} grows to {} buffers", self.name(), self.slots.len());
-                }
+                log::debug!(
+                    "{} grows to {} buffers, created in {:.1} ms",
+                    self.name(),
+                    self.slots.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
                 self.slots.len() - 1
             }
         };
@@ -145,24 +150,19 @@ impl<B> Pool<B> {
     /// Lets go of every free buffer but the one rendered into last: a pane that stopped
     /// rendering keeps the frame GTK shows and a spare, so its next frame creates nothing.
     pub fn trim(&mut self) {
-        let count = self.slots.len();
-        let free = self.slots.iter().filter(|s| self.is_free(s)).count();
         let spare = self
             .slots
             .iter()
             .filter(|s| self.is_free(s))
             .max_by_key(|s| s.last_used)
             .map(|s| s.id);
-        self.retain_free(|s| Some(s.id) == spare);
-        // Also when it drops nothing: it shows whether the trim runs and what GTK holds.
-        log::debug!(
-            "{} trim: {count} buffers, {} held {:?}, {}, {free} free, {} remain",
-            self.name(),
-            self.held().len(),
-            self.held(),
-            self.describe_current(),
-            self.slots.len()
-        );
+        self.drop_free("trim", |s| Some(s.id) == spare);
+    }
+
+    /// Lets go of every free buffer: a pane idle for long keeps only the frame GTK shows
+    /// (and the current frame), and its next frame creates a buffer.
+    pub fn drop_spare(&mut self) {
+        self.drop_free("drop spare", |_| false);
     }
 
     /// Bytes of the buffers that exist, each at its own size.
@@ -197,6 +197,22 @@ impl<B> Pool<B> {
             Some(slot) => format!("current {} not held", slot.id),
             None => "no current".to_string(),
         }
+    }
+
+    /// [`retain_free`](Self::retain_free), logged as `step`. It logs also when it drops
+    /// nothing: the line shows that the step ran and what GTK holds.
+    fn drop_free(&mut self, step: &str, keep: impl Fn(&Slot<B>) -> bool) {
+        let count = self.slots.len();
+        let free = self.slots.iter().filter(|s| self.is_free(s)).count();
+        self.retain_free(keep);
+        log::debug!(
+            "{} {step}: {count} buffers, {} held {:?}, {}, {free} free, {} remain",
+            self.name(),
+            self.held().len(),
+            self.held(),
+            self.describe_current(),
+            self.slots.len()
+        );
     }
 
     /// Drops the buffers nobody uses that are of an old size or that `keep` rejects. The
@@ -397,6 +413,58 @@ mod tests {
         pane.pool.trim();
         assert_eq!(pane.len(), 2);
         assert!(pane.ids().contains(&current));
+    }
+
+    #[test]
+    fn a_long_pause_drops_the_spare_and_the_next_frame_creates_one() {
+        let mut pane = Pane::new();
+        pane.steady(10);
+        pane.pool.trim();
+        assert_eq!(pane.len(), 2, "the trim keeps the spare");
+        let shown = pane.pool.current.unwrap();
+
+        pane.pool.drop_spare();
+        assert_eq!(pane.ids(), [shown]);
+
+        let created = pane.created;
+        pane.frame(1);
+        assert_eq!(pane.created, created + 1);
+        assert_ne!(pane.pool.current, Some(shown));
+        assert_eq!(pane.shown, [pane.pool.current.unwrap()]);
+        assert_eq!(pane.len(), 2);
+    }
+
+    #[test]
+    fn drop_spare_keeps_the_held_and_current_buffers() {
+        let mut pane = Pane::new();
+        for _ in 0..MAX_BUFFERS {
+            pane.frame(3);
+        }
+        // GTK holds an old frame and the current one; two buffers are free.
+        let old = pane.shown.pop_front().unwrap();
+        pane.pool.release(old);
+        let held: Vec<u64> = pane.shown.iter().copied().collect();
+
+        pane.pool.drop_spare();
+        assert_eq!(pane.ids(), held);
+        assert_eq!(pane.pool.current, held.last().copied());
+    }
+
+    #[test]
+    fn drop_spare_keeps_a_current_frame_nobody_fetched() {
+        let mut pane = Pane::new();
+        for _ in 0..3 {
+            pane.frame(usize::MAX);
+        }
+        for id in pane.shown.drain(..) {
+            pane.pool.release(id);
+        }
+        pane.pool.acquire(|_, _| Ok::<_, ()>(())).unwrap();
+        pane.pool.finish();
+        let current = pane.pool.current.unwrap();
+
+        pane.pool.drop_spare();
+        assert_eq!(pane.ids(), [current]);
     }
 
     #[test]

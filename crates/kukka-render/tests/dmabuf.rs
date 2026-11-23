@@ -115,3 +115,25 @@ fn trim_lets_go_of_the_dmabufs_a_burst_grew() {
     renderer.render(&frame).unwrap();
     assert!(renderer.gpu_memory().pane < trimmed + frame_bytes);
 }
+
+#[test]
+fn drop_spare_keeps_only_the_dmabuf_gtk_shows() {
+    let frame = support::text_scene();
+    let Some(mut renderer) = renderer(SurfaceTarget::Dmabuf, &frame) else {
+        return;
+    };
+    let first = renderer.dmabuf().expect("a finished frame");
+    renderer.render(&frame).unwrap();
+    let shown = renderer.dmabuf().expect("a finished frame");
+    renderer.release_dmabuf(first.id);
+    let frame_bytes = u64::from(shown.width) * u64::from(shown.height) * 4;
+    renderer.trim();
+    let trimmed = renderer.gpu_memory().pane;
+
+    renderer.drop_spare();
+    assert_eq!(trimmed - renderer.gpu_memory().pane, frame_bytes);
+
+    // The next frame creates a buffer: GTK still shows the old one.
+    renderer.render(&frame).unwrap();
+    assert_ne!(renderer.dmabuf().expect("a finished frame").id, shown.id);
+}

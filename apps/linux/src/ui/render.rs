@@ -93,6 +93,13 @@ impl PaneRenderer {
         self.renderer.trim();
     }
 
+    /// Lets go of the spare dmabuf too, for a pane idle for long: only the frame GTK shows
+    /// stays.
+    pub fn drop_spare(&mut self) {
+        self.apply_releases();
+        self.renderer.drop_spare();
+    }
+
     /// Renders `frame` and returns it as a texture.
     pub fn render(&mut self, frame: &Frame) -> Result<gdk::Texture, String> {
         self.apply_releases();

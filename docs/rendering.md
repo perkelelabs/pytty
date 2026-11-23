@@ -34,6 +34,7 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `render(&Frame)` | Rebuilds and uploads only changed rows; rows that moved (scrolling) are drawn from what they were built into. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second). |
 | `stats() -> FrameStats` | What the last frame did: rows built, rows moved, glyphs rasterized. |
 | `trim()` | Lets go of the memory a burst of output grew, for a pane that went idle or is hidden: the upload buffers and, for dmabufs, the free buffers but one spare. Frames uploading little (typing, cursor blinks, scrolling) let go of upload buffers by themselves. |
+| `drop_spare()` | Dmabuf target: lets go of the spare that `trim()` keeps, for a pane idle for long (the Linux app calls it after 30 s). Only the buffers GTK holds and the current frame stay. The next frame creates a buffer again. Other targets: does nothing. |
 | `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. Dmabufs count the buffers that exist. |
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
@@ -224,9 +225,10 @@ if let Some(d) = renderer.dmabuf() {
   compositor holds more frames) grows the pool to four at most; when GTK holds all four, the
   oldest one it holds is replaced (a warning in the log). Each frame uses the first free
   buffer, so the last ones are used only under pressure. A free buffer not rendered into for
-  120 frames goes (2 s at 60 Hz), and `trim()` keeps one free buffer only. A buffer that
-  stays in rotation is never freed and made again: a full-screen buffer costs milliseconds
-  to create. Debug logs show each growth and shrink with the count.
+  120 frames goes (2 s at 60 Hz), `trim()` keeps one free buffer only, and `drop_spare()`
+  keeps no free buffer. A buffer that stays in rotation is never freed and made again: a
+  full-screen buffer costs milliseconds to create. Debug logs show each growth (with the
+  time to create the buffer) and each shrink with the count.
 - `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
   implicit-sync fence is exported yet).
 - `Renderer::new` fails when the driver cannot export dmabufs (for example lavapipe in a
@@ -392,7 +394,7 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | `kukka-text` unit tests | Icon rule lookup and constraint math, the two-cell symbol rule, every rasterizer moving glyphs by fractional pen offsets and stretching them alike, parsing `variations`, configured axes over synthesized ones, and bold italic's family fallback. |
 | `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, broadcast input stripes, row timestamps (a repeated time elided, a time after a gap kept), background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
 | `kukka-frame` unit tests | WCAG contrast, raising text to a minimum contrast, sRGB mixing and linear-light blending of fills. |
-| `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
+| `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. `trim()` lets go of the buffers a burst grew, and `drop_spare()` lets go of the spare. Skips when the driver cannot export. |
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, presentation traces, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |
 | `kukka-render` unit tests `alloc_tests` | Steady-state frames make no heap allocation on the CPU side (rows, shaping, glyph lookups, overlays, timestamps, the badge, upload bookkeeping), drawn into a backend that only takes what it is given: scrolling, new content in every row, typing with overlays, timestamps and a badge. |

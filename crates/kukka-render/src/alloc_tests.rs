@@ -137,6 +137,8 @@ impl Backend for Sink {
 
     fn trim(&mut self) {}
 
+    fn drop_spare(&mut self) {}
+
     fn resize(&mut self, _: u32, _: u32) {}
 
     fn resize_grid(&mut self, _: u16, _: u16, _: u32) {}

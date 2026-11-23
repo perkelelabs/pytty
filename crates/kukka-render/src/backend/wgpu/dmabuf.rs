@@ -116,6 +116,11 @@ impl Exporter {
         self.pool.trim();
     }
 
+    /// Lets go of the spare too: keeps the buffers GTK holds and the current frame.
+    pub fn drop_spare(&mut self) {
+        self.pool.drop_spare();
+    }
+
     /// Bytes of the buffers that exist.
     pub fn bytes(&self) -> u64 {
         self.pool.bytes()

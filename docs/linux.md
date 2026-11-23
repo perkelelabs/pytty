@@ -427,9 +427,14 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Trim.** Each render restarts a one-shot timer (`TRIM_DELAY_MS`, 1 s). When a pane has
   not rendered for that long, the timer returns the released dmabufs to the renderer and
   calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
-  old frames within about 0.4 s, so after 1 s only the shown frame is held. The timer holds
-  the pane weakly, does not render or draw, and does not run again until the next render.
-  `KUKKA_LOG=debug` shows each trim and what GTK holds at that time (see "Debug log").
+  old frames within about 0.4 s, so after 1 s only the shown frame is held. The spare
+  prevents a new buffer after each pause in typing. Then the timer starts a second one-shot
+  timer: when the pane has not rendered for `DROP_SPARE_DELAY_MS` (30 s), it calls
+  `Renderer::drop_spare`, and the pane keeps only the frame GTK shows. The next frame
+  creates a buffer again (about 1 ms more for a 4010x3236 pane on radv). The timers hold
+  the pane weakly and do not render or draw. A render stops the pending timer. After the
+  second timer, no timer runs until the next render. `KUKKA_LOG=debug` shows each step and
+  what GTK holds at that time (see "Debug log").
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
   drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
@@ -778,8 +783,10 @@ are counted for each pool. `<w>x<h>` is the size of the frames in device pixels.
 | Level | Line | Shows |
 |---|---|---|
 | `debug` | `trim timer fires: pane <id> <w>x<h>, dmabuf <true\|false>` | The trim timer of a pane ran (frontend) |
+| `debug` | `drop spare timer fires: pane <id> <w>x<h>, dmabuf <true\|false>` | The second timer of a pane ran, 30 s after its last render (frontend) |
 | `debug` | `dmabuf pool #<n> <w>x<h> trim: 4 buffers, 2 held [3, 4], current 4 held, 1 free, 3 remain` | What one trim found and kept. It shows also when the trim drops nothing |
-| `debug` | `dmabuf pool #<n> <w>x<h> grows to <k> buffers`, `... shrinks to <k> buffers` | The pool made or dropped a buffer |
+| `debug` | `dmabuf pool #<n> <w>x<h> drop spare: 2 buffers, 1 held [6], current 6 held, 1 free, 1 remain` | What the second step found and kept. It shows also when it drops nothing |
+| `debug` | `dmabuf pool #<n> <w>x<h> grows to <k> buffers, created in <t> ms`, `... shrinks to <k> buffers` | The pool made or dropped a buffer. `<t>` is the time to create the buffer (allocate and export) |
 | `warn` | `dmabuf pool #<n> <w>x<h>: all dmabufs in use, overwriting one GTK may still show` | GTK holds all buffers |
 | `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: renders into <id>, held [...], <k> buffers` | One line for each frame |
 | `trace` | `GTK releases dmabuf <id> (<w>x<h>)` | GTK called the release callback of a texture (frontend) |
@@ -795,8 +802,9 @@ Lines about the texture path of a new pane renderer:
 
 "Held" buffers are the buffers that GTK did not release. GTK releases a texture when the
 compositor sends `wl_buffer.release` for it. The trim keeps the held buffers, the current
-frame and one spare. Thus, if a trim line shows `4 remain` with 3 or 4 held, GTK or the
-compositor keeps the old frames. If no trim line shows for a pane, its timer did not run.
+frame and one spare. The drop spare step keeps the held buffers and the current frame. Thus,
+if a trim line shows `4 remain` with 3 or 4 held, GTK or the compositor keeps the old
+frames. If no trim line shows for a pane, its timer did not run.
 
 The installed Flatpak:
 

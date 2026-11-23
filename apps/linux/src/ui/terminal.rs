@@ -3,9 +3,10 @@
 //!
 //! Redraws are frame-clock driven: the core's pane notification calls `queue_frame`, which
 //! installs a one-shot tick callback; the tick fills the pane's `Frame`, renders it and swaps
-//! the texture. An idle terminal costs nothing: once, `TRIM_DELAY_MS` after its last frame,
-//! a pane trims its renderer, and then no timer runs. Panes sit inside a
-//! `GtkGraphicsOffload`, so dmabuf textures can go straight to a compositor subsurface.
+//! the texture. An idle terminal costs nothing: `TRIM_DELAY_MS` after its last frame a pane
+//! trims its renderer, `DROP_SPARE_DELAY_MS` after it the pane drops the spare dmabuf, and
+//! then no timer runs. Panes sit inside a `GtkGraphicsOffload`, so dmabuf textures can go
+//! straight to a compositor subsurface.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -35,6 +36,11 @@ const BLINK_INTERVAL_MS: u64 = 600;
 /// frame is held; a pause in typing shorter than this trims nothing.
 const TRIM_DELAY_MS: u64 = 1000;
 
+/// A pane that has not rendered for this long drops its spare dmabuf too
+/// (`PaneRenderer::drop_spare`), so it keeps only the frame GTK shows. Its next frame creates
+/// a buffer again: about 1 ms more for a 4010x3236 pane on radv.
+const DROP_SPARE_DELAY_MS: u64 = 30_000;
+
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 mod imp {
@@ -61,7 +67,7 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
-        /// Runs `TRIM_DELAY_MS` after the last render.
+        /// Runs `TRIM_DELAY_MS`, then `DROP_SPARE_DELAY_MS`, after the last render.
         pub trim: RefCell<Option<glib::SourceId>>,
         /// Renderer panics so far (see `recover_renderer`).
         pub renderer_failures: Cell<u32>,
@@ -684,15 +690,33 @@ impl TerminalWidget {
         changed
     }
 
-    /// Restarts the one-shot timer that trims the renderer once the pane stops rendering. It
-    /// holds the pane weakly and neither renders nor draws.
+    /// Restarts the one-shot timers that let go of renderer memory once the pane stops
+    /// rendering: the trim, then the spare dmabuf.
     fn schedule_trim(&self) {
+        self.after_idle(TRIM_DELAY_MS, "trim", |term, renderer| {
+            renderer.trim();
+            term.after_idle(
+                DROP_SPARE_DELAY_MS - TRIM_DELAY_MS,
+                "drop spare",
+                |_, renderer| renderer.drop_spare(),
+            );
+        });
+    }
+
+    /// Runs `step` on the renderer `delay_ms` from now, in place of the step that is pending.
+    /// The timer holds the pane weakly and neither renders nor draws.
+    fn after_idle(
+        &self,
+        delay_ms: u64,
+        name: &'static str,
+        step: impl FnOnce(&Self, &mut PaneRenderer) + 'static,
+    ) {
         let imp = self.imp();
         if let Some(source) = imp.trim.take() {
             source.remove();
         }
         let source = glib::timeout_add_local_once(
-            std::time::Duration::from_millis(TRIM_DELAY_MS),
+            std::time::Duration::from_millis(delay_ms),
             glib::clone!(
                 #[weak(rename_to = term)]
                 self,
@@ -702,11 +726,11 @@ impl TerminalWidget {
                     if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
                         let (width, height) = imp.size_px.get();
                         log::debug!(
-                            "trim timer fires: pane {} {width}x{height}, dmabuf {}",
+                            "{name} timer fires: pane {} {width}x{height}, dmabuf {}",
                             imp.pane.get().map_or(0, PaneId::get),
                             renderer.is_dmabuf()
                         );
-                        renderer.trim();
+                        step(&term, renderer);
                     }
                 }
             ),

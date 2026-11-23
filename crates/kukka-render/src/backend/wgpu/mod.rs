@@ -339,6 +339,13 @@ impl Backend for WgpuBackend {
         }
     }
 
+    fn drop_spare(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Output::Dmabuf(exporter) = &mut self.output {
+            exporter.drop_spare();
+        }
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         let size = (
             width.min(self.max_texture_size),

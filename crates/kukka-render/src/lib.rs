@@ -543,6 +543,14 @@ impl Renderer {
         self.backend.trim();
     }
 
+    /// Lets go of the spare dmabuf that [`trim`](Self::trim) keeps, for a pane idle for long:
+    /// only the buffers GTK holds and the current frame stay (call `release_dmabuf` for what
+    /// GTK released first). The next frame creates a buffer again. Other targets have no
+    /// spare.
+    pub fn drop_spare(&mut self) {
+        self.backend.drop_spare();
+    }
+
     /// GPU memory in use, bytes, for diagnostics.
     pub fn gpu_memory(&self) -> GpuMemory {
         let atlas = self
