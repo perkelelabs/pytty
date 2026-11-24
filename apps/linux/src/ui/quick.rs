@@ -7,7 +7,9 @@
 //!   every new window itself (Mutter: on the screen with the pointer), so kukka sets only
 //!   the size for `position`, or full screen.
 //!
-//! On the first two it slides in and out from its edge over `animation_ms` ([`Slide`]).
+//! On the first two it slides in and out from its edge over `animation_ms` ([`Slide`]); with
+//! 0 it shows and hides at once. On GNOME the GNOME Shell extension (`gnome_extension`)
+//! places the window, and with 0 it turns GNOME's own animation off for it.
 //! [`Desktop::note`] gives the preferences one sentence for each option that has no effect
 //! here. The window has no title bar on each desktop: it is a panel, not a document window.
 
@@ -76,9 +78,10 @@ impl Desktop {
     /// window. Short, so that the value of a drop-down row stays in view beside it.
     pub fn note(self, key: &str, extension: bool) -> Option<&'static str> {
         use Desktop::*;
-        // GNOME's own open animation stays: the extension cannot slide the window.
-        if extension && self.uses_extension() && key != "animation_ms" {
-            return None;
+        // The extension places the window. It does not slide it: GNOME animates it, and
+        // with Off (0) the extension turns GNOME's animation off for it.
+        if extension && self.uses_extension() {
+            return (key == "animation_ms").then_some("GNOME animates it unless it is Off.");
         }
         Some(match (self, key) {
             (Gnome, "position") => "GNOME chooses the place; this sets the shape.",
@@ -826,21 +829,25 @@ mod tests {
             ["position", "screen", "animation_ms", "all_workspaces"]
         );
         assert_eq!(noted(Desktop::LayerShell), ["screen", "all_workspaces"]);
-        // With the GNOME Shell extension every option but the animation works on GNOME;
-        // the extension changes nothing elsewhere.
+        // With the GNOME Shell extension every option works on GNOME; the animation is
+        // GNOME's, unless it is Off. The extension changes nothing elsewhere.
         let with_extension: Vec<&str> = keys
             .into_iter()
             .filter(|key| Desktop::Gnome.note(key, true).is_some())
             .collect();
         assert_eq!(with_extension, ["animation_ms"]);
         assert_eq!(
+            Desktop::Gnome.note("animation_ms", true),
+            Some("GNOME animates it unless it is Off.")
+        );
+        assert_eq!(
             Desktop::LayerShell.note("screen", true),
             Desktop::LayerShell.note("screen", false)
         );
         // One short sentence each, in words a user knows.
         for desktop in [Desktop::Gnome, Desktop::OtherWayland, Desktop::LayerShell] {
-            for key in keys {
-                if let Some(note) = desktop.note(key, false) {
+            for (key, extension) in keys.into_iter().flat_map(|key| [(key, false), (key, true)]) {
+                if let Some(note) = desktop.note(key, extension) {
                     assert!(
                         note.ends_with('.') && note.matches(". ").count() == 0,
                         "{note}"

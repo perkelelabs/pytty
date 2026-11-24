@@ -1,5 +1,6 @@
 // kukka Hotkey Window: puts the hotkey window of the kukka terminal where kukka's
-// preferences say ([hotkey] position, screen, size, all_workspaces). GNOME
+// preferences say ([hotkey] position, screen, size, all_workspaces), and with
+// animation_ms = 0 shows and hides it with no animation. GNOME
 // places every new window itself, and an application cannot move its own window on Wayland.
 //
 // kukka serves the object /dev/kukka/Kukka/QuickTerminal on its bus name dev.kukka.Kukka
@@ -218,10 +219,28 @@ class Placer {
         this._window = window;
         this._windowSignals = [
             window.connect('unmanaged', () => this._guard(() => this._release())),
-            // Leaving full screen restores the frame from before: place it again.
-            window.connect('notify::fullscreen', () => this._guard(() => this._place())),
+            // Leaving full screen restores the frame from before: place it again. The change
+            // of full screen used up a skipped effect (GNOME's size change animation).
+            window.connect('notify::fullscreen', () => this._guard(() => {
+                this._place();
+                this._skipEffect();
+            })),
+            // The window goes (kukka hides it): just before GNOME's close animation.
+            window.connect('unmanaging', () => this._guard(() => this._skipEffect())),
         ];
         this._place();
+        this._skipEffect();
+    }
+
+    /**
+     * With `animation_ms` 0 the window shows and hides at once: GNOME skips its next
+     * animation of the window (the open animation after _adopt, the close animation after
+     * `unmanaging`). With more than 0, GNOME's own animations play.
+     */
+    _skipEffect() {
+        const actor = this._window?.get_compositor_private();
+        if (actor && this._placement?.animation_ms === 0)
+            Main.wm.skipNextEffect(actor);
     }
 
     _release() {

@@ -20,7 +20,7 @@ prefs hotkey
 prefs-subtitle row GNOME Shell Extension: The extension places the window.
 prefs-shows no-position-note Position != GNOME chooses
 prefs-shows no-screen-note Screen != No effect
-prefs-subtitle animation-note Animation (ms): No effect: GNOME has its own animation.
+prefs-subtitle animation-note Animation (ms): GNOME animates it unless it is Off.
 shot prefs
 prefs-choose Position=Left
 exec /src/docker/quick-frame.sh extension-gnome left '0,32 640x968'
