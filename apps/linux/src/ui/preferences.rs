@@ -779,7 +779,7 @@ fn add_pages(
                 },
             };
             if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
-                super::quick::show_note(row, &option.key, &option.help);
+                super::quick::adapt_row(row, &option.key, &option.help);
             }
             group.add(&row);
             if option.kind == OptionKind::Profile

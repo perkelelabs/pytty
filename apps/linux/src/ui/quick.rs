@@ -99,13 +99,19 @@ impl Desktop {
     }
 }
 
-/// Shows the note of `[hotkey]` option `key` (`hotkey.position`...) under `help` in its
-/// preferences row, and keeps it current while the GNOME Shell extension comes and goes.
-pub fn show_note(row: &adw::ActionRow, key: &str, help: &str) {
+/// Adapts the preferences row of `[hotkey]` option `key` (`hotkey.position`...) to this
+/// desktop: "Off" for an animation of 0, and the note under `help`, kept current while the
+/// GNOME Shell extension comes and goes.
+pub fn adapt_row(row: &adw::ActionRow, key: &str, help: &str) {
     let desktop = Desktop::current();
     let Some(key) = key.strip_prefix("hotkey.") else {
         return;
     };
+    if key == "animation_ms"
+        && let Some(row) = row.downcast_ref::<adw::SpinRow>()
+    {
+        show_off(row);
+    }
     if desktop.note(key, false).is_none() {
         return;
     }
@@ -127,6 +133,28 @@ pub fn show_note(row: &adw::ActionRow, key: &str, help: &str) {
             }
         });
     }
+}
+
+/// The Animation row shows 0 as "Off": the window shows and hides at once. It takes "Off"
+/// back as 0.
+fn show_off(row: &adw::SpinRow) {
+    // A spin row made with a range takes only digits; the text goes to its spin button.
+    fn output(row: &adw::SpinRow) -> bool {
+        let field = row.delegate().filter(|_| row.value() == 0.0);
+        if let Some(field) = &field {
+            field.set_text("Off");
+        }
+        field.is_some()
+    }
+    row.set_numeric(false);
+    row.connect_output(output);
+    row.connect_input(|row| {
+        row.text()
+            .trim()
+            .eq_ignore_ascii_case("off")
+            .then_some(Ok(0.0))
+    });
+    output(row);
 }
 
 /// A rectangle in logical pixels (GDK application pixels).

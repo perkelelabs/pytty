@@ -151,7 +151,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
 | `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
 | `size` | integer, 10 to 100 | `40` | Percent of the screen it covers (height for top and bottom, width for left and right). |
-| `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 appears instantly. |
+| `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 turns it off: it shows and hides at once. |
 | `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
 | `profile` | profile name | unset | Profile that the hotkey window uses. None: the default profile. |

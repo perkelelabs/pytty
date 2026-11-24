@@ -334,7 +334,7 @@ section! {
         screen: HotkeyScreen = HotkeyScreen::Pointer, "Screen";
         /// Percent of the screen it covers (height for top and bottom, width for left and right).
         size: u8 = 40, "Size (%)", int(10, 100);
-        /// Slide animation length in milliseconds; 0 appears instantly.
+        /// Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.
         animation_ms: u32 = 150, "Animation (ms)", int(0, 1000);
         /// Hide it when another window gets focus.
         hide_on_focus_loss: bool = true, "Hide on focus loss";
