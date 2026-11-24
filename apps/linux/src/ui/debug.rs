@@ -10,6 +10,7 @@
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
 //! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
+//! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
@@ -345,6 +346,37 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     None => "no pane".into(),
                 };
                 check(screenshot, what, ok(&state), &detail);
+            }
+            "timestamp-marks" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
+                let on = want != "off";
+                // (repeat marks on, rows that repeat the time of the row above).
+                let marks = || {
+                    let t = win.focused_terminal()?;
+                    let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
+                    let frame = imp.frame.borrow();
+                    let stamps = frame.timestamps.as_ref()?;
+                    let repeats = stamps
+                        .rows
+                        .windows(2)
+                        .filter(|pair| {
+                            pair[0].row + 1 == pair[1].row && pair[0].text == pair[1].text
+                        })
+                        .count();
+                    Some((stamps.repeat_mark, repeats))
+                };
+                // Marks on with rows to mark, or marks off.
+                let ok = |marks: Option<(bool, usize)>| {
+                    marks.is_some_and(|(mark, repeats)| mark == on && (!on || repeats > 0))
+                };
+                let start = Instant::now();
+                while !ok(marks()) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let detail = marks().map_or("no timestamps".into(), |(mark, repeats)| {
+                    format!("repeat_mark={mark}, {repeats} rows repeat the time above")
+                });
+                check(screenshot, what, ok(marks()), &detail);
             }
             "windows" => {
                 for w in app.kukka_windows() {
