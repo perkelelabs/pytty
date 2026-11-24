@@ -384,8 +384,9 @@ Times show only on the normal screen. A full-screen program, for example vim, le
 terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
 so its lines get no times: while it runs, the pane shows none and the program gets the
 whole width. The lines before and after it keep their times. A pane narrower than 20
-columns and the panes of tmux windows (tmux control mode) show no times. Shell integration
-is not necessary. Lines restored from the last session (`restore.contents`) have no time,
+columns shows no times. The panes of tmux windows (tmux control mode) show none either:
+tmux sets their size, so no room is free for the column. Shell integration is not
+necessary. Lines restored from the last session (`restore.contents`) have no time,
 because kukka does not know when they were written.
 
 A new window has the configured size (Columns and Rows in the preferences, `window.columns`
