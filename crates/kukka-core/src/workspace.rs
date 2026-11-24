@@ -2592,9 +2592,14 @@ mod tests {
         assert!(ws.perform(Action::NewTab, first).unwrap());
         let second = ws.focused_pane(window).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while ws.busy_panes(PaneScope::All) != [first, second] {
+        // `seen` before the check, and the check after `poll_events` (which lets each pane
+        // notify again): a pane that becomes busy after the check notifies after `seen`.
+        loop {
             let seen = signal.count();
             ws.poll_events();
+            if ws.busy_panes(PaneScope::All) == [first, second] {
+                break;
+            }
             signal.wait_past(seen, deadline);
         }
         let tabs = ws.snapshot(window).unwrap().tabs;
