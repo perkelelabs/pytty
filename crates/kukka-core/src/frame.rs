@@ -34,6 +34,8 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) broadcast: bool,
     /// While timestamps are shown: (viewport row, local time) for rows with a time.
     pub(crate) timestamps: Option<&'a [(u16, String)]>,
+    /// Rows that repeat the time above get a mark.
+    pub(crate) repeat_mark: bool,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -215,6 +217,7 @@ pub(crate) fn fill(
     };
     let timestamps = inputs.timestamps.map(|rows| Timestamps {
         color: colors.foreground.over(colors.background, TIMESTAMP_ALPHA),
+        repeat_mark: inputs.repeat_mark,
         rows: rows
             .iter()
             .filter(|(row, _)| has_text(*row))

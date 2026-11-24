@@ -188,6 +188,10 @@ section! {
         /// terminal is 10 columns narrower. No times show while a full-screen program (vim,
         /// less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane.
         timestamps: bool = false, "Timestamps";
+        /// With timestamps: a line printed in the same second as the line above it shows two
+        /// thin vertical lines (a ditto mark) in place of the same time, so you see where a
+        /// burst of output ends. Off: such lines show nothing.
+        timestamp_repeat_mark: bool = true, "Timestamp repeat mark";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
         /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell.
@@ -1162,6 +1166,7 @@ impl Config {
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
             timestamps: self.timestamps(profile),
+            timestamp_repeat_mark: terminal.timestamp_repeat_mark,
             triggers: Arc::from(self.triggers_for(profile)),
         }
     }

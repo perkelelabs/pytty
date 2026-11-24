@@ -2097,6 +2097,9 @@ impl Workspace {
                         .set_triggers(Arc::from(self.config.triggers_for(profile)));
                     state.session.set_downloads(downloads);
                     state.session.set_visual_bell(visual_bell);
+                    state
+                        .session
+                        .set_timestamp_repeat_mark(self.config.terminal.timestamp_repeat_mark);
                     state.session.set_clipboard_read(clipboard_read);
                     state.session.set_clipboard_write(clipboard_write);
                     // Only fails on engine allocation errors; the old budget stays then.

@@ -44,6 +44,8 @@
 # cursor_blink = false
 # cursor_guide = false       # highlight the cursor's row
 # timestamps = false          # when each line was printed; none in full-screen programs
+# timestamp_repeat_mark = true  # two thin lines on a line with the same time as the one
+#                             # above, in place of the time
 # option_as_alt = "none"      # macOS: none, left, right, both
 # close_on_exit = true        # close a pane when its program ends; not when it ends
 #                             # in 3 s, before you type: the pane tells why

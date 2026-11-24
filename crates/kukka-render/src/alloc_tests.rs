@@ -256,6 +256,7 @@ fn typing_with_overlays_timestamps_and_a_badge_allocates_nothing() {
     });
     frame.timestamps = Some(Timestamps {
         color: Rgb::new(0x80, 0x80, 0x80),
+        repeat_mark: true,
         rows: (0..ROWS)
             .map(|row| RowTimestamp {
                 row,

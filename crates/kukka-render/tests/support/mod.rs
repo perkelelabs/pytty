@@ -502,12 +502,30 @@ pub fn broadcast_scene() -> Frame {
 }
 
 /// Row timestamps in their column right of the grid (dark theme). Rows 1 and 4 are full to
-/// the last column and keep all of it. Rows 1 and 4 have the time of the row above and show
-/// none; row 6 has row 4's but after a gap, so it shows its own. Times of an older day, of
-/// the past week and of today.
+/// the last column and keep all of it. Row 1 has the time of row 0, and rows 4 to 6 that of
+/// row 3: they show a repeat mark. Row 8 has row 6's time but after a gap, so it shows its
+/// own. Times of an older day, of the past week and of today.
 pub fn timestamps_scene() -> Frame {
     use theme::*;
-    timestamps_scene_in(FG, BG, COMMENT)
+    timestamps_scene_in(FG, BG, COMMENT, true)
+}
+
+/// [`timestamps_scene`] on a light background.
+pub fn timestamps_light_scene() -> Frame {
+    use theme::*;
+    timestamps_scene_in(INK, PAPER, INK.over(PAPER, 0x99), true)
+}
+
+/// [`timestamps_scene`] without repeat marks: the repeated rows show nothing.
+pub fn timestamps_no_mark_scene() -> Frame {
+    use theme::*;
+    timestamps_scene_in(FG, BG, COMMENT, false)
+}
+
+/// [`timestamps_light_scene`] without repeat marks.
+pub fn timestamps_light_no_mark_scene() -> Frame {
+    use theme::*;
+    timestamps_scene_in(INK, PAPER, INK.over(PAPER, 0x99), false)
 }
 
 /// The columns of the pane that `frame` fills: its grid, and the timestamp column while it
@@ -521,21 +539,17 @@ pub fn pane_cols(frame: &Frame) -> u16 {
     frame.cols + column
 }
 
-/// [`timestamps_scene`] on a light background.
-pub fn timestamps_light_scene() -> Frame {
-    use theme::*;
-    timestamps_scene_in(INK, PAPER, INK.over(PAPER, 0x99))
-}
-
-fn timestamps_scene_in(fg: Rgb, bg: Rgb, dimmed: Rgb) -> Frame {
-    let mut b = FrameBuilder::with_colors(32, 7, fg, bg);
+fn timestamps_scene_in(fg: Rgb, bg: Rgb, dimmed: Rgb, repeat_mark: bool) -> Frame {
+    let mut b = FrameBuilder::with_colors(32, 9, fg, bg);
     b.put_fg(0, 0, "$ ls", fg);
     b.put_fg(1, 0, "Cargo.toml  README.md  crates/ x", fg);
     b.put_fg(2, 0, "$ make", fg);
     b.put_fg(3, 0, "compiling kukka-render v0.1.0", fg);
     b.put_fg(4, 0, "compiling kukka-text v0.1.0 done", fg);
-    b.put_fg(6, 0, "$ ", fg);
-    b.cursor(2, 6, CursorShape::Block);
+    b.put_fg(5, 0, "compiling kukka-core v0.1.0", fg);
+    b.put_fg(6, 0, "finished in 4.2 s", fg);
+    b.put_fg(8, 0, "$ ", fg);
+    b.cursor(2, 8, CursorShape::Block);
     let stamp = |row, text: &str| RowTimestamp {
         row,
         text: text.into(),
@@ -546,11 +560,14 @@ fn timestamps_scene_in(fg: Rgb, bg: Rgb, dimmed: Rgb) -> Frame {
         stamp(2, "Mon 14:03"),
         stamp(3, "14:03:56"),
         stamp(4, "14:03:56"),
+        stamp(5, "14:03:56"),
         stamp(6, "14:03:56"),
+        stamp(8, "14:03:56"),
     ];
     b.frame.timestamps = Some(Timestamps {
         color: dimmed,
         rows,
+        repeat_mark,
     });
     b.finish()
 }
@@ -559,6 +576,7 @@ fn timestamps_scene_in(fg: Rgb, bg: Rgb, dimmed: Rgb) -> Frame {
 pub fn burst_timestamps(rows: u16) -> Timestamps {
     Timestamps {
         color: theme::COMMENT,
+        repeat_mark: true,
         rows: (0..rows)
             .map(|row| RowTimestamp {
                 row,

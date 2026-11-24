@@ -226,3 +226,34 @@ fn a_switched_profile_brings_its_timestamps() {
     assert!(!shown(&ws, pane), "back to the option");
     assert_eq!(grid_cols(&ws, pane), WIDE);
 }
+
+/// `terminal.timestamp_repeat_mark` (on by default) reaches the frames of open panes at
+/// once, from the preferences and from an edit of the file, and new panes start with it.
+#[test]
+fn the_repeat_mark_option_applies_at_once() {
+    let text = format!("{SHELL}timestamps = true\n");
+    let dir = ConfigDir::new("timestamps-repeat-mark", &text);
+    let mut ws = load(&dir.path());
+    let window = ws.open_window(None).unwrap();
+    let first = ws.focused_pane(window).unwrap();
+    let mark = |ws: &Workspace, pane| {
+        let mut frame = Frame::default();
+        ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+        frame.timestamps.map(|t| t.repeat_mark)
+    };
+    assert_eq!(mark(&ws, first), Some(true), "on by default");
+
+    // The preferences' switch.
+    ws.set_config("terminal.timestamp_repeat_mark", false)
+        .unwrap();
+    assert_eq!(mark(&ws, first), Some(false));
+    assert!(ws.perform_id("split:right", first).unwrap());
+    let second = ws.focused_pane(window).unwrap();
+    assert_eq!(mark(&ws, second), Some(false), "a new pane starts without");
+
+    // An edit of the file.
+    std::fs::write(dir.path(), format!("{text}timestamp_repeat_mark = true\n")).unwrap();
+    assert!(ws.reload_config());
+    assert_eq!(mark(&ws, first), Some(true));
+    assert_eq!(mark(&ws, second), Some(true));
+}

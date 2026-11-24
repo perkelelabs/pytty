@@ -313,10 +313,12 @@ impl Grid {
 
     /// Row timestamps in the timestamp column right of the grid ([`TIMESTAMP_COLUMNS`]
     /// wide): right-aligned, on their row's baseline, at [`timestamp_percent`] of the font
-    /// size. A row with the same time as the row right above it gets none.
+    /// size. A row with the same time as the row right above it gets no time: with
+    /// `repeat_mark`, a ditto mark under the middle of a time of day.
     pub fn timestamp_quads(
         &mut self,
         frame: &Frame,
+        scale_factor: f32,
         fonts: &mut Fonts,
         atlas: &mut GlyphAtlas,
         out: &mut Vec<Quad>,
@@ -327,12 +329,22 @@ impl Grid {
         let percent = timestamp_percent(fonts.config());
         let m = *fonts.metrics();
         let right = (i32::from(self.cols) + i32::from(TIMESTAMP_COLUMNS)) * m.cell_width as i32;
+        // Under the middle of a time of day ("14:03:59", the usual time), right-aligned like
+        // the times; nearer the edge of the pane the marks of a burst look like a scrollbar.
+        let mark_center = right - 4 * (m.cell_width as i32 * i32::from(percent) / 100);
         let mut above: Option<&RowTimestamp> = None;
         for stamp in &timestamps.rows {
             let repeat =
                 above.is_some_and(|above| above.row + 1 == stamp.row && above.text == stamp.text);
             above = Some(stamp);
-            if repeat || stamp.row as usize >= self.rows.len() {
+            if stamp.row as usize >= self.rows.len() {
+                continue;
+            }
+            if repeat {
+                if timestamps.repeat_mark {
+                    let row = (stamp.row, m.cell_height);
+                    repeat_mark(row, mark_center, scale_factor, timestamps.color, out);
+                }
                 continue;
             }
             let baseline = i32::from(stamp.row) * m.cell_height as i32 + m.baseline as i32;
@@ -816,6 +828,28 @@ fn glyph_at(glyph: AtlasGlyph, pen_x: i32, baseline: i32, fg: Rgb, bg: Rgb) -> Q
             AtlasKind::Color => quad_kind::COLOR,
         },
     }
+}
+
+/// How much of the time's colour the repeat mark takes over the background: solid lines
+/// look heavier than text of the same colour, and a burst should stay quiet.
+const REPEAT_MARK_ALPHA: u8 = 0x80;
+
+/// iTerm2's ditto mark on row `row` (index, height in px): two vertical lines the height of
+/// the row, one logical px wide and one apart in whole device px, centred on `center` px. The
+/// marks of consecutive rows join into two thin lines down the burst.
+fn repeat_mark(row: (u16, u32), center: i32, scale_factor: f32, color: Rgb, out: &mut Vec<Quad>) {
+    let px = (scale_factor.round() as i32).max(1);
+    let (y, height) = (i32::from(row.0) * row.1 as i32, row.1 as i32);
+    let left = center - px * 3 / 2;
+    out.push(solid(left, y, px, height, color, REPEAT_MARK_ALPHA));
+    out.push(solid(
+        left + 2 * px,
+        y,
+        px,
+        height,
+        color,
+        REPEAT_MARK_ALPHA,
+    ));
 }
 
 /// Timestamps' size in percent of the font size: 80 %, more for small fonts so that they

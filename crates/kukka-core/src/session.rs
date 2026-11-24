@@ -114,6 +114,8 @@ pub struct SessionConfig {
     pub visual_bell: bool,
     /// Show when rows were written from the start ([`Session::set_timestamps`]).
     pub timestamps: bool,
+    /// Mark the rows that repeat the time above ([`Session::set_timestamp_repeat_mark`]).
+    pub timestamp_repeat_mark: bool,
     /// Regexes matched against output, with actions ([`crate::triggers`]).
     pub triggers: Arc<[crate::config::Trigger]>,
 }
@@ -141,6 +143,7 @@ impl Default for SessionConfig {
             downloads: DownloadPolicy::Ask,
             visual_bell: false,
             timestamps: false,
+            timestamp_repeat_mark: true,
             triggers: Arc::from(Vec::new()),
         }
     }
@@ -422,6 +425,8 @@ struct Shared {
     broadcast: AtomicBool,
     /// Timestamps are shown beside the rows.
     timestamps: AtomicBool,
+    /// Rows that repeat the time above get a mark.
+    timestamp_repeat_mark: AtomicBool,
     /// When the last visual bell rang, while its flash fades.
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
@@ -489,6 +494,7 @@ impl Shared {
             copy_mode: AtomicBool::new(false),
             broadcast: AtomicBool::new(false),
             timestamps: AtomicBool::new(false),
+            timestamp_repeat_mark: AtomicBool::new(true),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
@@ -1097,6 +1103,14 @@ impl Session {
 
     pub fn timestamps(&self) -> bool {
         self.shared.timestamps.load(Ordering::Acquire)
+    }
+
+    /// Mark the rows that repeat the time of the row above (`terminal.timestamp_repeat_mark`;
+    /// [`kukka_frame::Timestamps::repeat_mark`]).
+    pub fn set_timestamp_repeat_mark(&self, on: bool) {
+        if self.shared.timestamp_repeat_mark.swap(on, Ordering::AcqRel) != on {
+            self.shared.mark_dirty();
+        }
     }
 
     /// When the visible rows were written, formatted in local time: (viewport row, text)
@@ -2085,6 +2099,7 @@ impl Session {
                 flash,
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
                 timestamps: timestamps.as_deref(),
+                repeat_mark: self.shared.timestamp_repeat_mark.load(Ordering::Acquire),
             },
         )?;
         if flash > 0.0 {
@@ -2613,6 +2628,9 @@ fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shar
     shared
         .timestamps
         .store(config.timestamps, Ordering::Release);
+    shared
+        .timestamp_repeat_mark
+        .store(config.timestamp_repeat_mark, Ordering::Release);
     shared
 }
 

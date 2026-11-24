@@ -76,6 +76,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor_blink` | bool | `false` | Blink the cursor. |
 | `cursor_guide` | bool | `false` | Highlight the cursor's row (colour: `colors.cursor_guide`). |
 | `timestamps` | bool | `false` | Show when each line was printed, in a column at the right of the pane: the terminal is 10 columns narrower. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
+| `timestamp_repeat_mark` | bool | `true` | With timestamps: a line printed in the same second as the line above it shows two thin vertical lines (a ditto mark) in place of the same time, so you see where a burst of output ends. Off: such lines show nothing. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
 | `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |

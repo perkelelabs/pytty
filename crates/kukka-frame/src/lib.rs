@@ -345,13 +345,16 @@ pub const TIMESTAMP_MAX_CHARS: usize = 10;
 
 /// Row times, drawn in the timestamp column right of the grid: right-aligned, on the row's
 /// baseline, smaller than the terminal text. A row showing the same time as the row right
-/// above it gets none drawn.
+/// above it gets no time drawn: a repeat mark with `repeat_mark`, else nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timestamps {
     /// Text colour (a dimmed foreground).
     pub color: Rgb,
     /// Rows with a time, top to bottom; rows never written are left out.
     pub rows: Vec<RowTimestamp>,
+    /// A row that repeats the time above gets a repeat mark (iTerm2's ditto mark: two thin
+    /// vertical lines the height of the row, under the end of the time).
+    pub repeat_mark: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

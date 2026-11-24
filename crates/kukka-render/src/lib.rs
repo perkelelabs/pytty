@@ -439,7 +439,7 @@ impl Renderer {
             }
             // Timestamps, in their column right of the grid.
             self.grid
-                .timestamp_quads(frame, fonts, atlas, &mut self.over);
+                .timestamp_quads(frame, self.scale_factor, fonts, atlas, &mut self.over);
             overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
             self.grid.preedit_quads(frame, fonts, atlas, &mut self.over);
             self.stats = FrameStats {

@@ -59,6 +59,11 @@ fn cases(cell: (u32, u32)) -> Vec<(&'static str, Frame)> {
         ("broadcast", support::broadcast_scene()),
         ("timestamps", support::timestamps_scene()),
         ("timestamps_light", support::timestamps_light_scene()),
+        ("timestamps_no_mark", support::timestamps_no_mark_scene()),
+        (
+            "timestamps_light_no_mark",
+            support::timestamps_light_no_mark_scene(),
+        ),
         (
             "background_cover",
             support::background_scene(40, ImageFit::Cover),
