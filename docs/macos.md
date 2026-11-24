@@ -87,9 +87,10 @@ config. The Swift side mirrors it and does platform work only:
   hotkey window.
 - **Profile menus.** The Shell menu has "New Window with Profile" and "New Tab with
   Profile" after New Tab at Start (`ProfileMenu.swift`). Each submenu is its own
-  `NSMenuDelegate`: `menuNeedsUpdate` lists the profiles of the config (`kukka_app_profiles`)
-  each time the menu opens, then "Manage Profiles…" (the Settings, Profiles tab), alone
-  without a profile. A name longer than 40 characters is cut with "…"; `&` and `_` show as
+  `NSMenuDelegate`: `menuNeedsUpdate` lists the profiles of the config (`Core.profiles()`,
+  `kukka_app_profiles`) each time the menu opens, then "Manage Profiles…", alone without a
+  profile: it shows the Settings and selects the Profiles tab (`SettingsModel.showProfiles`,
+  as "Manage Profiles…" under a profile option). A name longer than 40 characters is cut with "…"; `&` and `_` show as
   they are. An item calls `kukka_app_open_with_profile(app, "new_window" | "new_tab", key
   pane, name)`, the core method of the palette's profile items; with no terminal window it
   opens a window. There is no Dock menu.
@@ -205,7 +206,12 @@ config. The Swift side mirrors it and does platform work only:
   missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
   (choices, colour schemes filtered by light/dark, monospaced font families, profiles),
   colour well, shortcut recorder (Escape cancels, Delete clears; when the hotkey cannot be
-  registered, the reason shows under it), text field; lists and tables get "Edit in Config File". A
+  registered, the reason shows under it), text field. A list (`TEXT_LIST`: `terminal.command`,
+  the command of a profile, `font.fallback`) gets a field per item (`ListRow.swift`), titled
+  by the core (`kukka_list_item_title`: "Path to command", "Argument 1"), with a Remove
+  button each and an add button that says what it adds (`kukka_list_add_label`); the items
+  come from `kukka_list_items`, and the list is written as a TOML array when a field is
+  submitted or an item is removed. Colour lists and tables get "Edit in Config File". A
   profile option (`default_profile` on General, `hotkey.profile`) is a picker of the core's
   choices: "None", the profiles of the file, and a name that no profile has as
   "(Missing)", which writes nothing. Below it the core's note (when there is no profile or
@@ -217,8 +223,8 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_profile_delete_text`). Then the fields of the selected profile
   (`kukka_app_profile_options`) by group, each with the row of its kind (`OptionRow`) and
   "Reset" when the profile sets it; an empty text field shows "Not set: <general value>".
-  The command, the environment and the `when` rules of a profile are edited in the config
-  file on macOS. Every change goes
+  The command of a profile has the list rows; its environment and its `when` rules are
+  edited in the config file on macOS. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the

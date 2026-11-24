@@ -38,8 +38,8 @@ Preferences > Terminal > Command, "Path to command" is the program, for example
 `/bin/zsh`. "Add Argument" adds "Argument 1", "Argument 2" and so on, for example `-l`.
 Each argument goes to the program as it is: no shell splits it at its spaces, so put each
 argument in its own row. On Windows the Command field of the settings takes the items
-separated by commas (`pwsh.exe, -NoLogo`). In the file (also on macOS) this is
-`terminal.command = ["/bin/zsh", "-l"]`.
+separated by commas (`pwsh.exe, -NoLogo`). On macOS, Settings > Terminal > Command has
+the same rows as on Linux. In the file this is `terminal.command = ["/bin/zsh", "-l"]`.
 
 If kukka cannot start the program (for example, the path is wrong), the pane starts your
 login shell, and on macOS and Linux the banner tells why. If the program ends right after
@@ -180,8 +180,8 @@ a profile are in the config file on Windows.
 
 On macOS, Settings > Profiles has a picker of the profiles with "New Profile…",
 "Rename…", "Duplicate…" and "Delete…", and the settings of the selected profile. "Reset"
-removes a setting from the profile. The command, the environment variables and the
-automatic switching rules of a profile are in the config file on macOS.
+removes a setting from the profile. The environment variables and the automatic
+switching rules of a profile are in the config file on macOS.
 
 A profile is used in these places:
 
