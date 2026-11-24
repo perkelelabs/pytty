@@ -1,0 +1,300 @@
+// kukka Hotkey Window: puts the hotkey window of the kukka terminal where kukka's
+// preferences say ([hotkey] position, screen, size, all_workspaces). GNOME
+// places every new window itself, and an application cannot move its own window on Wayland.
+//
+// kukka serves the object /dev/kukka/Kukka/QuickTerminal on its bus name dev.kukka.Kukka
+// (docs/linux.md, "GNOME Shell extension"). The extension reads the placement from it, and
+// accepts a window only when its GTK application id, window object path and unique bus name
+// are the ones of that kukka. It never starts kukka and has no settings of its own.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+import {hotkeyFrame} from './frame.js';
+
+const BUS_NAME = 'dev.kukka.Kukka';
+const OBJECT_PATH = '/dev/kukka/Kukka/QuickTerminal';
+const INTERFACE = 'dev.kukka.Kukka.QuickTerminal';
+// The `Version` of the D-Bus contract that this extension understands.
+const CONTRACT = 1;
+// The version of this extension, which kukka compares with its own copy.
+const VERSION = 1;
+
+/** A rectangle of Mutter as a plain object. */
+function plain(rect) {
+    return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+}
+
+/** One connection to kukka: from the time the bus name has an owner to disable(). */
+class Placer {
+    constructor(log) {
+        this._log = log;
+        this._owner = null;
+        this._placement = null;
+        this._cancellable = null;
+        this._subscription = 0;
+        this._greeting = false;
+        this._greeted = false;
+        this._understood = false;
+        // Windows of kukka that wait for their object path: MetaWindow -> signal ids.
+        this._pending = new Map();
+        this._window = null;
+        this._windowSignals = [];
+
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, BUS_NAME,
+            Gio.BusNameWatcherFlags.NONE,
+            (_connection, _name, owner) => this._guard(() => this._appeared(owner)),
+            () => this._guard(() => this._vanished()));
+        this._displaySignals = [
+            global.display.connect('window-created',
+                (_display, window) => this._guard(() => this._examine(window))),
+            global.display.connect('workareas-changed', () => this._guard(() => this._place())),
+        ];
+        this._mapSignal = global.window_manager.connect('map',
+            (_wm, actor) => this._guard(() => this._mapped(actor)));
+        this._monitorsSignal = Main.layoutManager.connect('monitors-changed',
+            () => this._guard(() => this._place()));
+        for (const actor of global.get_window_actors())
+            this._examine(actor.meta_window);
+    }
+
+    destroy() {
+        if (this._owner)
+            this._call('Goodbye', null);
+        this._vanished();
+        Gio.bus_unwatch_name(this._watch);
+        for (const id of this._displaySignals)
+            global.display.disconnect(id);
+        global.window_manager.disconnect(this._mapSignal);
+        Main.layoutManager.disconnect(this._monitorsSignal);
+        for (const window of [...this._pending.keys()])
+            this._forget(window);
+        this._release();
+    }
+
+    /**
+     * Runs a handler of a signal or a reply; an error goes to the log, never further. A
+     * cancelled call (kukka left, or disable()) is no error.
+     */
+    _guard(handler) {
+        try {
+            handler();
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                this._log(e);
+        }
+    }
+
+    /**
+     * kukka runs. It serves the object only where it needs the extension (GNOME on
+     * Wayland); elsewhere, as on GNOME on X11, the extension stays idle and silent. kukka
+     * owns its bus name a moment before it serves the object, and then sends
+     * PlacementChanged once: the extension asks again on that signal.
+     */
+    _appeared(owner) {
+        this._vanished();
+        this._owner = owner;
+        this._cancellable = new Gio.Cancellable();
+        this._subscription = Gio.DBus.session.signal_subscribe(owner, INTERFACE,
+            'PlacementChanged', OBJECT_PATH, null, Gio.DBusSignalFlags.NONE,
+            (_c, _sender, _path, _iface, _signal, parameters) => this._guard(() => {
+                if (!this._greeted)
+                    this._greet();
+                else if (this._understood)
+                    this._update(parameters.recursiveUnpack()[0]);
+            }));
+        this._greet();
+    }
+
+    /** Reads the contract version, says Hello, and reads the placement. */
+    _greet() {
+        if (this._greeting)
+            return;
+        this._greeting = true;
+        Gio.DBus.session.call(this._owner, OBJECT_PATH, 'org.freedesktop.DBus.Properties', 'Get',
+            new GLib.Variant('(ss)', [INTERFACE, 'Version']), new GLib.VariantType('(v)'),
+            Gio.DBusCallFlags.NO_AUTO_START, -1, this._cancellable,
+            (connection, result) => this._guard(() => {
+                this._greeting = false;
+                let version;
+                try {
+                    [version] = connection.call_finish(result).deepUnpack();
+                } catch (e) {
+                    if (Gio.DBusError.is_remote_error(e))
+                        return;
+                    throw e;
+                }
+                this._greeted = true;
+                // kukka offers an update when this extension is older than its copy.
+                this._call('Hello', new GLib.Variant('(a{sv})', [{
+                    version: new GLib.Variant('u', VERSION),
+                    shell: new GLib.Variant('s', Config.PACKAGE_VERSION),
+                }]));
+                this._understood = version.unpack() === CONTRACT;
+                if (this._understood)
+                    this._fetch();
+            }));
+    }
+
+    _fetch() {
+        Gio.DBus.session.call(this._owner, OBJECT_PATH, INTERFACE, 'GetPlacement', null,
+            new GLib.VariantType('(a{sv})'), Gio.DBusCallFlags.NO_AUTO_START, -1,
+            this._cancellable,
+            (connection, result) => this._guard(() => {
+                const [placement] = connection.call_finish(result).recursiveUnpack();
+                this._update(placement);
+            }));
+    }
+
+    _vanished() {
+        this._cancellable?.cancel();
+        this._cancellable = null;
+        if (this._subscription)
+            Gio.DBus.session.signal_unsubscribe(this._subscription);
+        this._subscription = 0;
+        this._owner = null;
+        this._placement = null;
+        this._greeting = false;
+        this._greeted = false;
+        this._understood = false;
+        this._release();
+    }
+
+    /** A method call to kukka without a reply value; errors go to the log. */
+    _call(method, parameters) {
+        Gio.DBus.session.call(this._owner, OBJECT_PATH, INTERFACE, method, parameters, null,
+            Gio.DBusCallFlags.NO_AUTO_START, -1, null,
+            (connection, result) => this._guard(() => connection.call_finish(result)));
+    }
+
+    _update(placement) {
+        if (!this._owner)
+            return;
+        this._placement = placement;
+        for (const window of [...this._pending.keys()])
+            this._examine(window);
+        if (this._window && !this._accepts(this._window))
+            this._release();
+        this._place();
+    }
+
+    /** A new window, or one whose GTK properties came later. */
+    _examine(window) {
+        const appId = window.get_gtk_application_id();
+        if (this._accepts(window)) {
+            this._forget(window);
+            this._adopt(window);
+        } else if ((appId === null || appId === BUS_NAME) && !this._pending.has(window) &&
+                   window !== this._window) {
+            // GTK sends the D-Bus properties just after the window exists.
+            this._pending.set(window, [
+                window.connect('notify::gtk-window-object-path',
+                    () => this._guard(() => this._examine(window))),
+                window.connect('unmanaged', () => this._guard(() => this._forget(window))),
+            ]);
+        }
+    }
+
+    _forget(window) {
+        for (const id of this._pending.get(window) ?? [])
+            window.disconnect(id);
+        this._pending.delete(window);
+    }
+
+    _accepts(window) {
+        const path = this._placement?.window;
+        return Boolean(path) && this._owner !== null &&
+            window.get_gtk_application_id() === BUS_NAME &&
+            window.get_gtk_window_object_path() === path &&
+            window.get_gtk_unique_bus_name() === this._owner;
+    }
+
+    /** The hotkey window: size it now, so that its first frame has the right size. */
+    _adopt(window) {
+        this._release();
+        this._window = window;
+        this._windowSignals = [
+            window.connect('unmanaged', () => this._guard(() => this._release())),
+            // Leaving full screen restores the frame from before: place it again.
+            window.connect('notify::fullscreen', () => this._guard(() => this._place())),
+        ];
+        this._place();
+    }
+
+    _release() {
+        for (const id of this._windowSignals)
+            this._window?.disconnect(id);
+        this._windowSignals = [];
+        this._window = null;
+    }
+
+    /** The monitor of [hotkey] screen. */
+    _monitor() {
+        const display = global.display;
+        switch (this._placement.screen) {
+        case 'primary':
+            return display.get_primary_monitor();
+        case 'focused': {
+            const focus = display.focus_window;
+            return focus && focus !== this._window ? focus.get_monitor()
+                : this._window.get_monitor();
+        }
+        default:
+            return display.get_current_monitor();
+        }
+    }
+
+    /** Puts the hotkey window at its frame, above other windows. */
+    _place() {
+        const window = this._window;
+        const placement = this._placement;
+        if (!window || !placement)
+            return;
+        const monitor = this._monitor();
+        if (placement.all_workspaces)
+            window.stick();
+        else
+            window.unstick();
+        window.make_above();
+        // In full screen kukka asks for the state; the extension chooses the monitor.
+        if (placement.position === 'fullscreen' || window.is_fullscreen()) {
+            if (window.get_monitor() !== monitor)
+                window.move_to_monitor(monitor);
+            return;
+        }
+        const frame = hotkeyFrame(placement.position, placement.size,
+            plain(window.get_work_area_for_monitor(monitor)),
+            plain(global.display.get_monitor_geometry(monitor)));
+        // On another monitor first: Mutter keeps a new frame in the window's monitor.
+        if (window.get_monitor() !== monitor)
+            window.move_to_monitor(monitor);
+        window.move_resize_frame(false, frame.x, frame.y, frame.width, frame.height);
+    }
+
+    /**
+     * The window shows: put it in place and give it the focus. There is no slide: GNOME's
+     * own open animation ends with a reset of the window's transforms (windowManager.js,
+     * _mapWindowDone), which would cut a slide short.
+     */
+    _mapped(actor) {
+        const window = actor.meta_window;
+        if (window !== this._window)
+            return;
+        this._place();
+        Main.activateWindow(window);
+    }
+}
+
+export default class KukkaHotkeyWindow extends Extension {
+    enable() {
+        this._placer = new Placer(e => console.error(`${this.uuid}:`, e));
+    }
+
+    disable() {
+        this._placer?.destroy();
+        this._placer = null;
+    }
+}
