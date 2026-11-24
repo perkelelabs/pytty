@@ -60,7 +60,8 @@ final class ProfileMenu: NSMenu, NSMenuDelegate {
     @objc private func manage(_ sender: NSMenuItem) {
         let settings = AppDelegate.shared.settingsWindow
         settings.show()
-        settings.select(section: "profiles")
+        // The path of "Manage Profiles…" under a profile option of the Settings.
+        settings.model.showProfiles()
     }
 
     /// A long name cut short; AppKit shows `&` and `_` as they are.
