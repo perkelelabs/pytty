@@ -353,7 +353,7 @@ pub struct Timestamps {
     /// Rows with a time, top to bottom; rows never written are left out.
     pub rows: Vec<RowTimestamp>,
     /// A row that repeats the time above gets a repeat mark (iTerm2's ditto mark: two thin
-    /// vertical lines the height of the row, under the end of the time).
+    /// vertical lines the height of the row, under the middle of a time of day).
     pub repeat_mark: bool,
 }
 

@@ -282,7 +282,8 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
   the same time as the row right above it gets none, so a burst of output shows one time.
   With `Timestamps::repeat_mark` it gets iTerm2's ditto mark instead: two vertical lines in
   the time's colour, the height of the row, each one logical px wide (rounded to whole
-  device px, at least 1) and one apart, centred under the last character of the times.
+  device px, at least 1) and one apart, at half the alpha of that colour, centred 4 small
+  cells from the right edge (under the middle of a time of day such as `14:03:59`).
   The marks of consecutive rows join into two thin lines down the burst.
 - Broadcast input (`Frame::broadcast`): diagonal red stripes over the whole pane, padding
   included, under highlights, the cursor and the text (iTerm2 stripes such panes red). Each
