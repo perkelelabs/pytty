@@ -191,9 +191,10 @@ A profile is used in these places:
   "None" uses the default profile. Another profile here applies at once to the open tabs of
   the hotkey window that used the old one (their programs keep running).
 - The menu: "New Window with Profile" and "New Tab with Profile" list the profiles, and
-  "Manage Profiles" opens the Profiles page. On Linux they are in the main menu (the button
-  with three lines); on Windows in the window menu (Alt+Space, or a right-click on the tab
-  strip), and a right-click on the new-tab button (+) lists the profiles for a new tab.
+  "Manage Profiles" opens the Profiles page. On macOS they are in the Shell menu; on Linux
+  in the main menu (the button with three lines); on Windows in the window menu
+  (Alt+Space, or a right-click on the tab strip), and a right-click on the new-tab button
+  (+) lists the profiles for a new tab.
 - The command palette lists each profile: select one to open a new tab with it.
 - The rules of a profile switch a pane to it automatically.
 

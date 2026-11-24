@@ -85,6 +85,14 @@ config. The Swift side mirrors it and does platform work only:
   configured and the core does the layout-aware matching. Pure macOS items stay native:
   Services, Hide, Minimize, Zoom, Show Tab Bar / All Tabs, Secure Keyboard Entry, the
   hotkey window.
+- **Profile menus.** The Shell menu has "New Window with Profile" and "New Tab with
+  Profile" after New Tab at Start (`ProfileMenu.swift`). Each submenu is its own
+  `NSMenuDelegate`: `menuNeedsUpdate` lists the profiles of the config (`kukka_app_profiles`)
+  each time the menu opens, then "Manage Profiles…" (the Settings, Profiles tab), alone
+  without a profile. A name longer than 40 characters is cut with "…"; `&` and `_` show as
+  they are. An item calls `kukka_app_open_with_profile(app, "new_window" | "new_tab", key
+  pane, name)`, the core method of the palette's profile items; with no terminal window it
+  opens a window. There is no Dock menu.
 
 ## TerminalView
 
