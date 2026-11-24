@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kukka_core::frame_types::TIMESTAMP_COLUMNS;
-use kukka_core::{Action, Config, Frame, Notify, PaneId, SpawnOptions, Workspace, WorkspaceEvent};
+use kukka_core::{
+    Action, Config, ConfigValue, Frame, Notify, PaneId, SpawnOptions, Workspace, WorkspaceEvent,
+};
 
 const SHELL: &str = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
 
@@ -143,6 +145,37 @@ fn a_profile_value_wins_over_the_option() {
     assert!(ws.reload_config());
     assert!(shown(&ws, quiet));
     assert_eq!(grid_cols(&ws, quiet), NARROW);
+}
+
+/// The Profiles page writes `profiles.<name>.timestamps`: on, off, and "Not set" (the
+/// option applies). The grid follows each time.
+#[test]
+fn the_profiles_page_value_moves_the_grid() {
+    let dir = ConfigDir::new(
+        "timestamps-profile-page",
+        &format!("{SHELL}[profiles.work]\n"),
+    );
+    let mut ws = load(&dir.path());
+    let window = ws.open_window(None).unwrap();
+    let plain = ws.focused_pane(window).unwrap();
+    let spawn = SpawnOptions {
+        profile: Some("work".into()),
+        ..SpawnOptions::default()
+    };
+    assert!(ws.perform_with(Action::NewTab, plain, &spawn).unwrap());
+    let work = ws.focused_pane(window).unwrap();
+
+    ws.set_config("profiles.work.timestamps", true).unwrap();
+    assert_eq!(grid_cols(&ws, work), NARROW);
+    assert_eq!(grid_cols(&ws, plain), WIDE, "only the panes of the profile");
+    ws.set_config("terminal.timestamps", true).unwrap();
+    ws.set_config("profiles.work.timestamps", false).unwrap();
+    assert_eq!(grid_cols(&ws, work), WIDE);
+    assert_eq!(grid_cols(&ws, plain), NARROW);
+    ws.set_config("profiles.work.timestamps", ConfigValue::Unset)
+        .unwrap();
+    assert!(shown(&ws, work), "not set: the option applies");
+    assert_eq!(grid_cols(&ws, work), NARROW);
 }
 
 #[test]

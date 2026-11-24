@@ -9,7 +9,7 @@
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
-//! | `timestamps <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
+//! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
@@ -299,12 +299,16 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
                 }
             }
-            "timestamps" => {
+            "timestamps" | "timestamps-quick" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
                 let on = want != "off";
                 // (rows with a time, frame columns, pane columns) of the last frame.
                 let state = || {
-                    let t = win.focused_terminal()?;
+                    let t = if step == "timestamps-quick" {
+                        app.quick_window()?.focused_terminal()?
+                    } else {
+                        win.focused_terminal()?
+                    };
                     let (rows, cols) = {
                         let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
                         let frame = imp.frame.borrow();
