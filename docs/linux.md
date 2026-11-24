@@ -78,10 +78,10 @@ AdwWindow "Preferences"                       one at a time; the action presents
     AdwNavigationSplitView                     collapses below 600sp (breakpoint)
       sidebar: AdwToolbarView                  header with a search toggle, GtkSearchBar
         AdwViewSwitcherSidebar                 the pages of the AdwViewStack; page mode when collapsed
-      content: AdwNavigationView               scheme pages are pushed here
+      content: AdwNavigationView               scheme and profile pages are pushed here
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
-          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Hotkey Window,
-                                               Keyboard Shortcuts, Other
+          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Profiles,
+                                               Hotkey Window, Keyboard Shortcuts, Other
 ```
 
 Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
@@ -89,9 +89,10 @@ the search entry (also when the search is open). Its shortcut controller on the 
 runs in the bubble phase: a text field does not use Ctrl+F, so the key comes through from
 an entry row, and the shortcut recorder dialog takes keys in the capture phase first.
 Typing in an entry row stays in the row (the search bar captures keys only when the focus
-is not in a text field). Escape in Preferences closes the search first (also when the
-focus is not in the search entry), then goes back from a scheme page, then closes the
-window.
+is not in a text field). The results are on the root page of the content side: when the
+search gets text, a scheme or profile page that is open goes back to it. Escape in
+Preferences closes the search first (also when the focus is not in the search entry), then
+goes back from a scheme or profile page, then closes the window.
 
 Search in Preferences finds the option rows and the rows of the Keyboard Shortcuts page by
 title, page and section. A click on a result (`Prefs::reveal`) closes the search, shows the

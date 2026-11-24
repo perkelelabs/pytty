@@ -374,6 +374,8 @@ impl Prefs {
                 #[weak]
                 root,
                 #[weak]
+                content,
+                #[weak]
                 stack,
                 #[weak]
                 split,
@@ -391,6 +393,8 @@ impl Prefs {
                     };
                     root.set_title(title.as_deref().unwrap_or_default());
                     if searching {
+                        // The results are on the root page, under a scheme or profile page.
+                        content.pop_to_page(&root);
                         split.set_show_content(true);
                     }
                 }
