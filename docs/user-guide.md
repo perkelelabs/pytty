@@ -366,9 +366,13 @@ and leaves copy mode, Escape or `q` leaves without copying.
 
 ## Timestamps
 
-kukka can show when each line was written, at the right end of the line: the time of day
-for today's lines, with the weekday or the date for older ones. Times are kept all along,
-so turning them on shows them for earlier output too.
+kukka can show when each line was written, in a column at the right of the pane: the time
+of day for today's lines (`14:03:59`), the weekday and the minute for the past week
+(`Mon 14:03`), and the date before that (`2026-10-12`). The times are smaller and dimmer
+than the text and never cover it: while they show, the pane gives 10 columns to them, so
+the terminal is 10 columns narrower and the program in it gets the new size. A burst of
+output shows its time once, on its first line. Times are kept all along, so turning them
+on shows them for earlier output too.
 
 - `terminal.timestamps` (the Timestamps switch in the Terminal preferences) turns them on in
   all panes. A change applies at once to the open panes and to new ones. A profile's
@@ -378,10 +382,15 @@ so turning them on shows them for earlier output too.
 
 Times show only on the normal screen. A full-screen program, for example vim, less or a
 terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
-so its lines get no times: while it runs, the pane shows none. The lines before and after
-it keep their times. Shell integration is not necessary. Lines restored from the last
-session (`restore.contents`) have no time, because kukka does not know when they were
-written.
+so its lines get no times: while it runs, the pane shows none and the program gets the
+whole width. The lines before and after it keep their times. A pane narrower than 20
+columns and the panes of tmux windows (tmux control mode) show no times. Shell integration
+is not necessary. Lines restored from the last session (`restore.contents`) have no time,
+because kukka does not know when they were written.
+
+A new window has the configured size (Columns and Rows in the preferences, `window.columns`
+and `window.rows`) whether or not it shows times; the times then take their 10 columns from
+the configured columns.
 
 ## Broadcast input
 

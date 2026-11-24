@@ -102,8 +102,11 @@ rect, split_rect }> }`: `rect` of a divider is the gap (hit testing, drawing),
 from the snapshot's ratios or position pane views from `layout_rects`; both agree.
 
 After the frontend sizes a pane view it calls `session.resize(GridSize { cols, rows,
-cell_width, cell_height, padding_x, padding_y })` with its font metrics. New panes start
-with an estimate (the source pane's size, halved for splits).
+cell_width, cell_height, padding_x, padding_y })` with its font metrics: the cells that fit
+the pane. While the pane shows [timestamps](#timestamps), the terminal grid
+(`session.size()`, `Frame::cols`) has `TIMESTAMP_COLUMNS` fewer columns; `session.pane_size()`
+gives the size the frontend gave. New panes start with an estimate (the source pane's
+`pane_size()`, halved for splits).
 
 ## Input
 
@@ -802,13 +805,23 @@ the pane closes; else `Config::timestamps` for the pane's profile (`SessionConfi
 when it starts). It applies a change at once: on a config reload (`set_config`, a file edit)
 and when automatic switching changes the pane's profile.
 
-While a pane shows them, its frames carry them in `Frame::timestamps`: a dimmed foreground
-and the visible rows that have a time (none on the alternate screen). kukka-render draws
-each at the right end of its row over the text, on the background, leaving out a time that
-repeats the row above.
+While a pane shows them, the pane gives `kukka_frame::TIMESTAMP_COLUMNS` (10) columns at
+its right to a timestamp column: the terminal grid is that much narrower, and the program
+gets the normal size change (SIGWINCH) when they turn on or off. The column shows only on
+the normal screen of a pane at least 20 columns wide that runs a program of its own: on the
+alternate screen a full-screen program gets the whole width again, and the panes of tmux
+windows (tmux control mode), whose size tmux decides, show no times. `fill_frame` applies
+the change (the timestamps state, the switch of screens), so a pane that is not drawn
+keeps its grid until it is.
 
-Times read `14:03:59` today, `Mon 14:03:59` during the past week and `2026-10-12 14:03`
-before (local time zone, jiff).
+The frames of such a pane carry the times in `Frame::timestamps`: a dimmed foreground and
+the visible rows that have a time. kukka-render draws each in the timestamp column,
+right-aligned and smaller than the terminal text, leaving out a time that repeats the row
+above ([rendering.md](rendering.md#frame-contract-as-the-renderer-reads-it)).
+
+Times read `14:03:59` today, `Mon 14:03` during the past week and `2026-10-12` before
+(local time zone, jiff): at most `TIMESTAMP_MAX_CHARS` (10) characters, so they fit the
+column.
 
 ## Rendering on another thread
 
@@ -859,7 +872,8 @@ off until the next one.
 | Call | Does |
 |---|---|
 | `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images) (and the background image's pixels). `badge`, `flash` (the visual bell, fading over 200 ms; frames keep reporting a change and `needs_render()` stays set until it is back at 0), `background_image` and the `CursorGuide` overlay (`[terminal] cursor_guide`) are filled from the session's settings below; text under translucent fills keeps its minimum contrast against what the fill leaves (`Rgb::over`). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
-| `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
+| `resize(GridSize)` | The pane's size: reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). The grid is `TIMESTAMP_COLUMNS` narrower while the pane shows its timestamp column. |
+| `size()`, `pane_size()` | The terminal grid (what the program sees), and the pane's size as given to `resize`. |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
 | `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
