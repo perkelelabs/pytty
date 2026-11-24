@@ -2,6 +2,7 @@
 //! content slides in from, and which edge resizes it. Pure geometry, unit-tested.
 
 use kukka_core::config::HotkeyPosition;
+use kukka_core::hotkey_frame::{Frame, hotkey_frame};
 
 use crate::geometry::Rect;
 
@@ -23,36 +24,18 @@ pub enum Edge {
     Right,
 }
 
-/// `work` is the monitor's work area (taskbar excluded), `monitor` its full rectangle.
+/// `work` is the monitor's work area (taskbar excluded), `monitor` its full rectangle. The
+/// rect is the core's rule (`hotkey_frame`), which Linux and its GNOME Shell extension use too.
 pub fn place(position: HotkeyPosition, percent: u8, work: Rect, monitor: Rect) -> Placement {
-    let share = f32::from(percent.clamp(10, 100)) / 100.0;
-    let (h, w) = ((work.h * share).round(), (work.w * share).round());
-    let (rect, away, resize_edge) = match position {
-        HotkeyPosition::Top => (
-            Rect::new(work.x, work.y, work.w, h),
-            Some((0.0, -h)),
-            Some(Edge::Bottom),
-        ),
-        HotkeyPosition::Bottom => (
-            Rect::new(work.x, work.bottom() - h, work.w, h),
-            Some((0.0, h)),
-            Some(Edge::Top),
-        ),
-        HotkeyPosition::Left => (
-            Rect::new(work.x, work.y, w, work.h),
-            Some((-w, 0.0)),
-            Some(Edge::Right),
-        ),
-        HotkeyPosition::Right => (
-            Rect::new(work.right() - w, work.y, w, work.h),
-            Some((w, 0.0)),
-            Some(Edge::Left),
-        ),
-        HotkeyPosition::Center => {
-            let (cx, cy) = (work.x + (work.w - w) / 2.0, work.y + (work.h - h) / 2.0);
-            (Rect::new(cx.round(), cy.round(), w, h), None, None)
-        }
-        HotkeyPosition::Fullscreen => (monitor, None, None),
+    let frame = |r: Rect| Frame::new(r.x.into(), r.y.into(), r.w.into(), r.h.into());
+    let f = hotkey_frame(position, percent, frame(work), frame(monitor));
+    let rect = Rect::new(f.x as f32, f.y as f32, f.width as f32, f.height as f32);
+    let (away, resize_edge) = match position {
+        HotkeyPosition::Top => (Some((0.0, -rect.h)), Some(Edge::Bottom)),
+        HotkeyPosition::Bottom => (Some((0.0, rect.h)), Some(Edge::Top)),
+        HotkeyPosition::Left => (Some((-rect.w, 0.0)), Some(Edge::Right)),
+        HotkeyPosition::Right => (Some((rect.w, 0.0)), Some(Edge::Left)),
+        HotkeyPosition::Center | HotkeyPosition::Fullscreen => (None, None),
     };
     Placement {
         rect,

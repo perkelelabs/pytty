@@ -18,6 +18,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, LayerShell};
 use kukka_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
+use kukka_core::hotkey_frame::{Frame, hotkey_frame};
 
 use super::app::with_ws;
 use super::gnome_keys;
@@ -104,30 +105,24 @@ impl From<gdk::Rectangle> for Rect {
 }
 
 /// Where the quick terminal goes for `position` and `percent`: `work` is the part of the
-/// screen without panels and docks, `screen` the whole screen.
+/// screen without panels and docks, `screen` the whole screen. The rule of the core
+/// ([`hotkey_frame`]), which the other frontends and the GNOME Shell extension use too.
 pub fn frame(position: HotkeyPosition, percent: u8, work: Rect, screen: Rect) -> Rect {
-    let share = |total: i32| (total * i32::from(percent.clamp(10, 100)) + 50) / 100;
-    let (width, height) = (share(work.width), share(work.height));
-    match position {
-        HotkeyPosition::Top => Rect { height, ..work },
-        HotkeyPosition::Bottom => Rect {
-            y: work.y + work.height - height,
-            height,
-            ..work
-        },
-        HotkeyPosition::Left => Rect { width, ..work },
-        HotkeyPosition::Right => Rect {
-            x: work.x + work.width - width,
-            width,
-            ..work
-        },
-        HotkeyPosition::Center => Rect {
-            x: work.x + (work.width - width) / 2,
-            y: work.y + (work.height - height) / 2,
-            width,
-            height,
-        },
-        HotkeyPosition::Fullscreen => screen,
+    let to_frame = |r: Rect| {
+        Frame::new(
+            f64::from(r.x),
+            f64::from(r.y),
+            f64::from(r.width),
+            f64::from(r.height),
+        )
+    };
+    let f = hotkey_frame(position, percent, to_frame(work), to_frame(screen));
+    // The core rounds: the values are whole pixels.
+    Rect {
+        x: f.x as i32,
+        y: f.y as i32,
+        width: f.width as i32,
+        height: f.height as i32,
     }
 }
 
@@ -697,7 +692,7 @@ mod tests {
             at(HotkeyPosition::Center),
             Rect {
                 x: 2400,
-                y: 322,
+                y: 323,
                 width: 640,
                 height: 387
             }
