@@ -71,6 +71,10 @@ fmt-check:
 screenshot name="tour":
     scripts/linux.sh screenshot "$1"
 
+# Headless Linux screenshot of a preset against GNOME Shell 46 of Ubuntu 24.04 -> build/linux/
+screenshot-gnome46 name:
+    scripts/gnome46.sh "$1"
+
 # Build the .deb (Ubuntu 26.04, GTK 4.22) and install-test it -> dist/
 deb:
     scripts/ci/linux.sh package deb

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# A screenshot preset against GNOME Shell 46 (Ubuntu 24.04), as COMPOSITOR=gnome runs it
+# against the GNOME Shell of Fedora:
+#   scripts/gnome46.sh <preset>   -> build/linux/<preset>.png; the log of GNOME Shell goes
+#                                    to build/linux/<preset>-gnome46.log
+# GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
+# for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
+# session bus and the log (a runtime directory), and the dconf database and the extension
+# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off and KUKKA_MONITORS as for
+# COMPOSITOR=gnome.
+# (timeout fails as PID 1 of a container: a shell runs it.)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+name="$1"
+preset="$ROOT/apps/linux/screenshots/$name.steps"
+TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
+
+main() {
+    # The kukka build and the GNOME image of the harness.
+    COMPOSITOR=gnome "$ROOT/scripts/linux.sh" build > /dev/null
+    docker build -q -f "$ROOT/docker/linux-gnome46.Dockerfile" -t kukka-linux-gnome46:dev \
+        "$ROOT/docker" > /dev/null
+    local lvp
+    run="$(mktemp -d "${TMPDIR:-/tmp}/kukka-gnome46.XXXXXX")"
+    mkdir -p "$run/home-dconf" "$run/home-gnome-shell"
+    local shared=(-v "$run:/run46" -v "$run/home-dconf:/root/.config/dconf"
+        -v "$run/home-gnome-shell:/root/.local/share/gnome-shell")
+    shell="kukka-gnome46-$$"
+    docker run -d --rm --name "$shell" "${shared[@]}" -v "$ROOT:/src:ro" \
+        -e KUKKA_GNOME_EXTENSION -e KUKKA_MONITORS kukka-linux-gnome46:dev /src/docker/gnome46-shell.sh > /dev/null
+    trap 'docker stop -t 2 "$shell" > /dev/null 2>&1; rm -rf "$run"' EXIT
+    for _ in $(seq 300); do
+        [[ -e "$run/ready" ]] && break
+        sleep 0.2
+    done
+    cat "$run/version.txt"
+    lvp="$(docker run --rm kukka-linux-gnome:dev sh -c 'ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1')"
+    mkdir -p "$ROOT/build/linux"
+    rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
+    docker run --rm --ulimit core=0 "${shared[@]}" -v "$ROOT:/src" -v "$TARGET_VOLUME:/target" \
+        -e XDG_RUNTIME_DIR=/run46 -e WAYLAND_DISPLAY=wayland-46 \
+        -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run46/bus -e KUKKA_SHELL_BUS=unix:path=/run46/bus \
+        -e COMPOSITOR=gnome -e XDG_CURRENT_DESKTOP=GNOME -e GTK_A11Y=none -e VK_DRIVER_FILES="$lvp" \
+        -e ADW_DEBUG_COLOR_SCHEME=prefer-dark -e WAYLAND_DEBUG -e KUKKA_LOG \
+        -e KUKKA_DEBUG_SCRIPT="$(cat "$preset")" -e KUKKA_SCREENSHOT="/src/build/linux/$name.png" \
+        -w /src kukka-linux-gnome:dev \
+        bash -c 'timeout 120 /target/debug/kukka-linux; exit $?'
+    cp "$run/compositor.log" "$ROOT/build/linux/$name-gnome46.log"
+}
+
+main "$@"
