@@ -172,7 +172,7 @@ A profile is used in these places:
   profile of new windows and tabs. "None" uses the general settings.
 - Settings > Hotkey Window > "Profile": the profile of the hotkey window. "None" uses the
   default profile.
-- The menu: "New Tab with Profile" and "New Window with Profile" list the profiles, and
+- The menu: "New Window with Profile" and "New Tab with Profile" list the profiles, and
   "Manage Profiles" opens the Profiles page. On Linux they are in the main menu (the button
   with three lines); on Windows in the window menu (Alt+Space, or a right-click on the tab
   strip), and a right-click on the new-tab button (+) lists the profiles for a new tab.

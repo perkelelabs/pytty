@@ -291,7 +291,7 @@ Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
 
-The window menu also has "New Tab with Profile" and "New Window with Profile" above
+The window menu also has "New Window with Profile" and "New Tab with Profile" above
 "Settings": popup submenus with an item per profile of the config, then "Manage profiles…"
 (the settings on the Profiles page), alone without a profile. A right-click on the new-tab
 button (+) opens the list of "New Tab with Profile". The items call

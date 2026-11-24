@@ -473,7 +473,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   All Panes and Toggle Hotkey Window are core actions that come back as
   `WorkspaceEvent::Ui`; the frontend only shows the UI. Frontend-only items: About, Move to
   New Window, the tab overview button.
-  The primary menu has "New Tab with Profile" and "New Window with Profile" after New Window
+  The primary menu has "New Window with Profile" and "New Tab with Profile" after New Window
   and New Tab: a submenu with an item per profile of the config (`win.new-tab-profile` /
   `win.new-window-profile` with the name as target, which call
   `ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette

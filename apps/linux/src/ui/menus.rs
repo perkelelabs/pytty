@@ -1,7 +1,7 @@
 //! Menus built from core actions. Items activate `win.do('<core action id>')` (or `win.tab-do`
 //! for the tab context menu) and show the core's shortcut as a display-only `accel` attribute,
 //! so titles and shortcuts always match the core's tables and the user's config. The main
-//! menu also lists the profiles of the config ("New Tab with Profile", "New Window with
+//! menu also lists the profiles of the config ("New Window with Profile", "New Tab with
 //! Profile"); the window builds it again on each config reload.
 
 use gtk::gio;
@@ -185,14 +185,15 @@ fn menu_label(name: &str) -> String {
 
 pub fn primary() -> gio::Menu {
     use Entry::*;
+    // The submenus in the order of the two items above them.
     let new = section(&[Core("new_window"), Core("new_tab")], "win.do");
-    new.append_submenu(
-        Some("New Tab with Profile"),
-        &profiles_menu("win.new-tab-profile"),
-    );
     new.append_submenu(
         Some("New Window with Profile"),
         &profiles_menu("win.new-window-profile"),
+    );
+    new.append_submenu(
+        Some("New Tab with Profile"),
+        &profiles_menu("win.new-tab-profile"),
     );
     menu(&[
         new,

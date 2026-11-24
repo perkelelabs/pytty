@@ -389,7 +389,7 @@ impl Window {
                     windows::core::w!("NonRudeHWND"),
                     Some(windows::Win32::Foundation::HANDLE(1 as _)),
                 );
-                // "New Tab with Profile", "New Window with Profile" and "Settings" in the
+                // "New Window with Profile", "New Tab with Profile" and "Settings" in the
                 // window menu (Alt+Space, right-click on the tab strip).
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
@@ -398,14 +398,14 @@ impl Window {
                         let _ = AppendMenuW(
                             menu,
                             MF_POPUP,
-                            tab.0 as usize,
-                            windows::core::w!("New Tab with Profile"),
+                            new_window.0 as usize,
+                            windows::core::w!("New Window with Profile"),
                         );
                         let _ = AppendMenuW(
                             menu,
                             MF_POPUP,
-                            new_window.0 as usize,
-                            windows::core::w!("New Window with Profile"),
+                            tab.0 as usize,
+                            windows::core::w!("New Tab with Profile"),
                         );
                         window.profile_menus.set(Some((tab, new_window)));
                         window.fill_profile_menus();
