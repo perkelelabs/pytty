@@ -8,6 +8,8 @@ do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2
 expect-quick shown shown
+# animation_ms = 0: no slide, it shows and hides at once.
+quick-slide no-slide none
 exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top '0,0 1600x400 skip-taskbar all-desktops'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-x11-top.png
 # Every option works here: no row has a note.
@@ -36,6 +38,7 @@ prefs-close
 exec /src/docker/quick-frame.sh --activate
 expect-quick active shown
 gaction app.toggle-quick-terminal
+quick-slide no-slide-hide none
 expect-quick hide hidden
 gaction app.toggle-quick-terminal
 expect-quick show-again shown
@@ -48,4 +51,5 @@ expect-quick hide-slide hidden
 gaction app.toggle-quick-terminal
 exec /src/docker/quick-frame.sh quick-x11 slide-start '0,-* 1600x500*'
 exec sleep 1.2; /src/docker/quick-frame.sh quick-x11 slide-end '0,0 1600x500*'
+quick-slide slide-ready ready
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-x11-slide.png

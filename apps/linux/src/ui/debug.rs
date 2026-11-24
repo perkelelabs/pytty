@@ -41,6 +41,7 @@
 //! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, or click the popover's first "Remove from GNOME" button |
 //! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
+//! | `quick-slide <what> none\|ready\|running` | Print `<stem>-check <what>: ok\|FAIL`: ok when kukka's own slide of the quick terminal is in this state now (`quick::slide_state`): `none` shows and hides it at once |
 //! | `quick-size <what> <w>x<h>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal has this size (logical pixels) within 5 s |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
@@ -48,6 +49,7 @@
 //! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title` |
 //! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
 //! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
 //! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `menu-activate <submenu> > <item>` | Activate the item labelled `item` of the submenu titled `submenu` of the main menu |
@@ -68,8 +70,8 @@ use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
 use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
-use super::preferences;
 use super::window::KukkaWindow;
+use super::{preferences, quick};
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A new size takes a round trip to the compositor.
@@ -645,6 +647,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     stem(screenshot)
                 );
             }
+            "quick-slide" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let state = quick::slide_state();
+                check(screenshot, what, state == want, state);
+            }
             "quick-size" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
                 let start = Instant::now();
@@ -706,6 +713,14 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 } else {
                     eprintln!("{stem}-check {what}: FAIL ({shown:?})");
                 }
+            }
+            "prefs-value" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, want) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let shown = preferences_row(title)
+                    .and_dynamic_cast::<gtk::Editable>()
+                    .map_or_else(|_| "no text field".into(), |row| row.text().to_string());
+                check(screenshot, what, shown == want, &shown);
             }
             "prefs-cut" => {
                 let cut = preferences::debug_window()

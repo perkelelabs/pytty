@@ -15,14 +15,18 @@ expect-windows 2
 exec sleep 1.2; grim /src/build/linux/quick-output.png
 windows
 quick-size top 1600x450
+quick-slide slide-ready ready
 exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
 do reload_config
+# 0: no slide, the window shows and hides at once; the row says "Off".
+quick-slide no-slide none
 do preferences
 prefs hotkey
 prefs-subtitle no-note Position: Screen edge it slides in from, or centred or full screen.
 prefs-subtitle note-screen Screen: The desktop chooses for Pointer and Focused.
 prefs-subtitle note-workspaces On all workspaces: No effect: it shows on every workspace here.
 prefs-shows animation-works Animation (ms) != No effect
+prefs-value animation-off Animation (ms) = Off
 prefs-choose Position=Left
 quick-size left 720x1000
 exec sleep 0.3; grim /src/build/linux/quick-output-left.png

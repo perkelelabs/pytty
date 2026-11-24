@@ -17,6 +17,13 @@
 #   quick-frame.sh --shell-log <stem>       prints "<stem>-check shell-log: ok|FAIL": the log of
 #                                           GNOME Shell has no "JS ERROR" and no line of
 #                                           kukka's extension
+#   quick-frame.sh --watch-effects          GNOME: records the animations of kukka windows
+#   quick-frame.sh --effects <stem> <name> <pattern>
+#                                           the same check for the last show and hide:
+#                                           "map=<animated|instant> map: <look>; first
+#                                           frame: <look> close=<animated|instant> (<ms>
+#                                           ms)", <look>: "opacity=<0-255> scale=<x>x<y>
+#                                           <frame>"
 # The frame is "x,y wxh", then on GNOME " fullscreen" for a full-screen window, on X11
 # " skip-taskbar" and " all-desktops" for those window manager hints.
 set -uo pipefail
@@ -77,9 +84,18 @@ if [[ "$1" == --shell-log ]]; then
     exit
 fi
 
-flags=
+if [[ "$1" == --watch-effects ]]; then
+    shell_eval "kukkaWatchEffects()" > /dev/null
+    exit
+fi
+
+flags='' effects=''
 if [[ "$1" == --flags ]]; then
     flags=1
+    shift
+fi
+if [[ "$1" == --effects ]]; then
+    effects=1
     shift
 fi
 
@@ -87,7 +103,9 @@ fi
 frame() {
     case "$COMPOSITOR" in
         gnome)
-            if [[ -n "$flags" ]]; then
+            if [[ -n "$effects" ]]; then
+                shell_eval "kukkaEffects()"
+            elif [[ -n "$flags" ]]; then
                 shell_eval "const w = $quick;
                     w ? \`above=\${w.is_above()} sticky=\${w.is_on_all_workspaces()}\` : 'none'"
             else

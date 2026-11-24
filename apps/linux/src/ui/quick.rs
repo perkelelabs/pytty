@@ -157,6 +157,19 @@ fn show_off(row: &adw::SpinRow) {
     output(row);
 }
 
+/// Whether kukka slides the quick terminal: `none` (it shows and hides at once), `ready`
+/// (the next show and hide slide) or `running` (a slide is in progress). For scripted
+/// checks (`ui/debug.rs`).
+pub fn slide_state() -> &'static str {
+    if RUNNING.with_borrow(Option::is_some) {
+        "running"
+    } else if SLIDE.get().is_some() {
+        "ready"
+    } else {
+        "none"
+    }
+}
+
 /// A rectangle in logical pixels (GDK application pixels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {

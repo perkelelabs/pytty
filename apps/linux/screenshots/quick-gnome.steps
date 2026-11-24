@@ -13,6 +13,8 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 exec sleep 0.5; /src/docker/quick-frame.sh --activate
 expect-quick shown shown
+# kukka has no slide of its own on GNOME, also with the default 150 ms.
+quick-slide no-slide none
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome top '*,* 1600x400'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-top.png
 do preferences
