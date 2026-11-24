@@ -53,6 +53,7 @@ use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword
 use super::{clipboard, frame};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+use crate::profile_menu::{self, Opens};
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
 };
@@ -264,6 +265,10 @@ pub struct Window {
     /// content generation it last announced.
     uia: RefCell<Option<IRawElementProviderSimple>>,
     uia_generation: Cell<u64>,
+    /// The submenus "New Tab with Profile" and "New Window with Profile" of the window menu,
+    /// and the profile names that their items open, by index.
+    profile_menus: Cell<Option<(HMENU, HMENU)>>,
+    profile_names: RefCell<Vec<String>>,
 }
 
 impl Window {
@@ -318,6 +323,8 @@ impl Window {
             palette: RefCell::new(None),
             uia: RefCell::new(None),
             uia_generation: Cell::new(0),
+            profile_menus: Cell::new(None),
+            profile_names: RefCell::default(),
         });
 
         let (style, ex_style) = match kind {
@@ -382,10 +389,27 @@ impl Window {
                     windows::core::w!("NonRudeHWND"),
                     Some(windows::Win32::Foundation::HANDLE(1 as _)),
                 );
-                // "Settings" in the window menu (Alt+Space, right-click on the tab strip).
+                // "New Tab with Profile", "New Window with Profile" and "Settings" in the
+                // window menu (Alt+Space, right-click on the tab strip).
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    if let (Ok(tab), Ok(new_window)) = (CreatePopupMenu(), CreatePopupMenu()) {
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            tab.0 as usize,
+                            windows::core::w!("New Tab with Profile"),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            new_window.0 as usize,
+                            windows::core::w!("New Window with Profile"),
+                        );
+                        window.profile_menus.set(Some((tab, new_window)));
+                        window.fill_profile_menus();
+                    }
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
                 }
@@ -1975,6 +1999,10 @@ impl Window {
         if self.state.borrow_mut().divider_drag.take().is_some() {
             return;
         }
+        if button == MouseButton::Right && self.state.borrow().chrome.hit(x, y) == ChromeHit::NewTab
+        {
+            return self.show_tab_profile_menu(x, y);
+        }
         let tab_drag = self.state.borrow_mut().tab_drag.take();
         if let Some(drag) = tab_drag
             && button == MouseButton::Left
@@ -2305,10 +2333,106 @@ impl Window {
         }
     }
 
-    /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed.
+    /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed, and
+    /// the profiles.
     pub fn config_changed(&self) {
         self.font_changed();
         self.refresh_theme();
+        self.fill_profile_menus();
+    }
+
+    /// The items of "New Tab with Profile" and "New Window with Profile": the profiles of the
+    /// config, then "Manage profiles…" (alone when there is no profile).
+    fn fill_profile_menus(&self) {
+        let Some((tab, new_window)) = self.profile_menus.get() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .app
+            .ws()
+            .config()
+            .profiles
+            .keys()
+            .take(profile_menu::ITEMS)
+            .cloned()
+            .collect();
+        for (menu, opens) in [(tab, Opens::Tab), (new_window, Opens::Window)] {
+            // SAFETY: menu calls on our own submenus, on the UI thread.
+            unsafe {
+                while GetMenuItemCount(Some(menu)) > 0 {
+                    if DeleteMenu(menu, 0, MF_BYPOSITION).is_err() {
+                        break;
+                    }
+                }
+                for (index, name) in names.iter().enumerate() {
+                    if let Some(id) = profile_menu::command(opens, index) {
+                        let text = wide(&profile_menu::label(name));
+                        let _ = AppendMenuW(menu, MF_STRING, id, pcwstr(&text));
+                    }
+                }
+                if !names.is_empty() {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    profile_menu::MANAGE,
+                    windows::core::w!("Manage profiles…"),
+                );
+            }
+        }
+        *self.profile_names.borrow_mut() = names;
+    }
+
+    /// A command of the profile submenus (window menu or the menu of the new-tab button).
+    /// False for another command.
+    fn profile_command(&self, command: usize) -> bool {
+        if command == profile_menu::MANAGE {
+            self.app.open_profiles();
+            return true;
+        }
+        let Some((opens, index)) = profile_menu::item(command) else {
+            return false;
+        };
+        let name = self.profile_names.borrow().get(index).cloned();
+        if let Some(name) = name {
+            let action = match opens {
+                Opens::Tab => kukka_core::Action::NewTab,
+                Opens::Window => kukka_core::Action::NewWindow,
+            };
+            let pane = self.focused_pane();
+            let result = self.app.ws().open_with_profile(action, pane, &name);
+            if let Err(err) = result {
+                log!("{action:?} with profile {name}: {err}");
+            }
+            self.app.pump();
+        }
+        true
+    }
+
+    /// Right-click on the new-tab button: the items of "New Tab with Profile".
+    fn show_tab_profile_menu(&self, x: f32, y: f32) {
+        let Some((tab, _)) = self.profile_menus.get() else {
+            return;
+        };
+        let mut point = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a popup menu of our own window, on the UI thread.
+        let command = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut point);
+            TrackPopupMenu(
+                tab,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                None,
+                self.hwnd(),
+                None,
+            )
+        };
+        self.profile_command(command.0 as usize);
     }
 
     fn refresh_theme(&self) {
@@ -2511,6 +2635,7 @@ impl Window {
                 self.app.open_settings();
                 Some(LRESULT(0))
             }
+            WM_SYSCOMMAND if self.profile_command(wp.0 & 0xFFF0) => Some(LRESULT(0)),
             WM_APP_ACTIVE => {
                 // SAFETY: plain query.
                 let foreground = unsafe { GetForegroundWindow() };

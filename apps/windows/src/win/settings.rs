@@ -744,7 +744,7 @@ impl Settings {
 
     /// Shows the Profiles page (the "Manage profiles" button of a profile option). The rows
     /// are built again after the button has handled its click.
-    fn show_profiles(&self) {
+    pub fn show_profiles(&self) {
         let index = self
             .sections
             .borrow()

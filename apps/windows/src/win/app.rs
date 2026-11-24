@@ -236,6 +236,15 @@ impl App {
         }
     }
 
+    /// Opens the settings on the Profiles page ("Manage profiles…" of the profile menus).
+    pub fn open_profiles(self: &Rc<Self>) {
+        self.open_settings();
+        let settings = self.settings.borrow().clone();
+        if let Some(settings) = settings {
+            settings.show_profiles();
+        }
+    }
+
     pub fn settings_closed(&self) {
         *self.settings.borrow_mut() = None;
     }
