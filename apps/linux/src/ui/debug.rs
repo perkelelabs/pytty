@@ -9,7 +9,7 @@
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
-//! | `timestamps <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the focused pane's last frame shows a time on at least one row (`on`) or on none (`off`) |
+//! | `timestamps <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
@@ -59,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
 use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -300,28 +301,46 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "timestamps" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
-                let stem = screenshot
-                    .and_then(|path| path.file_stem())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let rows = win.focused_terminal().and_then(|t| {
-                    let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
-                    let frame = imp.frame.borrow();
-                    frame.timestamps.as_ref().map(|stamps| stamps.rows.clone())
-                });
-                let timed = rows.as_ref().map_or(0, Vec::len);
-                let ok = if want == "off" { timed == 0 } else { timed > 0 };
-                let detail = match rows {
-                    Some(rows) => format!(
-                        "{timed} rows with a time{}",
-                        rows.first()
+                let on = want != "off";
+                // (rows with a time, frame columns, pane columns) of the last frame.
+                let state = || {
+                    let t = win.focused_terminal()?;
+                    let (rows, cols) = {
+                        let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
+                        let frame = imp.frame.borrow();
+                        let rows = frame.timestamps.as_ref().map(|s| s.rows.clone());
+                        (rows, frame.cols)
+                    };
+                    let pane = t.pane()?;
+                    let pane_cols = with_ws(|ws| ws.session(pane).map(|s| s.pane_size().cols))?;
+                    Some((rows, cols, pane_cols))
+                };
+                // Times on at least one row and their column beside the grid, or no times
+                // and the grid as wide as the pane.
+                let ok = |state: &Option<(Option<Vec<RowTimestamp>>, u16, u16)>| {
+                    state.as_ref().is_some_and(|(rows, cols, pane_cols)| {
+                        let timed = rows.as_ref().map_or(0, Vec::len);
+                        let column = if on { TIMESTAMP_COLUMNS } else { 0 };
+                        (timed > 0) == on && cols + column == *pane_cols
+                    })
+                };
+                let start = Instant::now();
+                while !ok(&state()) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let state = state();
+                let detail = match &state {
+                    Some((rows, cols, pane_cols)) => format!(
+                        "{} rows with a time{}, grid {cols} of {pane_cols} columns",
+                        rows.as_ref().map_or(0, Vec::len),
+                        rows.as_ref()
+                            .and_then(|rows| rows.first())
                             .map(|r| format!(", row {} at {}", r.row, r.text))
                             .unwrap_or_default()
                     ),
-                    None => "no timestamps in the frame".into(),
+                    None => "no pane".into(),
                 };
-                let verdict = if ok { "ok" } else { "FAIL" };
-                eprintln!("{stem}-check {what}: {verdict} ({detail})");
+                check(screenshot, what, ok(&state), &detail);
             }
             "windows" => {
                 for w in app.kukka_windows() {

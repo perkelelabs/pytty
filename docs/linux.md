@@ -995,6 +995,10 @@ scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane ope
                                              # "timestamps-check <name>: ok|FAIL"
 scripts/linux.sh screenshot timestamps-launch  # the option at start, restored contents (no
                                              # times on the restored rows), relaunch check
+scripts/linux.sh screenshot timestamps-column  # the timestamp column: a line as wide as the
+                                             # grid stays whole, a burst, the toggle, a
+                                             # split, tmux at full width; prints
+                                             # "timestamps-column-check <name>: ok|FAIL"
 scripts/linux.sh screenshot last-window      # close button + confirm, relaunch: size, tabs and
                                              # screen back; "last-window-relaunch-check
                                              # <name>: ok|FAIL" (weston sizes)
