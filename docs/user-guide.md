@@ -328,10 +328,14 @@ each option that has no effect on your desktop.
   windows and on every workspace if you want. When the hotkey window is enabled (the Status
   row says "Active"), Settings > Hotkey Window shows the row "GNOME Shell Extension" with
   an Install button. After Install, log out and log in again once: GNOME starts a new
-  extension only at login. The row then says "The extension places the window." The
-  animation stays GNOME's own. Remove takes the extension away again; you can also turn
+  extension only at login. The row then says "The extension places the window." There is
+  no slide: GNOME animates the window, and with Animation "Off" it shows and hides at once.
+  Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
   does nothing on other desktops.
+
+To turn the slide off, set Animation to 0: the row shows "Off", and the window shows and
+hides at once. On GNOME without the extension, GNOME still plays its own animation.
 
 On Linux a change in Settings applies at once, also to a hotkey window that is open.
 

@@ -718,7 +718,14 @@ and placement, with different support on each desktop.
    | `hide_on_focus_loss` | yes | yes | yes |
 
    With kukka's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
-   for `animation_ms`: GNOME's own open animation stays.
+   for `animation_ms`: there is no slide; 0 turns GNOME's open and close animations off for
+   the window, more than 0 keeps them.
+
+   `animation_ms = 0` turns the slide off: kukka sets no slide (`quick::slide_state` is
+   `none`), so the window shows when it maps and hides at once (`set_visible(false)`). In
+   the preferences the Animation row shows 0 as "Off" (`quick::show_off`: the spin row
+   takes letters, its `output` signal writes "Off" and `input` reads it back). The default
+   stays 150.
 
    On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
    bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
@@ -766,7 +773,8 @@ and placement, with different support on each desktop.
    maps without an activation token gets the focus only now and then; the preset gives it
    the focus through the shell. In the preferences, the rows of `position`, `screen`,
    `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
-   (`Desktop::note`); while the extension is active, only `animation_ms` keeps its note.
+   (`Desktop::note`); while the extension is active, only `animation_ms` has a note:
+   "GNOME animates it unless it is Off."
 6. **GNOME Shell extension "kukka Hotkey Window"** (`apps/linux/gnome-shell-extension/`,
    UUID `hotkey-window@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
    in GNOME Shell, which can move a window, and puts the hotkey window where `[hotkey]` says.
@@ -828,6 +836,26 @@ and placement, with different support on each desktop.
    actor's transitions and resets its translation (gnome-shell 46.0
    `js/ui/windowManager.js` lines 1534 to 1545), so a slide would stop after 0.15 s.
 
+   **Animation off.** With `animation_ms = 0` the extension calls
+   `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`): the window manager
+   puts the actor in `_skippedActors`, and its next effect (open, close, size change)
+   checks `_shouldAnimateActor`, which takes the actor out of the set and plays nothing
+   (gnome-shell 46.0 `js/ui/windowManager.js` lines 1091, 1136 to 1147, open 1487, close
+   1559, size change 1288). The open animation is connected before any extension, so the
+   extension asks when it takes the window, before the map; the change to full screen
+   before the map (`meta_window_make_fullscreen`, mutter 46.2 `src/core/window.c` line
+   3347) uses up a skip, so it asks again on `notify::fullscreen`; and it asks on the
+   window's signal `unmanaging`, which Mutter sends before it removes the window and GNOME
+   starts its close animation (`window.c` lines 1405 and 1416). With more than 0 GNOME
+   plays its own animations: open 150 ms (opacity and scale from the bottom centre), close
+   150 ms. Measured with `--force-animations` (`extension-animation`, GNOME 50.6 and
+   46.0): with 0 the window is fully opaque with scale 1 at its frame when it maps and in
+   the first frame after, and its actor goes 0 ms after `unmanaging`, on both. With 150 it
+   maps at opacity 0 and scale 0.01x0.05 on both; its actor goes 152 ms after
+   `unmanaging` on GNOME 50 (close animation), but 17 ms (one frame) on GNOME 46, which
+   plays no close animation for it (not checked why; `_shouldAnimateActor` plays nothing
+   for an actor without a texture).
+
    **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (the rule of
    the Windows frontend; the share of the work area, sizes and offsets rounded half away
    from zero, the offset never negative), which Linux and Windows use. `frame.js` is a
@@ -879,12 +907,13 @@ and placement, with different support on each desktop.
    `_unstick` (4985, 4998), `_make_above` (3275), `_is_above` (7603, checks only),
    `_is_fullscreen` (2802), `_get_monitor` (3639), `_move_to_monitor` (4142),
    `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), the signals
-   `unmanaged` (640), `notify::fullscreen` (492) and `notify::gtk-window-object-path`
-   (562); `meta_display_get_primary_monitor`, `_get_current_monitor`,
+   `unmanaged` (640), `unmanaging` (632), `notify::fullscreen` (492) and
+   `notify::gtk-window-object-path` (562), `meta_window_get_compositor_private`; `meta_display_get_primary_monitor`, `_get_current_monitor`,
    `_get_monitor_geometry`, the property `focus-window` (`src/core/display.c` lines 3356,
    3313, 3382, 2619), the signals `window-created` (362) and `workareas-changed` (557);
    GNOME Shell `global.window_manager` signal `map` (`src/shell-wm.c` line 97),
-   `Main.activateWindow` (`js/ui/main.js` line 821), `Main.layoutManager`
+   `Main.activateWindow` (`js/ui/main.js` line 821), `Main.wm.skipNextEffect`
+   (`js/ui/windowManager.js` line 1091), `Main.layoutManager`
    `monitors-changed` (`js/ui/layout.js` line 197), `Config.PACKAGE_VERSION`, the
    `Extension` class (`js/extensions/extension.js` line 7); Gio `bus_watch_name`,
    `DBus.session.call` and `signal_subscribe`. Each of them is also in the 47.0, 48.0 and
@@ -895,14 +924,18 @@ and placement, with different support on each desktop.
    (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
    `extension-install`, `extension-rows` with `on` (the Hotkey Window page with the row in
    each state, stand-in programs for a broken GNOME, the search, and `prefs-cut`: no label
-   cut short with "..."), and `extension-scale` with `on` at monitor scale 1, 1.5 and 2 as
-   `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
+   cut short with "..."), `extension-animation` with `on` (show and hide with 0, 150 and
+   full screen, measured in the shell by `kukkaWatchEffects` of
+   `docker/gnome-shell-test.js`), and `extension-scale` with `on` at monitor scale 1, 1.5
+   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
    screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
    `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
    `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
    `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
    a check that the log of GNOME Shell has no "JS ERROR" and no line of the extension. The
-   preferences search finds the row only while it shows.
+   preferences search finds the row only while it shows. `quick`, `quick-x11` and
+   `quick-gnome` check kukka's own slide with `quick-slide` (none with 0, and none on
+   GNOME).
 
 ## X11
 
