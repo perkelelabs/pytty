@@ -814,10 +814,11 @@ windows (tmux control mode), whose size tmux decides, show no times. `fill_frame
 the change (the timestamps state, the switch of screens), so a pane that is not drawn
 keeps its grid until it is.
 
-The frames of such a pane carry the times in `Frame::timestamps`: a dimmed foreground and
-the visible rows that have a time. kukka-render draws each in the timestamp column,
-right-aligned and smaller than the terminal text, leaving out a time that repeats the row
-above ([rendering.md](rendering.md#frame-contract-as-the-renderer-reads-it)).
+The frames of such a pane carry the times in `Frame::timestamps`: a dimmed foreground, the
+visible rows that have a time, and `repeat_mark` (`terminal.timestamp_repeat_mark`).
+kukka-render draws each in the timestamp column, right-aligned and smaller than the
+terminal text. A time that repeats the row above is left out: with `repeat_mark`, a ditto
+mark shows in its place ([rendering.md](rendering.md#frame-contract-as-the-renderer-reads-it)).
 
 Times read `14:03:59` today, `Mon 14:03` during the past week and `2026-10-12` before
 (local time zone, jiff): at most `TIMESTAMP_MAX_CHARS` (10) characters, so they fit the
@@ -877,6 +878,7 @@ off until the next one.
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
 | `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
+| `set_timestamp_repeat_mark(bool)` | The ditto mark on rows that repeat the time above (`terminal.timestamp_repeat_mark`; the workspace sets it at each config reload). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |

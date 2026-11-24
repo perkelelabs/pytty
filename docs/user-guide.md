@@ -371,14 +371,19 @@ of day for today's lines (`14:03:59`), the weekday and the minute for the past w
 (`Mon 14:03`), and the date before that (`2026-10-12`). The times are smaller and dimmer
 than the text and never cover it: while they show, the pane gives 10 columns to them, so
 the terminal is 10 columns narrower and the program in it gets the new size. A burst of
-output shows its time once, on its first line. Times are kept all along, so turning them
-on shows them for earlier output too.
+output shows its time once, on its first line. The lines under it that were printed in
+the same second show two thin vertical lines (a ditto mark, as in iTerm2) in place of the
+same time, so you see where the burst ends. Times are kept all along, so turning them on
+shows them for earlier output too.
 
 - `terminal.timestamps` (the Timestamps switch in the Terminal preferences) turns them on in
   all panes. A change applies at once to the open panes and to new ones. A profile's
   `timestamps` replaces the option in the panes that use the profile.
 - Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) turns them on or off in
   one pane. That pane then keeps its own state when the option changes, until it closes.
+- `terminal.timestamp_repeat_mark` (the Timestamp repeat mark switch in the Terminal
+  preferences, on by default) turns the ditto mark off: the lines with a repeated time
+  then show nothing. It applies to all panes at once.
 
 Times show only on the normal screen. A full-screen program, for example vim, less or a
 terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
