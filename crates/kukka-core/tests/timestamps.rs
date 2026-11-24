@@ -1,12 +1,14 @@
 #![cfg(unix)]
 //! `terminal.timestamps` and a profile's `timestamps` reach the open panes when the config
-//! changes; a pane where `toggle_timestamps` was used keeps its own state.
+//! changes; a pane where `toggle_timestamps` was used keeps its own state. While a pane shows
+//! them, its terminal grid has the timestamp column's columns less.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use kukka_core::frame_types::TIMESTAMP_COLUMNS;
 use kukka_core::{Action, Config, Frame, Notify, PaneId, SpawnOptions, Workspace, WorkspaceEvent};
 
 const SHELL: &str = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
@@ -44,6 +46,17 @@ fn shown(ws: &Workspace, pane: PaneId) -> bool {
     ws.session(pane).unwrap().timestamps()
 }
 
+/// The columns of the pane's terminal grid once it drew a frame.
+fn grid_cols(ws: &Workspace, pane: PaneId) -> u16 {
+    let session = ws.session(pane).unwrap();
+    session.fill_frame(&mut Frame::default()).unwrap();
+    session.size().cols
+}
+
+/// A window's pane without timestamps (`window.columns`) and with them.
+const WIDE: u16 = 100;
+const NARROW: u16 = WIDE - TIMESTAMP_COLUMNS;
+
 #[test]
 fn the_option_reaches_open_and_new_panes() {
     let dir = ConfigDir::new("timestamps-option", SHELL);
@@ -51,6 +64,7 @@ fn the_option_reaches_open_and_new_panes() {
     let window = ws.open_window(None).unwrap();
     let first = ws.focused_pane(window).unwrap();
     assert!(!shown(&ws, first));
+    assert_eq!(grid_cols(&ws, first), WIDE);
 
     // The preferences' switch.
     ws.set_config("terminal.timestamps", true).unwrap();
@@ -58,14 +72,22 @@ fn the_option_reaches_open_and_new_panes() {
     let mut frame = Frame::default();
     ws.session(first).unwrap().fill_frame(&mut frame).unwrap();
     assert!(frame.timestamps.is_some(), "and its frames carry the times");
+    assert_eq!(frame.cols, NARROW, "beside a narrower grid");
     assert!(ws.perform_id("split:right", first).unwrap());
     let second = ws.focused_pane(window).unwrap();
     assert!(shown(&ws, second), "a new pane starts with the option");
+    assert_eq!(
+        grid_cols(&ws, second),
+        WIDE / 2 - TIMESTAMP_COLUMNS,
+        "half the pane"
+    );
 
     // An edit of the file.
     std::fs::write(dir.path(), format!("{SHELL}timestamps = false\n")).unwrap();
     assert!(ws.reload_config());
     assert!(!shown(&ws, first) && !shown(&ws, second));
+    assert_eq!(grid_cols(&ws, first), WIDE);
+    assert_eq!(grid_cols(&ws, second), WIDE / 2);
 }
 
 #[test]
@@ -79,6 +101,8 @@ fn a_toggled_pane_keeps_its_state() {
 
     assert!(ws.perform(Action::ToggleTimestamps, toggled).unwrap());
     assert!(shown(&ws, toggled) && !shown(&ws, other));
+    assert_eq!(grid_cols(&ws, toggled), NARROW);
+    assert_eq!(grid_cols(&ws, other), WIDE / 2);
     ws.set_config("terminal.timestamps", true).unwrap();
     assert!(shown(&ws, toggled) && shown(&ws, other));
     ws.set_config("terminal.timestamps", false).unwrap();
@@ -87,8 +111,10 @@ fn a_toggled_pane_keeps_its_state() {
 
     // Off again with the toggle, and still its own after the option changes.
     assert!(ws.perform(Action::ToggleTimestamps, toggled).unwrap());
+    assert_eq!(grid_cols(&ws, toggled), WIDE);
     ws.set_config("terminal.timestamps", true).unwrap();
     assert!(!shown(&ws, toggled) && shown(&ws, other));
+    assert_eq!(grid_cols(&ws, other), WIDE / 2 - TIMESTAMP_COLUMNS);
 }
 
 #[test]
@@ -108,12 +134,15 @@ fn a_profile_value_wins_over_the_option() {
     ws.set_config("terminal.timestamps", true).unwrap();
     assert!(shown(&ws, plain));
     assert!(!shown(&ws, quiet), "the profile says no");
+    assert_eq!(grid_cols(&ws, plain), NARROW);
+    assert_eq!(grid_cols(&ws, quiet), WIDE);
 
     // The profile's value changes in the file.
     let text = format!("{SHELL}timestamps = true\n[profiles.quiet]\ntimestamps = true\n");
     std::fs::write(dir.path(), text).unwrap();
     assert!(ws.reload_config());
     assert!(shown(&ws, quiet));
+    assert_eq!(grid_cols(&ws, quiet), NARROW);
 }
 
 #[test]
@@ -157,8 +186,10 @@ fn a_switched_profile_brings_its_timestamps() {
     wait_for_switch(&mut ws);
     assert_eq!(ws.pane_profile(pane), Some("t"));
     assert!(shown(&ws, pane), "the profile turns them on");
+    assert_eq!(grid_cols(&ws, pane), NARROW);
     ws.session(pane).unwrap().write(b"\n");
     wait_for_switch(&mut ws);
     assert_eq!(ws.pane_profile(pane), None);
     assert!(!shown(&ws, pane), "back to the option");
+    assert_eq!(grid_cols(&ws, pane), WIDE);
 }

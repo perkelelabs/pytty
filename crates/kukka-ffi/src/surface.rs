@@ -79,7 +79,7 @@ pub unsafe extern "C" fn kukka_app_initial_grid(
     scale: f32,
 ) -> KukkaGrid {
     let app = unsafe { self::app(app) };
-    let Some(size) = app.ws.session(self::pane(pane)).map(|s| s.size()) else {
+    let Some(size) = app.ws.session(self::pane(pane)).map(|s| s.pane_size()) else {
         return KukkaGrid::default();
     };
     let font = app

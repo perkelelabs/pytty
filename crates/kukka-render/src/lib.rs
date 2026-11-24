@@ -437,7 +437,7 @@ impl Renderer {
                 }
                 log::debug!("glyph atlas full, rebuilding rows");
             }
-            // Timestamps first: the cursor and prompt marks go over them.
+            // Timestamps, in their column right of the grid.
             self.grid
                 .timestamp_quads(frame, fonts, atlas, &mut self.over);
             overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);

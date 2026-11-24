@@ -761,7 +761,7 @@ impl Window {
 
         for (pane, grid) in resized {
             if let Some(session) = live.get(&pane)
-                && session.size() != grid
+                && session.pane_size() != grid
                 && let Err(err) = session.resize(grid)
             {
                 log!("resize pane {} failed: {err}", pane.get());

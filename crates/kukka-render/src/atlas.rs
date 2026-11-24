@@ -16,6 +16,12 @@ pub(crate) enum GlyphKey {
         glyph: u32,
         fit: Option<Fit>,
     },
+    /// A glyph at `percent` % of the font size (timestamps).
+    Scaled {
+        face: FaceId,
+        glyph: u32,
+        percent: u8,
+    },
     Sprite(Sprite),
 }
 
@@ -159,6 +165,11 @@ impl GlyphAtlas {
         self.rasterized += 1;
         let bitmap = match key {
             GlyphKey::Glyph { face, glyph, fit } => fonts.rasterize(face, glyph, fit),
+            GlyphKey::Scaled {
+                face,
+                glyph,
+                percent,
+            } => fonts.rasterize_scaled(face, glyph, f32::from(percent) / 100.0),
             GlyphKey::Sprite(sprite) => fonts.sprite(sprite),
         };
         let glyph = match bitmap {

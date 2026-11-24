@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let pad = (padding * scale).round() as u32 * 2;
     let size = (
-        frame.cols as u32 * cw + pad,
+        support::pane_cols(&frame) as u32 * cw + pad,
         frame.row_count() as u32 * ch + pad,
     );
     renderer.resize(size.0, size.1, scale)?;

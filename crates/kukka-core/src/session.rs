@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use crate::config::{BackgroundImage as BackgroundImageConfig, DownloadPolicy};
 use crate::tmux::{self, Gateway};
 use kukka_frame::Frame;
-use kukka_frame::{BackgroundImage, ImageData};
+use kukka_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
@@ -69,6 +69,10 @@ const DETACH_GRACE: Duration = Duration::from_secs(3);
 /// How long the visual bell's flash takes to fade.
 const FLASH_DURATION: Duration = Duration::from_millis(200);
 
+/// Narrower panes show no timestamps: the terminal keeps at least as many columns as the
+/// timestamp column takes.
+const MIN_COLUMNS_WITH_TIMESTAMPS: u16 = 2 * TIMESTAMP_COLUMNS;
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     /// Program and arguments; empty runs the user's default shell as a login shell.
@@ -76,6 +80,7 @@ pub struct SessionConfig {
     /// Defaults to the home directory.
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// The pane's size, as in [`Session::resize`].
     pub size: GridSize,
     pub theme: Theme,
     /// Scrollback memory budget; `None` is unbounded.
@@ -782,6 +787,9 @@ pub struct Session {
     cursor_blinking: AtomicBool,
     input: Input,
     program: Program,
+    /// The pane's size ([`Session::resize`]): the terminal grid and, while the pane shows
+    /// timestamps, their column. Locked after the terminal, never before it.
+    pane: Mutex<GridSize>,
     /// A tmux pane's view size: what its tmux client should make room for.
     tmux_view: Mutex<Option<(u16, u16)>>,
     epoch: Instant,
@@ -835,8 +843,8 @@ impl Session {
     }
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
-        let size = grid_size(&config);
-        let vt = configured_vt(&config, snapshot)?;
+        let (size, _) = grid_in_pane(grid_size(&config), config.timestamps);
+        let vt = configured_vt(&config, size, snapshot)?;
         let pty = kukka_pty::spawn(&pty_command(&config), pty_size(size))?;
 
         let shared = configured_shared(vt, wakeup, &config);
@@ -875,7 +883,7 @@ impl Session {
         gateway: Arc<Gateway>,
         pane: u32,
     ) -> Result<Self> {
-        let vt = configured_vt(&config, None)?;
+        let vt = configured_vt(&config, grid_size(&config), None)?;
         let shared = configured_shared(vt, wakeup, &config);
         // Nothing to wait for: output comes from the gateway.
         shared.finish_reading();
@@ -897,6 +905,7 @@ impl Session {
         shared
             .triggers
             .set(config.triggers.clone(), Arc::downgrade(&shared), &input);
+        let pane = grid_size(&config);
         Ok(Self {
             render: Mutex::new(RenderSide {
                 view: RenderView::new()?,
@@ -924,6 +933,7 @@ impl Session {
             shared,
             input,
             program,
+            pane: Mutex::new(pane),
             tmux_view: Mutex::new(None),
             epoch: Instant::now(),
             double_click: config.double_click,
@@ -1077,7 +1087,8 @@ impl Session {
         }
     }
 
-    /// Show when each row was written beside it (iTerm2's Show Timestamps).
+    /// Show when each row was written, in a column beside it (iTerm2's Show Timestamps).
+    /// The next [`Session::fill_frame`] gives the grid its new width.
     pub fn set_timestamps(&self, on: bool) {
         if self.shared.timestamps.swap(on, Ordering::AcqRel) != on {
             self.shared.mark_dirty();
@@ -1314,8 +1325,9 @@ impl Session {
         self.cursor_blinking.load(Ordering::Acquire)
     }
 
-    /// Resize the grid (the primary screen reflows) and the PTY. The size it has already
-    /// changes nothing.
+    /// The pane is `size` large: resize the grid (the primary screen reflows) and the PTY.
+    /// While the pane shows timestamps, the grid has [`TIMESTAMP_COLUMNS`] fewer columns
+    /// for their column. The size it has already changes nothing.
     pub fn resize(&self, size: GridSize) -> Result<()> {
         let size = GridSize {
             cols: size.cols.max(1),
@@ -1323,18 +1335,20 @@ impl Session {
             ..size
         };
         match &self.program {
-            Program::Pty { master, .. } => {
+            Program::Pty { .. } => {
                 let mut vt = self.shared.vt.lock();
-                if vt.size() == size {
+                *self.pane.lock() = size;
+                let (_, resized) = self.fit(&mut vt)?;
+                drop(vt);
+                if resized.is_none() {
                     return Ok(());
                 }
-                vt.resize(size)?;
-                drop(vt);
-                master.resize(pty_size(size))?;
+                self.resize_pty(resized)?;
             }
             // tmux decides the grid: the view's size is for the tmux client to make room for,
             // the cell metrics apply here.
             Program::Tmux => {
+                *self.pane.lock() = size;
                 *self.tmux_view.lock() = Some((size.cols, size.rows));
                 let mut vt = self.shared.vt.lock();
                 let grid = vt.size();
@@ -1349,8 +1363,41 @@ impl Session {
         Ok(())
     }
 
+    /// The terminal grid: the size the program sees.
     pub fn size(&self) -> GridSize {
         self.shared.vt.lock().size()
+    }
+
+    /// The pane's size as last given to [`Session::resize`] (at first the configured one):
+    /// the terminal grid ([`Session::size`]) and, while the pane shows timestamps, their
+    /// column.
+    pub fn pane_size(&self) -> GridSize {
+        *self.pane.lock()
+    }
+
+    /// Fits the terminal grid to the pane, less the timestamp column while it shows:
+    /// timestamps on, the primary screen, a program of its own (tmux sizes its panes).
+    /// Called with the terminal locked. Returns whether the column shows and, when the grid
+    /// changed, the size for [`Session::resize_pty`] once the terminal is unlocked.
+    fn fit(&self, vt: &mut Vt) -> Result<(bool, Option<GridSize>)> {
+        if matches!(self.program, Program::Tmux) {
+            return Ok((false, None));
+        }
+        let times = self.timestamps() && !vt.alt_screen();
+        let (grid, times) = grid_in_pane(*self.pane.lock(), times);
+        if vt.size() == grid {
+            return Ok((times, None));
+        }
+        vt.resize(grid)?;
+        Ok((times, Some(grid)))
+    }
+
+    /// The PTY follows a grid that [`Session::fit`] changed.
+    fn resize_pty(&self, grid: Option<GridSize>) -> Result<()> {
+        if let (Some(grid), Program::Pty { master, .. }) = (grid, &self.program) {
+            master.resize(pty_size(grid))?;
+        }
+        Ok(())
     }
 
     pub fn scroll(&self, scroll: Scroll) {
@@ -2001,20 +2048,22 @@ impl Session {
             side.view.forget_images();
             side.background_sent = None;
         }
-        let shows_times = self.timestamps();
-        let (pending, search, hover, times) = {
+        let (pending, search, hover, times, resized) = {
             let mut vt = self.shared.vt.lock();
             if vt.render_held() && self.shared.hold_active() {
                 // Try again next refresh; the hold times out.
                 self.shared.render_dirty.store(true, Ordering::Release);
                 return Ok(false);
             }
+            // The timestamp column comes and goes with timestamps and the alternate screen.
+            let (shows_times, resized) = self.fit(&mut vt)?;
             // Rendering brings the search up to date with new output.
             let pending = vt.begin_render(&mut side.view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
             let times = shows_times.then(|| vt.row_times());
-            (pending, search_news(&mut vt), hover, times)
+            (pending, search_news(&mut vt), hover, times, resized)
         };
+        self.resize_pty(resized)?;
         let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
         let mut render = pending.finish()?;
@@ -2508,9 +2557,21 @@ fn grid_size(config: &SessionConfig) -> GridSize {
     }
 }
 
-/// A terminal set up as `config` says, with the contents of `snapshot` if it decodes.
-fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> {
-    let size = grid_size(config);
+/// The terminal grid in a pane of `pane` cells, and whether the pane shows its timestamp
+/// column: with `times`, [`TIMESTAMP_COLUMNS`] fewer columns, if the pane has
+/// [`MIN_COLUMNS_WITH_TIMESTAMPS`].
+fn grid_in_pane(pane: GridSize, times: bool) -> (GridSize, bool) {
+    if times && pane.cols >= MIN_COLUMNS_WITH_TIMESTAMPS {
+        let cols = pane.cols - TIMESTAMP_COLUMNS;
+        (GridSize { cols, ..pane }, true)
+    } else {
+        (pane, false)
+    }
+}
+
+/// A terminal of `size` set up as `config` says, with the contents of `snapshot` if it
+/// decodes.
+fn configured_vt(config: &SessionConfig, size: GridSize, snapshot: Option<&[u8]>) -> Result<Vt> {
     // Restored contents are not output: triggers only see what comes after.
     let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
         Some(vt) => vt,

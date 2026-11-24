@@ -1532,7 +1532,7 @@ impl Workspace {
         let Some(session) = self.session(target) else {
             return Ok(false);
         };
-        let size = session.size();
+        let size = session.pane_size();
         match action {
             Action::NewWindow => {
                 self.open_window_with(Some(size), spawn)?;

@@ -331,12 +331,21 @@ pub struct Frame {
     /// The pane gets broadcast input (iTerm2's Broadcast Input): the renderer stripes it.
     pub broadcast: bool,
     /// When each visible row was last written (iTerm2's Show Timestamps), while the pane shows
-    /// them; `None` otherwise.
+    /// its timestamp column; `None` otherwise. The column is [`TIMESTAMP_COLUMNS`] wide, right
+    /// of the grid's last column: the pane is that much wider than `cols`.
     pub timestamps: Option<Timestamps>,
 }
 
-/// Row times, drawn at the right end of their rows over the text, on the frame background.
-/// A row showing the same time as the row right above it gets none drawn.
+/// Columns that a pane gives to its timestamp column while it shows
+/// ([`Frame::timestamps`]): the grid ends at their left, and the times are drawn in them.
+pub const TIMESTAMP_COLUMNS: u16 = 10;
+
+/// The longest time text, in characters, that the timestamp column takes.
+pub const TIMESTAMP_MAX_CHARS: usize = 10;
+
+/// Row times, drawn in the timestamp column right of the grid: right-aligned, on the row's
+/// baseline, smaller than the terminal text. A row showing the same time as the row right
+/// above it gets none drawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timestamps {
     /// Text colour (a dimmed foreground).
@@ -348,7 +357,8 @@ pub struct Timestamps {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowTimestamp {
     pub row: u16,
-    /// Local time as the core formats it ("14:03:59", "Mon 14:03:59", "2026-10-12 14:03").
+    /// Local time as the core formats it ("14:03:59", "Mon 14:03", "2026-10-12"), at most
+    /// [`TIMESTAMP_MAX_CHARS`] characters.
     pub text: CompactString,
 }
 

@@ -259,7 +259,12 @@ fn typing_with_overlays_timestamps_and_a_badge_allocates_nothing() {
         rows: (0..ROWS)
             .map(|row| RowTimestamp {
                 row,
-                text: format!("14:03:{:02}", row / 3).into(),
+                text: match row / 3 % 3 {
+                    0 => format!("14:03:{:02}", row / 3),
+                    1 => format!("Mon 14:{:02}", row / 3),
+                    _ => format!("2026-10-{:02}", row / 3),
+                }
+                .into(),
             })
             .collect(),
     });

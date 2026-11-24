@@ -168,7 +168,7 @@ mod imp {
             let (cell_w, cell_h) = obj.cell_size_px();
             // The renderer rounds the padding to device pixels on each side.
             let padding = (obj.padding_logical() * scale).round();
-            let grid = self.session.get().map(|s| s.size());
+            let grid = self.session.get().map(|s| s.pane_size());
             let (cells, min_cells, len) = match orientation {
                 gtk::Orientation::Horizontal => (grid.map_or(80, |g| g.cols), 4, cell_w),
                 _ => (grid.map_or(24, |g| g.rows), 2, cell_h),

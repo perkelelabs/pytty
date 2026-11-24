@@ -184,7 +184,8 @@ section! {
         cursor_blink: bool = false, "Blinking cursor";
         /// Highlight the cursor's row (colour: `colors.cursor_guide`).
         cursor_guide: bool = false, "Cursor guide";
-        /// Show when each line was printed. No times show while a full-screen program (vim,
+        /// Show when each line was printed, in a column at the right of the pane: the
+        /// terminal is 10 columns narrower. No times show while a full-screen program (vim,
         /// less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane.
         timestamps: bool = false, "Timestamps";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.

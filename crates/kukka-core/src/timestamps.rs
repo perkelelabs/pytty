@@ -31,7 +31,8 @@ pub(crate) fn format_rows(times: Vec<(u16, i64)>) -> Vec<(u16, String)> {
 }
 
 /// `time` (unix seconds) the way a timestamp shows it, `now` being the current time: the
-/// time of day today, with the weekday during the past week, with the date before that.
+/// time of day today, the weekday and the minute during the past week, the date before
+/// that. At most [`kukka_frame::TIMESTAMP_MAX_CHARS`], to fit the timestamp column.
 pub(crate) fn format(time: i64, now: i64, zone: &TimeZone) -> String {
     let (Ok(at), Ok(now)) = (Timestamp::from_second(time), Timestamp::from_second(now)) else {
         return String::new();
@@ -44,9 +45,9 @@ pub(crate) fn format(time: i64, now: i64, zone: &TimeZone) -> String {
         .checked_sub(6.days())
         .is_ok_and(|week_ago| at.date() >= week_ago)
     {
-        "%a %H:%M:%S"
+        "%a %H:%M"
     } else {
-        "%Y-%m-%d %H:%M"
+        "%Y-%m-%d"
     };
     at.strftime(format).to_string()
 }
@@ -62,8 +63,16 @@ mod tests {
         let now = 1_792_505_039;
         assert_eq!(format(now, now, &zone), "14:03:59");
         assert_eq!(format(now - 14 * 3600, now, &zone), "00:03:59");
-        assert_eq!(format(now - 15 * 3600, now, &zone), "Mon 23:03:59");
-        assert_eq!(format(now - 6 * 86_400, now, &zone), "Wed 14:03:59");
-        assert_eq!(format(now - 7 * 86_400, now, &zone), "2026-10-13 14:03");
+        assert_eq!(format(now - 15 * 3600, now, &zone), "Mon 23:03");
+        assert_eq!(format(now - 6 * 86_400, now, &zone), "Wed 14:03");
+        assert_eq!(format(now - 7 * 86_400, now, &zone), "2026-10-13");
+        // Each fits the timestamp column.
+        for age in [0, 15 * 3600, 7 * 86_400, 400 * 86_400] {
+            let text = format(now - age, now, &zone);
+            assert!(
+                text.chars().count() <= kukka_frame::TIMESTAMP_MAX_CHARS,
+                "{text}"
+            );
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use kukka_frame::{
     Attrs, BackgroundImage, Badge, BadgePosition, Cell, CellRect, CellWidth, CompactString, Cursor,
     CursorShape, Frame, ImageData, ImageFit, ImagePlacement, Overlay, OverlayKind, Preedit, Rgb,
-    Row, RowTimestamp, Style, Timestamps, Underline, Z_BELOW_BACKGROUNDS,
+    Row, RowTimestamp, Style, TIMESTAMP_COLUMNS, Timestamps, Underline, Z_BELOW_BACKGROUNDS,
 };
 use kukka_render::{FontConfig, Image};
 use unicode_segmentation::UnicodeSegmentation;
@@ -501,30 +501,55 @@ pub fn broadcast_scene() -> Frame {
     b.finish()
 }
 
-/// Row timestamps over the right end of their rows. Row 2 has row 1's time and shows none;
-/// row 5 has row 3's but after a gap, so it shows its own.
+/// Row timestamps in their column right of the grid (dark theme). Rows 1 and 4 are full to
+/// the last column and keep all of it. Rows 1 and 4 have the time of the row above and show
+/// none; row 6 has row 4's but after a gap, so it shows its own. Times of an older day, of
+/// the past week and of today.
 pub fn timestamps_scene() -> Frame {
     use theme::*;
-    let mut b = FrameBuilder::new(32, 6);
-    b.put_fg(0, 0, "$ make", FG);
-    b.put_fg(1, 0, "compiling kukka-render v0.1.0 (debug)", FG);
-    b.put_fg(2, 0, "compiling kukka-text v0.1.0", FG);
-    b.put_fg(3, 0, "finished in 4.2 s", FG);
-    b.put_fg(5, 0, "$ ", FG);
-    b.cursor(2, 5, CursorShape::Block);
+    timestamps_scene_in(FG, BG, COMMENT)
+}
+
+/// The columns of the pane that `frame` fills: its grid, and the timestamp column while it
+/// shows.
+pub fn pane_cols(frame: &Frame) -> u16 {
+    let column = if frame.timestamps.is_some() {
+        TIMESTAMP_COLUMNS
+    } else {
+        0
+    };
+    frame.cols + column
+}
+
+/// [`timestamps_scene`] on a light background.
+pub fn timestamps_light_scene() -> Frame {
+    use theme::*;
+    timestamps_scene_in(INK, PAPER, INK.over(PAPER, 0x99))
+}
+
+fn timestamps_scene_in(fg: Rgb, bg: Rgb, dimmed: Rgb) -> Frame {
+    let mut b = FrameBuilder::with_colors(32, 7, fg, bg);
+    b.put_fg(0, 0, "$ ls", fg);
+    b.put_fg(1, 0, "Cargo.toml  README.md  crates/ x", fg);
+    b.put_fg(2, 0, "$ make", fg);
+    b.put_fg(3, 0, "compiling kukka-render v0.1.0", fg);
+    b.put_fg(4, 0, "compiling kukka-text v0.1.0 done", fg);
+    b.put_fg(6, 0, "$ ", fg);
+    b.cursor(2, 6, CursorShape::Block);
     let stamp = |row, text: &str| RowTimestamp {
         row,
         text: text.into(),
     };
     let rows = vec![
-        stamp(0, "14:03:55"),
-        stamp(1, "14:03:56"),
-        stamp(2, "14:03:56"),
-        stamp(3, "14:03:59"),
-        stamp(5, "14:03:59"),
+        stamp(0, "2026-10-12"),
+        stamp(1, "2026-10-12"),
+        stamp(2, "Mon 14:03"),
+        stamp(3, "14:03:56"),
+        stamp(4, "14:03:56"),
+        stamp(6, "14:03:56"),
     ];
     b.frame.timestamps = Some(Timestamps {
-        color: COMMENT,
+        color: dimmed,
         rows,
     });
     b.finish()

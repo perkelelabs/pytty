@@ -843,6 +843,50 @@ fn remembers_when_rows_were_written() {
     h.session.write(b"\n");
 }
 
+/// The timestamp column takes its columns from the terminal grid: the program gets the
+/// narrower size, and the full width on the alternate screen, where no times show.
+#[cfg(unix)]
+#[test]
+fn the_timestamp_column_takes_columns_from_the_grid() {
+    let narrow = 80 - kukka_core::frame_types::TIMESTAMP_COLUMNS;
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    h.session.set_timestamps(true);
+    h.wait_for("the narrower grid", |h| h.frame.cols == narrow);
+    assert_eq!(h.session.size().cols, narrow);
+    assert!(h.frame.timestamps.is_some());
+    h.type_text("stty size\n");
+    h.wait_for_text(&format!("24 {narrow}"));
+
+    // A full-screen program: the whole width, no times.
+    h.type_text("printf '\\033[?1049h'; read x; stty size; read y; printf '\\033[?1049l'\n");
+    h.wait_for("the alternate screen at full width", |h| h.frame.cols == 80);
+    assert!(h.frame.timestamps.is_none());
+    h.type_text("\n");
+    h.wait_for_text("24 80");
+    h.type_text("\n");
+    h.wait_for("the primary screen", |h| h.frame.cols == narrow);
+    assert!(h.frame.timestamps.is_some());
+
+    // Off: the whole width again.
+    h.session.set_timestamps(false);
+    h.wait_for("the whole grid", |h| h.frame.cols == 80);
+    assert!(h.frame.timestamps.is_none());
+
+    // A pane too narrow for the column keeps its columns and shows no times.
+    h.session.set_timestamps(true);
+    h.session
+        .resize(GridSize {
+            cell_width: CELL_W,
+            cell_height: CELL_H,
+            ..GridSize::new(15, 24)
+        })
+        .unwrap();
+    h.wait_for("the narrow pane", |h| h.frame.cols == 15);
+    assert!(h.frame.timestamps.is_none());
+}
+
 #[test]
 fn exposes_the_screen_to_screen_readers() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {
