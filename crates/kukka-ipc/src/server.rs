@@ -399,7 +399,7 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                                 id: pane.get(),
                                 title: ws.pane_title(pane),
                                 focused: tab.focused == pane,
-                                pinned: snapshot.pinned == Some(pane),
+                                pinned: snapshot.pinned.contains(&pane),
                                 cwd: session.cwd().map(|c| c.path.to_string_lossy().into_owned()),
                                 pid: session.child_pid(),
                                 columns: size.cols,

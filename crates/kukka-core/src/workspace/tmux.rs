@@ -392,7 +392,7 @@ impl Workspace {
         // tmux's border.
         let wanted = (ratio.clamp(0.0, 1.0) * f32::from(total) - 0.5).round() as u16;
         let wanted = wanted.clamp(1, total.saturating_sub(2).max(1));
-        let Some(pane) = first_pane(first).and_then(|p| self.panes.get(&p)?.tmux) else {
+        let Some(pane) = self.panes.get(&first.first_pane()).and_then(|p| p.tmux) else {
             return false;
         };
         if wanted == size {
@@ -770,12 +770,5 @@ fn split_node(node: &Node, split: SplitId) -> Option<&Node> {
                 split_node(first, split).or_else(|| split_node(second, split))
             }
         }
-    }
-}
-
-fn first_pane(node: &Node) -> Option<PaneId> {
-    match node {
-        Node::Pane(pane) => Some(*pane),
-        Node::Split { first, .. } => first_pane(first),
     }
 }

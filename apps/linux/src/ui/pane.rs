@@ -40,7 +40,7 @@ pub fn drop_pane(source: PaneId, target: PaneId, x: f32, y: f32) -> bool {
 
 /// Whether the pane being dragged may land on `target`: not on itself, not on the pinned pane.
 fn accepts_drop(target: PaneId) -> bool {
-    DRAGGED.get().is_some_and(|source| source != target) && with_ws(|ws| ws.window_of(target).and_then(|w| ws.pinned_pane(w)) != Some(target))
+    DRAGGED.get().is_some_and(|source| source != target) && with_ws(|ws| !ws.action_info(kukka_core::Action::PinPane, target).checked)
 }
 
 /// The title bar's pin button of the pane view `terminal` is in.

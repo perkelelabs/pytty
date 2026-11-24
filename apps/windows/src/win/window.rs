@@ -640,7 +640,11 @@ impl Window {
             st.bars = bars;
             // A pane drag goes on while its pane stays on screen.
             let on_screen = |pane| rects.panes.iter().any(|p| p.pane == pane);
-            let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+            let pinned = st
+                .snapshot
+                .as_ref()
+                .map(|s| s.pinned.as_slice())
+                .unwrap_or_default();
             match st.pane_drag.as_mut() {
                 Some(drag) if on_screen(drag.pane) => drag.retarget(&rects.panes, pinned),
                 _ => st.pane_drag = None,
@@ -1166,7 +1170,11 @@ impl Window {
             .map(|d| Rect::from(d.rect).snapped())
             .collect();
         // Pane title bars, and where a dragged pane would land.
-        let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+        let pinned = st
+            .snapshot
+            .as_ref()
+            .map(|s| s.pinned.as_slice())
+            .unwrap_or_default();
         let accent = super::theme::accent();
         let highlight = st
             .pane_drag
@@ -1182,7 +1190,7 @@ impl Window {
                 bar,
                 title,
                 focused: focused == Some(bar.pane),
-                pinned: pinned == Some(bar.pane),
+                pinned: pinned.contains(&bar.pane),
                 pin: match (st.bar_pressed, st.bar_hover) {
                     (BarHit::Pin(p), BarHit::Pin(h)) if p == bar.pane && h == p => {
                         ButtonState::Pressed
@@ -2084,7 +2092,11 @@ impl Window {
             let mut guard = self.state.borrow_mut();
             let st = &mut *guard;
             let cy = y - st.chrome.height();
-            let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+            let pinned = st
+                .snapshot
+                .as_ref()
+                .map(|s| s.pinned.as_slice())
+                .unwrap_or_default();
             let hover = st.bars.hit(x, cy);
             let mut changed = std::mem::replace(&mut st.bar_hover, hover) != hover;
             if let Some(drag) = st.pane_drag.as_mut() {

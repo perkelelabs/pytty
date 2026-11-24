@@ -89,7 +89,7 @@ extension PaneNode {
 /// How a window's pinned pane (`pin_pane`) sits next to a tab: the core sends it as the
 /// outermost split of every tab's tree.
 public struct PinnedDock: Sendable, Equatable {
-    public var pane: PaneID
+    public var root: PaneNode
     /// The divider between the pinned pane and the tabs.
     public var split: SplitID
     public var axis: SplitAxis
@@ -97,8 +97,8 @@ public struct PinnedDock: Sendable, Equatable {
     /// The pinned pane is the first part (left / top); otherwise the tab is.
     public var isFirst: Bool
 
-    public init(pane: PaneID, split: SplitID, axis: SplitAxis, ratio: Double, isFirst: Bool) {
-        self.pane = pane
+    public init(root: PaneNode, split: SplitID, axis: SplitAxis, ratio: Double, isFirst: Bool) {
+        self.root = root
         self.split = split
         self.axis = axis
         self.ratio = ratio
@@ -107,12 +107,11 @@ public struct PinnedDock: Sendable, Equatable {
 }
 
 extension PaneNode {
-    /// Takes the window's pinned pane off a tab's tree: the tab's own part and how the pane
-    /// is docked. Nil when `pane` is not one side of the outermost split.
-    public func undocking(_ pane: PaneID) -> (own: PaneNode, dock: PinnedDock)? {
+    /// Separates the pinned subtree from a tab by the visual order of its leaves.
+    public func undocking(_ pinned: [PaneID]) -> (own: PaneNode, dock: PinnedDock)? {
         guard case .split(let id, let axis, let ratio, let first, let second) = self else { return nil }
-        for (side, other, isFirst) in [(first, second, true), (second, first, false)] where side == .leaf(pane) {
-            return (other, PinnedDock(pane: pane, split: id, axis: axis, ratio: ratio, isFirst: isFirst))
+        for (side, other, isFirst) in [(first, second, true), (second, first, false)] where side.panes == pinned {
+            return (other, PinnedDock(root: side, split: id, axis: axis, ratio: ratio, isFirst: isFirst))
         }
         return nil
     }
@@ -146,8 +145,8 @@ public struct TabLayout: Sendable, Equatable {
 
     /// What is on screen: the tab's own panes (only the zoomed one while zoomed) and how the
     /// window's pinned pane is docked next to them. Zoom never hides the pinned pane.
-    public func visible(pinned: PaneID?) -> (own: PaneNode, dock: PinnedDock?) {
-        let parts = pinned.flatMap(root.undocking)
+    public func visible(pinned: [PaneID]) -> (own: PaneNode, dock: PinnedDock?) {
+        let parts = pinned.isEmpty ? nil : root.undocking(pinned)
         return (zoomedPane.map(PaneNode.leaf) ?? parts?.own ?? root, parts?.dock)
     }
 }
@@ -158,10 +157,10 @@ public struct WindowLayout: Sendable, Equatable {
     public var fontSize: Double
     /// The pane shown in every tab (`pin_pane`): part of every tab's tree, on screen in the
     /// active one.
-    public var pinned: PaneID?
+    public var pinned: [PaneID]
     public var tabs: [TabLayout]
 
-    public init(id: UInt64, activeTab: Int, fontSize: Double, pinned: PaneID? = nil, tabs: [TabLayout]) {
+    public init(id: UInt64, activeTab: Int, fontSize: Double, pinned: [PaneID] = [], tabs: [TabLayout]) {
         self.id = id
         self.activeTab = activeTab
         self.fontSize = fontSize
@@ -175,13 +174,13 @@ public struct WindowLayout: Sendable, Equatable {
 
     /// The tab a pane is seen in: its own, or the active one for the pinned pane.
     public func tab(of pane: PaneID) -> TabLayout? {
-        pane == pinned ? active : tabs.first { $0.root.panes.contains(pane) }
+        pinned.contains(pane) ? active : tabs.first { $0.root.panes.contains(pane) }
     }
 
     /// The panes a tab stands for (its indicator, its title): its own, and the pinned pane
     /// only in the active tab, so one pane never marks every tab.
     public func panes(of tab: TabLayout) -> [PaneID] {
-        tab.root.panes.filter { $0 != pinned || tab.id == active?.id }
+        tab.root.panes.filter { !pinned.contains($0) || tab.id == active?.id }
     }
 
     /// Panes shown next to the pane their tab's focus is in (`window.dim_inactive_panes`).
@@ -193,7 +192,7 @@ public struct WindowLayout: Sendable, Equatable {
             let (own, dock) = tab.visible(pinned: pinned)
             var shown = own.panes
             guard shown.count + (dock == nil ? 0 : 1) > 1 else { continue }
-            if let dock, tab.id == active?.id { shown.append(dock.pane) }
+            if let dock, tab.id == active?.id { shown.append(contentsOf: dock.root.panes) }
             result.formUnion(shown.filter { $0 != tab.focused })
         }
         return result

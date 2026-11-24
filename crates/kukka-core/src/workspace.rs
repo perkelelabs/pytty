@@ -203,9 +203,8 @@ pub struct WindowSnapshot {
     pub id: WindowId,
     pub active_tab: usize,
     pub font_size: f32,
-    /// The pane shown in every tab (`pin_pane`), if any: the outermost split of each of
-    /// `tabs`.
-    pub pinned: Option<PaneId>,
+    /// Pinned members in visual order. Their subtree is one child of every tab's root split.
+    pub pinned: Vec<PaneId>,
     pub tabs: Vec<TabSnapshot>,
 }
 
@@ -562,7 +561,7 @@ impl Workspace {
             id: w.id,
             active_tab: w.layout.active_index(),
             font_size: w.font_size,
-            pinned: w.layout.pinned().map(|p| p.pane),
+            pinned: self.pinned_panes(window),
             tabs: w
                 .layout
                 .tabs()
@@ -588,10 +587,9 @@ impl Workspace {
         layout.rects(layout.tab_index(tab)?, area, gap)
     }
 
-    /// Where a window's pinned pane and its divider go inside `area`, and the part left for
-    /// the tabs; `None` without a pinned pane. With [`Workspace::tab_rects`] this is
-    /// [`Workspace::layout_rects`] in two steps, for frontends that keep the pinned pane
-    /// outside their tab views.
+    /// Allocations of the pinned group, its outer divider and the tabs. Frontends with
+    /// separate containers lay out their contents with [`Workspace::pinned_group_rects`]
+    /// and [`Workspace::tab_rects`].
     pub fn pinned_rects(&self, window: WindowId, area: Rect, gap: f32) -> Option<PinnedRects> {
         self.window(window)?.layout.pinned_rects(area, gap)
     }
@@ -602,14 +600,27 @@ impl Workspace {
         Some(self.find_tab(tab)?.rects(area, gap))
     }
 
-    /// The pane shown in every tab of a window (`pin_pane`), if any.
-    pub fn pinned_pane(&self, window: WindowId) -> Option<PaneId> {
-        self.window(window)?.layout.pinned().map(|p| p.pane)
+    /// Members of the window's pinned group, in visual order.
+    pub fn pinned_panes(&self, window: WindowId) -> Vec<PaneId> {
+        self.window(window)
+            .and_then(|w| w.layout.pinned())
+            .map(|p| p.panes())
+            .unwrap_or_default()
+    }
+
+    /// Lay out the pinned subtree within its own allocation, in local coordinates.
+    pub fn pinned_group_rects(
+        &self,
+        window: WindowId,
+        area: Rect,
+        gap: f32,
+    ) -> Option<LayoutRects> {
+        Some(self.window(window)?.layout.pinned()?.rects(area, gap))
     }
 
     /// Show `pane` in every tab of its window (`Some(true)`), put the pinned pane back into
-    /// a tab (`Some(false)`), or toggle (`None`): the `pin_pane` action. A window has one
-    /// pinned pane; pinning another swaps them. Panes of a tmux client stay in their tabs.
+    /// the active tab (`Some(false)`), or toggle (`None`). Unpinning any member returns
+    /// the whole subtree. Pinning an outside pane swaps it with the group. Panes of a tmux client stay in their tabs.
     /// Returns whether anything changed.
     pub fn set_pane_pinned(&mut self, pane: PaneId, pinned: Option<bool>) -> Result<bool> {
         let Some(window) = self.window_of(pane) else {
@@ -623,7 +634,9 @@ impl Workspace {
             return Ok(false);
         }
         if is_pinned {
-            return Ok(self.change_layout(window, |layout| layout.unpin().is_some()));
+            return Ok(self.change_layout(window, |layout| {
+                layout.focus(pane) && layout.unpin().is_some()
+            }));
         }
         // The only pane of the only tab leaves a new shell behind.
         let replacement = if layout.pin_needs_pane(pane) {
@@ -1088,7 +1101,9 @@ impl Workspace {
             let pinned = layout
                 .pinned()
                 .filter(|_| !layout.is_empty())
-                .map(|p| (layout.active_tab().id(), p.pane));
+                .into_iter()
+                .flat_map(|p| p.panes())
+                .map(|pane| (layout.active_tab().id(), pane));
             let in_tabs = layout
                 .tabs()
                 .iter()
@@ -1175,7 +1190,11 @@ impl Workspace {
                 PaneScope::Window(id) => w.id == id,
                 PaneScope::Tab(_) => false,
             };
-            w.layout.pinned().filter(|_| in_scope).map(|p| p.pane)
+            w.layout
+                .pinned()
+                .filter(|_| in_scope)
+                .map(|p| p.panes())
+                .unwrap_or_default()
         };
         self.windows
             .iter()
@@ -1343,8 +1362,7 @@ impl Workspace {
                 tab.is_some_and(Tab::is_zoomed),
             ),
             Action::PinPane => (self.can_pin(target), pinned),
-            // The pinned pane has the window's edge to itself.
-            Action::Split(_) => (session.is_some() && !pinned, false),
+            Action::Split(_) => (session.is_some(), false),
             Action::FocusPane(dir) => (
                 layout
                     .zip(index)
@@ -1354,7 +1372,14 @@ impl Workspace {
             Action::FocusNextPane | Action::FocusPreviousPane | Action::ResizePane(_) => {
                 (split, false)
             }
-            Action::EqualizePanes => (tab.is_some_and(Tab::is_split), false),
+            Action::EqualizePanes => (
+                tab.is_some_and(Tab::is_split)
+                    || (pinned
+                        && layout
+                            .and_then(|l| l.pinned())
+                            .is_some_and(|p| p.is_split())),
+                false,
+            ),
             Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => (tabs > 1, false),
             Action::SelectTab(n) => {
                 let index = if n == 0 {
@@ -1433,17 +1458,14 @@ impl Workspace {
                 });
             }
             Action::Split(dir) => {
-                // Not the pinned pane: it is in no tab's tree.
-                if self.tab_index_of(target).is_none() {
+                if !self
+                    .window(window)
+                    .is_some_and(|w| w.layout.contains(target))
+                {
                     return Ok(false);
                 }
                 let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
-                self.change_layout(window, |layout| {
-                    let index = layout.tab_of(target);
-                    index
-                        .and_then(|i| layout.tab_mut(i))
-                        .is_some_and(|tab| tab.split(target, dir, pane))
-                });
+                self.change_layout(window, |layout| layout.split(target, dir, pane));
             }
             Action::PinPane => return self.set_pane_pinned(target, None),
             Action::ClosePane | Action::CloseTab | Action::CloseWindow | Action::Quit => {
@@ -1464,15 +1486,12 @@ impl Workspace {
                 );
             }
             Action::EqualizePanes => {
-                return Ok(self.change_tab(target, |layout, tab| {
-                    layout.tab_mut(tab).is_some_and(|tab| {
-                        tab.equalize();
-                        tab.is_split()
-                    })
-                }));
+                return Ok(self.change_tab(target, |layout, tab| layout.equalize(tab, target)));
             }
             Action::ToggleZoom => {
-                return Ok(self.change_tab(target, |layout, tab| layout.toggle_zoom(tab)));
+                return Ok(self.change_tab(target, |layout, tab| {
+                    !layout.is_pinned(target) && layout.toggle_zoom(tab)
+                }));
             }
             Action::NextTab | Action::PreviousTab => {
                 let forward = action == Action::NextTab;
@@ -1780,11 +1799,6 @@ impl Workspace {
         self.change_layout(window, |layout| {
             layout.tab_showing(pane).is_some_and(|tab| f(layout, tab))
         })
-    }
-
-    /// The index of the tab whose split tree holds `pane` (none for a pinned pane).
-    fn tab_index_of(&self, pane: PaneId) -> Option<usize> {
-        self.window(self.window_of(pane)?)?.layout.tab_of(pane)
     }
 
     fn spawn_pane(
@@ -2231,6 +2245,61 @@ mod tests {
     }
 
     #[test]
+    fn splitting_a_pinned_pane_shares_its_subtree_across_tabs() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        ws.perform_id("pin_pane", a).unwrap();
+        ws.perform(Action::NewTab, a).unwrap();
+        let tab_pane = ws.focused_pane(window).unwrap();
+        ws.focus_pane(a);
+        assert!(ws.action_info(Action::Split(Direction::Right), a).enabled);
+        assert!(ws.perform_id("split:right", a).unwrap());
+        let b = ws.focused_pane(window).unwrap();
+        assert_ne!(a, b);
+        assert!(ws.perform_id("split:up", b).unwrap());
+        let c = ws.focused_pane(window).unwrap();
+        let snap = ws.snapshot(window).unwrap();
+        assert_eq!(snap.pinned, [a, c, b]);
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let inner = ws
+            .layout_rects(snap.tabs[0].id, area, 0.0)
+            .unwrap()
+            .dividers[1]
+            .split;
+        assert!(ws.set_split_ratio(inner, 0.25));
+        for tab in &snap.tabs {
+            let rects = ws.layout_rects(tab.id, area, 0.0).unwrap();
+            assert_eq!(rects.panes[1].pane, a);
+            assert_eq!(rects.panes[1].rect, Rect::new(0.0, 420.0, 200.0, 180.0));
+            assert_eq!(rects.panes[2].pane, c);
+            assert_eq!(rects.panes[3].pane, b);
+            assert_eq!(rects.panes[3].rect, Rect::new(200.0, 510.0, 600.0, 90.0));
+            assert_eq!(panes(tab)[1..], snap.pinned);
+        }
+        assert!(ws.perform_id("focus_pane:down", c).unwrap());
+        assert_eq!(ws.focused_pane(window), Some(b));
+        assert!(!ws.action_info(Action::ToggleZoom, b).enabled);
+        assert!(ws.perform(Action::BroadcastWindow, b).unwrap());
+        assert!(snap.pinned.iter().all(|&p| ws.is_broadcasting(p)));
+        assert!(ws.perform(Action::BroadcastTab, tab_pane).unwrap());
+        assert!(snap.pinned.iter().all(|&p| !ws.is_broadcasting(p)));
+        assert!(!ws.move_pane(tab_pane, b, Direction::Left));
+        assert!(ws.move_pane(c, tab_pane, Direction::Left));
+        assert_eq!(ws.pinned_panes(window), [a, b]);
+        assert!(
+            !ws.perform(Action::ToggleZoom, b).unwrap(),
+            "an explicitly targeted pinned pane cannot zoom the tab"
+        );
+        assert!(ws.perform(Action::PinPane, b).unwrap());
+        assert!(ws.pinned_panes(window).is_empty());
+        assert_eq!(ws.focused_pane(window), Some(b));
+        let rects = ws.layout_rects(snap.tabs[1].id, area, 0.0).unwrap();
+        assert!(rects.dividers.iter().any(|d| d.split == inner));
+        assert_eq!(rects.panes.last().unwrap().rect.width, 600.0);
+    }
+
+    #[test]
     fn pins_a_pane_to_every_tab() {
         let (mut ws, _) = workspace();
         let window = ws.open_window(None).unwrap();
@@ -2239,22 +2308,16 @@ mod tests {
         // The only pane of the only tab leaves a new shell in the tab.
         assert!(ws.action_info(Action::PinPane, first).enabled);
         assert!(ws.perform(Action::PinPane, first).unwrap());
-        assert_eq!(ws.pinned_pane(window), Some(first));
+        assert_eq!(ws.pinned_panes(window), [first]);
         let shell = ws.focused_pane(window).unwrap();
         assert_ne!(shell, first);
         assert!(ws.action_info(Action::PinPane, first).checked);
         assert!(!ws.action_info(Action::PinPane, shell).checked);
-        assert!(
-            !ws.action_info(Action::Split(Direction::Right), first)
-                .enabled
-        );
-        assert!(!ws.perform_id("split:right", first).unwrap());
-
         // It is in the layout of every tab, and new tabs open from it.
         assert!(ws.perform(Action::NewTab, first).unwrap());
         let second = ws.focused_pane(window).unwrap();
         let snapshot = ws.snapshot(window).unwrap();
-        assert_eq!(snapshot.pinned, Some(first));
+        assert_eq!(snapshot.pinned, [first]);
         assert_eq!(panes(&snapshot.tabs[0]), vec![shell, first]);
         assert_eq!(panes(&snapshot.tabs[1]), vec![second, first]);
         for tab in &snapshot.tabs {
@@ -2267,7 +2330,7 @@ mod tests {
             // The same layout in two steps: the pinned pane, then the tab in what is left.
             let area = Rect::new(0.0, 0.0, 800.0, 600.0);
             let split = ws.pinned_rects(window, area, 0.0).unwrap();
-            assert_eq!(split.pane, *pinned);
+            assert_eq!(split.group, pinned.rect);
             assert_eq!(split.divider, rects.dividers[0]);
             assert_eq!(split.tabs, Rect::new(0.0, 0.0, 800.0, 420.0));
             let own = ws.tab_rects(tab.id, split.tabs, 0.0).unwrap();
@@ -2287,15 +2350,15 @@ mod tests {
         // Closing the tab from the pinned pane closes the tab shown, not the pane.
         assert!(ws.perform(Action::CloseTab, first).unwrap());
         assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 1);
-        assert_eq!(ws.pinned_pane(window), Some(first));
+        assert_eq!(ws.pinned_panes(window), [first]);
 
         // Reordering the only tab keeps it pinned; moving that tab out leaves the pinned
         // pane behind as the window's tab.
         let only = ws.snapshot(window).unwrap().tabs[0].id;
         assert_eq!(ws.move_tab_to(only, Some(window), 0), Some(window));
-        assert_eq!(ws.pinned_pane(window), Some(first));
+        assert_eq!(ws.pinned_panes(window), [first]);
         let other = ws.move_tab_to(only, None, 0).unwrap();
-        assert_eq!(ws.pinned_pane(window), None);
+        assert!(ws.pinned_panes(window).is_empty());
         assert_eq!(ws.focused_pane(window), Some(first));
         assert_eq!(ws.window_of(first), Some(window));
         assert_eq!(ws.move_tab_to(only, Some(window), 0), Some(window));
@@ -2305,7 +2368,7 @@ mod tests {
 
         // Toggling again puts it back into the tab.
         assert!(ws.perform(Action::PinPane, first).unwrap());
-        assert_eq!(ws.pinned_pane(window), None);
+        assert!(ws.pinned_panes(window).is_empty());
         assert_eq!(
             panes(&ws.snapshot(window).unwrap().tabs[0]),
             vec![shell, first]
@@ -2316,7 +2379,7 @@ mod tests {
         assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
         ws.close_pane(shell);
         assert_eq!(ws.windows(), vec![window]);
-        assert_eq!(ws.pinned_pane(window), None);
+        assert!(ws.pinned_panes(window).is_empty());
         assert_eq!(ws.focused_pane(window), Some(first));
         ws.close_pane(first);
         assert!(ws.windows().is_empty());
@@ -2355,7 +2418,7 @@ mod tests {
         assert!(ws.set_pane_pinned(third, Some(true)).unwrap());
         assert!(!ws.move_pane(first, third, Direction::Left));
         assert!(ws.move_pane(third, second, Direction::Left));
-        assert_eq!(ws.pinned_pane(a), None);
+        assert!(ws.pinned_panes(a).is_empty());
         assert_eq!(
             panes(&ws.snapshot(a).unwrap().tabs[0]),
             vec![third, second, first]
@@ -2693,11 +2756,38 @@ mod tests {
         let (mut pinned, _) = workspace_running("read x");
         let windows = pinned.restore_session(&dir).unwrap();
         let restored = pinned.snapshot(windows[0]).unwrap();
-        let pane = restored.pinned.expect("the pinned pane");
+        let pane = restored.pinned[0];
         assert!(shows(&pinned, pane));
         assert_eq!(panes(&restored.tabs[0]).first(), Some(&pane), "docked left");
         assert_eq!(panes(&restored.tabs[1]).first(), Some(&pane));
         drop(pinned);
+
+        // Both leaves, their internal ratio and the dock survive relaunch.
+        ws.perform_id("split:down", first).unwrap();
+        let new_member = ws.focused_pane(window).unwrap();
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let split = ws.layout_rects(tabs[0].id, area, 0.0).unwrap().dividers[1].split;
+        assert!(ws.set_split_ratio(split, 0.3));
+        let expected = ws.layout_rects(tabs[0].id, area, 0.0).unwrap();
+        let rect_of =
+            |rects: &LayoutRects, pane| rects.panes.iter().find(|p| p.pane == pane).unwrap().rect;
+        ws.save_session(&dir, true).unwrap();
+        let (mut next, _) = workspace_running("read x");
+        let window = next.restore_session(&dir).unwrap()[0];
+        let snapshot = next.snapshot(window).unwrap();
+        assert_eq!(snapshot.pinned.len(), 2);
+        assert!(shows(&next, snapshot.pinned[0]));
+        for tab in snapshot.tabs {
+            let actual = next.layout_rects(tab.id, area, 0.0).unwrap();
+            assert_eq!(
+                rect_of(&actual, snapshot.pinned[0]),
+                rect_of(&expected, first)
+            );
+            assert_eq!(
+                rect_of(&actual, snapshot.pinned[1]),
+                rect_of(&expected, new_member)
+            );
+        }
 
         // Without contents the snapshots go; nothing saved restores nothing.
         ws.save_session(&dir, false).unwrap();

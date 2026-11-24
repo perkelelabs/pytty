@@ -260,10 +260,15 @@ tab (below). `window.pane_title_bars` shows the bars always or never.
 Show Pane in All Tabs (`⌥⌘P`, elsewhere `Ctrl+Alt+Shift+P`) keeps one pane in view whichever
 tab you are in: start `ping 1.1.1.1`, a log tail or a monitor in a pane, pin it, and it
 docks at the edge of the window where it was (the bottom for a pane alone in its tab) while
-the tabs change beside it. Drag its divider to resize it, move into it like into any pane,
-and choose the action again to put it back into the current tab. A window has one such
-pane: pinning another swaps them. Closing the last tab leaves the pinned pane as the
-window's tab, and it comes back pinned when the session is restored.
+the tabs change beside it. Split the pinned pane to keep another terminal alongside it in every tab.
+Drag a divider inside the group to resize its panes, or the divider beside the tabs to
+resize the whole group. You can move focus through the group with the usual pane shortcuts.
+
+Click the pin on any member to return the whole group to the current tab with its layout
+intact. Pinning a different pane swaps it with the group. Closing a member or dragging
+it onto a tab pane takes just that member out. Pinned panes refuse drops. Closing the
+last tab leaves the group as the window's tab. Session restore brings a pinned group
+back at the same edge with its splits.
 
 ## Broadcast input
 

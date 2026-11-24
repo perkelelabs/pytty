@@ -192,7 +192,7 @@ enum DebugAutomation {
     private static func describePanes(of group: WindowGroup, _ layout: WindowLayout) -> String {
         guard let tab = layout.active else { return "" }
         let (own, dock) = tab.visible(pinned: layout.pinned)
-        return (own.panes + (dock.map { [$0.pane] } ?? [])).compactMap { pane in
+        return (own.panes + (dock?.root.panes ?? [])).compactMap { pane in
             guard let view = windows.view(for: pane), let frame = view.paneView else { return nil }
             let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.accessibilityValue() as? String ?? "?" } ?? "none"
             let grid = view.metrics.map { "\($0.cols)x\($0.rows)" } ?? "-"
@@ -358,12 +358,14 @@ enum DebugAutomation {
             for group in windows.groups.values.sorted(by: { $0.id < $1.id }) {
                 // A pinned pane is listed on its own line, not in every tab.
                 let titles = group.layout?.tabs.map { tab in
-                    tab.root.panes.filter { $0 != group.layout?.pinned }.map { "\($0)" }.joined(separator: "+")
+                    tab.root.panes.filter { group.layout?.pinned.contains($0) != true }.map { "\($0)" }.joined(separator: "+")
                 } ?? []
                 let native = group.tabWindows.first?.tabbedWindows?.compactMap(windows.tabID(of:)) ?? []
                 out += "window \(group.id): core tabs \(group.layout?.tabs.map(\.id) ?? []) panes \(titles) "
                     + "active \(group.layout?.activeTab ?? -1) native \(native)\n"
-                if let layout = group.layout, let pinned = layout.pinned { out += describePinned(pinned, in: group, layout) }
+                if let layout = group.layout {
+                    for pane in layout.pinned { out += describePinned(pane, in: group, layout) }
+                }
                 if let layout = group.layout { out += describePanes(of: group, layout) }
             }
             if let handle = FileHandle(forWritingAtPath: arg) {

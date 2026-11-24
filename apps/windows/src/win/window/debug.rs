@@ -355,11 +355,15 @@ impl Window {
                 }
                 ("move", side) => {
                     let side = Direction::from_name(side).ok_or("unknown side")?;
-                    let pinned = st.snapshot.as_ref().and_then(|s| s.pinned);
+                    let pinned = st
+                        .snapshot
+                        .as_ref()
+                        .map(|s| s.pinned.as_slice())
+                        .unwrap_or_default();
                     let target = st
                         .pane_rects
                         .iter()
-                        .find(|p| p.pane != focused && Some(p.pane) != pinned)
+                        .find(|p| p.pane != focused && !pinned.contains(&p.pane))
                         .ok_or("no pane to drop it on")?;
                     let (x, y) = pane_bar::side_point(target.rect.into(), side);
                     (

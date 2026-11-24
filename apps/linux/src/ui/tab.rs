@@ -1,10 +1,6 @@
-//! `TabContent`: the child of one `AdwTabPage`, mirroring one core tab.
-//!
-//! Panes and dividers are placed at the rectangles `Workspace::tab_rects` computes, so the
-//! core is the only layout model (ratios, zoom, gaps). Dragging a divider sets the split ratio
-//! in the core and re-reads the rectangles. Panes are created and dropped as the tab's
-//! snapshot gains or loses them. The window's pinned pane is in every tab's snapshot but in
-//! no `TabContent`: `PinnedSplit` shows it next to the tab view.
+//! A container for one split tree, either a native tab page or the shared pinned group.
+//! The core computes pane and divider rectangles within the widget's allocation.
+//! Both uses retain live pane views and report divider drags to the same split IDs.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,7 +8,7 @@ use std::collections::HashMap;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use kukka_core::{Axis, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot};
+use kukka_core::{Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot, WindowId};
 
 use super::app::with_ws;
 use super::pane::PaneView;
@@ -25,6 +21,7 @@ mod imp {
     #[derive(Default)]
     pub struct TabContent {
         pub tab: Cell<Option<TabId>>,
+        pub pinned_window: Cell<Option<WindowId>>,
         pub focused: Cell<Option<PaneId>>,
         pub panes: RefCell<HashMap<PaneId, PaneView>>,
         pub dividers: RefCell<Vec<Divider>>,
@@ -57,9 +54,11 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            let Some(tab) = self.tab.get() else { return };
             let area = Rect::new(0.0, 0.0, width as f32, height as f32);
-            let Some(rects) = with_ws(|ws| ws.tab_rects(tab, area, GAP)) else { return };
+            let Some(rects) = with_ws(|ws| match self.pinned_window.get() {
+                Some(window) => ws.pinned_group_rects(window, area, GAP),
+                None => ws.tab_rects(self.tab.get()?, area, GAP),
+            }) else { return };
             for (id, pane) in self.panes.borrow().iter() {
                 pane.place(rects.panes.iter().find(|r| r.pane == *id).map(|r| r.rect));
             }
@@ -81,6 +80,12 @@ impl TabContent {
     pub fn new(tab: TabId) -> Self {
         let content: Self = glib::Object::new();
         content.imp().tab.set(Some(tab));
+        content
+    }
+
+    pub fn for_pinned(window: WindowId) -> Self {
+        let content: Self = glib::Object::new();
+        content.imp().pinned_window.set(Some(window));
         content
     }
 
@@ -110,17 +115,13 @@ impl TabContent {
         self.imp().panes.borrow_mut().remove(&pane)
     }
 
-    /// Mirrors the tab's snapshot: creates and drops pane views and dividers. `pinned` is the
-    /// window's pinned pane: the outermost split of the snapshot, shown by `PinnedSplit`.
-    /// A pane that was pinned before comes with its view, from `spare`. Returns whether the
-    /// tab's set of panes changed.
-    pub fn sync(&self, tab: &TabSnapshot, pinned: Option<PaneId>, spare: &mut Vec<PaneView>) -> bool {
+    /// Reconcile one subtree. A pane moving between the tab and the dock brings its view.
+    pub fn sync(&self, tab: &TabSnapshot, own: &[LayoutNode], multi: bool, spare: &mut Vec<PaneView>) -> bool {
         let imp = self.imp();
-        let own = &tab.nodes[usize::from(pinned.is_some()).min(tab.nodes.len())..];
         let ids: Vec<PaneId> = own
             .iter()
             .filter_map(|n| match n.kind {
-                LayoutNodeKind::Pane(id) => Some(id).filter(|id| Some(*id) != pinned),
+                LayoutNodeKind::Pane(id) => Some(id),
                 LayoutNodeKind::Split { .. } => None,
             })
             .collect();
@@ -170,8 +171,7 @@ impl TabContent {
         }
 
         imp.focused.set(Some(tab.focused));
-        // The pinned pane is always next to the tab's panes, zoomed or not.
-        let multi = pinned.is_some() || (ids.len() > 1 && !tab.zoomed);
+        let multi = multi || (ids.len() > 1 && !tab.zoomed);
         for (id, pane) in imp.panes.borrow().iter() {
             pane.set_active(!multi || *id == tab.focused);
             pane.sync(tab.title_bars);

@@ -112,6 +112,45 @@ state 8 | grep -q pinned && fail "still pinned after unpinning: $(state 8)"
   || fail "native tab click did not take the pinned pane along: $(cat "$tmp/log.txt")"
 echo "checks: pinned pane ok"
 
+# Split a bottom-docked pane. Both terminal views must occupy distinct rectangles in
+# the selected native tab, with both pin buttons lit, before and after a tab switch.
+rm -rf "$KUKKA_STATE_DIR"
+"$here/smoke.sh" - <<STEPS
+wait:1
+core:split:down
+wait:0.4
+bar:pin
+core:new_tab
+wait:0.5
+core:focus_pane:down
+wait:0.3
+menu:$tmp/pin-split-menu.txt
+core:split:right
+wait:0.5
+layout:$tmp/pin-split.txt
+native:nexttab
+wait:0.5
+layout:$tmp/pin-split.txt
+quit
+STEPS
+awk '/^ +Split Right( |$)/ { count++; if (/disabled/) bad = 1 } END { exit !(count == 2 && !bad) }' \
+  "$tmp/pin-split-menu.txt" || fail "Split Right unavailable in Shell or context menu"
+for state in 1 2; do
+  tab=$((3 - state))
+  block "$tmp/pin-split.txt" "$state" | awk -v tab="$tab" '
+    $1 == "pinned" && ($2 == "pane2" || $2 == "pane4") {
+      split($9, pos, ","); split($10, size, "x")
+      if ($5 != tab || $7 != tab || size[1] < 100 || size[2] < 50) bad = 1
+      x[$2] = pos[1]; y[$2] = pos[2]; width[$2] = size[1]
+    }
+    ($1 == "pane2" || $1 == "pane4") && $8 == "on" { lit[$1] = 1 }
+    END {
+      exit !(length(x) == 2 && length(lit) == 2 && !bad &&
+             y["pane2"] == y["pane4"] && x["pane4"] >= x["pane2"] + width["pane2"])
+    }' || fail "pinned split in tab $tab: $(block "$tmp/pin-split.txt" "$state")"
+done
+echo "checks: pinned split ok"
+
 # Pane title bars (window.pane_title_bars, "split" by default): a bar on every pane while
 # more than one is on screen, inside the pane's frame, so the terminal and its grid are
 # that much lower; the pin button pins and unpins; dragging a bar onto another pane moves

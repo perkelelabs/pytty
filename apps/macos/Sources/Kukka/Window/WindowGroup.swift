@@ -20,6 +20,9 @@ final class WindowGroup {
     /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
     private var panelController: TabWindowController?
 
+    /// One live split tree travels between native tab windows, including its dividers.
+    private var pinnedContent: PaneContainerView?
+
     var core: Core { windows.core }
 
     init(id: UInt64, windows: TerminalWindows, presentation: Presentation) {
@@ -90,6 +93,15 @@ final class WindowGroup {
         let isFirst = self.layout == nil
         self.layout = layout
         let views = windows.views(for: layout)
+        if let dock = layout.active?.visible(pinned: layout.pinned).dock {
+            let content = pinnedContent ?? PaneContainerView()
+            content.onRatioChange = { [weak self] split, ratio in self?.core.setRatio(split, ratio) }
+            content.show(dock.root, views: views.compactMapValues(\.paneView))
+            pinnedContent = content
+        } else {
+            pinnedContent?.removeFromSuperview()
+            pinnedContent = nil
+        }
         switch presentation {
         case .tabs: syncTabs(layout, views: views, isFirst: isFirst)
         case .panel(let panel): syncPanel(layout, panel, views: views)
@@ -176,8 +188,11 @@ final class WindowGroup {
     /// The pinned pane is in every tab's tree but has one view: the tab on screen (the
     /// active one) holds it, other tabs keep its place empty.
     private func showPinned(in controller: TabWindowController, by cause: String) {
-        guard let pinned = layout?.pinned, let view = windows.view(for: pinned) else { return }
-        if controller.hostPinned(view) { windows.smokeLog("pinned \(pinned) to tab \(controller.tabID) (\(cause))") }
+        guard let content = pinnedContent, let layout, controller.hostPinned(content) else { return }
+        for pane in layout.pinned {
+            windows.view(for: pane)?.redraw()
+            windows.smokeLog("pinned \(pane) to tab \(controller.tabID) (\(cause))")
+        }
     }
 
     /// A tmux tab's cells and its views' cell size, so the views sit exactly on tmux's

@@ -82,7 +82,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `cmd` | Fields | Result |
 |---|---|---|
 | `hello` | | `{version, protocol, pid}` |
-| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; a pinned pane (`kukka perform pin_pane`) is listed under every tab of its window with `pinned: true` |
+| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |

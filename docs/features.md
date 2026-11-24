@@ -30,8 +30,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Copy mode (vim-style keyboard selection), paste history, advanced paste
 - Instant replay and timestamps
 - Broadcast input (incl. asymmetric source)
-- Pinned pane: one pane shown in every tab of a window (a running `ping`, a log tail, a
-  monitor), docked at a window edge
+- Show Pane in All Tabs docks a pane at a window edge. Split it to keep a group of
+  terminals visible together across tabs
 - Badges (OSC 1337 SetBadgeFormat), captured output, annotations
 - Automatic profile switching (host / user / directory)
 - Command palette / open quickly

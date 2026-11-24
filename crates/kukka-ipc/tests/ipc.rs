@@ -133,6 +133,32 @@ fn drives_the_workspace() {
         c.call(Command::Focus { pane: Some(first) }).unwrap();
         assert_eq!(list(&mut c)[0].tabs.iter().filter(|t| t.active).count(), 1);
 
+        c.call(Command::Perform {
+            pane: Some(second),
+            action: "pin_pane".into(),
+        })
+        .unwrap();
+        let split = c
+            .call(Command::Split {
+                pane: Some(second),
+                direction: SplitDirection::Right,
+                spawn: Spawn::default(),
+            })
+            .unwrap();
+        let child = split["pane"].as_u64().unwrap();
+        assert_ne!(child, second);
+        let windows = list(&mut c);
+        assert_eq!(windows[0].tabs.len(), 2);
+        for tab in &windows[0].tabs {
+            let pinned: Vec<_> = tab
+                .panes
+                .iter()
+                .filter(|p| p.pinned)
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(pinned, [second, child]);
+        }
+
         // Config edits go to the file and come back through get-config.
         c.call(Command::SetConfig {
             key: "window.opacity".into(),

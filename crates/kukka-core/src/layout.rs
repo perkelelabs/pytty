@@ -167,7 +167,7 @@ pub struct PaneRect {
 /// Where a window's pinned pane goes inside an area ([`WindowLayout::pinned_rects`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PinnedRects {
-    pub pane: PaneRect,
+    pub group: Rect,
     /// The divider between the pinned pane and the tabs.
     pub divider: DividerRect,
     /// What is left of the area for the tabs.
@@ -273,6 +273,13 @@ pub struct TabSnapshot {
 }
 
 impl Node {
+    pub(crate) fn first_pane(&self) -> PaneId {
+        match self {
+            Node::Pane(pane) => *pane,
+            Node::Split { first, .. } => first.first_pane(),
+        }
+    }
+
     fn contains(&self, pane: PaneId) -> bool {
         match self {
             Node::Pane(id) => *id == pane,
@@ -791,9 +798,9 @@ impl Tab {
     /// Put a pane that was pinned back into the tab, at the edge it was docked at, and
     /// focus it.
     fn dock(&mut self, pinned: &Pinned) {
-        let root = std::mem::replace(&mut self.root, Node::Pane(pinned.pane));
+        let root = std::mem::replace(&mut self.root, Node::Pane(pinned.selected));
         self.root = pinned.wrap(root);
-        self.focused = pinned.pane;
+        self.focused = pinned.selected;
         self.zoomed = false;
     }
 
@@ -812,11 +819,13 @@ impl Tab {
     }
 }
 
-/// A pane shown in every tab of a window: docked at a window edge, outside the tabs' split
-/// trees ([`WindowLayout::pin`]). Frontends see it as the outermost split of every tab.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A split subtree docked outside the tabs ([`WindowLayout::pin`]). The outermost
+/// split of each tab snapshot joins its own tree to this shared group.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pinned {
-    pub pane: PaneId,
+    pub root: Node,
+    /// Last focused member, including while keyboard focus is in a tab.
+    pub selected: PaneId,
     /// The divider between it and the tabs.
     pub split: SplitId,
     /// The window edge it is docked at.
@@ -835,12 +844,29 @@ impl Pinned {
 
     pub fn new(pane: PaneId, edge: Direction, share: f32) -> Self {
         Self {
-            pane,
+            root: Node::Pane(pane),
+            selected: pane,
             split: SplitId::new(),
             edge,
             share: clamp_ratio(share),
             focused: false,
         }
+    }
+
+    pub fn panes(&self) -> Vec<PaneId> {
+        let mut panes = Vec::new();
+        self.root.panes(&mut panes);
+        panes
+    }
+
+    pub fn is_split(&self) -> bool {
+        matches!(self.root, Node::Split { .. })
+    }
+
+    pub fn rects(&self, area: Rect, gap: f32) -> LayoutRects {
+        let mut rects = LayoutRects::default();
+        self.root.rects(area, gap, &mut rects);
+        rects
     }
 
     pub fn axis(&self) -> Axis {
@@ -872,9 +898,9 @@ impl Pinned {
     /// `root` and the pinned pane as one split tree.
     fn wrap(&self, root: Node) -> Node {
         let (first, second) = if self.is_first() {
-            (Node::Pane(self.pane), root)
+            (self.root.clone(), root)
         } else {
-            (root, Node::Pane(self.pane))
+            (root, self.root.clone())
         };
         Node::Split {
             id: self.split,
@@ -956,7 +982,7 @@ impl WindowLayout {
     }
 
     pub fn is_pinned(&self, pane: PaneId) -> bool {
-        self.pinned.is_some_and(|p| p.pane == pane)
+        self.pinned.as_ref().is_some_and(|p| p.root.contains(pane))
     }
 
     pub fn contains(&self, pane: PaneId) -> bool {
@@ -968,15 +994,15 @@ impl WindowLayout {
         self.tabs
             .iter()
             .flat_map(Tab::panes)
-            .chain(self.pinned.map(|p| p.pane))
+            .chain(self.pinned.iter().flat_map(Pinned::panes))
             .collect()
     }
 
     /// The pane with the window's focus: the pinned pane when it was focused, otherwise the
     /// active tab's. Panics on an empty layout (see [`WindowLayout::is_empty`]).
     pub fn focused(&self) -> PaneId {
-        match self.pinned {
-            Some(p) if p.focused => p.pane,
+        match &self.pinned {
+            Some(p) if p.focused => p.selected,
             _ => self.active_tab().focused(),
         }
     }
@@ -984,7 +1010,8 @@ impl WindowLayout {
     /// Focus a pane, selecting its tab. The pinned pane takes the focus in whichever tab is
     /// active.
     pub fn focus(&mut self, pane: PaneId) -> bool {
-        if let Some(p) = self.pinned.as_mut().filter(|p| p.pane == pane) {
+        if let Some(p) = self.pinned.as_mut().filter(|p| p.root.contains(pane)) {
+            p.selected = pane;
             p.focused = true;
             return true;
         }
@@ -1006,7 +1033,7 @@ impl WindowLayout {
     /// Tab `index` with the pinned pane in its tree, as the active tab is navigated; `None`
     /// for other tabs and without a pinned pane.
     fn with_pinned(&self, index: usize) -> Option<Tab> {
-        let pinned = self.pinned.filter(|_| index == self.active)?;
+        let pinned = self.pinned.as_ref().filter(|_| index == self.active)?;
         let tab = self.tabs.get(index)?;
         Some(Tab {
             id: tab.id,
@@ -1028,7 +1055,7 @@ impl WindowLayout {
                 .wrap(tab.root.clone())
                 .flatten(None, &mut snapshot.nodes);
             if pinned.focused && index == self.active {
-                snapshot.focused = pinned.pane;
+                snapshot.focused = pinned.selected;
             }
         }
         Some(snapshot)
@@ -1046,10 +1073,7 @@ impl WindowLayout {
             (second, first)
         };
         Some(PinnedRects {
-            pane: PaneRect {
-                pane: pinned.pane,
-                rect: own,
-            },
+            group: own,
             divider: DividerRect {
                 split: pinned.split,
                 axis: pinned.axis(),
@@ -1069,9 +1093,16 @@ impl WindowLayout {
         };
         let mut out = tab.rects(pinned.tabs, gap);
         out.dividers.insert(0, pinned.divider);
-        let first = self.pinned.is_some_and(|p| p.is_first());
-        let at = if first { 0 } else { out.panes.len() };
-        out.panes.insert(at, pinned.pane);
+        let group = self.pinned.as_ref()?;
+        let inside = group.rects(pinned.group, gap);
+        let at = if group.is_first() { 0 } else { out.panes.len() };
+        out.panes.splice(at..at, inside.panes);
+        let at = if group.is_first() {
+            1
+        } else {
+            out.dividers.len()
+        };
+        out.dividers.splice(at..at, inside.dividers);
         Some(out)
     }
 
@@ -1114,6 +1145,19 @@ impl WindowLayout {
         true
     }
 
+    /// Split in the tree that owns the target. A new pinned member takes the focus.
+    pub fn split(&mut self, target: PaneId, dir: Direction, pane: PaneId) -> bool {
+        if let Some(group) = &mut self.pinned
+            && group.root.split(target, dir, pane)
+        {
+            group.selected = pane;
+            group.focused = true;
+            return true;
+        }
+        self.tab_of(target)
+            .is_some_and(|i| self.tabs[i].split(target, dir, pane))
+    }
+
     /// The neighbour in `dir` of the focused pane of tab `index` ([`Tab::neighbor`]).
     pub fn neighbor(&self, index: usize, dir: Direction) -> Option<PaneId> {
         match self.with_pinned(index) {
@@ -1152,7 +1196,7 @@ impl WindowLayout {
     /// Move the divider nearest the focused pane of tab `index` in `dir` ([`Tab::resize`]);
     /// the pinned pane's divider when no split of the tab lies that way.
     pub fn resize(&mut self, index: usize, dir: Direction, amount: f32) -> bool {
-        let in_pinned = index == self.active && self.pinned.is_some_and(|p| p.focused);
+        let in_pinned = index == self.active && self.pinned.as_ref().is_some_and(|p| p.focused);
         if !in_pinned
             && self
                 .tabs
@@ -1165,6 +1209,14 @@ impl WindowLayout {
             Direction::Left | Direction::Up => -amount,
             Direction::Right | Direction::Down => amount,
         };
+        if in_pinned
+            && self
+                .pinned
+                .as_mut()
+                .is_some_and(|p| p.root.resize(p.selected, Axis::of(dir), delta))
+        {
+            return true;
+        }
         self.pinned
             .as_mut()
             .filter(|p| p.axis() == Axis::of(dir))
@@ -1172,21 +1224,44 @@ impl WindowLayout {
     }
 
     pub fn has_split(&self, split: SplitId) -> bool {
-        self.pinned.is_some_and(|p| p.split == split)
+        self.pinned
+            .as_ref()
+            .is_some_and(|p| p.split == split || p.root.has_split(split))
             || self.tabs.iter().any(|tab| tab.has_split(split))
     }
 
     /// Set a split's ratio (a divider drag), the pinned pane's included.
     pub fn set_ratio(&mut self, split: SplitId, ratio: f32) -> bool {
-        if let Some(p) = self.pinned.as_mut().filter(|p| p.split == split) {
-            return p.set_ratio(ratio);
+        if let Some(p) = &mut self.pinned {
+            if p.split == split {
+                return p.set_ratio(ratio);
+            }
+            if p.root.set_ratio(split, ratio) {
+                return true;
+            }
         }
         self.tabs.iter_mut().any(|tab| tab.set_ratio(split, ratio))
     }
 
+    /// Equalize the internal dividers of the group or tab without moving the dock.
+    pub fn equalize(&mut self, index: usize, target: PaneId) -> bool {
+        if let Some(group) = self
+            .pinned
+            .as_mut()
+            .filter(|p| p.is_split() && p.root.contains(target))
+        {
+            group.root.equalize();
+            return true;
+        }
+        self.tabs.get_mut(index).is_some_and(|tab| {
+            tab.equalize();
+            tab.is_split()
+        })
+    }
+
     /// Zoom or unzoom the focused pane of tab `index`. The pinned pane does not zoom.
     pub fn toggle_zoom(&mut self, index: usize) -> bool {
-        if index == self.active && self.pinned.is_some_and(|p| p.focused) {
+        if index == self.active && self.pinned.as_ref().is_some_and(|p| p.focused) {
             return false;
         }
         self.tabs.get_mut(index).is_some_and(|tab| {
@@ -1249,7 +1324,7 @@ impl WindowLayout {
         }
         let pinned = self.pinned.take()?;
         self.tabs[self.active].dock(&pinned);
-        Some(pinned.pane)
+        Some(pinned.selected)
     }
 
     /// Restore a pinned pane (a saved window).
@@ -1294,7 +1369,8 @@ impl WindowLayout {
         if self.tabs.is_empty()
             && let Some(pinned) = self.pinned.take()
         {
-            self.tabs.push(Tab::new(pinned.pane));
+            self.tabs
+                .push(Tab::from_root(pinned.root, Some(pinned.selected), false));
         }
         Some(tab)
     }
@@ -1315,8 +1391,12 @@ impl WindowLayout {
     /// Close a pane; an emptied tab is removed. Returns the pane to focus next, if any is
     /// left in this window.
     pub fn close_pane(&mut self, pane: PaneId) -> Option<PaneId> {
-        if self.is_pinned(pane) {
-            self.pinned = None;
+        if let Some(group) = &mut self.pinned
+            && let Some(closed) = group.root.close(pane, &mut group.selected)
+        {
+            if closed == Closed::Tab {
+                self.pinned = None;
+            }
             return (!self.is_empty()).then(|| self.focused());
         }
         let index = self.tab_of(pane)?;
@@ -1380,10 +1460,12 @@ impl WindowLayout {
             return;
         }
         let target = self.active.saturating_add_signed(delta).min(len - 1);
-        let focus = self.pinned;
+        let focus = self.pinned.as_ref().is_some_and(|p| p.focused);
         self.place_tab(self.active, target);
         // The same tab is still the one shown: the focus stays where it was.
-        self.pinned = focus;
+        if let Some(p) = &mut self.pinned {
+            p.focused = focus;
+        }
     }
 }
 
@@ -1612,7 +1694,7 @@ mod tests {
         assert_eq!(layout.tabs()[0].placement(b), Some((Direction::Right, 0.5)));
         assert_eq!(layout.tabs()[1].placement(c), None);
         assert!(layout.pin(b, None));
-        assert_eq!(layout.pinned().map(|p| p.pane), Some(b));
+        assert_eq!(layout.pinned().map(|p| p.selected), Some(b));
         assert_eq!(layout.tab_of(b), None);
         assert_eq!(layout.tab_showing(b), Some(1));
         assert_eq!(layout.panes(), vec![a, c, b]);
@@ -1712,6 +1794,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_group_survives_swapping_closing_and_losing_the_last_tab() {
+        let [a, b, c, d] = std::array::from_fn(|_| PaneId::new());
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Down, b);
+        assert!(layout.pin(b, None));
+        assert!(layout.split(b, Direction::Left, c));
+        let group = layout.pinned().unwrap().root.clone();
+        let mut swapped = layout.clone();
+        assert!(swapped.pin(a, None));
+        assert_eq!(swapped.active_tab().root(), &group);
+        assert_eq!(swapped.pinned().unwrap().panes(), [a]);
+        let mut last = layout.clone();
+        assert_eq!(last.close_tab(0), Some(vec![a]));
+        assert_eq!(last.active_tab().root(), &group);
+        assert_eq!(last.focused(), c);
+        assert!(last.pinned().is_none());
+        assert!(layout.split(c, Direction::Up, d));
+        assert_eq!(layout.close_pane(c), Some(d));
+        assert_eq!(layout.pinned().unwrap().panes(), [d, b]);
+        assert_eq!(layout.close_pane(d), Some(b));
+        assert_eq!(layout.close_pane(b), Some(a));
+        assert!(layout.pinned().is_none());
+    }
+
+    #[test]
     fn pinning_swaps_and_never_leaves_a_window_empty() {
         let (mut layout, [a, b, c]) = two_tabs();
         // The only pane of a tab: the tab closes, the pane docks at the default edge.
@@ -1720,7 +1827,7 @@ mod tests {
         assert_eq!(layout.pinned().unwrap().edge, Direction::Down);
         // Pinning another pane puts the first back into the tab.
         assert!(layout.pin(a, None));
-        assert_eq!(layout.pinned().map(|p| p.pane), Some(a));
+        assert_eq!(layout.pinned().map(|p| p.selected), Some(a));
         assert_eq!(layout.tabs()[0].panes(), vec![b, c]);
         assert!(!layout.pin(a, None), "already pinned");
 
