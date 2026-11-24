@@ -9,6 +9,14 @@
 #   quick-frame.sh --activate               gives the quick terminal the focus (GNOME Shell 50
 #                                           gives a new window without an activation token
 #                                           the focus only now and then)
+#   quick-frame.sh --flags <stem> <name> <pattern>
+#                                           the same check for "above=<bool> sticky=<bool>"
+#                                           (GNOME: above other windows, on all workspaces)
+#   quick-frame.sh --main <js>              runs <js> in GNOME Shell with `w`, the first kukka
+#                                           window (`w.move_to_monitor(1)`)
+#   quick-frame.sh --shell-log <stem>       prints "<stem>-check shell-log: ok|FAIL": the log of
+#                                           GNOME Shell has no "JS ERROR" and no line of
+#                                           kukka's extension
 # The frame is "x,y wxh", then on GNOME " fullscreen" for a full-screen window, on X11
 # " skip-taskbar" and " all-desktops" for those window manager hints.
 set -uo pipefail
@@ -52,14 +60,41 @@ if [[ "$1" == --activate ]]; then
     exit
 fi
 
-# The frame as the display server has it now.
+if [[ "$1" == --main ]]; then
+    shell_eval "const w = global.get_window_actors().map(a => a.meta_window)
+        .filter(w => w.get_wm_class() === 'dev.kukka.Kukka' && w.get_title() !== 'Preferences')
+        .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence())[0]; $2" > /dev/null
+    exit
+fi
+if [[ "$1" == --shell-log ]]; then
+    found=$(grep -E "JS ERROR|hotkey-window@kukka.dev" "$XDG_RUNTIME_DIR/compositor.log")
+    if [[ -z "$found" ]]; then
+        echo "$2-check shell-log: ok"
+    else
+        echo "$2-check shell-log: FAIL"
+        echo "$found"
+    fi
+    exit
+fi
+
+flags=
+if [[ "$1" == --flags ]]; then
+    flags=1
+    shift
+fi
+
+# The frame as the display server has it now (with --flags: the flags).
 frame() {
     case "$COMPOSITOR" in
         gnome)
-            shell_eval "const w = $quick;
-                const r = w?.get_frame_rect();
-                w ? \`\${r.x},\${r.y} \${r.width}x\${r.height}\${w.is_fullscreen() ? ' fullscreen' : ''}\` : 'none'" |
-                sed -E "s/^\(true, '\"?//; s/\"?'\)$//"
+            if [[ -n "$flags" ]]; then
+                shell_eval "const w = $quick;
+                    w ? \`above=\${w.is_above()} sticky=\${w.is_on_all_workspaces()}\` : 'none'"
+            else
+                shell_eval "const w = $quick;
+                    const r = w?.get_frame_rect();
+                    w ? \`\${r.x},\${r.y} \${r.width}x\${r.height}\${w.is_fullscreen() ? ' fullscreen' : ''}\` : 'none'"
+            fi | sed -E "s/^\(true, '\"?//; s/\"?'\)$//"
             ;;
         x11)
             local window X Y WIDTH HEIGHT frame

@@ -7,7 +7,8 @@
 #           maximize; no shell, so no top bar. Fast; for checks that the app makes itself)
 #   gnome  (headless GNOME Shell 50: Mutter with the top bar and its work area,
 #           XDG_CURRENT_DESKTOP=GNOME; docker/quick-frame.sh reads window frames, moves the
-#           pointer and captures the screen. Default two monitors)
+#           pointer and captures the screen. Default two monitors. KUKKA_GNOME_EXTENSION=on
+#           or off: kukka's GNOME Shell extension is installed in the container first)
 # mutter and gnome run in the image kukka-linux-gnome:dev (scripts/linux.sh), not in the
 # main image: Mutter brings GNOME's schemas.
 # mutter and gnome take KUKKA_MONITORS (one virtual monitor per size) and KUKKA_SCALE (the
@@ -57,9 +58,9 @@ case "${COMPOSITOR:-weston}" in
             --wayland-display="$WAYLAND_DISPLAY" "${monitors[@]}" > "$log" 2>&1 &
         ;;
     gnome)
-        # The shell has its own session bus (the app runs in dbus-run-session), which
-        # docker/quick-frame.sh finds in KUKKA_SHELL_BUS and gdctl in mutter-bus, and a
-        # private stand-in for the system bus.
+        # The shell's session bus is the app's too (screenshot.sh), as on a GNOME desktop;
+        # docker/quick-frame.sh finds it in KUKKA_SHELL_BUS and gdctl in mutter-bus. A
+        # private bus stands in for the system bus.
         export WAYLAND_DISPLAY=wayland-gnome XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
         bus="unix:path=$XDG_RUNTIME_DIR/shell_bus"
         export KUKKA_SHELL_BUS="$bus"
@@ -67,11 +68,23 @@ case "${COMPOSITOR:-weston}" in
         system_bus="unix:path=$XDG_RUNTIME_DIR/system_bus"
         dbus-daemon --session --address="$bus" --fork >/dev/null
         dbus-daemon --session --address="$system_bus" --fork >/dev/null
+        # KUKKA_GNOME_EXTENSION=on (or off): kukka's GNOME Shell extension is installed in
+        # this container before the shell starts, turned on (or off), as after a login.
+        if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
+            extension="$HOME/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev"
+            mkdir -p "$extension"
+            cp "$(dirname "${BASH_SOURCE[0]}")"/../apps/linux/gnome-shell-extension/{metadata.json,extension.js,frame.js} \
+                "$extension/"
+            list="@as []"
+            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
+            DBUS_SESSION_BUS_ADDRESS="$bus" gsettings set org.gnome.shell enabled-extensions "$list"
+        fi
         monitors=()
         for size in ${KUKKA_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monitor "$size"); done
+        # GNOME Shell turns animations off with software rendering; they run as on a desktop.
         DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus" \
             gnome-shell --headless --wayland --no-x11 --wayland-display="$WAYLAND_DISPLAY" \
-            "${monitors[@]}" \
+            --force-animations "${monitors[@]}" \
             --automation-script="$(dirname "${BASH_SOURCE[0]}")/gnome-shell-test.js" > "$log" 2>&1 &
         ;;
     *) echo "unknown COMPOSITOR=$COMPOSITOR" >&2; exit 2 ;;

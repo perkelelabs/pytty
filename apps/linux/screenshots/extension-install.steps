@@ -1,0 +1,21 @@
+# Install and Remove in Preferences > Hotkey Window: COMPOSITOR=gnome, without the extension.
+# kukka writes nothing at start or at a config reload. Install writes the files and turns the
+# extension on in GNOME's list; the running GNOME Shell loads it only at the next login, and
+# the row says so. Remove takes both back. Checks print "extension-install-check <name>:
+# ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec d=~/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev; [ ! -e "$d" ] && echo "extension-install-check nothing-at-start: ok" || echo "extension-install-check nothing-at-start: FAIL"
+do preferences
+prefs hotkey
+prefs-subtitle offer GNOME Shell Extension: GNOME chooses the place of this window.
+prefs-shows install-button GNOME Shell Extension = Install
+shot offer
+prefs-row Install
+prefs-subtitle installed GNOME Shell Extension: Log out and log in again to start the extension.
+exec d=~/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev; l=$(gsettings get org.gnome.shell enabled-extensions); cmp -s "$d/extension.js" /src/apps/linux/gnome-shell-extension/extension.js && cmp -s "$d/metadata.json" /src/apps/linux/gnome-shell-extension/metadata.json && cmp -s "$d/frame.js" /src/apps/linux/gnome-shell-extension/frame.js && [ "$l" = "['hotkey-window@kukka.dev']" ] && echo "extension-install-check files: ok" || echo "extension-install-check files: FAIL ($l)"
+shot installed
+prefs-row Remove
+prefs-subtitle removed GNOME Shell Extension: GNOME chooses the place of this window.
+exec d=~/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev; l=$(gsettings get org.gnome.shell enabled-extensions); [ ! -e "$d" ] && [ "$l" = "@as []" ] && echo "extension-install-check removed: ok" || echo "extension-install-check removed: FAIL ($l)"
+exec /src/docker/quick-frame.sh --shell-log extension-install
