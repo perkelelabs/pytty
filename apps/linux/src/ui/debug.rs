@@ -48,6 +48,7 @@
 //! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title` |
 //! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
 //! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `menu-activate <submenu> > <item>` | Activate the item labelled `item` of the submenu titled `submenu` of the main menu |
 //! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
@@ -706,6 +707,12 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("{stem}-check {what}: FAIL ({shown:?})");
                 }
             }
+            "prefs-cut" => {
+                let cut = preferences::debug_window()
+                    .map(|window| cut_labels(window.upcast_ref()))
+                    .unwrap_or_default();
+                check(screenshot, arg, cut.is_empty(), &cut.join("|"));
+            }
             "prefs-choose" => {
                 let (title, item) = arg.split_once('=').unwrap_or((arg, ""));
                 let row = preferences_row(title).and_downcast::<adw::ComboRow>();
@@ -885,6 +892,24 @@ fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &st
         .unwrap_or_default();
     let result = if ok { "ok" } else { "FAIL" };
     eprintln!("{stem}-check {what}: {result} ({detail})");
+}
+
+/// The texts of the shown labels under `widget` that Pango cuts short with "...".
+fn cut_labels(widget: &gtk::Widget) -> Vec<String> {
+    let mut cut = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if widget.is_mapped() {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>()
+                && label.layout().is_ellipsized()
+            {
+                cut.push(label.text().into());
+            }
+            cut.extend(cut_labels(&widget));
+        }
+        child = widget.next_sibling();
+    }
+    cut
 }
 
 /// The labels of the items of a combo row with a string list.

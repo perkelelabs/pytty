@@ -87,7 +87,8 @@ step_screenshots() {
   local steps name style failed=()
   for steps in "$ROOT"/apps/linux/screenshots/*.steps; do
     name=$(basename "$steps" .steps)
-    local vars=(COMPOSITOR=weston)
+    # again: the variables of a second run, for a preset that checks two desktops.
+    local vars=(COMPOSITOR=weston) again=()
     style=dark
     case $name in
       quick | download | new-tab-profile) vars=(COMPOSITOR=sway) ;;
@@ -97,12 +98,27 @@ step_screenshots() {
       quick-gnome) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
       hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
+      extension-gnome) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
+      extension-later) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off) ;;
+      extension-install) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1500) ;;
+      extension-rows) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500) ;;
+      extension-scale)
+        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000)
+        again=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2) ;;
+      extension-absent)
+        vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE)
+        again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
       a11y) vars+=(GTK_A11Y=atspi) ;;
       prefs) style=light ;;
     esac
     group "screenshot $name (${vars[*]}, $style)"
     env "${vars[@]}" "$linux" screenshot "$name" "" "$style" || failed+=("$name")
     endgroup
+    if ((${#again[@]})); then
+      group "screenshot $name (${again[*]}, $style)"
+      env "${again[@]}" "$linux" screenshot "$name" "" "$style" || failed+=("$name (${again[*]})")
+      endgroup
+    fi
   done
   ((${#failed[@]} == 0)) || die "screenshot presets failed: ${failed[*]}"
 }
