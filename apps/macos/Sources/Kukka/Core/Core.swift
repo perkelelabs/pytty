@@ -427,7 +427,8 @@ extension Core {
 /// A profile of the config, for the Profiles page.
 struct ProfileInfo: Hashable {
     var name: String
-    /// What uses it ("Default profile, hotkey window"); empty when only the palette can.
+    /// What uses it ("Default profile, hotkey window"); empty when only the menus and the
+    /// palette can.
     var summary: String
 }
 

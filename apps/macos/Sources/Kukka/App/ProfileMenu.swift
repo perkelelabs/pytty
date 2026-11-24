@@ -37,7 +37,7 @@ final class ProfileMenu: NSMenu, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         removeAllItems()
-        let names = core.profileNames()
+        let names = core.profiles().map(\.name)
         for name in names {
             let item = NSMenuItem(title: Self.label(name), action: #selector(open(_:)), keyEquivalent: "")
             item.target = self
@@ -75,18 +75,6 @@ final class ProfileMenu: NSMenu, NSMenuDelegate {
 }
 
 extension Core {
-    /// The names of the profiles of the config, sorted.
-    func profileNames() -> [String] {
-        var names: [String] = []
-        withUnsafeMutablePointer(to: &names) { sink in
-            kukka_app_profiles(handle, { userdata, profile in
-                guard let userdata, let p = profile?.pointee else { return }
-                userdata.assumingMemoryBound(to: [String].self).pointee.append(String(cString: p.name))
-            }, sink)
-        }
-        return names
-    }
-
     /// Opens a tab after `pane` ("new_tab") or a window ("new_window") with profile `name`;
     /// no pane opens a window. False for a profile that the config does not have.
     func open(_ action: String, pane: PaneID?, profile name: String) -> Bool {
