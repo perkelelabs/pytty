@@ -33,7 +33,7 @@ config; GTK mirrors it:
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
-| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
+| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
@@ -473,6 +473,16 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   All Panes and Toggle Hotkey Window are core actions that come back as
   `WorkspaceEvent::Ui`; the frontend only shows the UI. Frontend-only items: About, Move to
   New Window, the tab overview button.
+  The primary menu has "New Tab with Profile" and "New Window with Profile" after New Window
+  and New Tab: a submenu with an item per profile of the config (`win.new-tab-profile` /
+  `win.new-window-profile` with the name as target, which call
+  `ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette
+  does), then a section with "Manage Profiles…" (`win.manage-profiles`: the preferences on
+  the Profiles page), alone without a profile. A `_` of a name is doubled (GTK reads one as
+  a mnemonic), and a name longer than 40 characters is cut with "…". The window builds the
+  menu again on each `ConfigReloaded`, so a profile made, renamed or deleted on the Profiles
+  page or in the file shows at once. Debug steps `menu-items`, `menu-activate`, `menu-open`,
+  `menu-close`; preset `new-tab-profile` (sway: `grim` saves the open menu).
 - **Command palette** (`palette.rs`, Ctrl+Shift+P): the core's `palette_items(query)`
   (actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
   `GtkListView`, re-queried on every keystroke. Matched characters (`matched`) are bold,

@@ -414,7 +414,8 @@ after the pane `target`, `Action::NewWindow` a window, both with
 `SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
 and opens nothing for a profile that the config does not have (a menu from before a
 rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
-each `ConfigReloaded`.
+each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
+"new_window", pane, name)` (pane 0: a window).
 
 ## Search
 

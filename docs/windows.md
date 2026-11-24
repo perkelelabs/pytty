@@ -291,6 +291,15 @@ Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
 
+The window menu also has "New Tab with Profile" and "New Window with Profile" above
+"Settings": popup submenus with an item per profile of the config, then "Manage profiles…"
+(the settings on the Profiles page), alone without a profile. A right-click on the new-tab
+button (+) opens the list of "New Tab with Profile". The items call
+`ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette does.
+The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF000, as
+`WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
+"…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
+
 ## Command palette, shortcuts, Find in All Panes
 
 One popup (`src/win/palette.rs`, filtering in `src/palette_model.rs`, unit-tested): a search
