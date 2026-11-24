@@ -10,6 +10,7 @@ mod badge;
 pub mod config;
 pub mod editors;
 mod frame;
+pub mod hotkey_frame;
 pub mod import;
 pub mod layout;
 pub mod links;

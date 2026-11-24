@@ -1,0 +1,20 @@
+{
+  "about": "Frames of the hotkey window for [hotkey] position and size. The core tests (hotkey_frame.rs) and the GNOME Shell extension test (apps/linux/gnome-shell-extension/test-frame.js) read this table, so both give the same frames. work: the part of the screen without panels and docks; screen: the whole screen; frame: [x, y, width, height]. Sizes and the offsets from the work area are rounded half away from zero; an offset is never negative, so the rule is the same in every language.",
+  "cases": [
+    {"position": "top", "size": 40, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [0, 0, 1920, 416]},
+    {"position": "bottom", "size": 50, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [0, 520, 1920, 520]},
+    {"position": "right", "size": 25, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [1440, 0, 480, 1040]},
+    {"position": "left", "size": 40, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [0, 0, 768, 1040]},
+    {"position": "center", "size": 50, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [480, 260, 960, 520]},
+    {"position": "fullscreen", "size": 40, "work": [0, 0, 1920, 1040], "screen": [0, 0, 1920, 1080], "frame": [0, 0, 1920, 1080]},
+    {"position": "top", "size": 40, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 32, 1600, 387]},
+    {"position": "bottom", "size": 40, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 613, 1600, 387]},
+    {"position": "left", "size": 40, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 32, 640, 968]},
+    {"position": "right", "size": 40, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2880, 32, 640, 968]},
+    {"position": "center", "size": 40, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2400, 323, 640, 387]},
+    {"position": "bottom", "size": 100, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 32, 1600, 968]},
+    {"position": "top", "size": 5, "work": [0, 0, 1000, 1000], "screen": [0, 0, 1000, 1000], "frame": [0, 0, 1000, 100]},
+    {"position": "center", "size": 45, "work": [0, 0, 1001, 1001], "screen": [0, 0, 1001, 1001], "frame": [276, 276, 450, 450]},
+    {"position": "center", "size": 45, "work": [-1001, -1001, 1001, 1001], "screen": [-1001, -1001, 1001, 1001], "frame": [-725, -725, 450, 450]}
+  ]
+}
