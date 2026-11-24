@@ -157,6 +157,22 @@ impl Fonts {
         )
     }
 
+    /// Rasterizes `glyph` of `face` at `scale` times the font size, not fitted to cells: for
+    /// text smaller than the terminal's, such as timestamps. `None` for glyphs without
+    /// visible pixels.
+    pub fn rasterize_scaled(
+        &mut self,
+        face: FaceId,
+        glyph: u32,
+        scale: f32,
+    ) -> Option<GlyphBitmap> {
+        let face = &self.faces.faces[face.index()];
+        let size = self.size * scale;
+        let options = RasterOptions::new(face.is_color_glyph(glyph, size), self.thicken);
+        self.rasterizer
+            .rasterize(&face.raster, glyph, size, options)
+    }
+
     /// Rasterizes `glyph` of `face`, fitted to its cells by `fit` (from [`ShapedGlyph::fit`]):
     /// icons by their Nerd Font rule, other glyphs scaled down to fit `fit.room` cells and
     /// centred in their own (colour glyphs, such as emoji, also vertically; others keep their
