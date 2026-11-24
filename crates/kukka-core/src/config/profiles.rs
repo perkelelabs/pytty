@@ -167,7 +167,7 @@ fn fields() -> Vec<Field> {
         field(
             "timestamps",
             "Timestamps",
-            "Show when each line was printed.",
+            "Show when each line was printed, in a column at the right of the pane.",
             OptionKind::Bool,
             APPEARANCE,
             Some("terminal.timestamps"),
