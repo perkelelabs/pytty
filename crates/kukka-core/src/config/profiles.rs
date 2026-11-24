@@ -1,6 +1,6 @@
 //! Profiles as a settings window edits them. A profile is a `[profiles.<name>]` table: named
 //! settings over the general ones, for new sessions (`default_profile`, the hotkey window,
-//! the command palette) and for the panes that its `when` rules match.
+//! the menus, the command palette) and for the panes that its `when` rules match.
 //!
 //! - [`Config::profile_options`]: the fields of a profile as options, with keys
 //!   `profiles.<name>.<field>`. [`Config::option`] and [`ConfigFile::set`] (thus
@@ -376,7 +376,7 @@ fn check_name<'a>(
 
 impl ProfileUses {
     /// What uses the profile, for a row of a list of profiles, such as "Default profile,
-    /// hotkey window"; empty when only the command palette can use it.
+    /// hotkey window"; empty when only the menus and the command palette can use it.
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.default {

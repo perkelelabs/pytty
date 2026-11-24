@@ -14,8 +14,8 @@ use crate::{c_string, log_err, owned_string, read_str};
 #[repr(C)]
 pub struct KukkaProfile {
     pub name: *const c_char,
-    /// What uses the profile ("Default profile, hotkey window"); empty when only the
-    /// command palette can use it.
+    /// What uses the profile ("Default profile, hotkey window"); empty when only the menus
+    /// and the command palette can use it.
     pub summary: *const c_char,
 }
 

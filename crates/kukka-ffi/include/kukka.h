@@ -810,8 +810,8 @@ typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
 typedef struct {
   const char *name;
   /**
-   * What uses the profile ("Default profile, hotkey window"); empty when only the
-   * command palette can use it.
+   * What uses the profile ("Default profile, hotkey window"); empty when only the menus
+   * and the command palette can use it.
    */
   const char *summary;
 } KukkaProfile;
