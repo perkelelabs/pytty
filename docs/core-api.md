@@ -1020,8 +1020,8 @@ font_family, font_size, badge, background_image, timestamps; `colors`: the colou
 table or colour list); `default` is what applies when the profile does not set the field:
 the value in effect of the general option (`theme.dark` for `dark_theme`, `font.size` for
 `font_size`), or `Unset` (badge, env, colours). `help` ends with "Not set: ..." when the
-profile does not set the field; the help of `command` and `env` tells what applies without
-them, because a list editor shows its help in both states. A field of a profile that does not exist fails with
+profile does not set the field (the help of `env` tells instead that its variables are
+added to the general ones). A field of a profile that does not exist fails with
 "no profile named `x`".
 
 `ProfileRule::check()` tells why a rule of `when` cannot apply (no field, or a pattern that

@@ -389,13 +389,14 @@ impl Detail {
             };
             let set = option.value != ConfigValue::Unset;
             field.reset.set_visible(set);
-            // A list editor shows its own help, or the problem of the option.
-            if !self
+            // A list editor shows the help, or the problem of the option in its place.
+            let list = self
                 .lists
                 .iter()
-                .any(|list| list.row.upcast_ref::<gtk::Widget>() == &field.row)
-            {
-                set_help(&field.row, &option.help);
+                .find(|list| list.row.upcast_ref::<gtk::Widget>() == &field.row);
+            match list {
+                Some(list) => list.set_help(&option.help),
+                None => set_help(&field.row, &option.help),
             }
             // An entry row has no subtitle: its title tells that an empty field is not set.
             if let Some(row) = field.row.downcast_ref::<adw::EntryRow>() {

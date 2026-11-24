@@ -151,9 +151,9 @@ page scrolls to its header, so its items can be below the visible part.
   row shows the value in effect: the profile's value, else the general value
   (`option.default`); a text field that the profile does not set is empty and its title
   ends with "(not set)". The help of the option ends with "Not set: ..." for a field that
-  the profile does not set; the command row (a `ListEditor`) shows its own help, or the
-  problem of the command (for example a program that ended right after it started). A set
-  field has a reset button (`edit-undo-symbolic`) that
+  the profile does not set (`ListEditor::set_help` for the command row, which shows the
+  problem of the command in place of the help, for example a program that ended right
+  after it started). A set field has a reset button (`edit-undo-symbolic`) that
   writes `Unset`. The rows of `option_row` show a value from outside only when they are
   built again: a refresh builds the page again in place when such a row must show another
   value than it wrote (a reset, a change in the file). Profile colours are chosen through

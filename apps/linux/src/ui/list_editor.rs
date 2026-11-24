@@ -38,7 +38,8 @@ pub struct ListEditor {
     pub row: adw::ExpanderRow,
     key: String,
     default: ConfigValue,
-    help: String,
+    /// Shown while the option has no problem; `set_help` changes it.
+    help: RefCell<String>,
     count: gtk::Label,
     /// Shown with a problem of the option in the config problem banner.
     warning: gtk::Image,
@@ -82,7 +83,7 @@ impl ListEditor {
             row,
             key: option.key.clone(),
             default: option.default.clone(),
-            help: option.help.clone(),
+            help: RefCell::new(option.help.clone()),
             count,
             warning,
             add,
@@ -118,6 +119,13 @@ impl ListEditor {
         self.show_problem();
     }
 
+    /// Shows `help` while the option has no problem. The page of a profile changes the help
+    /// when the profile sets or no longer sets the list.
+    pub fn set_help(&self, help: &str) {
+        self.help.replace(help.to_owned());
+        self.show_problem();
+    }
+
     /// The problem of the option that the config problem banner shows, if any, in place of
     /// the help: for example a command that ended right after it started.
     fn show_problem(&self) {
@@ -135,7 +143,7 @@ impl ListEditor {
         }
         self.warning.set_tooltip_text(problem.as_deref());
         self.row
-            .set_subtitle(problem.as_deref().unwrap_or(self.help.as_str()));
+            .set_subtitle(problem.as_deref().unwrap_or(self.help.borrow().as_str()));
     }
 
     fn show(self: &Rc<Self>, items: &[String]) {

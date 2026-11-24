@@ -83,15 +83,14 @@ fn fields() -> Vec<Field> {
         unset,
     };
     let mut fields = vec![
-        // The list editor shows this help, or a problem of the command, without a state.
         field(
             "command",
             "Command",
-            "Program and arguments. A profile without its own command uses the general command.",
+            "Program and arguments; an empty list runs your login shell.",
             OptionKind::TextList,
             STARTUP,
             Some("terminal.command"),
-            "",
+            UNSET_GENERAL,
         ),
         field(
             "cwd",
