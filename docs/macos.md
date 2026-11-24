@@ -325,7 +325,10 @@ config. The Swift side mirrors it and does platform work only:
   Quitting from anywhere (Dock, logout) runs the core's `quit`; the app terminates on
   `QUIT`, which is never asked again. Smoke runs log the question and close.
 - **Session restore** (`[restore]`, `enabled` defaults to true, `contents` to false). Every
-  window move and resize reports its frame (`kukka_app_set_window_frame`); quitting calls
+  window move and resize reports its frame (`kukka_app_set_window_frame`), except in full
+  screen: full screen is a state (`kukka_app_set_window_state` when the window enters and
+  leaves it), and a window saved in full screen comes back full screen over its normal
+  frame (`kukka_app_window_state`, `toggleFullScreen`). Quitting calls
   `kukka_app_save_on_quit` and launch calls `kukka_app_restore_on_launch` (the core's
   `save_on_quit` / `restore_on_launch`, which read `[restore]` themselves), which recreates
   windows, tabs, splits, working directories and (with `contents`) scrollback;
