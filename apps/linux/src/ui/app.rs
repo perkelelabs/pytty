@@ -22,7 +22,7 @@ use kukka_core::{
 
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
-use super::{debug, hotkey, preferences, quick};
+use super::{debug, gnome_extension, hotkey, preferences, quick};
 use crate::APP_ID;
 
 /// The app's action (and option) that toggles the quick terminal.
@@ -117,6 +117,7 @@ mod imp {
             }
             obj.load_css();
             obj.start_workspace();
+            gnome_extension::start(&obj);
         }
 
         fn activate(&self) {

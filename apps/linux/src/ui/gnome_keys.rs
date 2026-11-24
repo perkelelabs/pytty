@@ -140,7 +140,7 @@ fn parse_list(output: &str) -> Vec<(String, String, Vec<String>)> {
         .collect()
 }
 
-fn parse_strv(value: &str) -> Option<Vec<String>> {
+pub fn parse_strv(value: &str) -> Option<Vec<String>> {
     glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), value.trim())
         .ok()?
         .get::<Vec<String>>()
@@ -187,6 +187,11 @@ fn gsettings(args: &[&str]) -> Command {
 /// `env PATH=... gsettings`, because `flatpak-spawn --env=PATH=...` does not change where
 /// the Flatpak session helper finds the program.
 fn command(flatpak: bool, args: &[&str]) -> Command {
+    system_command(flatpak, "gsettings", args)
+}
+
+/// `program` of the desktop (found in [`SYSTEM_PATH`]) on the host.
+fn system_command(flatpak: bool, program: &str, args: &[&str]) -> Command {
     let mut command = if flatpak {
         let mut command = Command::new("flatpak-spawn");
         command.args(["--host", "env"]);
@@ -194,13 +199,22 @@ fn command(flatpak: bool, args: &[&str]) -> Command {
     } else {
         Command::new("env")
     };
-    command.arg(format!("PATH={SYSTEM_PATH}")).arg("gsettings");
+    command.arg(format!("PATH={SYSTEM_PATH}")).arg(program);
     command.args(args);
     command
 }
 
+/// `program` of the desktop on the host, as `gsettings` runs here.
+pub fn host_program(program: &str, args: &[&str]) -> Command {
+    system_command(
+        std::path::Path::new("/.flatpak-info").exists(),
+        program,
+        args,
+    )
+}
+
 /// The standard output of a successful `gsettings` run.
-fn run(args: &[&str]) -> Result<String, String> {
+pub fn run(args: &[&str]) -> Result<String, String> {
     let output = gsettings(args)
         .stdin(std::process::Stdio::null())
         .output()

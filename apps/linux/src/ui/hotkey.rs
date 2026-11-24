@@ -59,6 +59,12 @@ pub fn spawn(app: &KukkaApplication, shortcut: &str, chosen: bool) -> glib::Join
     })
 }
 
+/// Whether the hotkey `status` (the Status row of the preferences) says that the hotkey
+/// works: the hotkey window is enabled.
+pub fn is_active(status: &str) -> bool {
+    status.starts_with("Active:")
+}
+
 /// The portal and a session; fails where the desktop has no GlobalShortcuts portal.
 async fn connect() -> ashpd::Result<(GlobalShortcuts, Session<GlobalShortcuts>)> {
     let portal = GlobalShortcuts::new().await?;

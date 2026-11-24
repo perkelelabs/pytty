@@ -21,8 +21,8 @@ use kukka_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
 use kukka_core::hotkey_frame::{Frame, hotkey_frame};
 
 use super::app::with_ws;
-use super::gnome_keys;
 use super::window::KukkaWindow;
+use super::{gnome_extension, gnome_keys};
 
 /// What the desktop lets kukka do with the quick terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,11 +63,23 @@ impl Desktop {
         }
     }
 
+    /// Whether kukka's GNOME Shell extension places the hotkey window here: GNOME on
+    /// Wayland only. On every other desktop kukka places it itself (layer-shell, Xlib) or
+    /// cannot, and nothing of the extension runs (`gnome_extension`).
+    pub fn uses_extension(self) -> bool {
+        self == Desktop::Gnome
+    }
+
     /// The sentence that the preferences row of `[hotkey]` option `key` adds on this
     /// desktop: why the option has no effect here, and what happens instead. `None`: the
-    /// option works. Short, so that the value of a drop-down row stays in view beside it.
-    pub fn note(self, key: &str) -> Option<&'static str> {
+    /// option works, also where the active GNOME Shell extension (`extension`) places the
+    /// window. Short, so that the value of a drop-down row stays in view beside it.
+    pub fn note(self, key: &str, extension: bool) -> Option<&'static str> {
         use Desktop::*;
+        // GNOME's own open animation stays: the extension cannot slide the window.
+        if extension && self.uses_extension() && key != "animation_ms" {
+            return None;
+        }
         Some(match (self, key) {
             (Gnome, "position") => "GNOME chooses the place; this sets the shape.",
             (OtherWayland, "position") => "The desktop picks the place; this sets the shape.",
@@ -81,6 +93,36 @@ impl Desktop {
             (LayerShell, "all_workspaces") => "No effect: it shows on every workspace here.",
             _ => return None,
         })
+    }
+}
+
+/// Shows the note of `[hotkey]` option `key` (`hotkey.position`...) under `help` in its
+/// preferences row, and keeps it current while the GNOME Shell extension comes and goes.
+pub fn show_note(row: &adw::ActionRow, key: &str, help: &str) {
+    let desktop = Desktop::current();
+    let Some(key) = key.strip_prefix("hotkey.") else {
+        return;
+    };
+    if desktop.note(key, false).is_none() {
+        return;
+    }
+    let (key, help) = (key.to_owned(), help.to_owned());
+    let set = move |row: &adw::ActionRow| {
+        row.set_subtitle(
+            &match desktop.note(&key, gnome_extension::active().is_some()) {
+                Some(note) => format!("{help}\n{note}"),
+                None => help.clone(),
+            },
+        );
+    };
+    set(row);
+    if desktop.uses_extension() {
+        let row = row.downgrade();
+        gnome_extension::connect_changed(move || {
+            if let Some(row) = row.upgrade() {
+                set(&row);
+            }
+        });
     }
 }
 
@@ -253,6 +295,7 @@ pub fn setup(win: &KukkaWindow) {
         }
     });
     prepare(win);
+    gnome_extension::placement_changed();
 }
 
 /// Shows the quick terminal on the screen of `[hotkey] screen`.
@@ -282,6 +325,7 @@ fn slide_in(win: &KukkaWindow) {
 /// The config changed: when `[hotkey]` changed, a quick terminal on screen takes the new
 /// place and size at once; a hidden one takes them when it shows.
 pub fn config_changed(win: &KukkaWindow) {
+    gnome_extension::placement_changed();
     let config = hotkey();
     if win.is_visible() && APPLIED.with_borrow(|applied| applied.as_ref() != Some(&config)) {
         apply(win, &config, current_monitor(win));
@@ -362,15 +406,19 @@ fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>
             }
         }
         // The compositor places the window and keeps it in the work area: ask for the
-        // share of the whole screen.
+        // share of the whole screen. The GNOME Shell extension sets the frame of a window
+        // on screen; this size is only the first one, as Mutter takes the extension's
+        // frame after the window's first frame.
         Desktop::Gnome | Desktop::OtherWayland => {
             if config.position == HotkeyPosition::Fullscreen {
                 win.fullscreen();
                 return;
             }
             win.unfullscreen();
-            let frame = frame(config.position, config.size, screen, screen);
-            win.set_default_size(frame.width, frame.height);
+            if gnome_extension::active().is_none() || !win.is_mapped() {
+                let frame = frame(config.position, config.size, screen, screen);
+                win.set_default_size(frame.width, frame.height);
+            }
         }
     }
 }
@@ -721,6 +769,28 @@ mod tests {
         assert_eq!(slide_start(HotkeyPosition::Fullscreen, top), None);
     }
 
+    /// The extension applies on GNOME on Wayland only.
+    #[test]
+    fn extension_only_on_gnome() {
+        let session = |x11: bool, layer_shell: bool, current_desktop: &str| {
+            Desktop::of(
+                x11,
+                layer_shell,
+                gnome_keys::is_gnome(Some(current_desktop)),
+            )
+        };
+        let uses = |desktop: Desktop| desktop.uses_extension();
+        assert!(uses(session(false, false, "GNOME")));
+        assert!(uses(session(false, false, "ubuntu:GNOME")));
+        assert!(!uses(session(false, true, "KDE")));
+        assert!(!uses(session(false, true, "sway")));
+        assert!(!uses(session(false, true, "Hyprland")));
+        // GNOME on X11 (Ubuntu on Xorg): kukka places the window with Xlib.
+        assert!(!uses(session(true, false, "ubuntu:GNOME")));
+        assert!(!uses(session(false, false, "Weston")));
+        assert!(!uses(session(false, false, "")));
+    }
+
     #[test]
     fn desktops_from_the_session() {
         assert_eq!(Desktop::of(true, false, true), Desktop::X11);
@@ -743,7 +813,7 @@ mod tests {
         ];
         let noted = |desktop: Desktop| -> Vec<&str> {
             keys.into_iter()
-                .filter(|key| desktop.note(key).is_some())
+                .filter(|key| desktop.note(key, false).is_some())
                 .collect()
         };
         assert_eq!(noted(Desktop::X11), Vec::<&str>::new());
@@ -756,10 +826,21 @@ mod tests {
             ["position", "screen", "animation_ms", "all_workspaces"]
         );
         assert_eq!(noted(Desktop::LayerShell), ["screen", "all_workspaces"]);
+        // With the GNOME Shell extension every option but the animation works on GNOME;
+        // the extension changes nothing elsewhere.
+        let with_extension: Vec<&str> = keys
+            .into_iter()
+            .filter(|key| Desktop::Gnome.note(key, true).is_some())
+            .collect();
+        assert_eq!(with_extension, ["animation_ms"]);
+        assert_eq!(
+            Desktop::LayerShell.note("screen", true),
+            Desktop::LayerShell.note("screen", false)
+        );
         // One short sentence each, in words a user knows.
         for desktop in [Desktop::Gnome, Desktop::OtherWayland, Desktop::LayerShell] {
             for key in keys {
-                if let Some(note) = desktop.note(key) {
+                if let Some(note) = desktop.note(key, false) {
                     assert!(
                         note.ends_with('.') && note.matches(". ").count() == 0,
                         "{note}"

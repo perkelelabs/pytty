@@ -6,6 +6,7 @@ mod debug;
 mod editor_chooser;
 mod env_editor;
 mod global_find;
+mod gnome_extension;
 mod gnome_keys;
 mod host;
 mod hotkey;

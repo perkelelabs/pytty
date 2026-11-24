@@ -706,6 +706,15 @@ fn add_pages(
         let page = adw::PreferencesPage::new();
         if name == "hotkey" {
             page.add(&quick_terminal_status(app, weak.clone()));
+            if let Some(group) = super::gnome_extension::group(app) {
+                page.add(&group);
+                search.push(SearchItem {
+                    title: "GNOME Shell Extension".to_owned(),
+                    subtitle: title.to_owned(),
+                    page: name,
+                    row: group.upcast(),
+                });
+            }
         }
         let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
         // `[theme]` first, under the preview; then the sections in schema order.
@@ -769,10 +778,8 @@ fn add_pages(
                     _ => row(option, weak.clone()),
                 },
             };
-            if let (Some(note), Some(row)) =
-                (quick_note(option), row.downcast_ref::<adw::ActionRow>())
-            {
-                row.set_subtitle(&format!("{}\n{note}", option.help));
+            if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
+                super::quick::show_note(row, &option.key, &option.help);
             }
             group.add(&row);
             if option.kind == OptionKind::Profile
@@ -923,7 +930,10 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
+                    // A hidden row (the GNOME Shell extension without the hotkey window)
+                    // is no result.
                     !query.is_empty()
+                        && item.row.is_visible()
                         && (item.title.to_lowercase().contains(&query)
                             || item.subtitle.to_lowercase().contains(&query))
                 })
@@ -1370,13 +1380,6 @@ pub fn config_file_buttons(path: &std::path::Path) -> [gtk::Button; 2] {
 /// Shows `message` in the open preferences window; false when no window is open.
 pub fn toast(message: &str) -> bool {
     current().inspect(|prefs| prefs.toast(message)).is_some()
-}
-
-/// For a `[hotkey]` option that has no effect on this desktop, the sentence that says so and
-/// what happens instead (`quick::Desktop::note`).
-fn quick_note(option: &ConfigOption) -> Option<&'static str> {
-    let key = option.key.strip_prefix("hotkey.")?;
-    super::quick::Desktop::current().note(key)
 }
 
 /// How the global shortcut is registered, and the command to bind by hand, above the
