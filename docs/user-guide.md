@@ -323,6 +323,15 @@ each option that has no effect on your desktop.
   for Left and Right, smaller for Center, or the whole screen for Full Screen. The
   animation and "On all workspaces" have no effect: GNOME animates the window and opens it
   on the workspace in use.
+- **GNOME on Wayland with the kukka extension**: kukka has a small extension for GNOME
+  Shell that puts the hotkey window at the chosen edge of the chosen screen, above other
+  windows and on every workspace if you want. When the hotkey window is enabled (the Status
+  row says "Active"), Settings > Hotkey Window shows the row "GNOME Shell Extension" with
+  an Install button. After Install, log out and log in again once: GNOME starts a new
+  extension only at login. The row then says "The extension places the window." The
+  animation stays GNOME's own. Remove takes the extension away again; you can also turn
+  it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
+  does nothing on other desktops.
 
 On Linux a change in Settings applies at once, also to a hotkey window that is open.
 

@@ -717,6 +717,9 @@ and placement, with different support on each desktop.
    | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
    | `hide_on_focus_loss` | yes | yes | yes |
 
+   With kukka's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
+   for `animation_ms`: GNOME's own open animation stays.
+
    On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
    bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
    `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no
@@ -763,7 +766,143 @@ and placement, with different support on each desktop.
    maps without an activation token gets the focus only now and then; the preset gives it
    the focus through the shell. In the preferences, the rows of `position`, `screen`,
    `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
-   (`Desktop::note`).
+   (`Desktop::note`); while the extension is active, only `animation_ms` keeps its note.
+6. **GNOME Shell extension "kukka Hotkey Window"** (`apps/linux/gnome-shell-extension/`,
+   UUID `hotkey-window@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
+   in GNOME Shell, which can move a window, and puts the hotkey window where `[hotkey]` says.
+
+   **Only GNOME on Wayland**: `Desktop::uses_extension` (`src/ui/quick.rs`, unit-tested
+   for GNOME, KDE, Sway, Hyprland, GNOME on X11 and an unknown Wayland desktop) is true for
+   `Desktop::Gnome` only. Everywhere else kukka serves no D-Bus object, runs no host
+   command for the extension, shows no row and writes no log line about it; GNOME on X11
+   gets the Xlib placement. No package installs the extension: the files are in the kukka
+   binary (`include_str!`) until the user selects Install. `metadata.json` lists GNOME Shell
+   versions only. The extension stays idle where kukka serves no object (GNOME on X11).
+
+   **D-Bus contract.** kukka is the service on its own name `dev.kukka.Kukka` (no new
+   Flatpak permission: the D-Bus proxy of Flatpak lets any peer outside the sandbox call
+   methods of the app and lets the app send signals, `flatpak-proxy.c` of xdg-dbus-proxy,
+   lines 85 to 105 and 2999 to 3028, main branch). Object `/dev/kukka/Kukka/QuickTerminal`, interface
+   `dev.kukka.Kukka.QuickTerminal`:
+
+   | Member | Direction | Content |
+   |---|---|---|
+   | Property `Version` | read | `u`, 1: the contract |
+   | Method `GetPlacement` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `size` (`u`), `animation_ms` (`u`), `all_workspaces` (`b`) |
+   | Signal `PlacementChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
+   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `shell` (`s`, the GNOME Shell version) |
+   | Method `Goodbye` | extension to kukka | none |
+
+   The extension watches the name (never with auto start), reads `Version`, says `Hello`
+   and reads the placement. kukka owns its name a moment before it serves the object: an
+   extension that asked too early asks again on the first `PlacementChanged`. kukka knows
+   that the extension is active between `Hello` and `Goodbye`, or until the sender leaves
+   the bus. A new key in the `a{sv}` needs no new `Version`; a change that an old extension
+   cannot use does, and the preferences then offer Update (the extension's `VERSION` is
+   older than kukka's). The constants in `extension.js` and `gnome_extension.rs` are
+   checked against each other by a unit test.
+
+   **The window.** GTK 4 gives Mutter the application id, the window object path
+   (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
+   `AdwApplicationWindow`) and the unique bus name of each new toplevel
+   (`gtk_surface1.set_dbus_properties`, gtk 4.22.5 `gdk/wayland/gdktoplevel-wayland.c`
+   lines 1016 to 1018 and 2443 to 2467, `gtk/gtkapplication-wayland.c` line 139), again for
+   each show, as GTK makes a new toplevel then. Mutter 46 makes the `MetaWindow` at
+   `get_toplevel` (`src/wayland/meta-wayland-xdg-shell.c` line 2122) and emits
+   `window-created` at once, before the properties; they come with
+   `notify::gtk-window-object-path` (`src/core/window.c` lines 7274 to 7310). The
+   extension accepts a window only when the three values are the ones of the kukka that
+   owns `dev.kukka.Kukka` and of the placement's `window`. It then: chooses the monitor
+   (`screen`: pointer, the monitor of the focus window, or primary), computes the frame in
+   the monitor's work area with `frame.js` (the core's rule, see below), moves the window
+   to that monitor and its frame, keeps it above, sticks or unsticks it
+   (`all_workspaces`), and at map places it again and gives it the focus
+   (`Main.activateWindow`). In full screen it only chooses the monitor; kukka asks for the
+   state. It places the window again on `PlacementChanged`, when the monitors or work
+   areas change, and when the window leaves full screen. The first visible frame is at
+   the right place: the extension moves the window in the `map` signal, before GNOME
+   draws it. Its size is kukka's own guess (the share of the whole screen) for one round
+   trip (about 0.1 s): Mutter 46 sends the first configure with 0x0 and takes the
+   extension's size only after the first buffer (`WAYLAND_DEBUG` trace in the evidence).
+   No slide: GNOME's open animation ends with `_mapWindowDone`, which removes the window
+   actor's transitions and resets its translation (gnome-shell 46.0
+   `js/ui/windowManager.js` lines 1534 to 1545), so a slide would stop after 0.15 s.
+
+   **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (the rule of
+   the Windows frontend; the share of the work area, sizes and offsets rounded half away
+   from zero, the offset never negative), which Linux and Windows use. `frame.js` is a
+   copy for the extension: `gjs -m apps/linux/gnome-shell-extension/test-frame.js` checks
+   it against `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test.
+   The macOS frontend (`HotkeyGeometry`) has the same rule in Swift, with the same cases
+   in its test.
+
+   **Safety in GNOME Shell.** No synchronous D-Bus call, no timer, no change of GNOME
+   Shell code; each signal and reply handler catches and logs its errors (a cancelled call
+   is no error); nothing is made before `enable()`; `disable()` sends `Goodbye`, cancels
+   the pending calls, removes the name watch and each signal. GNOME disables extensions on
+   the lock screen; enable after disable works any number of times (preset
+   `extension-gnome`).
+
+   **Install, update, turn on, remove** run only after a click in Preferences > Hotkey
+   Window, on a worker thread, through the host's programs (`flatpak-spawn --host env
+   PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the three files to
+   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/hotkey-window@kukka.dev/` (each
+   through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
+   enabled-extensions` (and takes it from `disabled-extensions`); Remove takes it from the
+   list and deletes that directory. GNOME Shell reads the extension directories only at
+   its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
+   a new or updated extension starts at the next login; `gnome-extensions enable` cannot
+   turn on an extension that the running shell does not know (`EnableExtension` returns
+   false, `extensionSystem.js` lines 275 to 293). A loaded extension turns on at once when
+   the list changes. Update writes the files again. The row reads the state with the
+   host's `gnome-shell --version`, `gnome-extensions info`, `gsettings` and the installed
+   files (compared with the files in the binary); kukka writes nothing at start or at a
+   config reload.
+
+   **The row** "GNOME Shell Extension" (Preferences > Hotkey Window, own group under the
+   shortcut status) shows on GNOME on Wayland while the Status row says "Active" (the
+   hotkey window is enabled; `hotkey::is_active`). `gnome_extension::row_state` (unit
+   tested) gives its text and button: not installed (Install), installed but not loaded
+   ("Log out and log in again to start the extension.", Remove), turned off (Turn On),
+   active ("The extension places the window.", Remove), older files or an older running
+   extension (Update), a GNOME version that is not in `metadata.json`, or GNOME with all
+   extensions turned off (no button), an error of GNOME or of the check (Install).
+
+   **A new GNOME release** (each six months): run `COMPOSITOR=gnome
+   KUKKA_GNOME_EXTENSION=on just screenshot extension-gnome` with the new GNOME Shell in
+   the image (Fedora's next release), or check in the new GNOME Shell and Mutter source
+   that each API below still exists; then add the major version to `shell-version` in
+   `metadata.json` and to `SHELL_VERSIONS` in `gnome_extension.rs` (a unit test checks that
+   they agree). APIs that the extension uses, with their place in the 46 source: Mutter
+   `meta_window_get_gtk_application_id`, `_get_gtk_window_object_path`,
+   `_get_gtk_unique_bus_name` (`src/core/window.c` lines 6678, 6714, 6690), `_stick`,
+   `_unstick` (4985, 4998), `_make_above` (3275), `_is_above` (7603, checks only),
+   `_is_fullscreen` (2802), `_get_monitor` (3639), `_move_to_monitor` (4142),
+   `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), the signals
+   `unmanaged` (640), `notify::fullscreen` (492) and `notify::gtk-window-object-path`
+   (562); `meta_display_get_primary_monitor`, `_get_current_monitor`,
+   `_get_monitor_geometry`, the property `focus-window` (`src/core/display.c` lines 3356,
+   3313, 3382, 2619), the signals `window-created` (362) and `workareas-changed` (557);
+   GNOME Shell `global.window_manager` signal `map` (`src/shell-wm.c` line 97),
+   `Main.activateWindow` (`js/ui/main.js` line 821), `Main.layoutManager`
+   `monitors-changed` (`js/ui/layout.js` line 197), `Config.PACKAGE_VERSION`, the
+   `Extension` class (`js/extensions/extension.js` line 7); Gio `bus_watch_name`,
+   `DBus.session.call` and `signal_subscribe`. Each of them is also in the 47.0, 48.0 and
+   49.0 sources, and the harness runs 50.6.
+
+   **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
+   sides, the frame table); `test-frame.js` with gjs; presets on headless GNOME Shell 50
+   (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
+   `extension-install`, `extension-rows` with `on` (the Hotkey Window page with the row in
+   each state, stand-in programs for a broken GNOME, the search, and `prefs-cut`: no label
+   cut short with "..."), and `extension-scale` with `on` at monitor scale 1, 1.5 and 2 as
+   `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
+   screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
+   `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
+   `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
+   `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
+   a check that the log of GNOME Shell has no "JS ERROR" and no line of the extension. The
+   preferences search finds the row only while it shows.
 
 ## X11
 
@@ -987,6 +1126,15 @@ COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell
                                              # full screen, second screen, notes (quick-gnome-*.png)
 COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
                                              # quick terminal at a scale (also 2400x1500 at 1.5)
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome
+                                             # the GNOME Shell extension places the window:
+                                             # positions, screens, hot reload, off and on;
+                                             # also extension-later (KUKKA_GNOME_EXTENSION=off),
+                                             # extension-install (no variable), and
+                                             # extension-absent (COMPOSITOR=sway
+                                             # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
+                                             # KUKKA_DESKTOP=GNOME); just screenshot-gnome46
+                                             # <preset> runs them on GNOME Shell 46
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
@@ -1110,7 +1258,10 @@ automatic maximize as on GNOME; image `kukka-linux-gnome:dev`, see below; one vi
 monitor per size in `KUKKA_MONITORS`, default
 `1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
 address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or with
-`COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+`COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
+its animations (`--force-animations`: it turns them off with software rendering); the app
+runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
+installs kukka's GNOME Shell extension in the container before the shell starts; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
 `KUKKA_SCALE` as for mutter; the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
@@ -1140,7 +1291,12 @@ error. Which one: `mutter` starts fast; use it for checks that the app makes its
 size, state, grid, quit), where GNOME's placement and size rules matter but the top bar
 does not. `gnome` adds the whole shell: use it when a check needs the top bar's work area,
 the frame of a window as the shell sees it, the keyboard focus (a virtual keyboard), the
-pointer on a second screen, or a capture of the screen (`quick-gnome`).
+pointer on a second screen, or a capture of the screen (`quick-gnome`). `just
+screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset against GNOME
+Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
+`docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
+its own container; they share the runtime directory (Wayland socket, session bus, log), the
+dconf database and the extension directory.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled
