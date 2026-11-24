@@ -20,7 +20,7 @@ extension TerminalView {
         guard let bar = findBar, !bar.isHidden else { return }
         bar.isHidden = true
         _ = core.search(pane, pattern: "", regex: false, caseSensitive: nil)
-        window?.makeFirstResponder(self)
+        takeFocus()
     }
 
     /// cmd+e: the selection becomes the search (and the system find pasteboard).

@@ -78,7 +78,7 @@ extension TerminalView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
-        window?.makeFirstResponder(self)
+        takeFocus()
         // Trailing space like Terminal.app so several drops form an argument list.
         guard let text = pb.quotedFilePaths.map({ $0 + " " }) ?? pb.terminalText(), !text.isEmpty else { return false }
         paste(text: text)

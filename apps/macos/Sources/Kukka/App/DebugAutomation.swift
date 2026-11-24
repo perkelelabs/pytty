@@ -16,6 +16,8 @@ import KukkaCore
 ///   drag:<x1>,<y1>,<x2>,<y2>  left-drag in the focused pane (view points, top-left)
 ///   hover:<x>,<y>       move the pointer there with Cmd held (link hover, view points)
 ///   cmdclick:<x>,<y>    Cmd-click there (opens the link; smoke runs log it)
+///   click:<pane>:<fx>,<fy>  click pane <pane>'s terminal at that fraction of its size,
+///                       through its window's hit testing (focuses what is under it)
 ///   native:<what>       a native tab bar gesture on the focused tab's window: tabout (Move
 ///                       Tab to New Window), merge (Merge All Windows), tofront (drag the
 ///                       focused tab to the first position), nexttab (click the next tab:
@@ -275,14 +277,16 @@ enum DebugAutomation {
             windows.attention.smokeLog.append("hover \(p) link \(link) pointer \(view.pointerShape() == .pointingHand ? "hand" : "other")")
         case "cmdclick":
             let v = arg.split(separator: ",").compactMap { Double($0) }
-            guard v.count == 2, let view = focusedView, let window = view.window else { break }
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(
-                    with: type, location: view.convert(NSPoint(x: v[0], y: v[1]), to: nil), modifierFlags: .command,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-                window.sendEvent(event)
+            guard v.count == 2, let view = focusedView else { break }
+            click(view, at: NSPoint(x: v[0], y: v[1]), modifiers: .command)
+        case "click":
+            let parts = arg.split(separator: ":")
+            let at = parts.count == 2 ? parts[1].split(separator: ",").compactMap { Double($0) } : []
+            guard at.count == 2, let raw = UInt64(parts[0]), let view = windows.view(for: PaneID(raw)) else {
+                NSLog("kukka debug: bad step \(step)")
+                break
             }
+            click(view, at: NSPoint(x: view.bounds.width * at[0], y: view.bounds.height * at[1]))
         case "wheel":
             guard let view = focusedView, let window = view.window, let lines = Int32(arg),
                   let cg = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
@@ -362,7 +366,8 @@ enum DebugAutomation {
                 } ?? []
                 let native = group.tabWindows.first?.tabbedWindows?.compactMap(windows.tabID(of:)) ?? []
                 out += "window \(group.id): core tabs \(group.layout?.tabs.map(\.id) ?? []) panes \(titles) "
-                    + "active \(group.layout?.activeTab ?? -1) native \(native)\n"
+                    + "active \(group.layout?.activeTab ?? -1) native \(native) focus \(group.focusedPane.map { "\($0)" } ?? "-") "
+                    + "responder \((group.activeWindow?.firstResponder as? TerminalView).map { "\($0.pane)" } ?? "-")\n"
                 if let layout = group.layout {
                     for pane in layout.pinned { out += describePinned(pane, in: group, layout) }
                 }
@@ -656,6 +661,23 @@ enum DebugAutomation {
                 charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: code) else { continue }
             window.sendEvent(event)
         }
+    }
+
+    /// A left click at `point` in `view`, sent to its window: the window's hit testing
+    /// decides which view gets it.
+    private static func click(_ view: NSView, at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
+        guard let window = view.window else { return }
+        let events = [NSEvent.EventType.leftMouseDown, .leftMouseUp].compactMap {
+            NSEvent.mouseEvent(
+                with: $0, location: view.convert(point, to: nil), modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard events.count == 2 else { return }
+        // The release waits in the queue: a control under the pointer (a button) tracks the
+        // mouse until it comes, and anything else gets it from the event loop.
+        NSApp.postEvent(events[1], atStart: false)
+        window.sendEvent(events[0])
     }
 
     private static func drag(_ view: TerminalView, from: NSPoint, to: NSPoint) {

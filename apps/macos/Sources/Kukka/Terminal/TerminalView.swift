@@ -241,10 +241,29 @@ final class TerminalView: NSView {
         }
     }
 
+    /// Focuses this pane for the user (a click, a drop): the core moves its focus here and
+    /// the keyboard follows.
+    func takeFocus() {
+        core.focus(pane)
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+    }
+
+    /// Only the core decides which pane has the focus. AppKit also makes views first
+    /// responder on its own (the first key view of a window being shown, a pane view moving
+    /// between tab windows when pinning): then the core's focused pane gets the keyboard back.
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { core.focus(pane) }
+        if ok, core.focusedPane(core.window(of: pane)) != pane {
+            DispatchQueue.main.async { [weak self] in self?.returnFocus() }
+        }
         return ok
+    }
+
+    private func returnFocus() {
+        guard let window, window.firstResponder === self,
+              let focused = core.focusedPane(core.window(of: pane)), focused != pane,
+              let view = window.contentView?.terminalView(showing: focused) else { return }
+        window.makeFirstResponder(view)
     }
 
     override func updateTrackingAreas() {
@@ -301,5 +320,13 @@ final class TerminalView: NSView {
         guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
         // Closing running programs asks first: the core sends KUKKA_UI_CONFIRM_CLOSE.
         core.perform(id, pane: pane)
+    }
+}
+
+private extension NSView {
+    /// The terminal view of `pane` in this view's tree.
+    func terminalView(showing pane: PaneID) -> TerminalView? {
+        if let view = self as? TerminalView, view.pane == pane { return view }
+        return subviews.lazy.compactMap { $0.terminalView(showing: pane) }.first
     }
 }

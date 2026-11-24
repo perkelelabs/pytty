@@ -151,6 +151,57 @@ for state in 1 2; do
 done
 echo "checks: pinned split ok"
 
+# Pinning, unpinning and swapping leave the keyboard focus where it was (core and first
+# responder), whether the pane that moves has it or not; clicks still move it both ways.
+rm -rf "$KUKKA_STATE_DIR"
+"$here/smoke.sh" - <<STEPS
+wait:1
+core:split:right
+wait:0.5
+core:pin_pane
+wait:0.5
+layout:$tmp/pin-focus.txt
+type:echo \$KUKKA_PANE > $tmp/typed-pinned.txt
+enter
+wait:0.5
+click:1:0.5,0.5
+wait:0.3
+layout:$tmp/pin-focus.txt
+click:2:0.98,-0.02
+wait:0.5
+layout:$tmp/pin-focus.txt
+core:split:down
+wait:0.5
+click:2:0.98,-0.02
+wait:0.5
+layout:$tmp/pin-focus.txt
+core:pin_pane
+wait:0.5
+layout:$tmp/pin-focus.txt
+type:echo \$KUKKA_PANE > $tmp/typed-swapped.txt
+enter
+wait:0.5
+click:1:0.5,0.5
+wait:0.3
+layout:$tmp/pin-focus.txt
+click:3:0.5,0.5
+wait:0.3
+layout:$tmp/pin-focus.txt
+quit
+STEPS
+focus() { block "$tmp/pin-focus.txt" "$1" | grep -o 'focus pane[0-9]* responder pane[0-9]*' | head -1; }
+# State: what happened just before it, and where the focus must be.
+for want in "1 pinned the focused pane: 2" "2 clicked the tab's pane: 1" "3 unpinned another pane: 1" \
+            "4 pinned another pane: 3" "5 swapped the focused pane in: 3" "6 clicked the tab's pane: 1" \
+            "7 clicked the pinned pane: 3"; do
+  state=${want%% *} pane=${want##* } what=${want#* }
+  [[ $(focus "$state") == "focus pane$pane responder pane$pane" ]] \
+    || fail "focus after ${what%:*} is not on pane$pane: $(block "$tmp/pin-focus.txt" "$state")"
+done
+[[ $(cat "$tmp/typed-pinned.txt" 2>/dev/null) == 2 && $(cat "$tmp/typed-swapped.txt" 2>/dev/null) == 3 ]] \
+  || fail "typing after pinning went elsewhere: $(cat "$tmp"/typed-*.txt 2>/dev/null | tr '\n' ' ')"
+echo "checks: pinned focus ok"
+
 # Pane title bars (window.pane_title_bars, "split" by default): a bar on every pane while
 # more than one is on screen, inside the pane's frame, so the terminal and its grid are
 # that much lower; the pin button pins and unpins; dragging a bar onto another pane moves

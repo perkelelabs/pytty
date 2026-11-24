@@ -1318,9 +1318,10 @@ impl WindowLayout {
     }
 
     /// Show `pane` in every tab: take it out of its tab and dock it at the window edge it
-    /// was nearest to, with its share of the tab (at most half the window). Its tab keeps
-    /// the focus; a tab left empty closes, or shows `replacement` when it was the only one
-    /// ([`WindowLayout::pin_needs_pane`]). A pane pinned before goes back into the tab.
+    /// was nearest to, with its share of the tab (at most half the window). The focus stays
+    /// on the pane that had it, `pane` or another; a tab left empty closes, or shows
+    /// `replacement` when it was the only one ([`WindowLayout::pin_needs_pane`]). A group
+    /// pinned before goes back into the tab.
     pub fn pin(&mut self, pane: PaneId, replacement: Option<PaneId>) -> bool {
         let Some(index) = self.tab_of(pane) else {
             return false;
@@ -1328,6 +1329,7 @@ impl WindowLayout {
         if self.pin_needs_pane(pane) && replacement.is_none() {
             return false;
         }
+        let focused = self.focused();
         let (edge, share) = self.tabs[index]
             .placement(pane)
             .unwrap_or(Pinned::DEFAULT_PLACEMENT);
@@ -1350,17 +1352,20 @@ impl WindowLayout {
             edge,
             share.min(Pinned::MAX_INITIAL_SHARE),
         ));
+        self.focus(focused);
         true
     }
 
-    /// Put the pinned pane back into the active tab, at the edge it was docked at, and
-    /// focus it there. Returns it.
+    /// Put the pinned group back into the active tab, at the edge it was docked at. The
+    /// focus stays on the pane that had it. Returns the group's last focused member.
     pub fn unpin(&mut self) -> Option<PaneId> {
         if self.is_empty() {
             return None;
         }
+        let focused = self.focused();
         let pinned = self.pinned.take()?;
         self.tabs[self.active].dock(&pinned);
+        self.focus(focused);
         Some(pinned.selected)
     }
 
@@ -1814,10 +1819,10 @@ mod tests {
         assert!((layout.pinned().unwrap().share - 0.3).abs() < 1e-6);
         assert!(!layout.resize(1, Direction::Up, 0.1));
 
-        // Unpinning puts it into the active tab, at the same edge.
+        // Unpinning puts it into the active tab, at the same edge; the focus stays.
         assert_eq!(layout.unpin(), Some(b));
         assert_eq!(layout.tabs()[1].panes(), vec![c, b]);
-        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.focused(), c);
         assert!(layout.pinned().is_none());
     }
 
@@ -1842,6 +1847,45 @@ mod tests {
         assert_eq!(layout.focused(), a);
         // An inactive tab is navigated without it.
         assert_eq!(layout.neighbor(1, Direction::Right), None);
+    }
+
+    #[test]
+    fn pinning_and_unpinning_keep_the_focus() {
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Right, b);
+        // The focused pane is pinned: it keeps the focus, its tab remembers its own.
+        assert!(layout.pin(b, None));
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.snapshot(0, String::new()).unwrap().focused, b);
+        assert_eq!(layout.active_tab().focused(), a);
+        // Unpinned while the tab has the focus: the tab keeps it.
+        assert!(layout.focus(a));
+        assert_eq!(layout.unpin(), Some(b));
+        assert_eq!(layout.focused(), a);
+        // Another pane is pinned: the focus stays where it is.
+        assert!(layout.pin(b, None));
+        assert_eq!(layout.focused(), a);
+        // Swapped: the old group's focused member keeps the focus back in the tab...
+        layout.active_tab_mut().split(a, Direction::Down, c);
+        assert!(layout.focus(b));
+        assert!(layout.pin(c, None));
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.pinned().map(Pinned::panes), Some(vec![c]));
+        // ...and the focused pane swapped in keeps it as well.
+        assert!(layout.pin(b, None));
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.pinned().map(Pinned::panes), Some(vec![b]));
+        // Unpinned while it has the focus: it keeps it in the tab.
+        assert_eq!(layout.unpin(), Some(b));
+        assert_eq!(layout.focused(), b);
+        assert!(layout.pinned().is_none());
+        // The only pane, pinned with a new shell taking its place, keeps it too.
+        let (d, shell) = (PaneId::new(), PaneId::new());
+        let mut alone = WindowLayout::new(d);
+        assert!(alone.pin(d, Some(shell)));
+        assert_eq!(alone.focused(), d);
+        assert_eq!(alone.active_tab().panes(), vec![shell]);
     }
 
     #[test]
@@ -1960,7 +2004,7 @@ mod tests {
         assert!(!lone.pin(d, None));
         assert!(lone.pin(d, Some(e)));
         assert_eq!(lone.panes(), vec![e, d]);
-        assert_eq!(lone.focused(), e);
+        assert_eq!(lone.focused(), d, "the pinned pane keeps the focus");
 
         // Closing the last tab leaves the pinned pane as the window's tab.
         assert_eq!(lone.close_pane(e), Some(d));

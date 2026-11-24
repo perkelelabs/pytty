@@ -85,6 +85,12 @@ config. The Swift side mirrors it and does platform work only:
   terminal and a draggable divider inside that container. Clicking a native tab moves the
   entire container before AppKit reports the new selection to the core. Pane status and
   dimming use the selected tab for every pinned member.
+- **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
+  bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
+  change makes the core's focused pane first responder. When AppKit picks a first
+  responder by itself (a window's first key view when it is shown, a view moving between
+  tab windows while pinning), `becomeFirstResponder` hands the keyboard back to the core's
+  focused pane instead of moving the core's focus.
 - **Pane title bars** (`PaneView.swift`; `window.pane_title_bars`, the core decides per tab:
   `KukkaTabSnapshot.title_bars`). The layout places a `PaneView` per pane: the
   `TerminalView` and, when the tab says so, a 22 pt `PaneTitleBar` above it, inside the
@@ -418,7 +424,9 @@ builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`):
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
 `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
 `drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
-`wheel:<lines>`, `bar:pin` (click the focused pane's pin button),
+`wheel:<lines>`, `click:<pane>:<fx>,<fy>` (a click at that fraction of the pane's terminal,
+through the window's hit testing; a negative `fy` lands in its title bar), `bar:pin` (click
+the focused pane's pin button),
 `bar:hover:<pane>:<fx>,<fy>` / `bar:drop:<pane>:<fx>,<fy>` (drag the focused pane's title bar
 over that pane, at a fraction of its size, or drop it there; a real drag session would
 follow the real pointer, so these call what the dragging destination calls), `native:tabout|merge|tofront|nexttab` (native tab bar

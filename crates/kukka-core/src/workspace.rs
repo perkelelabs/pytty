@@ -640,9 +640,7 @@ impl Workspace {
             return Ok(false);
         }
         if is_pinned {
-            return Ok(self.change_layout(window, |layout| {
-                layout.focus(pane) && layout.unpin().is_some()
-            }));
+            return Ok(self.change_layout(window, |layout| layout.unpin().is_some()));
         }
         // The only pane of the only tab leaves a new shell behind.
         let replacement = if layout.pin_needs_pane(pane) {
@@ -2358,9 +2356,11 @@ mod tests {
             !ws.perform(Action::ToggleZoom, b).unwrap(),
             "an explicitly targeted pinned pane cannot zoom the tab"
         );
+        // Unpinning leaves the focus on the pane moved into the tab.
+        assert_eq!(ws.focused_pane(window), Some(c));
         assert!(ws.perform(Action::PinPane, b).unwrap());
         assert!(ws.pinned_panes(window).is_empty());
-        assert_eq!(ws.focused_pane(window), Some(b));
+        assert_eq!(ws.focused_pane(window), Some(c));
         let rects = ws.layout_rects(snap.tabs[1].id, area, 0.0).unwrap();
         assert!(rects.dividers.iter().any(|d| d.split == inner));
         assert_eq!(rects.panes.last().unwrap().rect.width, 600.0);
@@ -2376,7 +2376,8 @@ mod tests {
         assert!(ws.action_info(Action::PinPane, first).enabled);
         assert!(ws.perform(Action::PinPane, first).unwrap());
         assert_eq!(ws.pinned_panes(window), [first]);
-        let shell = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.focused_pane(window), Some(first), "it keeps the focus");
+        let shell = panes(&ws.snapshot(window).unwrap().tabs[0])[0];
         assert_ne!(shell, first);
         assert!(ws.action_info(Action::PinPane, first).checked);
         assert!(!ws.action_info(Action::PinPane, shell).checked);

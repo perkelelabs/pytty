@@ -280,7 +280,7 @@ final class PaneTitleBar: NSView, NSDraggingSource {
     // MARK: Dragging the pane
 
     override func mouseDown(with event: NSEvent) {
-        if window?.firstResponder !== terminal { window?.makeFirstResponder(terminal) }
+        terminal.takeFocus()
         mouseDownAt = event.locationInWindow
     }
 

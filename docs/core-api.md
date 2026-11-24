@@ -132,12 +132,13 @@ pane in any direction adds the new pane to the same pinned subtree and focuses i
   `layout_rects` includes the entire dock. Native containers can instead use `pinned_rects`
   for the outer divider and allocations, then `pinned_group_rects` and `tab_rects` inside
   them. All divider drags call `set_split_ratio`.
-- **Focus and zoom.** The active tab reports the focused member. Directional and cyclic
+- **Focus and zoom.** Pinning, unpinning and swapping groups never move the focus: the pane
+  that had it keeps it, whether it moved or not. The active tab reports the focused member. Directional and cyclic
   navigation traverse the combined tree. Selecting a different tab resumes its own focus,
   and tab titles follow their own panes. Zoom fills the tab allocation and leaves the
   entire dock visible. Zoom is disabled on pinned members.
 - **Pinning and moving.** Toggling any member returns the whole group to the active tab at
-  its docked edge, preserving its splits and focusing that member. Pinning an outside pane
+  its docked edge, preserving its splits. Pinning an outside pane
   returns the old group to that pane's tab. Dragging a member onto a tab pane moves just
   that member. Every pinned member refuses drops. Tmux panes refuse pinning.
 - **Closing.** Closing a member collapses its split. Closing the last member removes the
