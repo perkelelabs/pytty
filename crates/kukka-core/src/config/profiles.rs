@@ -23,7 +23,7 @@ use super::{
 };
 
 /// What a profile is and how kukka uses one, for the top of a profiles page.
-pub const PROFILES_DESCRIPTION: &str = "A profile is a set of settings, such as a command, a folder, color schemes or a badge, that replaces the general settings in the terminals that use it. Select a profile as the default profile or for the hotkey window, open a tab with it from the command palette, or let its rules switch a terminal to it automatically.";
+pub const PROFILES_DESCRIPTION: &str = "A profile is a set of settings, such as a command, a folder, color schemes or a badge, that replaces the general settings in the terminals that use it. Open a tab or a window with it from the menu (New Tab with Profile, New Window with Profile) or the command palette, select it as the default profile or for the hotkey window, or let its rules switch a terminal to it automatically.";
 
 /// What uses a profile, from [`Config::profile_uses`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

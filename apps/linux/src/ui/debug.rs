@@ -48,6 +48,9 @@
 //! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title` |
 //! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
+//! | `menu-activate <submenu> > <item>` | Activate the item labelled `item` of the submenu titled `submenu` of the main menu |
+//! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
@@ -79,6 +82,8 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const MAX_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
 thread_local! {
+    /// The popover of `menu-open`, until `menu-close`.
+    static MENU_POPOVER: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
     /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
     static FRAMES: RefCell<Option<Vec<(PaneId, Instant, Duration)>>> = const { RefCell::new(None) };
 }
@@ -458,6 +463,45 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     }
                 }
             }
+            "menu-items" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, expected) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let shown = main_submenu(win, title).map_or_else(
+                    || "no such submenu".to_owned(),
+                    |m| menu_labels(&m).join("|"),
+                );
+                check(screenshot, what, shown == expected, &shown);
+            }
+            "menu-activate" => {
+                let (title, label) = arg.split_once(" > ").unwrap_or((arg, ""));
+                match main_submenu(win, title).and_then(|m| menu_item_action(&m, label)) {
+                    Some((action, target)) => {
+                        if let Err(err) = WidgetExt::activate_action(win, &action, target.as_ref())
+                        {
+                            eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: {err}");
+                        }
+                        app.pump();
+                    }
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: no such item"),
+                }
+            }
+            "menu-open" if arg.is_empty() => win.menu_button().popup(),
+            "menu-open" => match main_submenu(win, arg) {
+                Some(model) => {
+                    let popover = gtk::PopoverMenu::from_model(Some(&model));
+                    popover.set_parent(&win.menu_button());
+                    popover.popup();
+                    MENU_POPOVER.with_borrow_mut(|open| *open = Some(popover));
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-open {arg:?}: no such submenu"),
+            },
+            "menu-close" => {
+                win.menu_button().popdown();
+                if let Some(popover) = MENU_POPOVER.with_borrow_mut(Option::take) {
+                    popover.popdown();
+                    popover.unparent();
+                }
+            }
             "prefs" => preferences::debug_show(arg),
             "prefs-close" => preferences::debug_window().iter().for_each(|p| p.close()),
             "prefs-search" => {
@@ -707,6 +751,61 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
         }
     }
+}
+
+/// The label of item `index` of `model`.
+fn menu_label(model: &gio::MenuModel, index: i32) -> Option<String> {
+    let label = model.item_attribute_value(index, "label", Some(glib::VariantTy::STRING))?;
+    label.str().map(str::to_owned)
+}
+
+/// The submenu titled `title` of the main menu of `win`, also inside a section.
+fn main_submenu(win: &KukkaWindow, title: &str) -> Option<gio::MenuModel> {
+    fn find(model: &gio::MenuModel, title: &str) -> Option<gio::MenuModel> {
+        (0..model.n_items()).find_map(|i| {
+            if let Some(section) = model.item_link(i, "section") {
+                return find(&section, title);
+            }
+            let submenu = model.item_link(i, "submenu")?;
+            (menu_label(model, i).as_deref() == Some(title)).then_some(submenu)
+        })
+    }
+    find(&win.menu_button().menu_model()?, title)
+}
+
+/// The labels of the items of `model`, with `-` between its sections.
+fn menu_labels(model: &gio::MenuModel) -> Vec<String> {
+    let mut labels = Vec::new();
+    for i in 0..model.n_items() {
+        match model.item_link(i, "section") {
+            Some(section) => {
+                if !labels.is_empty() {
+                    labels.push("-".to_owned());
+                }
+                labels.extend(menu_labels(&section));
+            }
+            None => labels.extend(menu_label(model, i)),
+        }
+    }
+    labels
+}
+
+/// The action and the target of the item labelled `label` of `model`, also in a section.
+fn menu_item_action(
+    model: &gio::MenuModel,
+    label: &str,
+) -> Option<(String, Option<glib::Variant>)> {
+    (0..model.n_items()).find_map(|i| {
+        if let Some(section) = model.item_link(i, "section") {
+            return menu_item_action(&section, label);
+        }
+        if menu_label(model, i).as_deref() != Some(label) {
+            return None;
+        }
+        let action = model.item_attribute_value(i, "action", Some(glib::VariantTy::STRING))?;
+        let target = model.item_attribute_value(i, "target", None);
+        Some((action.str()?.to_owned(), target))
+    })
 }
 
 /// The file stem of the screenshot, which starts the lines of the checks.

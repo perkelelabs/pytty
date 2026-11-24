@@ -1,6 +1,8 @@
 //! Menus built from core actions. Items activate `win.do('<core action id>')` (or `win.tab-do`
 //! for the tab context menu) and show the core's shortcut as a display-only `accel` attribute,
-//! so titles and shortcuts always match the core's tables and the user's config.
+//! so titles and shortcuts always match the core's tables and the user's config. The main
+//! menu also lists the profiles of the config ("New Tab with Profile", "New Window with
+//! Profile"); the window builds it again on each config reload.
 
 use gtk::gio;
 use gtk::prelude::*;
@@ -145,10 +147,55 @@ fn menu(sections: &[gio::Menu]) -> gio::Menu {
     menu
 }
 
+/// The longest profile name that a menu shows in full.
+const LABEL_CHARS: usize = 40;
+
+/// The submenu of "New Tab with Profile" or "New Window with Profile": an item for each
+/// profile of the config, which activates `gaction` with the profile's name, then "Manage
+/// Profiles…" (the Profiles page of the preferences), alone when there is no profile.
+fn profiles_menu(gaction: &str) -> gio::Menu {
+    let names: Vec<String> = with_ws(|ws| ws.config().profiles.keys().cloned().collect());
+    let menu = gio::Menu::new();
+    let profiles = gio::Menu::new();
+    for name in &names {
+        let item = gio::MenuItem::new(Some(&menu_label(name)), None);
+        item.set_action_and_target_value(Some(gaction), Some(&name.to_variant()));
+        profiles.append_item(&item);
+    }
+    if !names.is_empty() {
+        menu.append_section(None, &profiles);
+    }
+    let manage = gio::Menu::new();
+    manage.append(Some("Manage Profiles…"), Some("win.manage-profiles"));
+    menu.append_section(None, &manage);
+    menu
+}
+
+/// A profile name as the label of a menu item: `_` doubled, because GTK reads one as the
+/// mark of a mnemonic, and a long name cut short.
+fn menu_label(name: &str) -> String {
+    let short: String = if name.chars().count() > LABEL_CHARS {
+        let start: String = name.chars().take(LABEL_CHARS - 1).collect();
+        format!("{}…", start.trim_end())
+    } else {
+        name.to_owned()
+    };
+    short.replace('_', "__")
+}
+
 pub fn primary() -> gio::Menu {
     use Entry::*;
+    let new = section(&[Core("new_window"), Core("new_tab")], "win.do");
+    new.append_submenu(
+        Some("New Tab with Profile"),
+        &profiles_menu("win.new-tab-profile"),
+    );
+    new.append_submenu(
+        Some("New Window with Profile"),
+        &profiles_menu("win.new-window-profile"),
+    );
     menu(&[
-        section(&[Core("new_window"), Core("new_tab")], "win.do"),
+        new,
         section(
             &[Core("split:right"), Core("split:down"), Core("toggle_zoom")],
             "win.do",
@@ -214,6 +261,21 @@ mod tests {
         assert!(!id_matches("split", "split:"));
         assert!(id_matches("copy", "copy"));
         assert!(!id_matches("copy_all", "copy"));
+    }
+
+    #[test]
+    fn profile_labels_show_the_name() {
+        assert_eq!(menu_label("work"), "work");
+        assert_eq!(menu_label("my_work"), "my__work", "not a mnemonic");
+        assert_eq!(menu_label("R&D <prod>"), "R&D <prod>", "no markup in menus");
+        let long = "a".repeat(LABEL_CHARS + 5);
+        let label = menu_label(&long);
+        assert_eq!(label.chars().count(), LABEL_CHARS);
+        assert!(label.ends_with('…'), "{label}");
+        assert_eq!(
+            menu_label(&"b".repeat(LABEL_CHARS)),
+            "b".repeat(LABEL_CHARS)
+        );
     }
 
     #[test]

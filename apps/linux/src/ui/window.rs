@@ -9,12 +9,14 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::workspace::WindowState;
-use kukka_core::{KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
+use kukka_core::{
+    Action, KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId,
+};
 
 use super::app::{KukkaApplication, with_ws};
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
-use super::{keys, menus};
+use super::{keys, menus, preferences};
 
 mod imp {
     use super::*;
@@ -810,6 +812,22 @@ impl KukkaWindow {
         }
     }
 
+    /// A new tab of this window, or a new window, with profile `profile`.
+    fn open_with_profile(&self, action: Action, profile: &str) {
+        let pane = self.focused_pane();
+        if let Err(err) = with_ws(|ws| ws.open_with_profile(action, pane, profile)) {
+            glib::g_warning!("kukka", "{action:?} with profile {profile}: {err}");
+        }
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+    }
+
+    /// The button of the main menu, for scripted checks.
+    pub fn menu_button(&self) -> gtk::MenuButton {
+        self.imp().menu_button.get().expect("built").clone()
+    }
+
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaWindow>;
         let string = Some(glib::VariantTy::STRING);
@@ -849,6 +867,31 @@ impl KukkaWindow {
                         .or_else(|| win.tab_view().selected_page());
                     if let Some(page) = page {
                         win.move_to_new_window(&page);
+                    }
+                })
+                .build(),
+            // The items of "New Tab with Profile" and "New Window with Profile".
+            Entry::builder("new-tab-profile")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    if let Some(profile) = param.and_then(|p| p.str()) {
+                        win.open_with_profile(Action::NewTab, profile);
+                    }
+                })
+                .build(),
+            Entry::builder("new-window-profile")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    if let Some(profile) = param.and_then(|p| p.str()) {
+                        win.open_with_profile(Action::NewWindow, profile);
+                    }
+                })
+                .build(),
+            Entry::builder("manage-profiles")
+                .activate(|win: &Self, _, _| {
+                    if let Some(app) = KukkaApplication::get() {
+                        preferences::present(&app, Some(win));
+                        preferences::show_profiles();
                     }
                 })
                 .build(),
