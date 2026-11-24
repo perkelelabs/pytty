@@ -530,6 +530,19 @@ pub fn timestamps_scene() -> Frame {
     b.finish()
 }
 
+/// Times for `rows` rows of output in bursts: a new time every fourth row.
+pub fn burst_timestamps(rows: u16) -> Timestamps {
+    Timestamps {
+        color: theme::COMMENT,
+        rows: (0..rows)
+            .map(|row| RowTimestamp {
+                row,
+                text: format!("14:{:02}:{:02}", row / 4 / 60 % 60, row / 4 % 60).into(),
+            })
+            .collect(),
+    }
+}
+
 /// The visual bell at its brightest over the text scene.
 pub fn flash_scene() -> Frame {
     let mut frame = text_scene();
