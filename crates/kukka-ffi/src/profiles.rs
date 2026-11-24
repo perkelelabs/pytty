@@ -8,7 +8,7 @@ use kukka_core::config::{PROFILES_DESCRIPTION, ProfileRule};
 
 use crate::app::{KukkaApp, app};
 use crate::config::{KukkaConfigOptionCallback, send_option};
-use crate::{c_string, owned_string, read_str};
+use crate::{c_string, log_err, owned_string, read_str};
 
 /// One profile of the config. Strings valid during the callback.
 #[repr(C)]
@@ -206,6 +206,36 @@ pub unsafe extern "C" fn kukka_app_profile_delete_text(
     let app = unsafe { self::app(app) };
     let name = unsafe { read_str(name) }.unwrap_or_default();
     owned_string(&app.ws.config().profile_uses(name).delete_text())
+}
+
+/// Opens a new tab after `pane` (`action` "new_tab") or a new window ("new_window") whose
+/// session uses profile `name`: the items of "New Tab with Profile" and "New Window with
+/// Profile". `pane` 0 opens a window. False for a profile that the config does not have, an
+/// unknown action, or a failure (logged).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `action` and `name` are valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_with_profile(
+    app: *mut KukkaApp,
+    action: *const c_char,
+    pane: u64,
+    name: *const c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let (Some(action), Some(name)) = (unsafe { read_str(action) }, unsafe { read_str(name) })
+    else {
+        return false;
+    };
+    let Ok(action) = action.parse::<kukka_core::Action>() else {
+        return false;
+    };
+    let pane = (pane != 0).then(|| crate::app::pane(pane));
+    log_err(
+        "open with profile",
+        app.ws.open_with_profile(action, pane, name),
+    )
+    .unwrap_or(false)
 }
 
 /// Calls `callback` for each `when` rule of profile `name`.

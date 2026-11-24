@@ -1733,6 +1733,20 @@ bool kukka_app_delete_profile(KukkaApp *app, const char *name, char **error);
 char *kukka_app_profile_delete_text(KukkaApp *app, const char *name);
 
 /**
+ * Opens a new tab after `pane` (`action` "new_tab") or a new window ("new_window") whose
+ * session uses profile `name`: the items of "New Tab with Profile" and "New Window with
+ * Profile". `pane` 0 opens a window. False for a profile that the config does not have, an
+ * unknown action, or a failure (logged).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `action` and `name` are valid strings.
+ */
+bool kukka_app_open_with_profile(KukkaApp *app,
+                                 const char *action,
+                                 uint64_t pane,
+                                 const char *name);
+
+/**
  * Calls `callback` for each `when` rule of profile `name`.
  *
  * # Safety
