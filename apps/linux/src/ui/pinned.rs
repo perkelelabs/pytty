@@ -1,23 +1,16 @@
-//! `PinnedSplit`: the window's content area, shared between the tab view and the window's
-//! pinned pane (`pin_pane`, "Show Pane in All Tabs").
-//!
-//! The pinned pane is one view outside the `AdwTabView`: it stays put while tabs are
-//! switched, dragged between windows or shown in the overview, and it is never reparented
-//! between pages. The core says where it goes (`Workspace::pinned_rects`); the tab view gets
-//! what is left, and each `TabContent` lays its own panes out there. Without a pinned pane
-//! the tab view fills the area.
+//! The window's outer split. A single group of pane views sits beside the native tab
+//! control, so selecting or reordering tabs keeps their pinned terminals in place.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use kukka_core::{Axis, PaneId, PinnedRects, Rect, SplitId};
+use kukka_core::{Axis, PinnedRects, Rect, SplitId, WindowId};
 
 use super::app::with_ws;
-use super::pane::PaneView;
 use super::split::{Divider, GAP, allocation};
-use super::terminal::TerminalWidget;
+use super::tab::TabContent;
 
 mod imp {
     use super::*;
@@ -25,7 +18,8 @@ mod imp {
     #[derive(Default)]
     pub struct PinnedSplit {
         pub child: RefCell<Option<gtk::Widget>>,
-        pub pane: RefCell<Option<PaneView>>,
+        pub group: OnceCell<TabContent>,
+        pub window: Cell<Option<WindowId>>,
         pub divider: RefCell<Option<(Divider, Axis)>>,
         /// Rectangles of the last allocation, for divider drags.
         pub rects: Cell<Option<PinnedRects>>,
@@ -49,8 +43,8 @@ mod imp {
     impl WidgetImpl for PinnedSplit {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let (mut min, mut nat, ..) = self.child.borrow().as_ref().map_or((0, 0, -1, -1), |c| c.measure(orientation, for_size));
-            if let (Some(pane), Some((_, axis))) = (self.pane.borrow().as_ref(), self.divider.borrow().as_ref()) {
-                let (pane_min, _) = pane.measure(orientation, for_size);
+            if let (Some(pane), Some((_, axis))) = (self.group.get(), self.divider.borrow().as_ref()) {
+                let (pane_min, ..) = pane.measure(orientation, for_size);
                 let along = matches!((axis, orientation), (Axis::Horizontal, gtk::Orientation::Horizontal) | (Axis::Vertical, gtk::Orientation::Vertical));
                 if along {
                     min += pane_min + GAP as i32;
@@ -65,16 +59,12 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let area = Rect::new(0.0, 0.0, width as f32, height as f32);
-            let pane = self.pane.borrow();
-            let rects = pane.as_ref().and_then(|view| {
-                let id = view.id();
-                with_ws(|ws| ws.pinned_rects(ws.window_of(id)?, area, GAP)).filter(|r| r.pane.pane == id)
-            });
+            let rects = self.window.get().and_then(|window| with_ws(|ws| ws.pinned_rects(window, area, GAP)));
             if let Some(child) = self.child.borrow().as_ref() {
                 child.size_allocate(&allocation(rects.map_or(area, |r| r.tabs), 0.0), -1);
             }
-            if let Some(view) = pane.as_ref() {
-                view.place(rects.map(|r| r.pane.rect));
+            if let (Some(group), Some(rects)) = (self.group.get(), rects) {
+                group.size_allocate(&allocation(rects.group, 0.0), -1);
             }
             if let Some((divider, _)) = self.divider.borrow().as_ref() {
                 divider.place(rects.as_ref().map(|r| &r.divider));
@@ -99,56 +89,30 @@ impl PinnedSplit {
         split
     }
 
-    pub fn pane(&self) -> Option<PaneId> {
-        self.imp().pane.borrow().as_ref().map(PaneView::id)
+    pub fn group(&self) -> Option<&TabContent> {
+        self.imp().group.get()
     }
 
-    pub fn terminal(&self) -> Option<TerminalWidget> {
-        self.imp().pane.borrow().as_ref().map(|p| p.terminal().clone())
-    }
-
-    pub fn refresh_title(&self) {
-        self.imp().pane.borrow().iter().for_each(PaneView::refresh_title);
-    }
-
-    /// Mirrors the window's pinned pane: `pinned` is the pane, its divider and the divider's
-    /// axis; `active` and `title_bar` are for its view (focused, showing its title bar).
-    /// A pane newly pinned brings its view along (`take` finds it in its tab) or gets
-    /// a new one. Returns the view of the pane that was pinned before, detached, for the
-    /// tab that shows it now.
-    pub fn sync(
-        &self,
-        pinned: Option<(PaneId, SplitId, Axis)>,
-        active: bool,
-        title_bar: bool,
-        take: impl FnOnce(PaneId) -> Option<PaneView>,
-    ) -> Option<PaneView> {
+    /// The shared group is a sibling of the native tab control and stays in place on tab switches.
+    pub fn sync(&self, window: WindowId, pinned: Option<(SplitId, Axis)>) -> &TabContent {
         let imp = self.imp();
-        if imp.divider.borrow().as_ref().map(|(d, _)| d.split()) != pinned.map(|p| p.1) {
+        imp.window.set(Some(window));
+        let group = imp.group.get_or_init(|| {
+            let group = TabContent::for_pinned(window);
+            group.set_parent(self);
+            group
+        });
+        group.set_visible(pinned.is_some());
+        if imp.divider.borrow().as_ref().map(|(d, _)| d.split()) != pinned.map(|p| p.0) {
             if let Some((old, _)) = imp.divider.take() {
                 old.detach();
             }
-            let divider = pinned.map(|(_, split, axis)| {
+            let divider = pinned.map(|(split, axis)| {
                 (Divider::new(self, split, axis, |dock: &Self| dock.imp().rects.get().map(|r| r.divider)), axis)
             });
             imp.divider.replace(divider);
         }
-        let before = if self.pane() == pinned.map(|p| p.0) {
-            None
-        } else {
-            let view = pinned.map(|(pane, ..)| {
-                let view = take(pane).unwrap_or_else(|| PaneView::new(pane));
-                view.attach(self);
-                view
-            });
-            let old = imp.pane.replace(view);
-            old.inspect(PaneView::detach)
-        };
-        if let Some(view) = imp.pane.borrow().as_ref() {
-            view.set_active(active);
-            view.sync(title_bar);
-        }
         self.queue_resize();
-        before
+        group
     }
 }

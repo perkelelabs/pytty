@@ -59,9 +59,9 @@ pub struct KukkaWindowSnapshot {
     pub id: u64,
     pub active_tab: usize,
     pub font_size: f32,
-    /// The pane shown in every tab (`pin_pane`), or 0. It is the outermost split of every
-    /// tab's `nodes`: show its view in whichever tab is on screen.
-    pub pinned_pane: u64,
+    /// Leaves of the pinned subtree in visual order, shared by all tab trees.
+    pub pinned_panes: *const u64,
+    pub pinned_count: usize,
     pub tabs: *const KukkaTabSnapshot,
     pub tab_count: usize,
 }
@@ -71,6 +71,7 @@ pub struct KukkaWindowSnapshot {
 #[repr(C)]
 struct Owned {
     c: KukkaWindowSnapshot,
+    pinned: Vec<u64>,
     tabs: Vec<KukkaTabSnapshot>,
     nodes: Vec<Vec<KukkaLayoutNode>>,
     titles: Vec<CString>,
@@ -147,15 +148,18 @@ pub unsafe extern "C" fn kukka_app_snapshot(
             node_count: nodes.len(),
         })
         .collect();
+    let pinned: Vec<u64> = snapshot.pinned.into_iter().map(PaneId::get).collect();
     let owned = Box::new(Owned {
         c: KukkaWindowSnapshot {
             id: snapshot.id.get(),
             active_tab: snapshot.active_tab,
             font_size: snapshot.font_size,
-            pinned_pane: snapshot.pinned.map_or(0, PaneId::get),
+            pinned_panes: pinned.as_ptr(),
+            pinned_count: pinned.len(),
             tabs: tabs.as_ptr(),
             tab_count: tabs.len(),
         },
+        pinned,
         tabs,
         nodes,
         titles,

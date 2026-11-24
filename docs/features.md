@@ -19,7 +19,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   warnings on multi-line/risky paste, OSC 52 clipboard (write allowed, read asks)
 - Window/session restore. `restore.skip` omits panes by foreground program when saving.
   A surviving split expands into the empty space. Empty tabs and windows disappear, and
-  a pinned pane left alone in a window becomes a regular tab. If the active tab is
+  a pinned group left alone in a window becomes a regular tab. If the active tab is
   omitted, the next surviving tab in manual order is selected, or the last one.
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
@@ -33,8 +33,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Copy mode (vim-style keyboard selection), paste history, advanced paste
 - Instant replay and timestamps
 - Broadcast input (incl. asymmetric source)
-- Pinned pane: one pane shown in every tab of a window (a running `ping`, a log tail, a
-  monitor), docked at a window edge
+- Show Pane in All Tabs docks a pane at a window edge. Split it to keep a group of
+  terminals visible together across tabs
 - Badges (OSC 1337 SetBadgeFormat), captured output, annotations
 - Automatic profile switching (host / user / directory)
 - Command palette / open quickly
@@ -42,7 +42,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Session status for agent workflows: OSC 9;4, OSC 7501, OSC 21337 ("which session waits for me").
   With `window.tab_order = "attention"`, numbered shortcuts (Cmd+1 through Cmd+9 on macOS)
   reach blocked tabs first, then errors, then unseen completions. Each tab uses its most
-  urgent OSC 7501 record across all its panes. A pinned pane counts in every tab of the
+  urgent OSC 7501 record across all its panes. The pinned panes count in every tab of the
   window. Typing in a pane clears its errors and completions. Groups keep your manual
   order, including moves made while grouping is on. Regrouping waits until a drag ends
   and preserves the selected tab. Session restore uses the manual order. The default is

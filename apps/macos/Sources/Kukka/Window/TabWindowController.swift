@@ -59,21 +59,18 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     /// Shows the tab's panes and a slot for the window's `pinned` pane; the view of that pane
     /// comes with `hostPinned`, to the tab on screen only.
-    func show(_ tab: TabLayout, pinned: PaneID?, views: [PaneID: TerminalView], tmux: (TmuxGrid, CellMetrics)? = nil) {
+    func show(_ tab: TabLayout, pinned: [PaneID], views: [PaneID: TerminalView], tmux: (TmuxGrid, CellMetrics)? = nil) {
         tabID = tab.id
         let (own, dock) = tab.visible(pinned: pinned)
         container.show(own, dock: dock, views: views.compactMapValues(\.paneView), tmux: tmux)
-        container.pinnedBackground = dock.flatMap { views[$0.pane]?.layer?.backgroundColor }
+        container.pinnedBackground = pinned.first.flatMap { views[$0]?.layer?.backgroundColor }
         window?.title = tab.title
     }
 
     /// This tab is the one on screen: the pinned pane's view moves here. False when it was
     /// here already.
-    func hostPinned(_ view: TerminalView) -> Bool {
-        guard let pane = view.paneView, container.hostPinned(pane) else { return false }
-        // Frames are not presented in a hidden window: draw what changed meanwhile.
-        view.redraw()
-        return true
+    func hostPinned(_ content: PaneContainerView) -> Bool {
+        container.hostPinned(content)
     }
 
     /// `[window] opacity` below 1: a non-opaque window (the renderer draws the background

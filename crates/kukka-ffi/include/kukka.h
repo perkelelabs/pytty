@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 10
+#define KUKKA_ABI_VERSION 11
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -816,10 +816,10 @@ typedef struct {
   size_t active_tab;
   float font_size;
   /**
-   * The pane shown in every tab (`pin_pane`), or 0. It is the outermost split of every
-   * tab's `nodes`: show its view in whichever tab is on screen.
+   * Leaves of the pinned subtree in visual order, shared by all tab trees.
    */
-  uint64_t pinned_pane;
+  const uint64_t *pinned_panes;
+  size_t pinned_count;
   const KukkaTabSnapshot *tabs;
   size_t tab_count;
 } KukkaWindowSnapshot;

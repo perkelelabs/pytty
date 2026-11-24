@@ -29,7 +29,7 @@ config; GTK mirrors it:
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
 | `src/ui/tab.rs` | `TabContent`: one core tab; places its panes and dividers at `Workspace::tab_rects` |
-| `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the pinned pane at `Workspace::pinned_rects`, the tab view in the rest |
+| `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
@@ -58,7 +58,7 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
             TabContent                         one per core TabId
               PaneView                           one per core PaneId of the tab, at tab_rects
               GtkSeparator + grip                one per split, drag -> set_split_ratio
-          PaneView                             the pinned pane (pin_pane), if any
+          TabContent                           the pinned group and its internal dividers
           GtkSeparator + grip                  between it and the tabs, drag -> set_split_ratio
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
@@ -89,27 +89,19 @@ and the session resizes with it.
 
 ### Pinned pane
 
-`pin_pane` (Show Pane in All Tabs) shows one pane in every tab of a window. The core puts it
-in every tab's snapshot as the outermost split; a GTK widget has one parent, so the frontend
-shows it once, outside the tab view:
+The pinned subtree shares the window with the native tab view. Splitting a pinned pane
+adds a terminal and a draggable divider to that subtree in every tab.
 
-- `KukkaWindow::sync` reads `WindowSnapshot::pinned` and the root split of the first tab
-  (the pinned divider's id and axis) and hands them to `PinnedSplit`; every `TabContent`
-  skips that split and pane. `PinnedSplit` allocates the pane and divider from
-  `Workspace::pinned_rects` and gives `PinnedRects::tabs` to the tab view; each `TabContent`
-  lays its own panes out there with `Workspace::tab_rects` (a zoomed pane fills it).
-- Switching tabs (from the core or by clicking, before the core round trip) does not touch
-  the pinned view: nothing is reparented, unrealized or redrawn.
-- Pinning and unpinning move the pane's `PaneView` (terminal, renderer, frame, IME state)
-  between its `TabContent` and `PinnedSplit`; so does pinning another pane (they swap) and
-  closing the last tab (the core turns the pinned pane into the window's tab).
-- A tab moved to another window (drag, drag-out, "Move to New Window") takes only its own
-  panes; the pinned pane stays, as in the core.
-- The tab overview's thumbnails show the tabs' own panes; the pinned pane is hidden with
-  the rest of the window while the overview is open.
-- Focus follows `Workspace::focused_pane(window)`, which is the pinned pane when it has the
-  focus; it is dimmed like any other unfocused pane. Its status never marks a tab (it is in
-  none, and always in view); a tab that gains or loses panes refreshes its indicator.
+- `PinnedSplit` allocates the shared group, outer divider and tab view using
+  `Workspace::pinned_rects`. Each page lays out its own subtree with `tab_rects`.
+  The group's `TabContent` uses `pinned_group_rects` for its panes and internal dividers.
+- The group stays in place across tab switches and beside a zoomed tab pane. The tab
+  overview's thumbnails contain the tabs' own panes.
+- Pinning, swapping and unpinning transfer the existing pane views between containers.
+  Dragging a pinned member out moves its view. The group refuses drops.
+- Keyboard focus and dimming follow the focused member. Pinned members follow the
+  active tab's title bar setting. As with a single pinned pane, their status is visible
+  in the dock and does not mark any tab in the Linux tab bar.
 
 Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
 `ws.actions()` and their core shortcuts) and `AdwAboutDialog`.

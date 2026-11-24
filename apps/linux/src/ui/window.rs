@@ -9,11 +9,10 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{Action, KeyAction, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId};
+use kukka_core::{Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, TabSnapshot, WindowId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pinned::PinnedSplit;
-use super::pane::PaneView;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
 use super::{keys, menus};
@@ -67,6 +66,20 @@ glib::wrapper! {
         @extends adw::ApplicationWindow, gtk::ApplicationWindow, gtk::Window, gtk::Widget,
         @implements gio::ActionGroup, gio::ActionMap, gtk::Accessible, gtk::Buildable,
             gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
+}
+
+/// The two children of the outer split occupy contiguous pre-order ranges.
+fn subtrees<'a>(tab: &'a TabSnapshot, pinned: &[PaneId]) -> (&'a [LayoutNode], &'a [LayoutNode]) {
+    if !pinned.is_empty() && let LayoutNodeKind::Split { second, .. } = tab.nodes[0].kind {
+        let (first, second) = tab.nodes[1..].split_at(second as usize - 1);
+        let first_pane = first.iter().find_map(|n| match n.kind {
+            LayoutNodeKind::Pane(pane) => Some(pane),
+            _ => None,
+        });
+        if first_pane == pinned.first().copied() { return (second, first); }
+        return (first, second);
+    }
+    (&tab.nodes, &[])
 }
 
 impl KukkaWindow {
@@ -155,14 +168,16 @@ impl KukkaWindow {
 
     /// Every pane view of the window: the tabs' and the pinned pane's.
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.tab_contents().iter().flat_map(TabContent::terminals).chain(self.pinned_split().terminal()).collect()
+        self.tab_contents().iter().flat_map(TabContent::terminals)
+            .chain(self.pinned_split().group().into_iter().flat_map(TabContent::terminals))
+            .collect()
     }
 
     /// The terminal of the core's focused pane.
     pub fn focused_terminal(&self) -> Option<TerminalWidget> {
         let pane = self.focused_pane()?;
         let pinned = self.pinned_split();
-        if pinned.pane() == Some(pane) { pinned.terminal() } else { self.tab_contents().iter().find_map(|t| t.terminal(pane)) }
+        pinned.group().and_then(|group| group.terminal(pane)).or_else(|| self.tab_contents().iter().find_map(|t| t.terminal(pane)))
     }
 
     /// Moves keyboard focus to the core's focused pane.
@@ -179,8 +194,8 @@ impl KukkaWindow {
     }
 
     /// The window's pinned pane, as shown.
-    pub fn pinned_pane(&self) -> Option<PaneId> {
-        self.pinned_split().pane()
+    pub fn pinned_panes(&self) -> Vec<PaneId> {
+        self.id().map(|window| with_ws(|ws| ws.pinned_panes(window))).unwrap_or_default()
     }
 
     pub fn tab_view(&self) -> &adw::TabView {
@@ -203,23 +218,33 @@ impl KukkaWindow {
     /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
     pub fn sync(&self) {
         let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
+        let Some(active) = snapshot.tabs.get(snapshot.active_tab) else { return };
         let imp = self.imp();
         let view = self.tab_view();
         imp.syncing.set(true);
-        // The pinned pane is the outermost split of every tab's nodes. Its view moves between
-        // its tab and the pinned place as it is pinned and unpinned.
-        let pinned = snapshot.pinned.zip(snapshot.tabs.first().and_then(|t| t.nodes.first())).and_then(|(pane, root)| match root.kind {
-            LayoutNodeKind::Split { id, axis, .. } => Some((pane, id, axis)),
-            LayoutNodeKind::Pane(_) => None,
-        });
-        let active = snapshot.tabs.get(snapshot.active_tab);
-        let unpinned = self.pinned_split().sync(
-            pinned,
-            active.is_some_and(|t| Some(t.focused) == snapshot.pinned),
-            active.is_some_and(|t| t.title_bars),
-            |pane| self.tab_contents().iter().find_map(|t| t.take_pane(pane)),
-        );
-        let mut spare: Vec<PaneView> = unpinned.into_iter().collect();
+        let (_, nodes) = subtrees(active, &snapshot.pinned);
+        let outer = match active.nodes[0].kind {
+            LayoutNodeKind::Split { id, axis, .. } if !nodes.is_empty() => Some((id, axis)),
+            _ => None,
+        };
+        let group = self.pinned_split().sync(snapshot.id, outer);
+        let mut spare: Vec<_> = group.terminals().iter()
+            .filter_map(TerminalWidget::pane)
+            .filter(|pane| !snapshot.pinned.contains(pane))
+            .filter_map(|pane| group.take_pane(pane))
+            .collect();
+        for view in &spare { view.detach(); }
+        let tabs = self.tab_contents();
+        let mut lost_panes = Vec::new();
+        for tab in &tabs {
+            for pane in &snapshot.pinned {
+                if let Some(view) = tab.take_pane(*pane) {
+                    lost_panes.push(tab.tab());
+                    spare.push(view);
+                }
+            }
+        }
+        group.sync(active, nodes, true, &mut spare);
         for (index, tab) in snapshot.tabs.iter().enumerate() {
             let page = self.page_of(tab.id).unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
             if view.page_position(&page) != index as i32 {
@@ -227,10 +252,11 @@ impl KukkaWindow {
             }
             page.set_title(&tab.title);
             // A tab that gained or lost panes shows the status of the ones it has now.
-            if let Ok(content) = page.child().downcast::<TabContent>()
-                && content.sync(tab, snapshot.pinned, &mut spare)
-            {
-                self.refresh_page_status(&page);
+            if let Ok(content) = page.child().downcast::<TabContent>() {
+                let (own, _) = subtrees(tab, &snapshot.pinned);
+                if content.sync(tab, own, !snapshot.pinned.is_empty(), &mut spare) || lost_panes.contains(&Some(tab.id)) {
+                    self.refresh_page_status(&page);
+                }
             }
         }
         for page in self.pages() {
@@ -284,7 +310,7 @@ impl KukkaWindow {
     pub fn sync_titles(&self) {
         let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
         self.tab_contents().iter().for_each(TabContent::refresh_titles);
-        self.pinned_split().refresh_title();
+        if let Some(group) = self.pinned_split().group() { group.refresh_titles(); }
         for tab in &snapshot.tabs {
             if let Some(page) = self.page_of(tab.id) {
                 page.set_title(&tab.title);

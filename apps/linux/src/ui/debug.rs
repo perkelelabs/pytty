@@ -164,7 +164,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "panes" => {
                 let tabs = win.tab_view();
                 let selected = tabs.selected_page().map_or(-1, |p| tabs.page_position(&p));
-                eprintln!("panes: tab {} of {}, focused {:?}, pinned {:?}", selected + 1, tabs.n_pages(), win.focused_pane(), win.pinned_pane());
+                let pinned = win.pinned_panes();
+                eprintln!("panes: tab {} of {}, focused {:?}, pinned {:?}", selected + 1, tabs.n_pages(), win.focused_pane(), pinned);
                 let mut terminals = win.terminals();
                 terminals.sort_by_key(super::terminal::TerminalWidget::pane);
                 for term in terminals {
@@ -172,7 +173,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!(
                         "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={} bar={}",
                         term.pane(),
-                        if term.pane() == win.pinned_pane() { " pinned" } else { "" },
+                        if term.pane().is_some_and(|pane| pinned.contains(&pane)) { " pinned" } else { "" },
                         bounds.width(),
                         bounds.height(),
                         bounds.x(),

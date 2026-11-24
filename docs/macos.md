@@ -78,19 +78,13 @@ config. The Swift side mirrors it and does platform work only:
   tab's `zoomed_pane` while zoomed) and reuses the terminal views; a ratio-only change
   relayouts without rebuilding. Divider drags call `kukka_app_set_split_ratio`.
 - **Pinned pane** (`pin_pane`, "Show Pane in All Tabs" in the View and pane context menus).
-  The core sends the window's `pinned_pane` as the outermost split of every tab's tree, but
-  a pane has one `TerminalView` and a view is in one NSWindow at a time. So
-  `TabLayout.visible(pinned:)` (KukkaModel, unit tested) takes that split off the tree
-  (`PinnedDock`), and every tab's `PaneContainerView` shows its own panes next to an empty
-  slot at the docked edge; the slot's divider drags the pinned split's ratio. The view
-  itself is in the slot of the tab on screen: `WindowGroup.showPinned` moves it to the
-  active tab's window on every snapshot (the hotkey panel shows the active tab anyway).
-  A click on a native tab shows the other NSWindow before the core selects the tab, so
-  `tabDidBecomeKey` moves the view in the same turn, before `kukka_app_select_tab`; an empty
-  slot (other tabs, Show All Tabs) has the pane's background colour. Zoom changes only the
-  tab's own part, so the pinned pane stays. Everything per tab counts the pinned pane for
-  the active tab only (`WindowLayout.tab(of:)`, `panes(of:)`): tab indicators, titles of
-  notifications and Find in All Panes rows, dimming.
+  The FFI snapshot lists the pinned leaves in visual order. `TabLayout.visible(pinned:)`
+  identifies their subtree on one side of each tab's outer split. Each native tab window
+  reserves a slot at that edge, including while a tab pane is zoomed. `WindowGroup` hosts
+  one shared `PaneContainerView` in the selected slot. Splitting a pinned pane adds a live
+  terminal and a draggable divider inside that container. Clicking a native tab moves the
+  entire container before AppKit reports the new selection to the core. Pane status and
+  dimming use the selected tab for every pinned member.
 - **Pane title bars** (`PaneView.swift`; `window.pane_title_bars`, the core decides per tab:
   `KukkaTabSnapshot.title_bars`). The layout places a `PaneView` per pane: the
   `TerminalView` and, when the tab says so, a 22 pt `PaneTitleBar` above it, inside the

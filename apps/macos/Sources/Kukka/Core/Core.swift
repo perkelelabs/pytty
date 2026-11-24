@@ -199,7 +199,7 @@ final class Core {
                              titleBars: tab.title_bars, root: root)
         }
         return WindowLayout(id: w.id, activeTab: Int(w.active_tab), fontSize: Double(w.font_size),
-                            pinned: w.pinned_pane == 0 ? nil : PaneID(w.pinned_pane), tabs: tabs)
+                            pinned: UnsafeBufferPointer(start: w.pinned_panes, count: w.pinned_count).map(PaneID.init), tabs: tabs)
     }
 
     // MARK: Actions

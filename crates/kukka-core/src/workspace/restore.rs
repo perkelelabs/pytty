@@ -47,6 +47,9 @@ pub struct SavedPinned {
     pub edge: String,
     /// Its share of the window towards that edge.
     pub share: f32,
+    /// Split group in pre-order. Single-pane docks use the original leaf fields below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<SavedNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,19 +214,32 @@ impl Workspace {
             });
         }
         let mut pinned = None;
-        if let Some(pin) = window.layout.pinned().filter(|p| keep(p.pane)) {
+        if let Some(pin) = window.layout.pinned()
+            && let Some(root) = pin.root.clone().retain_panes(&keep)
+        {
+            let mut nodes = Vec::new();
+            let mut save_pane =
+                |pane| self.save_pane(pane, pin.selected == pane, contents, snapshots);
             if tabs.is_empty() {
-                // As when closing the last tab, the surviving pinned pane becomes a tab.
+                // As when closing the last tab, the surviving pinned group becomes a tab.
+                save_tree(&root, &mut nodes, &mut save_pane);
                 tabs.push(SavedTab {
                     title: None,
                     zoomed: false,
-                    nodes: vec![self.save_pane(pin.pane, true, contents, snapshots)],
+                    nodes,
                 });
             } else {
-                let (cwd, profile, contents) = self.save_pane_state(pin.pane, contents, snapshots);
+                let (cwd, profile, contents) = match &root {
+                    Node::Pane(pane) => self.save_pane_state(*pane, contents, snapshots),
+                    Node::Split { .. } => {
+                        save_tree(&root, &mut nodes, &mut save_pane);
+                        (None, None, None)
+                    }
+                };
                 pinned = Some(SavedPinned {
                     edge: pin.edge.name().to_owned(),
                     share: pin.share,
+                    nodes,
                     cwd,
                     profile,
                     contents,
@@ -337,9 +353,25 @@ impl Workspace {
             if let Some(saved) = window.pinned
                 && let Some(edge) = Direction::from_name(&saved.edge)
             {
-                let state = (saved.cwd, saved.profile, saved.contents);
-                let pane = self.restore_pane(id, size, dir, state)?;
-                layout.set_pinned(Pinned::new(pane, edge, saved.share));
+                let mut nodes = saved.nodes;
+                if nodes.is_empty() {
+                    nodes.push(SavedNode::Pane {
+                        focused: true,
+                        cwd: saved.cwd,
+                        profile: saved.profile,
+                        contents: saved.contents,
+                    });
+                }
+                let mut focused = None;
+                if let Some(root) =
+                    self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused)?
+                {
+                    let selected = focused.unwrap_or_else(|| root.first_pane());
+                    layout.set_pinned(Pinned {
+                        root,
+                        ..Pinned::new(selected, edge, saved.share)
+                    });
+                }
             }
             self.windows.push(Window {
                 tab_dragging: false,
@@ -537,6 +569,7 @@ mod tests {
                 pinned: Some(SavedPinned {
                     edge: "down".into(),
                     share: 0.25,
+                    nodes: Vec::new(),
                     cwd: Some("/var".into()),
                     profile: None,
                     contents: None,

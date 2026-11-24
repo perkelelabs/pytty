@@ -23,7 +23,7 @@ pub fn status_panes(snapshot: &WindowSnapshot) -> Vec<Vec<PaneId>> {
         .enumerate()
         .map(|(index, tab)| {
             panes(tab)
-                .filter(|pane| Some(*pane) != snapshot.pinned || index == snapshot.active_tab)
+                .filter(|pane| !snapshot.pinned.contains(pane) || index == snapshot.active_tab)
                 .collect()
         })
         .collect()
@@ -52,7 +52,7 @@ mod tests {
             id: WindowId::new(),
             active_tab: layout.active_index(),
             font_size: 12.0,
-            pinned: layout.pinned().map(|p| p.pane),
+            pinned: layout.pinned().map(|p| p.panes()).unwrap_or_default(),
             tabs: (0..layout.tabs().len())
                 .map(|i| layout.snapshot(i, String::new()).expect("a tab"))
                 .collect(),
@@ -81,8 +81,24 @@ mod tests {
         assert!(layout.select_tab(0));
         assert_eq!(status_panes(&snapshot(&layout)), vec![vec![a, b], vec![c]]);
 
-        // Unpinned, it is an ordinary pane of the tab it went back into.
-        assert_eq!(layout.unpin(), Some(b));
-        assert_eq!(status_panes(&snapshot(&layout)), vec![vec![a, b], vec![c]]);
+        let child = PaneId::new();
+        assert!(layout.split(b, Direction::Right, child));
+        assert_eq!(
+            status_panes(&snapshot(&layout)),
+            vec![vec![a, b, child], vec![c]]
+        );
+        assert!(layout.select_tab(1));
+        assert_eq!(
+            status_panes(&snapshot(&layout)),
+            vec![vec![a], vec![c, b, child]]
+        );
+
+        // Unpinned, both become ordinary panes of the tab they went back into.
+        assert_eq!(layout.unpin(), Some(child));
+        assert!(layout.select_tab(0));
+        assert_eq!(
+            status_panes(&snapshot(&layout)),
+            vec![vec![a], vec![c, b, child]]
+        );
     }
 }
