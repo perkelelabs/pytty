@@ -267,6 +267,42 @@ fn restored_panes_fall_back_to_the_login_shell_too() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// With timestamps on, the login shell that takes the place of the command has the pane's
+/// whole size, less the timestamp column: the program gets that grid, and the kept output
+/// and the notice are all there.
+#[test]
+fn the_login_shell_in_its_place_keeps_the_timestamp_column() {
+    let mut config = Config::default();
+    config.terminal.command = command(&SCRIPT_AS_ARGUMENT);
+    config.terminal.timestamps = true;
+    let (wide, rows) = (config.window.columns, config.window.rows);
+    let narrow = wide - kukka_core::frame_types::TIMESTAMP_COLUMNS;
+    let mut h = Harness::new(config);
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.shell_answers(window);
+
+    let session = h.ws.session(pane).unwrap();
+    assert_eq!(session.pane_size().cols, wide, "the pane keeps its size");
+    let mut frame = Frame::default();
+    session.fill_frame(&mut frame).unwrap();
+    assert_eq!(
+        (frame.cols, frame.timestamps.is_some()),
+        (narrow, true),
+        "the grid beside the timestamp column"
+    );
+    session.write(b"stty size\n");
+    h.wait_until("the shell has the grid's size", |h, _| {
+        screen(&h.ws, pane).contains(&format!("{rows} {narrow}"))
+    });
+    let text = screen(&h.ws, pane);
+    assert!(text.contains("echo toinen"), "the output stays: {text}");
+    assert!(
+        text.contains("ended right after it started")
+            && text.contains("This pane runs your login shell instead."),
+        "the notice: {text}"
+    );
+}
+
 #[test]
 fn a_program_that_the_user_ends_at_once_closes_its_pane() {
     let mut config = Config::default();

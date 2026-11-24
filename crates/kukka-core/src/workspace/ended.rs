@@ -301,7 +301,7 @@ impl Workspace {
         let Some(p) = self.panes.get(&pane) else {
             return Ok(pane);
         };
-        let (window, size, contents) = (p.window, p.session.size(), p.session.snapshot());
+        let (window, size, contents) = (p.window, p.session.pane_size(), p.session.snapshot());
         let (badge, timestamps) = (p.badge.clone(), p.timestamps);
         let new = self.spawn_pane_with_contents(window, size, None, spawn, contents.as_deref())?;
         if let Some(p) = self.panes.get_mut(&new) {
