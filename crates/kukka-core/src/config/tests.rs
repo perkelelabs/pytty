@@ -201,7 +201,8 @@ fn reports_errors_with_locations() {
     };
     assert_eq!(at("colors.foreground").line, Some(2));
     assert_eq!(at("theme.dark").line, Some(4));
-    assert_eq!(at("keybindings.cmd+t").line, Some(6));
+    // A key that is not a bare TOML key is quoted, as in the file.
+    assert_eq!(at("keybindings.\"cmd+t\"").line, Some(6));
     assert_eq!(at("terminal.env.GITHUB_TOKEN").line, Some(8));
     assert_eq!(
         problems.len(),

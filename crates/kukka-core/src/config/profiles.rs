@@ -14,8 +14,8 @@
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use super::diagnostic::dotted_key;
 use super::file::edit;
-use super::profile_choices::table_key;
 use super::schema::{SectionInfo, Setting, float};
 use super::{
     ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, OptionKind, Profile,
@@ -231,11 +231,17 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
 /// The option key of `field` of profile `name`: `profiles.<name>.<field>`, with the name
 /// quoted when it is not a bare TOML key.
 fn option_key(name: &str, field: &str) -> String {
-    format!("profiles.{}.{field}", table_key(name))
+    let keys: Vec<&str> = ["profiles", name]
+        .into_iter()
+        .chain(field.split('.'))
+        .collect();
+    dotted_key(&keys)
 }
 
-/// The profile name and the field of option key `profiles.<name>.<field>`.
-pub(super) fn split_key(key: &str) -> Option<(String, String)> {
+/// The profile name and the field of option key `profiles.<name>.<field>`, as
+/// [`Config::profile_options`] writes it (TOML key syntax, a name in quotes when it needs
+/// them), for example `("My Work", "command")`.
+pub fn split_profile_key(key: &str) -> Option<(String, String)> {
     if !key.starts_with("profiles.") {
         return None;
     }
@@ -422,7 +428,7 @@ impl ProfileUses {
 
 fn no_profile(name: &str) -> ConfigError {
     ConfigError::Invalid {
-        key: format!("profiles.{}", table_key(name)),
+        key: dotted_key(&["profiles", name]),
         message: format!("no profile named `{name}`"),
     }
 }
@@ -1255,6 +1261,34 @@ mod tests {
         assert_eq!(key, "profiles.work.when.0.cwd");
         assert_eq!(text_of(&file), "[profiles.work]\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frontend finds the problem of a field by the key of its option, also for a name
+    /// that TOML quotes.
+    #[test]
+    fn problems_of_a_profile_have_the_keys_of_its_options() {
+        let config = Config::from_toml(
+            "[profiles.\"My Work\"]\ncommand = [\"/no/such\"]\nenv = { GITHUB_TOKEN = \"x\" }\nwhen = [{ host = \"[\" }]\n",
+        )
+        .unwrap();
+        let option_key = |field: &str| config.option(&option_key("My Work", field)).unwrap().key;
+        let command = config.command_diagnostic(&config.command_keys(Some("My Work")), "ended");
+        assert_eq!(command.key, Some(option_key("command")));
+        assert_eq!(command.key.as_deref(), Some("profiles.\"My Work\".command"));
+        let problems = config.diagnostics(crate::Platform::Linux);
+        let keys: Vec<&str> = problems.iter().filter_map(|d| d.key.as_deref()).collect();
+        assert!(
+            keys.contains(&"profiles.\"My Work\".env.GITHUB_TOKEN"),
+            "{keys:?}"
+        );
+        assert!(
+            keys.contains(&"profiles.\"My Work\".when.0.host"),
+            "{keys:?}"
+        );
+        // A bare name stays bare.
+        let config = Config::from_toml("[profiles.work]\ncommand = [\"/no/such\"]\n").unwrap();
+        let command = config.command_diagnostic(&config.command_keys(Some("work")), "ended");
+        assert_eq!(command.key.as_deref(), Some("profiles.work.command"));
     }
 
     #[test]

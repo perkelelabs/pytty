@@ -16,7 +16,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigValue, ProgramError, split_command_line,
+    COMMAND_OPTIONS, ConfigOption, ConfigValue, ProgramError, split_command_line, split_profile_key,
 };
 
 use super::app::with_ws;
@@ -411,8 +411,8 @@ fn program_of(key: &str) -> Option<Option<String>> {
     if COMMAND_OPTIONS.contains(&key) {
         return Some(None);
     }
-    let profile = key.strip_prefix("profiles.")?.strip_suffix(".command")?;
-    Some(Some(profile.trim_matches('"').to_owned()))
+    let (profile, field) = split_profile_key(key)?;
+    (field == "command").then_some(Some(profile))
 }
 
 /// "Argument 2", or with why its program cannot start, "Path to command: the program
@@ -557,6 +557,11 @@ mod tests {
         assert_eq!(
             program_of("profiles.\"My Work\".command"),
             Some(Some("My Work".to_owned()))
+        );
+        assert_eq!(
+            program_of("profiles.\"Say \\\"hi\\\"\".command"),
+            Some(Some("Say \"hi\"".to_owned())),
+            "the key as the core writes it, with an escaped quote"
         );
         assert_eq!(program_of("font.fallback"), None);
         assert_eq!(program_of("profiles.work.cwd"), None);

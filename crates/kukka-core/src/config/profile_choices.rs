@@ -74,11 +74,6 @@ impl ProfileChoices {
     }
 }
 
-/// `name` as the key of a `[profiles.<name>]` header: quoted when it is not a bare key.
-pub(super) fn table_key(name: &str) -> String {
-    toml_edit::Key::new(name).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

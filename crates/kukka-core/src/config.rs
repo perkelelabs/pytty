@@ -38,7 +38,7 @@ pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use profile_choices::ProfileChoices;
-pub use profiles::{PROFILES_DESCRIPTION, ProfileUses};
+pub use profiles::{PROFILES_DESCRIPTION, ProfileUses, split_profile_key};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
 pub use schemes::{
     ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
@@ -777,7 +777,7 @@ impl Config {
     /// One option by dotted key, also a field of a profile (`profiles.<name>.<field>`, see
     /// [`Config::profile_options`]).
     pub fn option(&self, key: &str) -> Option<ConfigOption> {
-        if let Some((profile, field)) = profiles::split_key(key) {
+        if let Some((profile, field)) = profiles::split_profile_key(key) {
             return self.profile_option(&profile, &field);
         }
         self.options().into_iter().find(|o| o.key == key)

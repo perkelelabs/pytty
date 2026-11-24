@@ -68,7 +68,7 @@ impl ConfigFile {
     /// still load; nothing is written otherwise. Returns the new config; apply it directly,
     /// the watcher will not report this write.
     pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
-        if let Some((profile, field)) = super::profiles::split_key(key) {
+        if let Some((profile, field)) = super::profiles::split_profile_key(key) {
             return self.set_profile_field(key, &profile, &field, value.into());
         }
         let invalid = |message: String| ConfigError::Invalid {

@@ -1011,7 +1011,9 @@ methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profil
 `Config::profile_options(name)` gives each field of the profile (all but `when`) as a
 `ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,
 `profiles.work.colors.background`), so `Config::option(key)`, `set_config(key, value)` and
-`kukka_app_config_get` / `kukka_app_set_config` work with it. Its `section` is the group to
+`kukka_app_config_get` / `kukka_app_set_config` work with it;
+`config::split_profile_key(key)` gives back the profile name and the field (`("My Work",
+"command")`), so no frontend parses the quotes. Its `section` is the group to
 show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
 font_family, font_size, badge, background_image, timestamps; `colors`: the colours of
 `[colors]`). `value` is what the profile sets (`Unset` when nothing, also for an empty
@@ -1047,6 +1049,9 @@ Config errors never crash. `ConfigFailed(ConfigDiagnostic)` means the file did n
 (invalid colours, unknown shortcuts or actions, missing schemes or profiles, secret-looking
 environment variables). `ConfigDiagnostic { message, key, path, line, column }` points at
 the offending key (1-based line and column); its `Display` is `path:line:column: message`.
+`key` is a dotted TOML key, written as the option keys are: a part that is not a bare key
+is quoted (`profiles."My Work".command`, `keybindings."cmd+t"`), so a settings row finds
+the problem of its option by its key.
 Show a non-modal banner and clear it on a `ConfigReloaded` without warnings.
 `Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
 them for any config.
