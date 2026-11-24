@@ -1004,6 +1004,8 @@ scripts/linux.sh screenshot timestamps-ended   # a command that ends at once: th
 COMPOSITOR=x11 scripts/linux.sh screenshot timestamps-quick  # the quick terminal with times
 COMPOSITOR=mutter scripts/linux.sh screenshot timestamps-restore  # dock Quit, three relaunches:
                                              # the saved size and the same grid each time
+scripts/linux.sh screenshot timestamps-less    # less with LESS=-RFX (normal screen: times) and
+                                             # without -X (alternate screen: no times)
 scripts/linux.sh screenshot last-window      # close button + confirm, relaunch: size, tabs and
                                              # screen back; "last-window-relaunch-check
                                              # <name>: ok|FAIL" (weston sizes)

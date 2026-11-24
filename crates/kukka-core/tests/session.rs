@@ -843,6 +843,33 @@ fn remembers_when_rows_were_written() {
     h.session.write(b"\n");
 }
 
+/// Each way to the alternate screen (DECSET 47, 1047 and 1049) takes the timestamp column
+/// away in the first frame drawn there, and the way back brings it back.
+#[cfg(unix)]
+#[test]
+fn every_alternate_screen_mode_hides_the_timestamp_column() {
+    let narrow = 80 - kukka_core::frame_types::TIMESTAMP_COLUMNS;
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    h.session.set_timestamps(true);
+    h.wait_for("the narrower grid", |h| h.frame.cols == narrow);
+    for mode in [47, 1047, 1049] {
+        h.type_text(&format!(
+            "printf '\\033[?{mode}h\\033[Halt-%s' {mode}; read x; printf '\\033[?{mode}l'\n"
+        ));
+        h.wait_for_text(&format!("alt-{mode}"));
+        assert_eq!(
+            (h.frame.cols, h.frame.timestamps.is_some()),
+            (80, false),
+            "mode {mode}: the frame that shows the program"
+        );
+        h.type_text("\n");
+        h.wait_for("the primary screen", |h| h.frame.cols == narrow);
+        assert!(h.frame.timestamps.is_some(), "mode {mode}: back");
+    }
+}
+
 /// The timestamp column takes its columns from the terminal grid: the program gets the
 /// narrower size, and the full width on the alternate screen, where no times show.
 #[cfg(unix)]
