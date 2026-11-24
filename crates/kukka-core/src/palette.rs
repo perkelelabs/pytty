@@ -9,7 +9,7 @@ use frizbee::{Config as MatchConfig, Matcher, Pattern};
 use crate::action::Action;
 use crate::config::{Appearance, ConfigError, color_schemes};
 use crate::layout::{PaneId, TabId, WindowId};
-use crate::workspace::{SpawnOptions, Workspace};
+use crate::workspace::Workspace;
 
 /// What a palette item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -143,17 +143,7 @@ impl Workspace {
                 if !self.config().profiles.contains_key(rest) {
                     return Err(unknown());
                 }
-                let spawn = SpawnOptions {
-                    profile: Some(rest.to_owned()),
-                    ..SpawnOptions::default()
-                };
-                match target {
-                    Some(pane) => Ok(self.perform_with(Action::NewTab, pane, &spawn)?),
-                    None => {
-                        self.open_window_with(None, &spawn)?;
-                        Ok(true)
-                    }
-                }
+                Ok(self.open_with_profile(Action::NewTab, target, rest)?)
             }
             "scheme" => {
                 let themes = self.config_path().map(crate::config::Config::themes_dir);

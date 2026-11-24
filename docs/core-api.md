@@ -408,6 +408,14 @@ character indices of `title` to embolden and is never empty for a non-empty quer
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.
 
+A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
+call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
+after the pane `target`, `Action::NewWindow` a window, both with
+`SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
+and opens nothing for a profile that the config does not have (a menu from before a
+rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
+each `ConfigReloaded`.
+
 ## Search
 
 The find bar searches one pane's screen and its whole scrollback:

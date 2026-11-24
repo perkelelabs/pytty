@@ -477,6 +477,35 @@ impl Workspace {
         Ok(())
     }
 
+    /// Open a new tab after `target` (`Action::NewTab`) or a new window (`Action::NewWindow`)
+    /// whose session uses profile `profile`: the profiles of the command palette and the
+    /// menus "New Tab with Profile" and "New Window with Profile". Without `target` both open
+    /// a window. `Ok(false)` for a profile that the config does not have (a menu from before
+    /// a rename or a delete) and for other actions.
+    pub fn open_with_profile(
+        &mut self,
+        action: Action,
+        target: Option<PaneId>,
+        profile: &str,
+    ) -> Result<bool> {
+        if !self.config.profiles.contains_key(profile)
+            || !matches!(action, Action::NewTab | Action::NewWindow)
+        {
+            return Ok(false);
+        }
+        let spawn = SpawnOptions {
+            profile: Some(profile.to_owned()),
+            ..SpawnOptions::default()
+        };
+        match target {
+            Some(pane) => self.perform_with(action, pane, &spawn),
+            None => {
+                self.open_window_with(None, &spawn)?;
+                Ok(true)
+            }
+        }
+    }
+
     /// Add an empty profile to the config file and apply it, like
     /// [`Workspace::set_config`]. See [`ConfigFile::create_profile`]; the fields of a profile
     /// are options (`Config::profile_options`), set with `set_config`.
@@ -2996,6 +3025,64 @@ mod tests {
         assert_eq!(ws.pane_profile(pane), None);
         assert_eq!(ws.pane_badge(pane), None);
         assert!(ws.config().profiles.is_empty());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opens_a_tab_or_a_window_with_a_profile() {
+        let dir = std::env::temp_dir().join(format!("kukka-open-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\n[profiles.\"My Work\"]\nbadge = \"WORK\"\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+
+        // A tab of the window of the pane.
+        assert!(
+            ws.open_with_profile(Action::NewTab, Some(first), "My Work")
+                .unwrap()
+        );
+        let tab = ws.focused_pane(window).unwrap();
+        assert_ne!(tab, first);
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
+        assert_eq!(ws.pane_profile(tab), Some("My Work"));
+        assert_eq!(ws.pane_badge(tab), Some("WORK"));
+
+        // A window.
+        assert!(
+            ws.open_with_profile(Action::NewWindow, Some(first), "My Work")
+                .unwrap()
+        );
+        let windows = ws.windows();
+        assert_eq!(windows.len(), 2);
+        let pane = ws.focused_pane(windows[1]).unwrap();
+        assert_eq!(ws.pane_profile(pane), Some("My Work"));
+
+        // Without a pane, a tab is a window too.
+        assert!(
+            ws.open_with_profile(Action::NewTab, None, "My Work")
+                .unwrap()
+        );
+        assert_eq!(ws.windows().len(), 3);
+
+        // A profile that is gone (a menu not rebuilt yet), or another action: nothing.
+        assert!(
+            !ws.open_with_profile(Action::NewTab, Some(first), "gone")
+                .unwrap()
+        );
+        assert!(
+            !ws.open_with_profile(Action::Copy, Some(first), "My Work")
+                .unwrap()
+        );
+        assert_eq!(ws.windows().len(), 3);
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }
