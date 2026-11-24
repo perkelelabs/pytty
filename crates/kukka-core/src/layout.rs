@@ -1794,6 +1794,35 @@ mod tests {
     }
 
     #[test]
+    fn keys_resize_and_equalize_inside_a_pinned_group() {
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Down, b);
+        assert!(layout.pin(b, None));
+        assert!(layout.split(b, Direction::Right, c));
+        assert_eq!(layout.focused(), c);
+        let inner = |layout: &WindowLayout| match layout.pinned().unwrap().root {
+            Node::Split { ratio, .. } => ratio,
+            Node::Pane(_) => panic!("a split group"),
+        };
+        let share = layout.pinned().unwrap().share;
+        // Along the group's own split: its divider moves, the dock stays.
+        assert!(layout.resize(0, Direction::Left, 0.1));
+        assert!((inner(&layout) - 0.4).abs() < 1e-6);
+        assert_eq!(layout.pinned().unwrap().share, share);
+        // Across it: no split of the group lies that way, the dock's divider moves.
+        assert!(layout.resize(0, Direction::Up, 0.1));
+        assert_ne!(layout.pinned().unwrap().share, share);
+        let share = layout.pinned().unwrap().share;
+        // Equalizing from a member evens the group, not the dock.
+        assert!(layout.equalize(0, c));
+        assert!((inner(&layout) - 0.5).abs() < 1e-6);
+        assert_eq!(layout.pinned().unwrap().share, share);
+        // From the tab's only pane there is nothing to equalize.
+        assert!(!layout.equalize(0, a));
+    }
+
+    #[test]
     fn a_pinned_group_survives_swapping_closing_and_losing_the_last_tab() {
         let [a, b, c, d] = std::array::from_fn(|_| PaneId::new());
         let mut layout = WindowLayout::new(a);
