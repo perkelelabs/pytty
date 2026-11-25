@@ -27,6 +27,8 @@ use crate::APP_ID;
 
 /// The app's action (and option) that toggles the quick terminal.
 pub const TOGGLE_QUICK: &str = "toggle-quick-terminal";
+/// The app's action that a click on a pane's desktop notification activates.
+const SHOW_PANE: &str = "show-pane";
 
 mod imp {
     use super::*;
@@ -578,7 +580,12 @@ impl KukkaApplication {
             }
             WorkspaceEvent::ActivateWindow(id) => {
                 if let Some(win) = self.window(id) {
-                    win.present();
+                    // The hidden hotkey window shows as the hotkey shows it.
+                    if self.imp().quick.get() == Some(id) {
+                        quick::present(&win);
+                    } else {
+                        win.present();
+                    }
                 }
             }
             WorkspaceEvent::ToggleFullscreen(id) => {
@@ -952,12 +959,30 @@ impl KukkaApplication {
     }
 
     /// A desktop notification about `pane`. The core removes it when the pane comes into
-    /// view or closes, and at quit (ADR 0002).
+    /// view or closes, and at quit (ADR 0002). A click on it shows the pane.
     fn pane_notification(&self, pane: PaneId, title: &str, body: &str) {
         let Some(id) = with_ws(|ws| ws.register_notification(pane)) else {
             return;
         };
-        self.send_notification(Some(&notification_id(id)), &notification(title, body));
+        let notification = notification(title, body);
+        notification.set_default_action_and_target_value(
+            &format!("app.{SHOW_PANE}"),
+            Some(&pane.get().to_variant()),
+        );
+        self.send_notification(Some(&notification_id(id)), &notification);
+    }
+
+    /// A click on a pane's notification: the pane's window comes to the front with the
+    /// pane's tab selected and the pane focused, so the core removes the notification. A
+    /// pane that is gone (a notification of an earlier process) shows a window.
+    fn show_pane(&self, pane: PaneId) {
+        if with_ws(|ws| ws.activate_pane(pane)) {
+            self.pump();
+        } else if let Some(win) = self.main_window() {
+            win.present();
+        } else {
+            self.activate();
+        }
     }
 
     /// `kukka notify` from a script: about no pane, so it stays until the user clears it.
@@ -1107,6 +1132,15 @@ impl KukkaApplication {
                 .build(),
             Entry::builder(TOGGLE_QUICK)
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))
+                .build(),
+            // A click on a pane's desktop notification; the target is the pane.
+            Entry::builder(SHOW_PANE)
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|app: &Self, _, target| {
+                    if let Some(pane) = target.and_then(|t| t.get::<u64>()) {
+                        app.show_pane(PaneId::from_raw(pane));
+                    }
+                })
                 .build(),
             // GNOME Shell's "Quit" (app menu, Alt+Tab) activates `app.quit` when the app has
             // it; without it, the Shell asks each window to close.
