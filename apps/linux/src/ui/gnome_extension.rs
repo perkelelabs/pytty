@@ -29,7 +29,7 @@ const INTERFACE: &str = "dev.kukka.Kukka.QuickTerminal";
 /// placement has `height` and `width` (a share or pixels) in place of a percentage.
 const CONTRACT: u32 = 2;
 /// The version of the bundled extension (`VERSION` in extension.js).
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.

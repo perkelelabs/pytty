@@ -22,7 +22,7 @@ const INTERFACE = 'dev.kukka.Kukka.QuickTerminal';
 // The `Version` of the D-Bus contract that this extension understands.
 const CONTRACT = 2;
 // The version of this extension, which kukka compares with its own copy.
-const VERSION = 1;
+const VERSION = 2;
 
 /** A rectangle of Mutter as a plain object. */
 function plain(rect) {
