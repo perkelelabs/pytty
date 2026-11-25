@@ -1191,9 +1191,10 @@ COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell
                                              # full screen, second screen, notes (quick-gnome-*.png)
 COMPOSITOR=gnome scripts/linux.sh screenshot notifications  # GNOME Shell's notification list
                                              # (docker/notifications.sh): none stay for a tab
-                                             # that is selected, a clicked notification, a
-                                             # closed pane, the hotkey window that shows, a
-                                             # quit (.steps2); notifications-list.png
+                                             # that is selected (also after the user closed
+                                             # one), a clicked notification, a closed pane,
+                                             # the hotkey window that shows, a quit
+                                             # (.steps2); notifications-list.png
 COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
                                              # quick terminal at a scale (also 2400x1500 at 1.5)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome

@@ -10,6 +10,8 @@
 #                                         shell (the list that the dock counts) within 5 s
 #   notifications.sh --click              clicks kukka's oldest notification, as the user
 #                                         does in the list
+#   notifications.sh --dismiss            closes kukka's oldest notification, as its close
+#                                         button in the list does
 #   notifications.sh --show-list          opens the list (the menu of the clock) for a
 #                                         screenshot; --hide-list closes it
 set -uo pipefail
@@ -45,6 +47,10 @@ case "$1" in
         ;;
     --click)
         shell_eval "$list[0]?.activate()" > /dev/null
+        exit
+        ;;
+    --dismiss)
+        shell_eval "$list[0]?.destroy()" > /dev/null
         exit
         ;;
     --show-list)

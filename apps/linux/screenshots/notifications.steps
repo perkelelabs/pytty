@@ -2,9 +2,10 @@
 # (GNOME Shell 50; `just screenshot-gnome46 notifications` for GNOME Shell 46). The shell is
 # the notification service, and docker/notifications.sh counts kukka's notifications in its
 # list (the list that the dock counts). A pane in a tab that is not selected posts two (OSC 9
-# and OSC 777): to select the tab removes both. A click on one of them shows its pane and
-# removes both, with no new window. A pane that closes removes its notifications. The hidden
-# hotkey window posts two (OSC 9 and a bell): to show it removes both.
+# and OSC 777): to select the tab removes both, also when the user closed one first. A click
+# on one of them shows its pane and removes both, with no new window. A pane that closes
+# removes its notifications. The hidden hotkey window posts two (OSC 9 and a bell): to show
+# it removes both. The log of the shell has no JS error.
 # notifications.steps2 checks that kukka leaves none when it quits (SIGTERM).
 # Checks print "notifications-check <name>: ok|FAIL".
 exec /src/docker/notifications.sh --install
@@ -21,6 +22,15 @@ exec /src/docker/notifications.sh --show-list; sleep 1; /src/docker/quick-frame.
 exec /src/docker/quick-frame.sh --main 'Main.activateWindow(w)'
 do select_tab:1
 exec /src/docker/notifications.sh notifications tab-selected 0
+# The user closes one in the list first: to select the tab removes the other, and the
+# removal of the closed one does no harm.
+type sh /tmp/notify-twice.sh\n
+do next_tab
+exec /src/docker/notifications.sh notifications before-dismiss 2
+exec /src/docker/notifications.sh --dismiss
+exec /src/docker/notifications.sh notifications dismissed 1
+do select_tab:1
+exec /src/docker/notifications.sh notifications dismissed-tab-selected 0
 # A click on a notification shows its pane: its tab is selected, no window opens, and both
 # notifications go.
 type sh /tmp/notify-twice.sh\n
@@ -52,4 +62,5 @@ exec /src/docker/notifications.sh notifications hotkey-shown 0
 # Quit with two notifications on the desktop (notifications.steps2 counts them after).
 type sh /tmp/notify-twice.sh\n
 exec /src/docker/notifications.sh notifications before-quit 2
+exec /src/docker/quick-frame.sh --shell-log notifications
 sigterm
