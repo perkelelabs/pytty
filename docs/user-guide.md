@@ -339,7 +339,8 @@ each option that has no effect on your desktop.
   row says "Active"), Settings > Hotkey Window shows the row "GNOME Shell Extension" with
   an Install button. After Install, log out and log in again once: GNOME starts a new
   extension only at login. The row then says "The extension places the window." There is
-  no slide: GNOME animates the window, and with Animation "Off" it shows and hides at once.
+  no slide: GNOME animates the window on its screen, and with Animation "Off" it shows and
+  hides at once.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
   does nothing on other desktops.

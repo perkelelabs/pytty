@@ -865,6 +865,36 @@ and placement, with different support on each desktop.
    actor's transitions and resets its translation (gnome-shell 46.0
    `js/ui/windowManager.js` lines 1534 to 1545), so a slide would stop after 0.15 s.
 
+   **The screen.** Mutter opens each new window on the monitor with the pointer
+   (`meta_backend_get_current_logical_monitor`, `src/core/place.c`), and each show of the
+   hotkey window is a new window. No frame may show the window on another monitor (preset
+   `extension-screen`). Mutter moves a Wayland window at once only when its size stays: a
+   move with a new size waits until kukka answers with a buffer of that size, one round
+   trip (`src/wayland/meta-window-wayland.c` lines 393 to 448). So the extension first
+   moves the window with its present size into the work area of the target monitor
+   (`move_frame`; the constraints never change the size of a move, `src/core/constraints.c`
+   `do_screen_and_monitor_relative_constraints`), then asks for the frame
+   (`move_resize_frame`). It does not use `move_to_monitor` for a window that is not full
+   screen: that call starts GNOME's size change animation (`META_SIZE_CHANGE_MONITOR_MOVE`,
+   `src/core/window.c` line 4173; gnome-shell 46.0 `js/ui/windowManager.js` lines 1287 to
+   1411), which keeps a copy of the window on the old monitor and moves the window from
+   there in 250 ms, also with Animation Off (the open animation used the skipped effect).
+   Before its first buffer Mutter does not move a Wayland window (`meta-window-wayland.c`
+   lines 401 to 405), so the move in the `map` signal is the one that counts. When the
+   first size of the window (the signal `size-changed` of its first buffer, which comes
+   before the map: the show waits for `META_QUEUE_CALC_SHOWING`,
+   `src/wayland/meta-wayland-shell-surface.c` line 227) is larger than the work area of the
+   target monitor, no move can put it fully there before kukka's answer. Then the
+   extension asks GNOME to skip the open animation of this show, sets the opacity of the
+   window actor to 0 at the map, and sets it back to 255 when the frame is on the target
+   monitor, or after 500 ms at the latest. A full-screen window is on its monitor from its
+   first buffer: Mutter does not place it (`place_window_if_needed` in `constraints.c`), and
+   the extension moved it there with `move_to_monitor` before that buffer. Measured for
+   each painted frame (`kukkaWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
+   46.0: before this, 10 of the 13 shows of `extension-screen` had frames on the other
+   monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
+   animation runs on the target monitor.
+
    **Animation off.** With `animation_ms = 0` the extension calls
    `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`): the window manager
    puts the actor in `_skippedActors`, and its next effect (open, close, size change)
@@ -893,10 +923,12 @@ and placement, with different support on each desktop.
    The macOS frontend (`HotkeyGeometry`) has the same rule in Swift, with the same cases
    in its test.
 
-   **Safety in GNOME Shell.** No synchronous D-Bus call, no timer, no change of GNOME
-   Shell code; each signal and reply handler catches and logs its errors (a cancelled call
-   is no error); nothing is made before `enable()`; `disable()` sends `Goodbye`, cancels
-   the pending calls, removes the name watch and each signal. GNOME disables extensions on
+   **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
+   one timer only (the 500 ms limit of a hidden window, see **The screen**), which it
+   removes when the window shows or goes and in `disable()`; each signal and reply handler
+   catches and logs its errors (a cancelled call is no error); nothing is made before
+   `enable()`; `disable()` sends `Goodbye`, cancels the pending calls, removes the name
+   watch and each signal, and shows a hidden window again. GNOME disables extensions on
    the lock screen; enable after disable works any number of times (preset
    `extension-gnome`).
 
@@ -935,9 +967,11 @@ and placement, with different support on each desktop.
    `_get_gtk_unique_bus_name` (`src/core/window.c` lines 6678, 6714, 6690), `_stick`,
    `_unstick` (4985, 4998), `_make_above` (3275), `_is_above` (7603, checks only),
    `_is_fullscreen` (2802), `_get_monitor` (3639), `_move_to_monitor` (4142),
-   `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), the signals
-   `unmanaged` (640), `unmanaging` (632), `notify::fullscreen` (492) and
-   `notify::gtk-window-object-path` (562), `meta_window_get_compositor_private`; `meta_display_get_primary_monitor`, `_get_current_monitor`,
+   `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), `_move_frame` (4023),
+   `_get_frame_rect` (4486), the signals
+   `unmanaged` (640), `unmanaging` (632), `notify::fullscreen` (492),
+   `notify::gtk-window-object-path` (562), `position-changed` (659) and `size-changed`
+   (692), `meta_window_get_compositor_private`; `meta_display_get_primary_monitor`, `_get_current_monitor`,
    `_get_monitor_geometry`, the property `focus-window` (`src/core/display.c` lines 3356,
    3313, 3382, 2619), the signals `window-created` (362) and `workareas-changed` (557);
    GNOME Shell `global.window_manager` signal `map` (`src/shell-wm.c` line 97),
@@ -945,7 +979,8 @@ and placement, with different support on each desktop.
    (`js/ui/windowManager.js` line 1091), `Main.layoutManager`
    `monitors-changed` (`js/ui/layout.js` line 197), `Config.PACKAGE_VERSION`, the
    `Extension` class (`js/extensions/extension.js` line 7); Gio `bus_watch_name`,
-   `DBus.session.call` and `signal_subscribe`. Each of them is also in the 47.0, 48.0 and
+   `DBus.session.call` and `signal_subscribe`; GLib `timeout_add` and `source_remove`; the
+   Clutter property `opacity` of the window actor. Each of them is also in the 47.0, 48.0 and
    49.0 sources, and the harness runs 50.6.
 
    **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
@@ -955,7 +990,11 @@ and placement, with different support on each desktop.
    each state, stand-in programs for a broken GNOME, the search, and `prefs-cut`: no label
    cut short with "..."), `extension-animation` with `on` (show and hide with 0, 150 and
    full screen, measured in the shell by `kukkaWatchEffects` of
-   `docker/gnome-shell-test.js`), and `extension-scale` with `on` at monitor scale 1, 1.5
+   `docker/gnome-shell-test.js`), `extension-screen` with `on` (each painted frame of each
+   show, by `kukkaWatchFrames`: no frame on a monitor other than the target, for Screen
+   "Primary", "Focused" and "Pointer", Right, Full Screen, Off and 150, the first show and
+   later ones; its `.steps2` is the first show with 150 in a second launch of kukka), and
+   `extension-scale` with `on` at monitor scale 1, 1.5
    and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
    screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
    `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
@@ -1206,6 +1245,9 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
                                              # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
                                              # KUKKA_DESKTOP=GNOME); just screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
+                                             # each frame of each show is on the target
+                                             # screen (no frame on the other screen)
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
@@ -1368,7 +1410,8 @@ screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset agains
 Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
 `docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
-dconf database and the extension directory.
+dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
+kukka against the same shell, as with `just screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

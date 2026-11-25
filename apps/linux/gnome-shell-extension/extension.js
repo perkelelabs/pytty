@@ -29,6 +29,10 @@ function plain(rect) {
     return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
 }
 
+// The longest time that a hotkey window stays invisible while it goes to its screen; kukka's
+// answer to a new size usually takes about 0.1 s.
+const HIDDEN_MAX_MS = 500;
+
 /** One connection to kukka: from the time the bus name has an owner to disable(). */
 class Placer {
     constructor(log) {
@@ -44,6 +48,12 @@ class Placer {
         this._pending = new Map();
         this._window = null;
         this._windowSignals = [];
+        // The hotkey window: GNOME showed it (map), the monitor of its frame, and whether the
+        // extension keeps it invisible until it is on that monitor (_hideUntilPlaced).
+        this._shown = false;
+        this._target = -1;
+        this._hidden = false;
+        this._hiddenTimeout = 0;
 
         this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, BUS_NAME,
             Gio.BusNameWatcherFlags.NONE,
@@ -217,6 +227,7 @@ class Placer {
     _adopt(window) {
         this._release();
         this._window = window;
+        this._shown = false;
         this._windowSignals = [
             window.connect('unmanaged', () => this._guard(() => this._release())),
             // Leaving full screen restores the frame from before: place it again. The change
@@ -225,11 +236,68 @@ class Placer {
                 this._place();
                 this._skipEffect();
             })),
-            // The window goes (kukka hides it): just before GNOME's close animation.
-            window.connect('unmanaging', () => this._guard(() => this._skipEffect())),
+            // The window goes (kukka hides it): just before GNOME's close animation, which
+            // then owns the actor.
+            window.connect('unmanaging', () => this._guard(() => {
+                this._hidden = false;
+                this._skipEffect();
+            })),
+            // Before GNOME shows the window, its first buffer gives it its size. After that,
+            // a new size or place can put a hidden window on its monitor.
+            window.connect('size-changed', () => this._guard(() => {
+                if (this._shown)
+                    this._showWhenPlaced();
+                else
+                    this._hideUntilPlaced();
+            })),
+            window.connect('position-changed', () => this._guard(() => this._showWhenPlaced())),
         ];
         this._place();
         this._skipEffect();
+    }
+
+    /**
+     * Before GNOME shows the window: when Mutter cannot put it fully on its screen at once,
+     * the window stays invisible until it is there (_mapped, _showWhenPlaced), and GNOME
+     * skips its open animation for this show. Mutter moves a window at once only when its
+     * size stays (a new size waits for kukka's answer), so this is for a window larger than
+     * the work area of its screen. A full-screen window is on its screen from its first
+     * buffer: Mutter does not place it, and _place chose its monitor before.
+     */
+    _hideUntilPlaced() {
+        const window = this._window;
+        if (this._placement.position === 'fullscreen' || window.is_fullscreen())
+            return;
+        const size = window.get_frame_rect();
+        const work = window.get_work_area_for_monitor(this._monitor());
+        const actor = window.get_compositor_private();
+        if (actor && (size.width > work.width || size.height > work.height)) {
+            this._hidden = true;
+            Main.wm.skipNextEffect(actor);
+        }
+    }
+
+    /** Shows the hidden window when its frame is on its monitor. */
+    _showWhenPlaced() {
+        if (!this._hidden || !this._shown)
+            return;
+        const frame = this._window.get_frame_rect();
+        const screen = global.display.get_monitor_geometry(this._target);
+        if (frame.x >= screen.x && frame.y >= screen.y &&
+            frame.x + frame.width <= screen.x + screen.width &&
+            frame.y + frame.height <= screen.y + screen.height)
+            this._show();
+    }
+
+    /** Ends the time of a hidden window: it shows now. */
+    _show() {
+        if (this._hiddenTimeout)
+            GLib.source_remove(this._hiddenTimeout);
+        this._hiddenTimeout = 0;
+        const actor = this._window?.get_compositor_private();
+        if (this._hidden && actor)
+            actor.opacity = 255;
+        this._hidden = false;
     }
 
     /**
@@ -244,6 +312,7 @@ class Placer {
     }
 
     _release() {
+        this._show();
         for (const id of this._windowSignals)
             this._window?.disconnect(id);
         this._windowSignals = [];
@@ -273,6 +342,7 @@ class Placer {
         if (!window || !placement)
             return;
         const monitor = this._monitor();
+        this._target = monitor;
         if (placement.all_workspaces)
             window.stick();
         else
@@ -287,9 +357,15 @@ class Placer {
         const frame = hotkeyFrame(placement.position, placement.size,
             plain(window.get_work_area_for_monitor(monitor)),
             plain(global.display.get_monitor_geometry(monitor)));
-        // On another monitor first: Mutter keeps a new frame in the window's monitor.
-        if (window.get_monitor() !== monitor)
-            window.move_to_monitor(monitor);
+        // First a move that keeps the size, into the work area: Mutter does it at once, also
+        // to another monitor, and GNOME animates nothing (move_to_monitor starts GNOME's size
+        // change animation, which shows the window on the old monitor). The new size waits
+        // for kukka's answer (one round trip); Mutter keeps the place until then.
+        const work = window.get_work_area_for_monitor(monitor);
+        const now = window.get_frame_rect();
+        window.move_frame(false,
+            Math.max(work.x, Math.min(frame.x, work.x + work.width - now.width)),
+            Math.max(work.y, Math.min(frame.y, work.y + work.height - now.height)));
         window.move_resize_frame(false, frame.x, frame.y, frame.width, frame.height);
     }
 
@@ -302,7 +378,17 @@ class Placer {
         const window = actor.meta_window;
         if (window !== this._window)
             return;
+        this._shown = true;
+        if (this._hidden) {
+            actor.opacity = 0;
+            this._hiddenTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HIDDEN_MAX_MS, () => {
+                this._hiddenTimeout = 0;
+                this._guard(() => this._show());
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         this._place();
+        this._showWhenPlaced();
         Main.activateWindow(window);
     }
 }
