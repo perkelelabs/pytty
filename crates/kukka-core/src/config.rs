@@ -39,7 +39,7 @@ pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use profile_choices::ProfileChoices;
 pub use profiles::{PROFILES_DESCRIPTION, ProfileUses, split_profile_key};
-pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
+pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind, PercentOrCount};
 pub use schemes::{
     ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
     color_schemes, create_scheme, delete_scheme, import_itermcolors, import_scheme,

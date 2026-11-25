@@ -338,6 +338,13 @@ fn kind_text(kind: OptionKind) -> String {
         OptionKind::ColorList => "list of colours".into(),
         OptionKind::Table => "table".into(),
         OptionKind::Environment => "table of strings".into(),
+        OptionKind::PercentOrCount { unit } => format!(
+            "percentage, `\"{}%\"` to `\"{}%\"`, or {unit}, {} to {}",
+            super::schema::PERCENTS.start(),
+            super::schema::PERCENTS.end(),
+            super::schema::COUNTS.start(),
+            super::schema::COUNTS.end()
+        ),
     }
 }
 

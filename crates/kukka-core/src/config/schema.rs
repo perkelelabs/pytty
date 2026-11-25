@@ -42,6 +42,138 @@ pub enum OptionKind {
     /// Environment variables: a table of names and values, such as `{ EDITOR = "vim" }`.
     /// Its value is a [`ConfigValue::Table`].
     Environment,
+    /// A share of the screen or a number of `unit` ("rows", "columns"): a percentage text
+    /// such as `"40%"` (a [`ConfigValue::Text`], [`PERCENTS`]) or a whole number such as
+    /// `30` (a [`ConfigValue::Integer`], [`COUNTS`]). See [`PercentOrCount`].
+    PercentOrCount { unit: &'static str },
+}
+
+/// The percentages that an [`OptionKind::PercentOrCount`] value can have.
+pub const PERCENTS: std::ops::RangeInclusive<i64> = 10..=100;
+/// The numbers that an [`OptionKind::PercentOrCount`] value can have.
+pub const COUNTS: std::ops::RangeInclusive<i64> = 1..=1000;
+
+/// A value of [`OptionKind::PercentOrCount`]: `"40%"` in the file is `Percent(40)`, `30` is
+/// `Count(30)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PercentOrCount {
+    /// A share in percent, in [`PERCENTS`].
+    Percent(u8),
+    /// A number of rows or columns, in [`COUNTS`].
+    Count(u16),
+}
+
+impl PercentOrCount {
+    /// Reads a percentage text: `"40%"`.
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        let Some(number) = text.trim().strip_suffix('%') else {
+            return Err(match text.trim().parse::<i64>() {
+                Ok(n) => format!(
+                    "\"{text}\" has no %: write \"{n}%\" for a share of the screen, or {n} without quotes for a number of rows or columns"
+                ),
+                Err(_) => format!(
+                    "\"{text}\" is not a percentage or a number: write a percentage such as \"40%\", or a number of rows or columns such as 30"
+                ),
+            });
+        };
+        let percent: i64 = number.trim().parse().map_err(|_| {
+            format!("\"{text}\" is not a percentage: write a whole number and %, such as \"40%\"")
+        })?;
+        if !PERCENTS.contains(&percent) {
+            return Err(format!(
+                "\"{text}\": a share of the screen is {}% to {}%",
+                PERCENTS.start(),
+                PERCENTS.end()
+            ));
+        }
+        Ok(Self::Percent(percent as u8))
+    }
+
+    /// Reads a number of rows or columns.
+    pub fn from_count(count: i64) -> Result<Self, String> {
+        if !COUNTS.contains(&count) {
+            return Err(format!(
+                "{count}: a number of rows or columns is {} to {}; a share of the screen is a percentage such as \"40%\"",
+                COUNTS.start(),
+                COUNTS.end()
+            ));
+        }
+        Ok(Self::Count(count as u16))
+    }
+
+    /// As the file and the settings windows write it.
+    pub fn to_value(self) -> ConfigValue {
+        match self {
+            Self::Percent(percent) => ConfigValue::Text(format!("{percent}%")),
+            Self::Count(count) => ConfigValue::Integer(i64::from(count)),
+        }
+    }
+
+    /// The value of an option of this kind: a percentage text or a whole number.
+    pub fn from_value(value: &ConfigValue) -> Result<Self, String> {
+        match value {
+            ConfigValue::Text(text) => Self::from_text(text),
+            ConfigValue::Integer(count) => Self::from_count(*count),
+            // Integral and in i64 range, so the cast is exact.
+            ConfigValue::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => {
+                Self::from_count(*f as i64)
+            }
+            ConfigValue::Float(f) => Err(format!("{f} is not a whole number of rows or columns")),
+            other => Err(format!(
+                "expected a percentage such as \"40%\" or a number of rows or columns such as 30, got `{other}`"
+            )),
+        }
+    }
+}
+
+impl Setting for PercentOrCount {
+    /// Each option of this type names its unit in `section!`.
+    const KIND: OptionKind = OptionKind::PercentOrCount { unit: "" };
+    fn to_value(&self) -> ConfigValue {
+        PercentOrCount::to_value(*self)
+    }
+}
+
+impl serde::Serialize for PercentOrCount {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Percent(percent) => serializer.serialize_str(&format!("{percent}%")),
+            Self::Count(count) => serializer.serialize_u16(*count),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PercentOrCount {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = PercentOrCount;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a percentage such as \"40%\" or a number of rows or columns such as 30",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                PercentOrCount::from_text(text).map_err(E::custom)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, count: i64) -> Result<Self::Value, E> {
+                PercentOrCount::from_count(count).map_err(E::custom)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, count: u64) -> Result<Self::Value, E> {
+                PercentOrCount::from_count(i64::try_from(count).unwrap_or(i64::MAX))
+                    .map_err(E::custom)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, f: f64) -> Result<Self::Value, E> {
+                PercentOrCount::from_value(&ConfigValue::Float(f)).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// One allowed value of an [`OptionKind::Choice`].
@@ -546,6 +678,9 @@ pub(crate) fn validate(kind: OptionKind, value: ConfigValue) -> Result<ConfigVal
                 .map(|()| value)
         }
         (OptionKind::Environment, V::Table(pairs)) => check_environment(pairs).map(|()| value),
+        (OptionKind::PercentOrCount { .. }, value) => {
+            PercentOrCount::from_value(value).map(PercentOrCount::to_value)
+        }
         (OptionKind::Table, _) => Err("tables are edited in the config file".into()),
         (OptionKind::Environment, _) => expected("a table of variables"),
         (OptionKind::Bool, _) => expected("true or false"),
@@ -664,6 +799,58 @@ mod tests {
         assert!(validate(OptionKind::Environment, env(&[("A\nB", "x")])).is_err());
         assert!(validate(OptionKind::Environment, env(&[("A", "1"), ("A", "2")])).is_err());
         assert!(validate(OptionKind::Environment, "A=1".into()).is_err());
+    }
+
+    #[test]
+    fn validates_percentages_and_counts() {
+        let kind = OptionKind::PercentOrCount { unit: "rows" };
+        let ok = |value: ConfigValue| validate(kind, value);
+        assert_eq!(ok("40%".into()), Ok("40%".into()));
+        assert_eq!(ok(" 100 % ".into()), Ok("100%".into()));
+        assert_eq!(ok(30.into()), Ok(ConfigValue::Integer(30)));
+        assert_eq!(ok(30.0.into()), Ok(ConfigValue::Integer(30)));
+        assert_eq!(ok(ConfigValue::Unset), Ok(ConfigValue::Unset));
+        for (bad, says) in [
+            (ConfigValue::from("40"), "\"40\" has no %: write \"40%\""),
+            ("abc%".into(), "\"abc%\" is not a percentage"),
+            ("abc".into(), "\"abc\" is not a percentage or a number"),
+            ("150%".into(), "a share of the screen is 10% to 100%"),
+            ("5%".into(), "a share of the screen is 10% to 100%"),
+            ("0%".into(), "a share of the screen is 10% to 100%"),
+            (0.into(), "0: a number of rows or columns is 1 to 1000"),
+            ((-3).into(), "-3: a number of rows or columns is 1 to 1000"),
+            (
+                1001.into(),
+                "1001: a number of rows or columns is 1 to 1000",
+            ),
+            (2.5.into(), "2.5 is not a whole number"),
+            (true.into(), "expected a percentage such as \"40%\""),
+        ] {
+            let err = ok(bad.clone()).unwrap_err();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn reads_percentages_and_counts_from_the_file() {
+        #[derive(Debug, serde::Deserialize)]
+        struct File {
+            size: PercentOrCount,
+        }
+        let read = |text: &str| toml::from_str::<File>(text).map(|f| f.size);
+        assert_eq!(read("size = \"40%\"").unwrap(), PercentOrCount::Percent(40));
+        assert_eq!(read("size = 160").unwrap(), PercentOrCount::Count(160));
+        let err = |text: &str| read(text).unwrap_err().message().to_owned();
+        assert!(err("size = \"40\"").contains("\"40\" has no %"));
+        assert!(err("size = \"abc%\"").contains("is not a percentage"));
+        assert!(err("size = 0").contains("a number of rows or columns is 1 to 1000"));
+        assert!(err("size = -1").contains("a number of rows or columns is 1 to 1000"));
+        assert!(err("size = \"101%\"").contains("10% to 100%"));
+        assert!(err("size = true").contains("a percentage such as \"40%\""));
+        assert_eq!(
+            PercentOrCount::Percent(40).to_value(),
+            ConfigValue::from("40%")
+        );
     }
 
     #[test]

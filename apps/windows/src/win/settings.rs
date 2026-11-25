@@ -13,7 +13,9 @@
 //! comma-separated), shortcut -> a button that records the next key press (Escape cancels,
 //! Backspace turns it off), the 16-colour palette, tables and environment variables -> "Edit
 //! in file". The editor (`links.editor`) -> edit + a button with the installed editors and an
-//! Open dialog. The status line names a hotkey that does not work.
+//! Open dialog. A share of the screen or a number of rows or columns (the height and width of
+//! the hotkey window) -> a number edit + a drop-down of its unit ("%" or "rows"). The status
+//! line names a hotkey that does not work.
 //!
 //! The Profiles page (after Terminal) edits one profile: a drop-down of the profiles with
 //! "New profile", its name (an edit that renames it) with "Delete…", then its fields
@@ -79,6 +81,8 @@ const EDITOR_BUTTON_W: f32 = 160.0;
 const CONTROL_H: f32 = 30.0;
 /// The "Open config file" button of a profile row, right of its drop-down list.
 const OPEN_W: f32 = 120.0;
+/// The unit drop-down ("%", "rows", "columns") right of the number of a percentage-or-count.
+const UNIT_W: f32 = 110.0;
 const STATUS_H: f32 = 28.0;
 
 const ID_NAV: u16 = 10;
@@ -910,6 +914,10 @@ impl Settings {
                         let button = self.px(EDITOR_BUTTON_W);
                         (control_w - button - self.px(6.0), button)
                     }
+                    (OptionKind::PercentOrCount { .. }, Some(_)) => {
+                        let unit = self.px(UNIT_W);
+                        (control_w - unit - self.px(6.0), unit)
+                    }
                     _ => (control_w, 0),
                 };
                 // Combo boxes take their drop-down height as the window height.
@@ -921,13 +929,14 @@ impl Settings {
                 let _ = SetWindowPos(row.control, None, control_x, cy, w, height, flags);
                 if let Some(extra) = row.extra {
                     if extra_w > 0 {
+                        let extra_h = if is_combo(extra) { self.px(300.0) } else { ch };
                         let _ = SetWindowPos(
                             extra,
                             None,
                             control_x + w + self.px(6.0),
                             cy,
                             extra_w,
-                            ch,
+                            extra_h,
                             flags,
                         );
                     } else {
@@ -1085,7 +1094,13 @@ impl Settings {
         let (kind, text, changed, editor) = {
             let rows = self.rows.borrow();
             let Some(row) = rows.get(index) else { return };
-            let text = window_text(row.control);
+            let text = match (row.option.kind, row.extra) {
+                (OptionKind::PercentOrCount { .. }, Some(units)) => settings_model::extent_text(
+                    &window_text(row.control),
+                    combo_selection(units).unwrap_or(0),
+                ),
+                _ => window_text(row.control),
+            };
             (
                 row.option.kind,
                 text.clone(),
@@ -1266,6 +1281,10 @@ impl Settings {
                 }
             }
             (OptionKind::Profile, BN_CLICKED) if is_extra => self.show_profiles(),
+            // Another unit for the number in the edit; nothing with an empty edit.
+            (OptionKind::PercentOrCount { .. }, CBN_SELCHANGE) if is_extra => {
+                self.commit_text(index)
+            }
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
             (OptionKind::Shortcut, BN_CLICKED) => self.start_recording(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
@@ -2127,6 +2146,28 @@ fn make_row(
                 );
                 (edit, Some(updown), Vec::new())
             }
+            // The number, and its unit: "%" or rows (columns).
+            OptionKind::PercentOrCount { .. } => {
+                let number = edit_style | ES_NUMBER as u32;
+                let edit = create(w!("EDIT"), "", number, WS_EX_CLIENTEDGE, id + 2)?;
+                let units = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    units,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                for unit in settings_model::extent_units(&option) {
+                    add_combo_item(units, unit);
+                }
+                (edit, Some(units), Vec::new())
+            }
             OptionKind::Color => {
                 let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
                 let swatch = create(
@@ -2296,6 +2337,23 @@ fn set_control_value(row: &Row) {
                 }
             }
             OptionKind::ColorList | OptionKind::Table | OptionKind::Environment => {}
+            OptionKind::PercentOrCount { .. } => {
+                let (number, unit) = settings_model::extent_shown(&row.option);
+                if let Some(units) = row.extra {
+                    SendMessageW(units, CB_SETCURSEL, Some(WPARAM(unit)), None);
+                }
+                // The default follows other options (the position of the hotkey window).
+                let cue = wide(&settings_model::default_hint(&row.option));
+                SendMessageW(
+                    control,
+                    EM_SETCUEBANNER,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(cue.as_ptr() as isize)),
+                );
+                *row.committed.borrow_mut() = settings_model::extent_text(&number, unit);
+                let number = wide(&number);
+                let _ = SetWindowTextW(control, pcwstr(&number));
+            }
             OptionKind::Shortcut => {
                 let text = wide(&settings_model::shortcut_label(&row.option));
                 let _ = SetWindowTextW(control, pcwstr(&text));

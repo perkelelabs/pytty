@@ -23,6 +23,7 @@ use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
 use super::env_editor::EnvEditor;
+use super::extent_row::ExtentRow;
 use super::list_editor::ListEditor;
 use super::profile_picker::ProfilePicker;
 use super::profiles_page::ProfilesPage;
@@ -226,6 +227,7 @@ pub struct Prefs {
     lists: Vec<Rc<ListEditor>>,
     envs: Vec<Rc<EnvEditor>>,
     profile_pickers: Vec<ProfilePicker>,
+    extents: Vec<Rc<ExtentRow>>,
     editor: Option<Rc<EditorChooser>>,
     schemes_page: SchemesPage,
     profiles_page: ProfilesPage,
@@ -253,15 +255,16 @@ impl Prefs {
             let profiles_page = ProfilesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone(), overridden_colors);
             let shortcuts = ShortcutsPage::new(weak.clone());
-            let (preview, pickers, lists, envs, profile_pickers, editor, search) = add_pages(
-                app,
-                weak,
-                &stack,
-                &schemes_page,
-                &profiles_page,
-                &shortcuts,
-                &overrides,
-            );
+            let (preview, pickers, lists, envs, profile_pickers, extents, editor, search) =
+                add_pages(
+                    app,
+                    weak,
+                    &stack,
+                    &schemes_page,
+                    &profiles_page,
+                    &shortcuts,
+                    &overrides,
+                );
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -466,6 +469,7 @@ impl Prefs {
                 lists,
                 envs,
                 profile_pickers,
+                extents,
                 editor,
                 schemes_page,
                 profiles_page,
@@ -579,6 +583,9 @@ impl Prefs {
         for picker in &self.profile_pickers {
             picker.update();
         }
+        for extent in &self.extents {
+            extent.update();
+        }
         if let Some(editor) = &self.editor {
             editor.update();
         }
@@ -661,6 +668,7 @@ type PageRows = (
     Vec<Rc<ListEditor>>,
     Vec<Rc<EnvEditor>>,
     Vec<ProfilePicker>,
+    Vec<Rc<ExtentRow>>,
     Option<Rc<EditorChooser>>,
     Vec<SearchItem>,
 );
@@ -681,6 +689,7 @@ fn add_pages(
     let mut lists = Vec::new();
     let mut envs = Vec::new();
     let mut profile_pickers = Vec::new();
+    let mut extents = Vec::new();
     let mut editor: Option<Rc<EditorChooser>> = None;
     let mut search = Vec::new();
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
@@ -762,6 +771,12 @@ fn add_pages(
                     let picker = ProfilePicker::new(option, committer(option, weak.clone()));
                     let row = picker.row.clone().upcast();
                     profile_pickers.push(picker);
+                    row
+                }
+                OptionKind::PercentOrCount { .. } => {
+                    let extent = ExtentRow::new(option, committer(option, weak.clone()));
+                    let row = extent.row.clone().upcast();
+                    extents.push(extent);
                     row
                 }
                 OptionKind::Shortcut => shortcuts.hotkey_row(option),
@@ -853,6 +868,7 @@ fn add_pages(
         lists,
         envs,
         profile_pickers,
+        extents,
         editor,
         search,
     )
@@ -1292,15 +1308,16 @@ pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static)
             });
             row.upcast()
         }
-        // Handled by `SchemePicker`, `ListEditor`, `EnvEditor`, `ProfilePicker` and
-        // `ShortcutsPage::hotkey_row`.
+        // Handled by `SchemePicker`, `ListEditor`, `EnvEditor`, `ProfilePicker`, `ExtentRow`
+        // and `ShortcutsPage::hotkey_row`.
         OptionKind::ColorScheme
         | OptionKind::TextList
         | OptionKind::Environment
         | OptionKind::Profile
+        | OptionKind::PercentOrCount { .. }
         | OptionKind::Shortcut => {
             unreachable!(
-                "scheme pickers, list editors, profile pickers and shortcut rows are built separately"
+                "scheme pickers, list editors, profile pickers, extent rows and shortcut rows are built separately"
             )
         }
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()

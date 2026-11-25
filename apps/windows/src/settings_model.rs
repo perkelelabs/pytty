@@ -5,8 +5,8 @@
 use kukka_core::Config;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, ProfileChoices,
-    ProgramError, SchemeInfo,
+    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, PercentOrCount,
+    ProfileChoices, ProgramError, SchemeInfo,
 };
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
@@ -227,8 +227,49 @@ pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
                 .collect(),
         ),
         OptionKind::Bool => ConfigValue::Bool(matches!(text, "true" | "on" | "yes" | "1")),
+        // `30` is a number of rows or columns, `30%` a share of the screen.
+        OptionKind::PercentOrCount { .. } => text
+            .parse()
+            .map_or_else(|_| ConfigValue::Text(text.to_owned()), ConfigValue::Integer),
         _ => ConfigValue::Text(text.to_owned()),
     })
+}
+
+/// The unit drop-down of a percentage-or-count option: "%", then its unit ("rows").
+pub fn extent_units(option: &ConfigOption) -> [&'static str; 2] {
+    match option.kind {
+        OptionKind::PercentOrCount { unit } => ["%", unit],
+        _ => ["%", ""],
+    }
+}
+
+/// What the number field and the unit drop-down (0 "%", 1 the unit) of a percentage-or-count
+/// option show. The field is empty when the option is not set: its cue banner shows the
+/// default, and the drop-down the unit of the default.
+pub fn extent_shown(option: &ConfigOption) -> (String, usize) {
+    let shown = match &option.value {
+        ConfigValue::Unset => &option.default,
+        value => value,
+    };
+    let (number, unit) = match PercentOrCount::from_value(shown) {
+        Ok(PercentOrCount::Percent(percent)) => (percent.to_string(), 0),
+        Ok(PercentOrCount::Count(count)) => (count.to_string(), 1),
+        Err(_) => (String::new(), 0),
+    };
+    match option.value {
+        ConfigValue::Unset => (String::new(), unit),
+        _ => (number, unit),
+    }
+}
+
+/// The text that `parse_text` reads for the number field of a percentage-or-count option
+/// and its unit (0 "%", 1 rows or columns): `30%` or `30`; empty restores the default.
+pub fn extent_text(number: &str, unit: usize) -> String {
+    match (number.trim(), unit) {
+        ("", _) => String::new(),
+        (number, 0) => format!("{number}%"),
+        (number, _) => number.to_owned(),
+    }
 }
 
 /// The program to check before `value` of `option` is written: the first item of a command
@@ -399,6 +440,33 @@ mod tests {
         );
         assert_eq!(value_text(&ConfigValue::Float(1.0)), "1.0");
         assert_eq!(value_text(&ConfigValue::Unset), "");
+    }
+
+    #[test]
+    fn a_percentage_or_count_shows_its_number_and_unit() {
+        let option = |value: ConfigValue| ConfigOption {
+            key: "hotkey.height".into(),
+            section: "hotkey",
+            section_title: "Hotkey Window",
+            title: "Height",
+            help: String::new(),
+            kind: OptionKind::PercentOrCount { unit: "rows" },
+            default: "40%".into(),
+            value,
+        };
+        assert_eq!(
+            extent_shown(&option(ConfigValue::Unset)),
+            (String::new(), 0)
+        );
+        assert_eq!(extent_shown(&option(30.into())), ("30".into(), 1));
+        assert_eq!(extent_shown(&option("60%".into())), ("60".into(), 0));
+        assert_eq!(default_hint(&option(ConfigValue::Unset)), "Default: 40%");
+        assert_eq!(extent_units(&option(ConfigValue::Unset)), ["%", "rows"]);
+        let kind = OptionKind::PercentOrCount { unit: "rows" };
+        let parse = |number, unit| parse_text(kind, &extent_text(number, unit));
+        assert_eq!(parse("30", 1), Ok(ConfigValue::Integer(30)));
+        assert_eq!(parse(" 55 ", 0), Ok("55%".into()));
+        assert_eq!(parse("", 1), Ok(ConfigValue::Unset));
     }
 
     #[test]

@@ -37,6 +37,10 @@ pub enum KukkaOptionKind {
     /// Environment variables: the value is an inline table of strings, such as
     /// `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
     Environment,
+    /// A percentage text such as `"40%"` (10 to 100) or a whole number of `unit` in
+    /// `min..=max`, such as `30`: the height and width of the hotkey window. Added last, so
+    /// the other values keep their numbers.
+    PercentOrCount,
 }
 
 /// One allowed value of a `CHOICE` option. Valid during the callback.
@@ -73,6 +77,8 @@ pub struct KukkaConfigOption {
     pub note: *const c_char,
     /// `PROFILE`: the value names a profile that does not exist (show it as an error).
     pub missing: bool,
+    /// `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; empty otherwise.
+    pub unit: *const c_char,
 }
 
 pub type KukkaConfigOptionCallback =
@@ -94,6 +100,12 @@ fn kind(kind: OptionKind) -> (KukkaOptionKind, f64, f64, &'static [Choice]) {
         OptionKind::ColorList => (KukkaOptionKind::ColorList, 0.0, 0.0, &[]),
         OptionKind::Table => (KukkaOptionKind::Table, 0.0, 0.0, &[]),
         OptionKind::Environment => (KukkaOptionKind::Environment, 0.0, 0.0, &[]),
+        OptionKind::PercentOrCount { .. } => (
+            KukkaOptionKind::PercentOrCount,
+            *config::schema::COUNTS.start() as f64,
+            *config::schema::COUNTS.end() as f64,
+            &[],
+        ),
     }
 }
 
@@ -152,6 +164,10 @@ pub(crate) unsafe fn send_option(
             label: l.as_ptr(),
         })
         .collect();
+    let unit = match option.kind {
+        OptionKind::PercentOrCount { unit } => unit,
+        _ => "",
+    };
     let strings = [
         c_string(&option.key),
         c_string(option.section),
@@ -161,6 +177,7 @@ pub(crate) unsafe fn send_option(
         c_string(&option.default.to_string()),
         c_string(&option.value.to_string()),
         c_string(&note),
+        c_string(unit),
     ];
     let c = KukkaConfigOption {
         key: strings[0].as_ptr(),
@@ -177,6 +194,7 @@ pub(crate) unsafe fn send_option(
         value: strings[6].as_ptr(),
         note: strings[7].as_ptr(),
         missing,
+        unit: strings[8].as_ptr(),
     };
     // SAFETY: guaranteed by the caller.
     unsafe { callback(userdata, &c) };

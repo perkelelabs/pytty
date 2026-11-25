@@ -111,6 +111,12 @@ typedef enum {
    * `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
    */
   KUKKA_OPTION_KIND_ENVIRONMENT,
+  /**
+   * A percentage text such as `"40%"` (10 to 100) or a whole number of `unit` in
+   * `min..=max`, such as `30`: the height and width of the hotkey window. Added last, so
+   * the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_PERCENT_OR_COUNT,
 } KukkaOptionKind;
 
 typedef enum {
@@ -510,6 +516,10 @@ typedef struct {
    * `PROFILE`: the value names a profile that does not exist (show it as an error).
    */
   bool missing;
+  /**
+   * `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; empty otherwise.
+   */
+  const char *unit;
 } KukkaConfigOption;
 
 typedef void (*KukkaConfigOptionCallback)(void *userdata, const KukkaConfigOption *option);

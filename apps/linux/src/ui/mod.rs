@@ -5,6 +5,7 @@ mod color_schemes;
 mod debug;
 mod editor_chooser;
 mod env_editor;
+mod extent_row;
 mod find_panel;
 mod global_find;
 mod gnome_extension;

@@ -681,6 +681,7 @@ pub(crate) mod tests {
             OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
             OptionKind::Environment => ConfigValue::Table(vec![("A".into(), "b c".into())]),
             OptionKind::Table => ConfigValue::Table(vec![("1".into(), "#010203".into())]),
+            OptionKind::PercentOrCount { .. } => ConfigValue::Integer(30),
         }
     }
 
