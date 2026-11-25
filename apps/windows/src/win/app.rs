@@ -92,6 +92,9 @@ pub struct App {
     ipc: RefCell<Option<kukka_ipc::Server>>,
     /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
     closing: RefCell<Vec<WindowId>>,
+    /// The config problems that the banner of each window shows
+    /// (`path:line:column: message`), until a load has none.
+    config_problems: RefCell<Vec<String>>,
 }
 
 impl App {
@@ -119,6 +122,7 @@ impl App {
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
             closing: RefCell::new(Vec::new()),
+            config_problems: RefCell::new(Vec::new()),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -151,9 +155,7 @@ impl App {
             };
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
-        for line in diagnostics {
-            log!("config: {line}");
-        }
+        self.set_config_problems(&diagnostics);
         workspace.set_appearance(theme::system_appearance());
         // Scripting: `kukka <command>` from any terminal talks to us over a named pipe.
         match kukka_ipc::Server::start(&mut workspace) {
@@ -383,6 +385,24 @@ impl App {
         self.live_windows().into_iter().find(|w| w.hwnd() == hwnd)
     }
 
+    /// The config problems that the banners show (`path:line:column: message`).
+    pub fn config_problems(&self) -> Vec<String> {
+        self.config_problems.borrow().clone()
+    }
+
+    /// Log each config problem and show them in the banner of each window (the hotkey window
+    /// too); none removes the banners.
+    fn set_config_problems(&self, problems: &[kukka_core::ConfigDiagnostic]) {
+        let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        for line in &lines {
+            log!("config: {line}");
+        }
+        *self.config_problems.borrow_mut() = lines.clone();
+        for window in self.live_windows() {
+            window.show_config_problems(&lines);
+        }
+    }
+
     fn live_windows(&self) -> Vec<Rc<Window>> {
         self.windows
             .borrow()
@@ -605,9 +625,7 @@ impl App {
             }
             WorkspaceEvent::OpenConfig(path) => open_file(&path),
             WorkspaceEvent::ConfigReloaded { warnings } => {
-                for line in warnings {
-                    log!("config: {line}");
-                }
+                self.set_config_problems(&warnings);
                 self.register_hotkey();
                 for window in self.live_windows() {
                     window.config_changed();
@@ -618,8 +636,9 @@ impl App {
                     settings.config_reloaded();
                 }
             }
+            // The previous config stays in effect; the banner says what is wrong with the file.
             WorkspaceEvent::ConfigFailed(problem) => {
-                log!("config not reloaded: {problem}");
+                self.set_config_problems(std::slice::from_ref(&problem));
                 let settings = self.settings.borrow().clone();
                 if let Some(settings) = settings {
                     settings.config_failed(&problem.to_string());

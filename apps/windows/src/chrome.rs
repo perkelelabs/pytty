@@ -1,12 +1,22 @@
 //! Geometry of the custom title bar: tab strip plus caption buttons, laid out the way
 //! Windows Terminal does it (tabs from the left, a new-tab button, free drag space, then
-//! minimize / maximize / close at the right edge). Pure layout and hit testing; drawing is
-//! in `win::paint`, the Win32 hit-test mapping in `win::frame`.
+//! minimize / maximize / close at the right edge), and below it the config problem banner
+//! while the config has problems. Pure layout and hit testing; drawing is in `win::paint`,
+//! the Win32 hit-test mapping in `win::frame`.
 
 use crate::geometry::{Rect, Scale};
 
 /// Tab strip height in DIPs (Windows Terminal: 40).
 pub const STRIP_HEIGHT: f32 = 40.0;
+/// Config problem banner height in DIPs. As on Linux, it takes its rows from the panes of an
+/// open window and of the hotkey window: the window keeps its size. A new normal window adds
+/// it to the rows of `[window]`.
+pub const BANNER_HEIGHT: f32 = 40.0;
+/// Space at the left and right of the banner and between its parts, in DIPs.
+pub const BANNER_PADDING: f32 = 8.0;
+const BANNER_ICON: f32 = 16.0;
+const BANNER_BUTTON_WIDTH: f32 = 148.0;
+const BANNER_BUTTON_HEIGHT: f32 = 28.0;
 /// Windows 11 caption button size in DIPs.
 pub const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const TAB_TOP: f32 = 8.0;
@@ -40,12 +50,25 @@ pub enum ChromeHit {
     TabClose(usize),
     NewTab,
     Button(CaptionButton),
+    /// The config problem banner outside its button: does nothing.
+    Banner,
+    /// "Open Configuration" in the banner.
+    BannerButton,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabSlot {
     pub rect: Rect,
     pub close: Option<Rect>,
+}
+
+/// The config problem banner: a warning icon, the problem and "Open Configuration".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BannerLayout {
+    pub rect: Rect,
+    pub icon: Rect,
+    pub text: Rect,
+    pub button: Rect,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,6 +78,7 @@ pub struct ChromeLayout {
     pub new_tab: Rect,
     /// Minimize, maximize, close (left to right); empty when the window has no buttons.
     pub buttons: Vec<(CaptionButton, Rect)>,
+    pub banner: Option<BannerLayout>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,13 +91,24 @@ pub struct ChromeParams {
     pub caption_buttons: bool,
     /// Fullscreen hides the strip entirely.
     pub visible: bool,
+    /// The config has problems: the banner shows below the strip, also in fullscreen.
+    pub banner: bool,
 }
 
 impl ChromeLayout {
     pub fn compute(p: &ChromeParams) -> Self {
-        if !p.visible {
-            return Self::default();
+        let mut layout = if p.visible {
+            Self::strip(p)
+        } else {
+            Self::default()
+        };
+        if p.banner {
+            layout.banner = Some(BannerLayout::compute(p.width, layout.strip.h, p.scale));
         }
+        layout
+    }
+
+    fn strip(p: &ChromeParams) -> Self {
         let s = p.scale;
         let strip = Rect::new(0.0, 0.0, p.width, s.px(STRIP_HEIGHT));
 
@@ -133,10 +168,17 @@ impl ChromeLayout {
             tabs,
             new_tab,
             buttons,
+            banner: None,
         }
     }
 
+    /// Where the terminal starts: below the strip and the banner.
     pub fn height(&self) -> f32 {
+        self.strip.h + self.banner.map_or(0.0, |b| b.rect.h)
+    }
+
+    /// The tab strip alone, without the banner below it.
+    pub fn strip_height(&self) -> f32 {
         self.strip.h
     }
 
@@ -162,6 +204,13 @@ impl ChromeLayout {
     /// Hit test in client pixels. Caption buttons span the full strip height (Fitts's law:
     /// the top-right pixel of a maximized window must hit close).
     pub fn hit(&self, x: f32, y: f32) -> ChromeHit {
+        if let Some(banner) = self.banner.filter(|b| b.rect.contains(x, y)) {
+            return if banner.button.contains(x, y) {
+                ChromeHit::BannerButton
+            } else {
+                ChromeHit::Banner
+            };
+        }
         if !self.strip.contains(x, y) {
             return ChromeHit::None;
         }
@@ -185,6 +234,43 @@ impl ChromeLayout {
     }
 }
 
+impl BannerLayout {
+    /// The banner across a window `width` wide, at `top`: the icon and the text from the
+    /// left, the button at the right edge. A narrow window shortens the text first.
+    fn compute(width: f32, top: f32, s: Scale) -> Self {
+        let rect = Rect::new(0.0, top, width, s.px(BANNER_HEIGHT));
+        let pad = s.px(BANNER_PADDING);
+        let button_w = s.px(BANNER_BUTTON_WIDTH).min((width - 2.0 * pad).max(0.0));
+        let button_h = s.px(BANNER_BUTTON_HEIGHT);
+        let button = Rect::new(
+            (width - pad - button_w).max(0.0),
+            top + (rect.h - button_h) / 2.0,
+            button_w,
+            button_h,
+        );
+        let icon = Rect::new(pad, top, s.px(BANNER_ICON), rect.h);
+        let text_x = icon.right() + pad;
+        let text = Rect::new(text_x, top, (button.x - pad - text_x).max(0.0), rect.h);
+        Self {
+            rect,
+            icon,
+            text,
+            button,
+        }
+    }
+}
+
+/// The text of the banner for the config problems (`path:line:column: message`, in order):
+/// the first one and a count of the others, as on Linux, so that very many problems never
+/// make the banner larger. `None` without a problem: no banner.
+pub fn banner_text(problems: &[String]) -> Option<String> {
+    match problems {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first} (and {} more)", rest.len())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +283,7 @@ mod tests {
             selected: 0,
             caption_buttons: true,
             visible: true,
+            banner: false,
         }
     }
 
@@ -272,5 +359,78 @@ mod tests {
         let l = ChromeLayout::compute(&p);
         assert_eq!(l.height(), 0.0);
         assert_eq!(l.hit(10.0, 0.0), ChromeHit::None);
+    }
+
+    fn with_banner(width: f32, tabs: usize) -> ChromeParams {
+        ChromeParams {
+            banner: true,
+            ..params(width, tabs)
+        }
+    }
+
+    #[test]
+    fn the_banner_is_below_the_strip_and_takes_its_height_from_the_terminal() {
+        let l = ChromeLayout::compute(&with_banner(1000.0, 1));
+        let banner = l.banner.unwrap();
+        assert_eq!(banner.rect, Rect::new(0.0, 40.0, 1000.0, BANNER_HEIGHT));
+        assert_eq!(
+            l.height(),
+            40.0 + BANNER_HEIGHT,
+            "the terminal starts below it"
+        );
+        assert_eq!(l.strip_height(), 40.0);
+        let without = ChromeLayout::compute(&params(1000.0, 1));
+        assert_eq!((without.banner, without.height()), (None, 40.0));
+    }
+
+    #[test]
+    fn the_banner_button_opens_the_configuration() {
+        let l = ChromeLayout::compute(&with_banner(1000.0, 1));
+        let banner = l.banner.unwrap();
+        assert_eq!(banner.button.right(), 1000.0 - BANNER_PADDING);
+        assert!(banner.text.x >= banner.icon.right());
+        assert!(banner.text.right() <= banner.button.x);
+        let (x, y) = banner.button.center();
+        assert_eq!(l.hit(x, y), ChromeHit::BannerButton);
+        assert_eq!(l.hit(banner.text.x + 1.0, y), ChromeHit::Banner);
+        assert_eq!(l.hit(10.0, banner.rect.bottom()), ChromeHit::None);
+        assert_eq!(
+            l.hit(l.new_tab.right() + 10.0, 20.0),
+            ChromeHit::Caption,
+            "the strip stays"
+        );
+    }
+
+    #[test]
+    fn the_banner_stays_in_fullscreen_and_in_a_narrow_window() {
+        let mut p = with_banner(1000.0, 1);
+        p.visible = false;
+        let l = ChromeLayout::compute(&p);
+        assert_eq!(l.banner.unwrap().rect.y, 0.0);
+        assert_eq!(l.height(), BANNER_HEIGHT);
+        assert_eq!(l.hit(10.0, 5.0), ChromeHit::Banner);
+
+        let narrow = ChromeLayout::compute(&with_banner(120.0, 1))
+            .banner
+            .unwrap();
+        assert!(narrow.text.w >= 0.0);
+        assert!(narrow.button.x >= 0.0 && narrow.button.right() <= 120.0);
+    }
+
+    #[test]
+    fn the_banner_scales_with_dpi() {
+        let mut p = with_banner(2000.0, 1);
+        p.scale = Scale(1.5);
+        let l = ChromeLayout::compute(&p);
+        assert_eq!(l.banner.unwrap().rect.h, (BANNER_HEIGHT * 1.5).round());
+        assert_eq!(l.height(), 60.0 + (BANNER_HEIGHT * 1.5).round());
+    }
+
+    #[test]
+    fn the_banner_shows_the_first_problem_and_a_count_of_the_rest() {
+        let lines = |n: usize| -> Vec<String> { (1..=n).map(|i| format!("p{i}")).collect() };
+        assert_eq!(banner_text(&lines(0)), None);
+        assert_eq!(banner_text(&lines(1)).as_deref(), Some("p1"));
+        assert_eq!(banner_text(&lines(3)).as_deref(), Some("p1 (and 2 more)"));
     }
 }

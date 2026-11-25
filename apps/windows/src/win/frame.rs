@@ -267,9 +267,12 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
         ChromeHit::Button(CaptionButton::Close) => HTCLOSE,
         ChromeHit::Caption if p.dock.is_some() => HTCLIENT,
         ChromeHit::Caption => HTCAPTION,
-        ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::None => {
-            HTCLIENT
-        }
+        ChromeHit::Tab(_)
+        | ChromeHit::TabClose(_)
+        | ChromeHit::NewTab
+        | ChromeHit::Banner
+        | ChromeHit::BannerButton
+        | ChromeHit::None => HTCLIENT,
     };
     LRESULT(code as isize)
 }

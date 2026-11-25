@@ -25,8 +25,10 @@ link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 Tab strip geometry follows Windows Terminal / WinUI 3 TabView: 40 DIP strip, tabs 80-240 DIP
 wide with an 8 DIP drag gap above them, selected tab merges into the terminal area (rounded top
 corners plus bottom "ears"), separators between unselected tabs, `+` button, then at least
-46 DIP of free drag space before the caption buttons. Layout and hit testing are pure Rust in
-`src/chrome.rs` and unit-tested on any host.
+46 DIP of free drag space before the caption buttons. Below the strip, the config problem
+banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
+problems. Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
+host.
 
 ## Non-client area (the important trick)
 
@@ -110,6 +112,7 @@ tab.
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
+| Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen): a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others (`chrome::banner_text`, as on Linux), and an "Open Configuration" button that runs `open_config`. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while the pane is in view (`Workspace::pane_in_view`: its window has the keyboard focus, its tab is selected and it is the focused pane) if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
@@ -269,10 +272,9 @@ why (``terminal.command: the program `x` is not in PATH (...)``), nothing is wri
 the field keeps the text. A program typed with its arguments in the first item
 (`pwsh -NoLogo`), whose first word is a program, gets how to write it: "Separate the
 program and each argument with a comma: pwsh, -NoLogo" (`settings_model::program_problem`).
-Windows has no config problem banner: config warnings go to the debug log. The status line
-shows the line of a command that cannot start or that ended right after it started (the
-pane runs the default shell, see [config](config.md#commands)) when the window opens and
-after each reload, unless the hotkey has a problem. `ConfigReloaded` refreshes every field
+The status line shows the line of a command that cannot start or that ended right after
+it started (the pane runs the default shell, see [config](config.md#commands)) when the
+window opens and after each reload, unless the hotkey has a problem. `ConfigReloaded` refreshes every field
 except the focused one (a profile drop-down also when focused: a selection can remove its
 "(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the

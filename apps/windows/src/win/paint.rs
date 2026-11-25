@@ -33,6 +33,7 @@ mod glyph {
     pub const ADD: &str = "\u{E710}";
     pub const TAB_CLOSE: &str = "\u{E711}";
     pub const TERMINAL: &str = "\u{E756}";
+    pub const WARNING: &str = "\u{E7BA}";
 }
 
 const TAB_RADIUS: f32 = 8.0;
@@ -46,6 +47,8 @@ pub struct Fonts {
     caption_icons: IDWriteTextFormat,
     small_icons: IDWriteTextFormat,
     tab_icon: IDWriteTextFormat,
+    /// The label of the button of the config problem banner.
+    button: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -78,6 +81,12 @@ impl Fonts {
             tab_icon: f(
                 icons,
                 14.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?,
+            button: f(
+                ui,
+                12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
@@ -229,6 +238,8 @@ pub struct ChromeView<'a> {
     pub palette: &'a Palette,
     /// Per tab: the status dot of its pane that needs the user most (OSC 7501 / 21337).
     pub indicators: &'a [Option<Color>],
+    /// The text of the config problem banner (`chrome::banner_text`).
+    pub banner: Option<&'a str>,
 }
 
 pub fn chrome(
@@ -347,6 +358,26 @@ pub fn chrome(
             CaptionButton::Close => glyph::CLOSE,
         };
         p.text(icon, &fonts.caption_icons, *rect, fg);
+    }
+
+    if let (Some(banner), Some(message)) = (v.layout.banner, v.banner) {
+        p.fill(banner.rect, pal.banner);
+        p.text(
+            glyph::WARNING,
+            &fonts.tab_icon,
+            banner.icon,
+            pal.banner_icon,
+        );
+        p.text(message, &fonts.tab, banner.text, pal.text);
+        let radius = s.px(SMALL_BUTTON_RADIUS);
+        p.fill_rounded(banner.button, radius, pal.banner_button);
+        let state = match (v.pressed, v.hover) {
+            (ChromeHit::BannerButton, _) => pal.button_pressed,
+            (_, ChromeHit::BannerButton) => pal.button_hover,
+            _ => Color::TRANSPARENT,
+        };
+        p.fill_rounded(banner.button, radius, state);
+        p.text("Open Configuration", &fonts.button, banner.button, pal.text);
     }
     Ok(())
 }

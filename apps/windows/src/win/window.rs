@@ -172,6 +172,8 @@ struct State {
     dropdown_hiding: bool,
     /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
     fit_pending: bool,
+    /// The text of the config problem banner (`chrome::banner_text`); `None`: no banner.
+    banner: Option<String>,
 }
 
 impl State {
@@ -210,6 +212,7 @@ impl State {
             selected,
             caption_buttons: kind == WindowKind::Normal,
             visible: self.fullscreen.is_none(),
+            banner: self.banner.is_some(),
         });
     }
 
@@ -320,6 +323,7 @@ impl Window {
                 slide_away: None,
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
+                banner: crate::chrome::banner_text(&app.config_problems()),
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
@@ -567,6 +571,22 @@ impl Window {
 
     /// Font size or font config changed: renderers whose font differs are re-fonted, re-grid.
     pub fn font_changed(&self) {
+        self.sync_panes();
+        self.invalidate();
+    }
+
+    /// Show the config problems (`path:line:column: message`) in the banner below the tab
+    /// strip, or remove it when there are none. The banner takes its rows from the panes.
+    pub fn show_config_problems(&self, problems: &[String]) {
+        let banner = crate::chrome::banner_text(problems);
+        {
+            let mut st = self.state.borrow_mut();
+            if st.banner == banner {
+                return;
+            }
+            st.banner = banner;
+            st.relayout_chrome(self.kind);
+        }
         self.sync_panes();
         self.invalidate();
     }
@@ -1142,6 +1162,7 @@ impl Window {
                 maximized: st.maximized,
                 palette: &palette,
                 indicators: &indicators,
+                banner: st.banner.as_deref(),
             };
             gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| {
                 paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view)
@@ -1989,7 +2010,7 @@ impl Window {
                     }
                     return;
                 }
-                ChromeHit::TabClose(_) | ChromeHit::NewTab => {
+                ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::BannerButton => {
                     self.state.borrow_mut().pressed = hit;
                     self.invalidate();
                     return;
@@ -2090,6 +2111,10 @@ impl Window {
                     return self.close_tab(a);
                 }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::BannerButton, ChromeHit::BannerButton) => {
+                    self.invalidate();
+                    return self.perform("open_config", None);
+                }
                 (ChromeHit::None, _) => {}
                 _ => return self.invalidate(),
             }
@@ -2120,6 +2145,7 @@ impl Window {
         let hit = self.state.borrow().chrome.hit(x, y);
         self.set_hover(match hit {
             ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
+            ChromeHit::BannerButton => hit,
             _ => ChromeHit::None,
         });
         if hit != ChromeHit::None {
@@ -2235,7 +2261,7 @@ impl Window {
         }
         let (target, current) = {
             let st = self.state.borrow();
-            let strip = st.chrome.height();
+            let strip = st.chrome.strip_height();
             let near_strip = y >= -strip && y < 2.0 * strip;
             let current = st
                 .snapshot
