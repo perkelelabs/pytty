@@ -188,6 +188,15 @@ fn fields() -> Vec<Field> {
     fields
 }
 
+/// The kind of field `field` of a profile (`font_size`, `colors.background`), and whether a
+/// general option applies when the profile does not set it.
+pub(super) fn field_kind(field: &str) -> Option<(OptionKind, bool)> {
+    fields()
+        .into_iter()
+        .find(|f| f.key == field)
+        .map(|f| (f.kind, f.general.is_some()))
+}
+
 /// The values that `profile` sets, by field key.
 fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
     let Profile {

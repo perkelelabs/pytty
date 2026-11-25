@@ -181,9 +181,11 @@ impl Workspace {
         self.report_config_warnings();
     }
 
-    /// The config's warnings and the problems of its commands, one line for each command.
+    /// Why the last load of the file failed (until a load succeeds), the config's warnings
+    /// and the problems of its commands, one line for each command.
     pub(super) fn config_warnings(&self) -> Vec<ConfigDiagnostic> {
-        let mut warnings = self.config.diagnostics(self.platform);
+        let mut warnings: Vec<ConfigDiagnostic> = self.config_failure.iter().cloned().collect();
+        warnings.extend(self.config.diagnostics(self.platform));
         let problems = &self.command_problems;
         let failed = problems
             .failed

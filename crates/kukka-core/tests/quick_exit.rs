@@ -408,3 +408,37 @@ fn a_pane_that_starts_again_keeps_its_place_in_the_broadcast_group() {
     );
     assert_eq!(h.ws.broadcast_source(), Some(again));
 }
+
+/// A reload that fails keeps its problem in the banner: a new warning (a command that ends at
+/// once) comes with it, not in its place, until a load succeeds.
+#[test]
+fn the_problem_of_a_failed_reload_stays_with_later_warnings() {
+    let dir = temp_dir("failed");
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "[terminal]\ncommand = [\"/bin/sh\", \"echo toinen\"]\n",
+    )
+    .unwrap();
+    let mut h = Harness::load(&path);
+    std::fs::write(&path, "[terminal\n").unwrap();
+    assert!(h.ws.reload_config());
+    let failed =
+        h.ws.poll_events()
+            .into_iter()
+            .find_map(|event| match event {
+                WorkspaceEvent::ConfigFailed(problem) => Some(problem),
+                _ => None,
+            });
+    let failed = failed.expect("the reload fails");
+
+    h.ws.open_window(None).unwrap();
+    let warnings = h.wait_for_warnings(|w| ended_at_once(w).is_some());
+    assert_eq!(warnings.first(), Some(&failed), "{warnings:?}");
+
+    std::fs::write(&path, "[terminal]\ncommand = [\"/bin/sh\", \"-i\"]\n").unwrap();
+    assert!(h.ws.reload_config());
+    let warnings = h.wait_for_warnings(|_| true);
+    assert!(!warnings.contains(&failed), "{warnings:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

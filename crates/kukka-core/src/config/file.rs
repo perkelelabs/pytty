@@ -64,9 +64,10 @@ impl ConfigFile {
     /// `profiles.work.cwd`...) in the file, keeping its comments and
     /// formatting; [`ConfigValue::Unset`] removes the key, restoring the default. A missing
     /// file is created from the commented template first. The value is checked against the
-    /// schema (a colour scheme or a profile that it names must exist) and the whole file must
-    /// still load; nothing is written otherwise. Returns the new config; apply it directly,
-    /// the watcher will not report this write.
+    /// schema (a colour scheme or a profile that it names must exist); nothing is written
+    /// otherwise. The entries that kukka skips ([`Config::load_problems`]) stay as they are,
+    /// but for the entry of `key`: the new value replaces it. Returns the new config; apply
+    /// it directly, the watcher will not report this write.
     pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
         if let Some((profile, field)) = super::profiles::split_profile_key(key) {
             return self.set_profile_field(key, &profile, &field, value.into());
@@ -94,7 +95,8 @@ impl ConfigFile {
     }
 
     /// Change entries of `[keybindings]` (see [`crate::shortcuts`]) like [`ConfigFile::set`]
-    /// changes an option: comments and formatting stay, and the whole file must still load.
+    /// changes an option: comments and formatting stay, and so do the entries that kukka
+    /// skips.
     /// A set entry goes to the end of the table (a later entry is shown first), below the
     /// comments that end the table, and keeps the comment after its value.
     pub fn set_keybindings(&self, edits: &[KeybindingEdit]) -> Result<Config, ConfigError> {
@@ -140,7 +142,7 @@ impl ConfigFile {
     }
 
     /// Read the file (the template when it is missing), change it with `change`, check that
-    /// it loads, and write it.
+    /// it loads, and write it. A file with a syntax error is never written.
     pub(super) fn edit_document(
         &self,
         change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError>,
@@ -163,8 +165,8 @@ impl ConfigFile {
         Ok(config)
     }
 
-    /// Replace the whole file with `text`, which must load; written atomically, and the
-    /// watcher skips it like [`ConfigFile::set`]. Returns the new config.
+    /// Replace the whole file with `text`, which must load (have no syntax error); written
+    /// atomically, and the watcher skips it like [`ConfigFile::set`]. Returns the new config.
     pub fn write_text(&self, text: &str) -> Result<Config, ConfigError> {
         let config = self.parse(Some(text))?;
         let mut seen = self.seen.lock();
@@ -604,6 +606,59 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A settings window can write while the file has entries that kukka skips: the write
+    /// keeps them. A valid value or a reset of a faulty entry removes its problem; an
+    /// invalid value is still refused.
+    #[test]
+    fn writes_work_while_the_file_has_skipped_entries() {
+        let dir = temp_dir("set-skipped");
+        let path = dir.join("config.toml");
+        let text = "[hotkey]\nsize = 40\n\n[font]\nsize = \"big\"\n\n[window]\ncolumns = 5\n";
+        std::fs::write(&path, text).unwrap();
+        let file = ConfigFile::new(path.clone());
+        let keys = |config: &Config| -> Vec<String> {
+            config
+                .load_problems()
+                .iter()
+                .filter_map(|p| p.key.clone())
+                .collect()
+        };
+        assert_eq!(
+            keys(&file.load().unwrap()),
+            ["hotkey.size", "font.size", "window.columns"]
+        );
+
+        let config = file.set("window.rows", 40).unwrap();
+        assert_eq!(config.window.rows, 40);
+        assert_eq!(
+            keys(&config),
+            ["hotkey.size", "font.size", "window.columns"]
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written,
+            text.replace("columns = 5\n", "columns = 5\nrows = 40\n"),
+            "the faulty entries stay as the user wrote them"
+        );
+
+        assert!(matches!(
+            file.set("font.size", 200),
+            Err(ConfigError::Invalid { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+        let config = file.set("font.size", 14).unwrap();
+        assert_eq!(config.font.size, 14.0);
+        assert_eq!(keys(&config), ["hotkey.size", "window.columns"]);
+        let config = file.set("window.columns", ConfigValue::Unset).unwrap();
+        assert_eq!(keys(&config), ["hotkey.size"], "the reset arrow");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[hotkey]\nsize = 40\n\n[font]\nsize = 14.0\n\n[window]\nrows = 40\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn profile_options_take_only_existing_profiles() {
         let dir = temp_dir("set-profile");
@@ -733,17 +788,21 @@ pub(crate) mod tests {
             (size - 20.0).abs() < f32::EPSILON,
             "got {size}, not our own write"
         );
-        // A broken save is reported with its location; fixing it reloads. (Saved by rename:
-        // a plain write can be seen half done, as an empty file.)
+        // A save with a syntax error is reported with its location; fixing it reloads.
+        // (Saved by rename: a plain write can be seen half done, as an empty file.)
         let save = |text: &str| {
             std::fs::write(&tmp, text).unwrap();
             std::fs::rename(&tmp, &path).unwrap();
         };
-        save("[font]\nsize = \"big\"\n");
+        save("[font]\nsize = 20\n[window\n");
         let Err(ConfigError::Parse(d)) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
             panic!("expected a parse error");
         };
-        assert_eq!(d.line, Some(2));
+        assert_eq!(d.line, Some(3));
+        // A value of the wrong type is skipped: the file loads with the default font size.
+        save("[font]\nsize = \"big\"\n");
+        let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(size, Config::default().font.size);
         save("[font]\nsize = 20\n");
         let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         assert!((size - 20.0).abs() < f32::EPSILON);

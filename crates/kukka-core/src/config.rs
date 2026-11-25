@@ -8,6 +8,7 @@
 //! it belongs in [`Config::state_dir`].
 
 mod auto;
+mod check;
 mod command;
 mod diagnostic;
 pub(crate) mod file;
@@ -538,6 +539,11 @@ struct Source {
     links: OnceLock<link_rules::CompiledLinks>,
     /// Triggers, compiled on first use.
     triggers: OnceLock<triggers::CompiledTriggers>,
+    /// The entries that kukka skipped, in file order.
+    problems: Vec<ConfigDiagnostic>,
+    /// The items that went from each list of tables: the path of the list and their
+    /// indexes in the file.
+    skipped_items: Vec<(Vec<String>, Vec<usize>)>,
 }
 
 /// The keys of the `[keybindings]` table of `text`, in file order.
@@ -581,7 +587,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// The file does not parse or has wrong keys or types; the location is in the diagnostic.
+    /// The file has a TOML syntax error; the location is in the diagnostic. Wrong keys and
+    /// values are no error: kukka skips them ([`Config::load_problems`]).
     #[error("{0}")]
     Parse(ConfigDiagnostic),
     /// `set_config` was given an unknown key or a value the option does not allow.
@@ -665,13 +672,20 @@ impl Config {
     }
 
     /// Parse config text read from `path`; scheme names also resolve to files in its
-    /// `themes/` directory.
+    /// `themes/` directory. Only a TOML syntax error fails: kukka skips each other entry that
+    /// it cannot use, and [`Config::load_problems`] says where and why (ADR 0004).
     pub fn parse(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut config: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
-            ConfigError::Parse(
-                ConfigDiagnostic::at_span(err.message(), text, err.span()).in_file(path),
-            )
-        })?;
+        let (mut config, skips) =
+            check::read(text).map_err(|problem| ConfigError::Parse(problem.in_file(path)))?;
+        let mut problems: Vec<ConfigDiagnostic> = skips
+            .entries
+            .iter()
+            .map(|skipped| {
+                let keys: Vec<&str> = skipped.keys.iter().map(String::as_str).collect();
+                ConfigDiagnostic::at_key(&skipped.message, Some(text), &keys).in_file(path)
+            })
+            .collect();
+        problems.sort_by_key(|problem| (problem.line, problem.column));
         let themes_dir = path.map(Self::themes_dir);
         let mut schemes = BTreeMap::new();
         for name in config.scheme_names() {
@@ -686,8 +700,17 @@ impl Config {
             rules: OnceLock::new(),
             links: OnceLock::new(),
             triggers: OnceLock::new(),
+            problems,
+            skipped_items: skips.items,
         };
         Ok(config)
+    }
+
+    /// The entries of the file that kukka skipped (unknown keys and sections, values of the
+    /// wrong type or out of their range), in file order. [`Config::diagnostics`] has them
+    /// first.
+    pub fn load_problems(&self) -> &[ConfigDiagnostic] {
+        &self.source.problems
     }
 
     /// Load a file; a missing file is the default config.
@@ -830,8 +853,9 @@ impl Config {
         self.options().into_iter().find(|o| o.key == key)
     }
 
-    /// True when the config file sets the option at dotted `key`, also to its default value.
-    /// [`Config::options`] gives the value in effect, which is the same for both.
+    /// True when the config file sets the option at dotted `key`, also to its default value
+    /// or to a value that kukka skips ([`Config::load_problems`]). [`Config::options`] gives
+    /// the value in effect, which is the default for the last two.
     pub fn is_set(&self, key: &str) -> bool {
         let Some(doc) = self
             .source
@@ -841,8 +865,11 @@ impl Config {
         else {
             return false;
         };
+        let Ok(keys) = toml_edit::Key::parse(key) else {
+            return false;
+        };
         let mut item = doc.as_item();
-        for name in key.split('.') {
+        for name in keys.iter().map(toml_edit::Key::get) {
             match item.get(name) {
                 Some(next) => item = next,
                 None => return false,
@@ -1078,10 +1105,12 @@ impl Config {
         entries
     }
 
-    /// Everything wrong with this config that did not stop it from loading: unknown
-    /// shortcuts and actions, invalid colours, missing schemes and profiles, secrets.
+    /// Everything wrong with this config that did not stop it from loading: first the
+    /// entries that kukka skipped ([`Config::load_problems`]), then unknown shortcuts and
+    /// actions, invalid colours, missing schemes and profiles, secrets.
     pub fn diagnostics(&self, platform: Platform) -> Vec<ConfigDiagnostic> {
-        let mut out = self.keybindings(platform).1;
+        let mut out = self.source.problems.clone();
+        out.extend(self.keybindings(platform).1);
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
         out.extend(self.trigger_diagnostics());
@@ -1153,8 +1182,31 @@ impl Config {
 
     /// A problem with the entry at `keys`, located in the source text when there is one.
     fn diagnostic(&self, keys: &[&str], message: impl Into<String>) -> ConfigDiagnostic {
-        ConfigDiagnostic::at_key(message, self.source.text.as_deref(), keys)
+        let keys = self.file_keys(keys);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        ConfigDiagnostic::at_key(message, self.source.text.as_deref(), &keys)
             .in_file(self.source.path.as_deref())
+    }
+
+    /// `keys` of this config as keys of its file: an index into a list of tables counts the
+    /// items that kukka skipped there too.
+    fn file_keys(&self, keys: &[&str]) -> Vec<String> {
+        let mut keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+        for (list, skipped) in &self.source.skipped_items {
+            let n = list.len();
+            if keys.len() > n
+                && keys[..n] == list[..]
+                && let Ok(mut index) = keys[n].parse::<usize>()
+            {
+                for skipped in skipped {
+                    if *skipped <= index {
+                        index += 1;
+                    }
+                }
+                keys[n] = index.to_string();
+            }
+        }
+        keys
     }
 
     /// Everything a new session needs, for `profile` (or the default profile) at `size`.

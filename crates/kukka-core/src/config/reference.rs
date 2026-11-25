@@ -50,9 +50,8 @@ const INTRO: &str = "# Configuration reference
      `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
 
 kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
-is reloaded when saved; a broken file keeps the previous configuration in effect and is
-reported with its line and column. Settings windows edit the same file through the core,
-keeping your comments and formatting.
+is reloaded when saved. Settings windows edit the same file through the core, keeping your
+comments and formatting.
 
 | Platform | Config file | Colour schemes | State (never in the config) |
 |---|---|---|---|
@@ -67,8 +66,18 @@ of the Flatpak app, not the config.
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
-Unknown keys are errors, so typos never pass silently. Invalid colours, shortcuts, scheme
-and profile names are warnings: the entry is skipped and the rest applies.
+kukka skips an entry that it cannot use and applies the rest of the file: an unknown key or
+section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
+scheme or profile name. A skipped option has its default value (in a profile: the general
+setting), also after a reload when the file had a good value for it before. An item of
+`[[triggers]]`, `[[links.rules]]` or the `when` rules of a profile with a fault is skipped as
+a whole. A banner at the top of each terminal window shows the problems with their lines and
+columns until the file has none, so typos never pass silently; `kukka doctor` lists each
+one. Only a TOML syntax error (an unclosed quote or bracket, a key two times) stops the
+whole file: at start kukka uses the defaults, and after a change the previous settings stay
+in effect. The settings window can change options while the file has problems. A change
+keeps the skipped entries of the other options as they are; the new value or the reset of
+an option replaces the skipped entries in it.
 ";
 
 const OUTRO: &str = "## Commands

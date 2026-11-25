@@ -105,15 +105,18 @@ pub enum WorkspaceEvent {
     /// not). With `links.editor` set, the pane's [`Event::OpenFile`] comes instead.
     OpenConfig(PathBuf),
     /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
-    /// their line and column. Clear a config problem banner when this has none. Also sent
-    /// without a reload when the warnings change: the check of the programs of
-    /// `terminal.command` and the profiles' commands finished, or a pane could not start its
-    /// command (it runs the login shell instead).
+    /// their line and column: first the entries that kukka skipped (unknown keys, values of
+    /// the wrong type or out of range; their defaults apply), then the others. Clear a
+    /// config problem banner when this has none. Also sent without a reload when the
+    /// warnings change: the check of the programs of `terminal.command` and the profiles'
+    /// commands finished, or a pane could not start its command (it runs the login shell
+    /// instead). After a `ConfigFailed`, the problem of the file stays first in `warnings`
+    /// until a load succeeds.
     ConfigReloaded {
         warnings: Vec<ConfigDiagnostic>,
     },
-    /// The config file failed to load (with the line and column of the problem); the
-    /// previous config stays in effect.
+    /// The config file failed to load: it has a TOML syntax error (with its line and
+    /// column) or cannot be read. The previous config stays in effect.
     ConfigFailed(ConfigDiagnostic),
     /// The user asked to quit.
     Quit,
@@ -389,6 +392,9 @@ pub struct Workspace {
     /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
     broadcast_source: Option<PaneId>,
     command_problems: command_check::CommandProblems,
+    /// Why the last load of the config file failed, until a load succeeds: the first line
+    /// of the config warnings.
+    config_failure: Option<ConfigDiagnostic>,
     /// A program that ends sooner than this after its start ended at once
     /// ([`ended::QUICK_EXIT`]; tests change it).
     quick_exit: std::time::Duration,
@@ -428,6 +434,7 @@ impl Workspace {
             broadcast_all: false,
             broadcast_source: None,
             command_problems: Default::default(),
+            config_failure: None,
             quick_exit: ended::QUICK_EXIT,
         };
         workspace.set_reported_warnings(&warnings);
@@ -436,23 +443,26 @@ impl Workspace {
     }
 
     /// Load the config file (at `path`, or the platform location) and reload it whenever
-    /// it changes. A broken file falls back to the defaults; problems are returned.
+    /// it changes. The entries that kukka cannot use are skipped; a file with a syntax error
+    /// falls back to the defaults. Problems are returned.
     pub fn load(path: Option<PathBuf>, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
         let file = path
             .map(ConfigFile::new)
             .or_else(ConfigFile::at_default_path);
-        let mut diagnostics = Vec::new();
+        let mut failure = None;
         let config = file
             .as_ref()
             .map(ConfigFile::load)
             .transpose()
             .unwrap_or_else(|err| {
-                diagnostics.push(err.diagnostic());
+                failure = Some(err.diagnostic());
                 None
             })
             .unwrap_or_default();
-        let (mut workspace, warnings) = Self::new(config, notifier);
-        diagnostics.extend(warnings);
+        let (mut workspace, _) = Self::new(config, notifier);
+        workspace.config_failure = failure;
+        let mut diagnostics = workspace.config_warnings();
+        workspace.set_reported_warnings(&diagnostics);
         if let Some(file) = file {
             let reloaded = workspace.reloaded.clone();
             let notifier = workspace.notifier.clone();
@@ -2214,6 +2224,7 @@ impl Workspace {
         match result {
             Ok(config) => {
                 let old = std::mem::replace(&mut self.config, config);
+                self.config_failure = None;
                 let old_size = old.font.size;
                 self.follow_hotkey_profile(old.hotkey.profile.as_deref());
                 self.bindings = self.config.keybindings(self.platform).0;
@@ -2275,7 +2286,13 @@ impl Workspace {
                 }
                 self.push_config_warnings(warnings);
             }
-            Err(err) => self.push(WorkspaceEvent::ConfigFailed(err.diagnostic())),
+            Err(err) => {
+                let failure = err.diagnostic();
+                self.config_failure = Some(failure.clone());
+                let warnings = self.config_warnings();
+                self.set_reported_warnings(&warnings);
+                self.push(WorkspaceEvent::ConfigFailed(failure));
+            }
         }
     }
 }
@@ -3062,6 +3079,44 @@ mod tests {
                 .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. })),
             "{events:?}"
         );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reload applies the file without its faulty entries: a skipped entry gets its
+    /// default, also when the previous file had a good value for it.
+    #[test]
+    fn a_reload_applies_the_rest_of_a_file_with_a_faulty_entry() {
+        let dir = std::env::temp_dir().join(format!("kukka-reload-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[window]\ncolumns = 120\n[font]\nsize = 15\n").unwrap();
+        let (mut ws, problems) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(ws.config().window.columns, 120);
+
+        std::fs::write(
+            &path,
+            "[window]\ncolumns = \"wide\"\nrows = 40\n[font]\nsize = 16\n[hotkey]\nsize = 40\n",
+        )
+        .unwrap();
+        assert!(ws.reload_config());
+
+        let config = ws.config();
+        assert_eq!(config.window.columns, Config::default().window.columns);
+        assert_eq!(config.window.rows, 40);
+        assert_eq!(config.font.size, 16.0);
+        let warnings = ws.poll_events().into_iter().find_map(|event| match event {
+            WorkspaceEvent::ConfigReloaded { warnings } => Some(warnings),
+            _ => None,
+        });
+        let keys: Vec<_> = warnings
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["window.columns", "hotkey.size"]);
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }

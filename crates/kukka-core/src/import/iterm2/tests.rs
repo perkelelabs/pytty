@@ -208,6 +208,21 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An entry of the user's file that kukka skips does not stop an import, and stays.
+#[test]
+fn keeps_an_entry_that_kukka_skips() {
+    let dir = temp_dir("skipped");
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "[hotkey]\nsize = 40\n").unwrap();
+    let plan = plan(&binary_sources(&dir), &config_path).unwrap();
+    assert!(
+        plan.new_text.contains("[hotkey]\nsize = 40\n"),
+        "{}",
+        plan.new_text
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn nothing_to_import() {
     let dir = temp_dir("empty");

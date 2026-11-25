@@ -8,11 +8,11 @@
 # gets 10 columns less. A second tab keeps the size of the window. The find panel (an
 # overlay) adds no height, also while a larger font (zoom) makes the window larger with
 # the same rows and columns, at the centre of its edge. The old key of one size is an
-# unknown key: the config does not load, and the window has the defaults. Checks print
+# unknown key: kukka skips it, and the window has the default size. Checks print
 # "hotkey-size-x11-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nsize = 50\n' > ~/.config/kukka/config.toml
 do reload_config
-config-problem old-key unknown field `size`
+config-problem old-key unknown setting `size` in [hotkey]
 exec xdotool key ctrl+grave
 expect-windows 2
 expect-quick old-key-shown shown
