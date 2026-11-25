@@ -2,13 +2,15 @@
 # A screenshot preset against GNOME Shell 46 (Ubuntu 24.04), as COMPOSITOR=gnome runs it
 # against the GNOME Shell of Fedora:
 #   scripts/gnome46.sh <preset>   -> build/linux/<preset>.png; the log of GNOME Shell goes
-#                                    to build/linux/<preset>-gnome46.log
+#                                    to build/linux/<preset>-gnome46.log; <preset>.steps2
+#                                    runs in a second launch of kukka, as for COMPOSITOR=gnome
 # GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
 # for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
 # session bus and the log (a runtime directory), and the dconf database and the extension
 # directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off and KUKKA_MONITORS as for
 # COMPOSITOR=gnome.
-# (timeout fails as PID 1 of a container: a shell runs it.)
+# (timeout fails as PID 1 of a container: a shell runs it, and its last command is `exit`, as
+# bash runs the last command of `bash -c` in its own process.)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,8 +46,12 @@ main() {
         -e COMPOSITOR=gnome -e XDG_CURRENT_DESKTOP=GNOME -e GTK_A11Y=none -e VK_DRIVER_FILES="$lvp" \
         -e ADW_DEBUG_COLOR_SCHEME=prefer-dark -e WAYLAND_DEBUG -e KUKKA_LOG \
         -e KUKKA_DEBUG_SCRIPT="$(cat "$preset")" -e KUKKA_SCREENSHOT="/src/build/linux/$name.png" \
+        -e KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2" 2>/dev/null)" \
         -w /src kukka-linux-gnome:dev \
-        bash -c 'timeout 120 /target/debug/kukka-linux; exit $?'
+        bash -c 'timeout 120 /target/debug/kukka-linux || exit $?
+            [[ -z "$KUKKA_DEBUG_SCRIPT2" ]] || KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" \
+                KUKKA_SCREENSHOT="${KUKKA_SCREENSHOT%.png}-relaunch.png" timeout 120 /target/debug/kukka-linux
+            exit $?'
     cp "$run/compositor.log" "$ROOT/build/linux/$name-gnome46.log"
 }
 

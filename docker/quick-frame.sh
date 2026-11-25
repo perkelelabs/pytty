@@ -24,6 +24,14 @@
 #                                           frame: <look> close=<animated|instant> (<ms>
 #                                           ms)", <look>: "opacity=<0-255> scale=<x>x<y>
 #                                           <frame>"
+#   quick-frame.sh --watch-frames           GNOME: records each frame of each new kukka window
+#   quick-frame.sh --frames <stem> <name> <monitor> [<pattern>]
+#                                           GNOME: "<stem>-check <name>: ok|FAIL": ok when
+#                                           the newest kukka window showed in frames, in no
+#                                           frame on a monitor other than <monitor> (its
+#                                           index), and the summary of kukkaFrames
+#                                           (gnome-shell-test.js) matches the bash pattern;
+#                                           then "<stem>-frames <name>: <each frame>"
 # The frame is "x,y wxh", then on GNOME " fullscreen" for a full-screen window, on X11
 # " skip-taskbar" and " all-desktops" for those window manager hints.
 set -uo pipefail
@@ -86,6 +94,26 @@ fi
 
 if [[ "$1" == --watch-effects ]]; then
     shell_eval "kukkaWatchEffects()" > /dev/null
+    exit
+fi
+if [[ "$1" == --watch-frames ]]; then
+    shell_eval "kukkaWatchFrames()" > /dev/null
+    exit
+fi
+unquote() { sed -E "s/^\(true, '\"?//; s/\"?'\)$//"; }
+if [[ "$1" == --frames ]]; then
+    for _ in $(seq 30); do
+        summary=$(shell_eval "kukkaFrames($4)" | unquote)
+        [[ "$summary" != pending ]] && break
+        sleep 0.1
+    done
+    # shellcheck disable=SC2053 # the expected summary is a pattern
+    if [[ "$summary" == shown=[1-9]*' wrong=0 '* && "$summary" == ${5:-*} ]]; then
+        echo "$2-check $3: ok ($summary)"
+    else
+        echo "$2-check $3: FAIL ($summary, expected no frame off monitor $4 and ${5:-*})"
+    fi
+    echo "$2-frames $3: $(shell_eval 'kukkaFrameLog()' | unquote)"
     exit
 fi
 
