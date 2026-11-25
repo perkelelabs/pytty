@@ -1,0 +1,55 @@
+# A desktop notification of a pane goes away when the pane comes into view: COMPOSITOR=gnome
+# (GNOME Shell 50; `just screenshot-gnome46 notifications` for GNOME Shell 46). The shell is
+# the notification service, and docker/notifications.sh counts kukka's notifications in its
+# list (the list that the dock counts). A pane in a tab that is not selected posts two (OSC 9
+# and OSC 777): to select the tab removes both. A click on one of them shows its pane and
+# removes both, with no new window. A pane that closes removes its notifications. The hidden
+# hotkey window posts two (OSC 9 and a bell): to show it removes both.
+# notifications.steps2 checks that kukka leaves none when it quits (SIGTERM).
+# Checks print "notifications-check <name>: ok|FAIL".
+exec /src/docker/notifications.sh --install
+exec printf 'sleep 2\nprintf "\\033]9;first\\007"\nprintf "\\033]777;notify;second;from a tab\\007"\n' > /tmp/notify-twice.sh
+exec printf 'sleep 3\nprintf "\\033]9;from the hotkey window\\007"\nprintf "\\007"\n' > /tmp/notify-hotkey.sh
+exec /src/docker/quick-frame.sh --main 'Main.activateWindow(w)'
+type echo tab-one\n
+expect tab-one
+# The tab is not selected: two notifications. To select it removes both.
+type sh /tmp/notify-twice.sh\n
+do new_tab
+exec /src/docker/notifications.sh notifications background-tab 2
+exec /src/docker/notifications.sh --show-list; sleep 1; /src/docker/quick-frame.sh --shot /src/build/linux/notifications-list.png; /src/docker/notifications.sh --hide-list
+exec /src/docker/quick-frame.sh --main 'Main.activateWindow(w)'
+do select_tab:1
+exec /src/docker/notifications.sh notifications tab-selected 0
+# A click on a notification shows its pane: its tab is selected, no window opens, and both
+# notifications go.
+type sh /tmp/notify-twice.sh\n
+do next_tab
+exec /src/docker/notifications.sh notifications before-click 2
+exec /src/docker/notifications.sh --click
+exec /src/docker/notifications.sh notifications clicked 0
+check-text clicked-tab tab-one
+check-window clicked-windows windows=1 tabs=2 panes=2 size=912x598
+# A pane that closes removes its notifications.
+do new_tab
+type sh /tmp/notify-twice.sh; sleep 2; exit\n
+do previous_tab
+exec /src/docker/notifications.sh notifications closing-tab 2
+exec sleep 3; /src/docker/notifications.sh notifications closed-tab 0
+# The hotkey window: hidden, its pane posts two; to show it removes both.
+gaction app.toggle-quick-terminal
+expect-windows 2
+exec sleep 0.5; /src/docker/quick-frame.sh --activate
+expect-quick shown shown
+exec printf 'sh /tmp/notify-hotkey.sh\n' | /target/debug/kukka-linux send-text
+gaction app.toggle-quick-terminal
+expect-quick hidden hidden
+exec /src/docker/notifications.sh notifications hotkey-hidden 2
+gaction app.toggle-quick-terminal
+exec sleep 0.5; /src/docker/quick-frame.sh --activate
+expect-quick hotkey-again shown
+exec /src/docker/notifications.sh notifications hotkey-shown 0
+# Quit with two notifications on the desktop (notifications.steps2 counts them after).
+type sh /tmp/notify-twice.sh\n
+exec /src/docker/notifications.sh notifications before-quit 2
+sigterm
