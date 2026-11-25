@@ -3,6 +3,7 @@
 // and take screenshots, no notification banners cover the windows, and a virtual keyboard
 // and pointer give windows the keyboard focus (GTK's "active" state) and a pointer position.
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -19,6 +20,29 @@ export function init() {
         devices[1].notify_absolute_motion(GLib.get_monotonic_time(), x, y);
     globalThis.kukkaWatchEffects = watchEffects;
     globalThis.kukkaWatchFrames = watchFrames;
+    globalThis.kukkaPrimary = setPrimary;
+}
+
+// For Eval: kukkaPrimary(index) makes monitor `index` the primary monitor and keeps the place
+// of each monitor (org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig, temporary). At start
+// Mutter makes the monitor with the most pixels primary, so this is the way to a narrow
+// primary monitor. The calls are asynchronous: the shell that runs Eval answers them.
+function setPrimary(index) {
+    const call = (method, parameters, done) => Gio.DBus.session.call(
+        'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+        'org.gnome.Mutter.DisplayConfig', method, parameters, null, Gio.DBusCallFlags.NONE, -1,
+        null, (bus, result) => done?.(bus.call_finish(result)));
+    call('GetCurrentState', null, reply => {
+        const [serial, monitors, logical] = reply.deepUnpack();
+        const mode = connector => monitors
+            .find(([spec]) => spec[0] === connector)[1]
+            .find(mode => mode[6]['is-current']?.unpack())[0];
+        const config = logical.map(([x, y, scale, transform, , specs], i) =>
+            [x, y, scale, transform, i === index,
+                specs.map(([connector]) => [connector, mode(connector), {}])]);
+        call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+            [serial, 1, config, {}]));
+    });
 }
 
 // For Eval: kukkaWatchFrames() records, for each kukka window that opens from now on (not the

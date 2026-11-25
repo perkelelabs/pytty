@@ -20,3 +20,21 @@ quick-slide left-slide ready
 exec sed -i 's/^position = .*/position = "top"/' ~/.config/kukka/config.toml
 do reload_config
 quick-slide top-slide ready
+# A window narrower than its screen, at the centre of its edge: 20 rows at the right edge,
+# which the second output touches, have no slide and no frame on the second output; 100
+# columns at the top slide. Headless sway gives the layer surface no keyboard focus, so the
+# hotkey would not hide it: the window closes, and the hotkey opens a new one.
+exec sed -i 's/^position = .*/position = "right"\nheight = 20/' ~/.config/kukka/config.toml
+do reload_config
+quick-slide right-rows-no-slide none
+quick-size right-rows-size 640x378
+in-quick do close_window
+expect-quick right-rows-closed hidden
+exec sleep 0.5; grim -g "1600,0 1280x800" /src/build/linux/quick-screens-before-rows.png
+gaction app.toggle-quick-terminal
+exec sleep 1; grim /src/build/linux/quick-screens-rows.png; grim -g "1600,0 1280x800" /src/build/linux/quick-screens-right-rows.png; n=$(magick compare -metric AE /src/build/linux/quick-screens-before-rows.png /src/build/linux/quick-screens-right-rows.png null: 2>&1); [ "${n%% *}" = 0 ] && echo "quick-screens-check right-rows-stays: ok" || echo "quick-screens-check right-rows-stays: FAIL ($n pixels of the second output changed)"
+expect-quick right-rows-shown visible
+exec sed -i '/^height = /d; s/^position = .*/position = "top"\nwidth = 100/' ~/.config/kukka/config.toml
+do reload_config
+quick-slide top-columns-slide ready
+quick-size top-columns-size 912x400

@@ -789,7 +789,8 @@ and placement, with different support on each desktop.
    from an edge that another screen touches (`quick::slide_stays_on`): the slide starts
    with the window just outside its screen, and that part would show on the other screen.
    X11 moves the window there, and Sway draws the part of a layer surface outside its
-   output on the output next to it (preset `quick-screens`, two outputs). The window then
+   output on the output next to it (preset `quick-screens`, two outputs; also with a window
+   of 20 rows at the centre of the right edge). The window then
    shows and hides at once, as with 0. On layer-shell with Screen "Pointer" or "Focused"
    the compositor chooses the output, so kukka checks the screen that it guessed.
    A change of the
@@ -1042,6 +1043,10 @@ and placement, with different support on each desktop.
    show, by `kukkaWatchFrames`: no frame on a monitor other than the target, for Screen
    "Primary", "Focused" and "Pointer", Right, Full Screen, Off and 150, the first show and
    later ones; its `.steps2` is the first show with 150 in a second launch of kukka), and
+   `hotkey-size-screens` with `on` (the same probe for a window of 160 columns that fits one
+   screen and not the other: Screen "Primary" and "Focused", both ways, Off and 150; for
+   a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
+   primary monitor, as Mutter makes the monitor with the most pixels primary), and
    `extension-scale` with `on` at monitor scale 1, 1.5
    and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
    screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
@@ -1301,7 +1306,8 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
                                              # height and width in rows and columns with
                                              # the extension, on a wide and a narrow screen;
-                                             # also hotkey-size-x11 (COMPOSITOR=x11),
+                                             # also hotkey-size-screens (no frame on the
+                                             # other screen), hotkey-size-x11 (COMPOSITOR=x11),
                                              # hotkey-size-sway (COMPOSITOR=sway),
                                              # hotkey-size-scale (scale 2, also with
                                              # KUKKA_LAYOUT=physical), hotkey-profile-times

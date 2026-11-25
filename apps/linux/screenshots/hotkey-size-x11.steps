@@ -1,13 +1,15 @@
 # The height and the width of the quick terminal in rows and columns: COMPOSITOR=x11
 # (Xvfb 1600x1000, openbox, no panels: the work area is the screen). Cells of 9x18 pixels,
-# a padding of 6 and a window frame of 5 at each side (GTK without a compositor), and 6
-# pixels of the empty top bars: 100 columns are 922 pixels, 20 rows 388. A window narrower
-# than the screen is at the centre of its edge; a number of columns that does not fit
-# makes it as wide as the screen. tput in the quick terminal gives the rows and columns
-# of the options, and with timestamps the window keeps its width and the text gets 10
-# columns less. A second tab keeps the size of the window. A larger font (zoom) keeps the
-# rows and columns. The old key of one size is an unknown key: the config does not load,
-# and the window has the defaults. Checks print "hotkey-size-x11-check <name>: ok|FAIL".
+# a padding of 6 and a window frame of 5 at each side (GTK without a compositor), and
+# 6 pixels of the empty top bars: 100 columns are 922 pixels, 20 rows 388. A window
+# narrower than the screen is at the centre of its edge; a number of columns that does
+# not fit makes it as wide as the screen. tput in the quick terminal gives the rows and
+# columns of the options, and with timestamps the window keeps its width and the text
+# gets 10 columns less. A second tab keeps the size of the window. The find panel (an
+# overlay) adds no height, also while a larger font (zoom) makes the window larger with
+# the same rows and columns, at the centre of its edge. The old key of one size is an
+# unknown key: the config does not load, and the window has the defaults. Checks print
+# "hotkey-size-x11-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nsize = 50\n' > ~/.config/kukka/config.toml
 do reload_config
 config-problem old-key unknown field `size`
@@ -98,8 +100,17 @@ exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 two-tabs '339,0 922x3
 windows
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-tabs.png
 exec xdotool key ctrl+shift+w
-# A larger font (zoom of the hotkey window): the same rows and columns, a larger window.
-exec xdotool key ctrl+equal
+# The find panel is an overlay of its pane: open, it adds no height to the window.
+in-quick find tput
+in-quick find-panel find-open open
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 find-open-frame '339,0 922x388*'
+# A larger font (zoom of the hotkey window), while the find panel is open: the same rows and
+# columns, a larger window at the centre of the edge; to close the panel keeps it.
+in-quick do increase_font_size
 check-grid zoom-grid 90x20
-exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 zoom '*,0 *x*'
+exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 zoom '289,0 1022x428*'
+in-quick find-close
+in-quick find-panel find-closed closed
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 zoom-find-closed '289,0 1022x428*'
+check-grid zoom-find-closed-grid 90x20
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-zoom.png
