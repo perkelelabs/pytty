@@ -222,6 +222,19 @@ pub unsafe extern "C" fn kukka_app_config_get(
     owned_string(&value.to_string())
 }
 
+/// Whether the config file sets option `key` (a dotted key, as `KukkaConfigOption::key`),
+/// also to its default or to a value that kukka skips (a config problem). The value of
+/// such an option is empty, so a settings row shows a reset button when this is true;
+/// `kukka_app_set_config(app, key, "")` removes the entry.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `key` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_config_is_set(app: *mut KukkaApp, key: *const c_char) -> bool {
+    let app = unsafe { self::app(app) };
+    unsafe { read_str(key) }.is_some_and(|key| app.ws.config().is_set(key))
+}
+
 /// Sets one option in the config file (comments kept) and applies it; `value` is a TOML
 /// literal, empty to reset to the default. On failure returns false and, if `error` is not
 /// NULL, stores an owned message there (`kukka_string_free`).
