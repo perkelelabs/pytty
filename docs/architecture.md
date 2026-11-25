@@ -10,7 +10,8 @@ frontend. Decisions below were researched on 2026-10-19 (versions pinned at that
   actions, layout model (windows/tabs/splits), search, shell integration, triggers: all core.
   Behaviour is identical everywhere because it is literally the same code.
 - **Frontends are thin and fully native.** Window chrome, tab bar, menus, settings UI,
-  IME, accessibility, clipboard, drag and drop, notifications, global hotkey. Nothing
+  IME, accessibility, clipboard, drag and drop, notifications (the core keeps which ones a
+  pane has and says when they go, ADR 0002), global hotkey. Nothing
   cross-platform-toolkit-ish (no Electron, no Qt-on-Mac, no custom-drawn fake widgets).
 - **Native feel comes from chrome and input, not grid pixels.** The grid is drawn by one
   shared GPU renderer; glyph rasterization uses the platform rasterizer so text looks native.

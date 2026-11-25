@@ -300,10 +300,19 @@ page scrolls to its header, so its items can be below the visible part.
   has none).
 - **Notifications** (`[notifications]`): OSC 9/777 notifications and the core's own
   long-command notices (it times OSC 133 `C` to `D` and posts a `Notification`) become a
-  `GNotification` when the pane is not in view (window inactive or another pane focused), a
-  toast otherwise unless `only_when_unfocused`. `bell` plays the system bell
-  (`gtk_widget_error_bell`), flashes the pane, both or neither; `bell_attention` sends a
-  notification for bells in background panes (GTK 4 has no urgency hint).
+  `GNotification` when the pane is not in view (`Workspace::pane_in_view`: window inactive,
+  tab not selected or another pane focused), a toast otherwise unless
+  `only_when_unfocused`. `bell` plays the system bell (`gtk_widget_error_bell`), flashes the
+  pane, both or neither; `bell_attention` sends a notification for bells in background
+  panes (GTK 4 has no urgency hint). Each notification of a pane has its own id from
+  `Workspace::register_notification`; `WithdrawNotifications` (the pane came into view or
+  closed) calls `withdraw_notification`, and `shutdown` removes the rest (ADR 0002), so the
+  notification list of the desktop and the counter of the dock keep none for a pane that
+  the user has seen. A click runs `app.show-pane` (the pane id as target): the window of the
+  pane comes to the front, with its tab and the pane focused; the hidden hotkey window
+  shows. In the Flatpak the same ids go through the notification portal
+  (`AddNotification`, `RemoveNotification`); xdg-desktop-portal-gtk passes them to GNOME
+  Shell. `kukka notify` is about no pane and stays until the user clears it.
 - **Tab status** (`StatusChanged`, `Progress`): each tab shows its most urgent pane status
   from `session.status()`: blocked (question icon), error or failed progress (error icon),
   done (check mark), working or OSC 9;4 progress (spinner, percentage as tooltip); the
@@ -1180,6 +1189,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot quick-x11  # quick terminal on X11: p
                                              # hints, hot reload, slide (quick-x11-*.png)
 COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell: size per position,
                                              # full screen, second screen, notes (quick-gnome-*.png)
+COMPOSITOR=gnome scripts/linux.sh screenshot notifications  # GNOME Shell's notification list
+                                             # (docker/notifications.sh): none stay for a tab
+                                             # that is selected, a clicked notification, a
+                                             # closed pane, the hotkey window that shows, a
+                                             # quit (.steps2); notifications-list.png
 COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
                                              # quick terminal at a scale (also 2400x1500 at 1.5)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome

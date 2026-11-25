@@ -112,7 +112,8 @@ tab.
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
-| `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
+| `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while the pane is in view (`Workspace::pane_in_view`: its window has the keyboard focus, its tab is selected and it is the focused pane) if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
+| `WithdrawNotifications` | The toasts of a pane that came into view or closed leave the notification center (ADR 0002); `App::shutdown` removes the rest |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
 | `ClipboardReadRequest` (OSC 52 read) | With `confirm` a task dialog asks first (Allow / Deny; Deny is the default, Esc denies); then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
 | `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
@@ -362,7 +363,11 @@ unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `Dis
 `IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
 shortcut is needed (kukka-setup writes the same key and a shortcut carrying the same id, see
 [Packaging](#packaging), so the zip works as well as an installed copy). Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
-with a `ToastGeneric` title/body, tagged per pane so a newer one replaces the older;
+with a `ToastGeneric` title/body, in the group `kukka` with the tag
+`pane-notification-<id>` of `Workspace::register_notification`, so each toast of a pane
+stays until `WithdrawNotifications` removes it with
+`ToastNotificationHistory::RemoveGroupedTagWithId` (tag, group and the AppUserModelID; not
+tried on Windows yet). A `kukka notify` toast has the tag `pane-<focused pane>` and stays.
 `ToastNotification::Activated` posts `WM_APP+4` to the window.
 
 ## ConPTY
