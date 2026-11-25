@@ -156,9 +156,11 @@ page scrolls to its header, so its items can be below the visible part.
   the profile does not set (`ListEditor::set_help` for the command row, which shows the
   problem of the command in place of the help, for example a program that ended right
   after it started). A set field has a reset button (`edit-undo-symbolic`) that
-  writes `Unset`. The rows of `option_row` show a value from outside only when they are
-  built again: a refresh builds the page again in place when such a row must show another
-  value than it wrote (a reset, a change in the file). Profile colours are chosen through
+  writes `Unset`, also a field whose value kukka skips (`Config::is_set`): the row shows
+  the general setting, and the button removes the value. The rows of `option_row` show a
+  value from outside only when they are built again: a refresh builds the page again in
+  place when such a row must show another value than it wrote (a reset, a change in the
+  file). Profile colours are chosen through
   schemes: the page has no colour rows, only the colour override row of the Appearance page
   for the `colors` of the profile. "Automatic Switching" (`profile_rules.rs`) has an
   `AdwExpanderRow` per rule with "Host", "User", "Directory" and "Program" entry rows; a
@@ -771,8 +773,8 @@ and placement, with different support on each desktop.
    calls `quick::config_changed`) at once while the window shows, and the screen that the
    window enters (`enter-monitor`). In the preferences, Height and Width are spin rows with
    a drop-down of the unit ("%", "rows" or "columns") and a reset button when the file sets
-   them (`ExtentRow`, `src/ui/extent_row.rs`); not set, they show the default of the
-   selected position.
+   them, also to a value that kukka skips (`ExtentRow`, `src/ui/extent_row.rs`); not set or
+   skipped, they show the default of the selected position.
 
    The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
    do its new tabs; another profile in the preferences applies at once to its open tabs that

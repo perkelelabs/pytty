@@ -387,7 +387,9 @@ impl Detail {
             let Some(option) = options.iter().find(|o| o.key == key) else {
                 continue;
             };
-            let set = option.value != ConfigValue::Unset;
+            // Also for a value that kukka skips: the button removes it from the file.
+            let set =
+                option.value != ConfigValue::Unset || with_ws(|ws| ws.config().is_set(&option.key));
             field.reset.set_visible(set);
             // A list editor shows the help, or the problem of the option in its place.
             let list = self
