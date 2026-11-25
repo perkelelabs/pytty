@@ -7,8 +7,9 @@
 - Frontends: macOS = Swift 6 + AppKit via `kukka-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
 - Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
-- Never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init)
-- Config is one TOML file, hot-reloaded; no binary settings, no secrets in config
+- On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init). Code that runs only on Linux can fork
+- Config is one TOML file, hot-reloaded; no binary settings, no secrets in config. State that is not a setting (a one-time "declined" flag, the state of a menu item) can be in the store of the platform or in the state directory
+- A basic user must be able to do each settings task in the settings window. To edit the config file is for power users: do not make the file the only way to do a task
 - No AI features
 - Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)
 - Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
