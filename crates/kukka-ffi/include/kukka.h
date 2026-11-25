@@ -235,6 +235,11 @@ typedef enum {
    * silently.
    */
   KUKKA_EVENT_KIND_DOWNLOAD,
+  /**
+   * Remove the desktop notification `count` (`kukka_app_register_notification`) from the
+   * desktop: its pane came into view or closed. One event for each notification.
+   */
+  KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION,
 } KukkaEventKind;
 
 /**
@@ -1030,6 +1035,26 @@ uint64_t kukka_app_focused_pane(KukkaApp *app, uint64_t window);
 void kukka_app_set_window_focused(KukkaApp *app, uint64_t window, bool focused);
 
 /**
+ * Whether the user looks at `pane`: its window has the keyboard focus, its tab is selected
+ * and it is the focused pane. A notification of a pane in view needs no desktop
+ * notification.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_pane_in_view(KukkaApp *app, uint64_t pane);
+
+/**
+ * The id to show a desktop notification about `pane` with, or 0 when the pane is gone
+ * (show nothing then). A `WITHDRAW_NOTIFICATION` event names it again when the pane comes
+ * into view or closes; `kukka_app_take_notifications` at quit.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_register_notification(KukkaApp *app, uint64_t pane);
+
+/**
  * Focus a pane, selecting its tab. Returns whether the layout changed.
  *
  * # Safety
@@ -1271,6 +1296,15 @@ void kukka_editor_for_program(const char *program, KukkaEditorCallback callback,
  * free the app.
  */
 void kukka_app_poll_events(KukkaApp *app, KukkaEventCallback callback, void *userdata);
+
+/**
+ * At quit: calls `callback` with a `WITHDRAW_NOTIFICATION` event for each desktop
+ * notification that is still on the desktop. Remove them before the app ends.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_take_notifications(KukkaApp *app, KukkaEventCallback callback, void *userdata);
 
 /**
  * Pointer motion over a pane: with the link modifier (Cmd) held, underlines the link at

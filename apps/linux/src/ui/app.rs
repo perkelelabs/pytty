@@ -16,8 +16,8 @@ use kukka_core::config::{AppearanceMode, BellStyle};
 use kukka_core::session::Event;
 use kukka_core::workspace::{AppUi, SpawnOptions, WindowState};
 use kukka_core::{
-    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, WindowId, Workspace,
-    WorkspaceEvent,
+    Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
+    Workspace, WorkspaceEvent,
 };
 
 use super::terminal::TerminalWidget;
@@ -135,6 +135,7 @@ mod imp {
 
         fn shutdown(&self) {
             self.obj().save_session();
+            self.obj().withdraw_all_notifications();
             // Dropping the workspace hangs up every session.
             self.windows.borrow_mut().clear();
             self.panes.borrow_mut().clear();
@@ -195,6 +196,17 @@ unsafe extern "C" fn quit_on_signal(_: glib::ffi::gpointer) -> glib::ffi::gboole
         app.quit();
     }
     glib::ffi::GFALSE
+}
+
+fn notification(title: &str, body: &str) -> gio::Notification {
+    let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
+    notification.set_body(Some(body));
+    notification
+}
+
+/// The id of a pane's notification on the desktop.
+fn notification_id(id: NotificationId) -> String {
+    format!("pane-notification-{}", id.get())
 }
 
 fn system_appearance(style: &adw::StyleManager) -> Appearance {
@@ -598,6 +610,11 @@ impl KukkaApplication {
                     term.appearance_changed();
                 }
             }
+            WorkspaceEvent::WithdrawNotifications(ids) => {
+                for id in ids {
+                    self.withdraw_notification(&notification_id(id));
+                }
+            }
         }
     }
 
@@ -658,8 +675,8 @@ impl KukkaApplication {
                     term.error_bell();
                 }
                 // GTK 4 has no urgency hint; a notification is how a background window asks.
-                if attention && !self.pane_in_view(pane) {
-                    self.desktop_notification("Bell", &with_ws(|ws| ws.pane_title(pane)));
+                if attention && !with_ws(|ws| ws.pane_in_view(pane)) {
+                    self.pane_notification(pane, "Bell", &with_ws(|ws| ws.pane_title(pane)));
                 }
             }
             Event::Progress(progress) => self.set_progress(pane, progress),
@@ -913,16 +930,10 @@ impl KukkaApplication {
         });
     }
 
-    /// Whether the user is looking at `pane`: its window is active and it is the focused pane.
-    fn pane_in_view(&self, pane: PaneId) -> bool {
-        self.window_of(pane)
-            .is_some_and(|w| w.is_active() && w.focused_pane() == Some(pane))
-    }
-
     /// A program or long command wants attention: a toast while its pane is in view, else a
     /// desktop notification (or nothing in view with `only_when_unfocused`).
     fn notify(&self, pane: PaneId, title: &str, body: &str) {
-        let in_view = self.pane_in_view(pane);
+        let in_view = with_ws(|ws| ws.pane_in_view(pane));
         if in_view {
             if !with_ws(|ws| ws.config().notifications.only_when_unfocused)
                 && let Some(win) = self.window_of(pane)
@@ -937,13 +948,32 @@ impl KukkaApplication {
             }
             return;
         }
-        self.desktop_notification(title, body);
+        self.pane_notification(pane, title, body);
     }
 
+    /// A desktop notification about `pane`. The core removes it when the pane comes into
+    /// view or closes, and at quit (ADR 0002).
+    fn pane_notification(&self, pane: PaneId, title: &str, body: &str) {
+        let Some(id) = with_ws(|ws| ws.register_notification(pane)) else {
+            return;
+        };
+        self.send_notification(Some(&notification_id(id)), &notification(title, body));
+    }
+
+    /// `kukka notify` from a script: about no pane, so it stays until the user clears it.
     fn desktop_notification(&self, title: &str, body: &str) {
-        let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
-        notification.set_body(Some(body));
-        self.send_notification(None, &notification);
+        self.send_notification(None, &notification(title, body));
+    }
+
+    /// kukka quits: no notification stays for a pane that is gone.
+    fn withdraw_all_notifications(&self) {
+        let Some(ws) = self.imp().workspace.get() else {
+            return;
+        };
+        let ids = ws.borrow_mut().take_notifications();
+        for id in ids {
+            self.withdraw_notification(&notification_id(id));
+        }
     }
 
     /// OSC 9;4: the pane's tab shows a spinner (an error icon on failure), and the launcher

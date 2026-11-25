@@ -4,7 +4,8 @@ use std::ffi::{CString, c_char, c_void};
 
 use kukka_core::workspace::AppUi;
 use kukka_core::{
-    ClipboardTarget, Event, PaneId, ProgramState, Progress, WindowId, WorkspaceEvent,
+    ClipboardTarget, Event, NotificationId, PaneId, ProgramState, Progress, WindowId,
+    WorkspaceEvent,
 };
 
 use crate::app::{KukkaApp, app};
@@ -80,6 +81,9 @@ pub enum KukkaEventKind {
     /// name, `data` / `data_len` its bytes. Ask the user where to save it; never save
     /// silently.
     Download,
+    /// Remove the desktop notification `count` (`kukka_app_register_notification`) from the
+    /// desktop: its pane came into view or closed. One event for each notification.
+    WithdrawNotification,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -367,9 +371,38 @@ pub unsafe extern "C" fn kukka_app_poll_events(
             WorkspaceEvent::ActivateWindow(w) => {
                 Builder::new(KukkaEventKind::ActivateWindow).window(w)
             }
+            WorkspaceEvent::WithdrawNotifications(ids) => {
+                ids.into_iter().for_each(|id| emit(&withdraw(id)));
+                continue;
+            }
         };
         emit(&builder);
     }
+}
+
+/// At quit: calls `callback` with a `WITHDRAW_NOTIFICATION` event for each desktop
+/// notification that is still on the desktop. Remove them before the app ends.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_take_notifications(
+    app: *mut KukkaApp,
+    callback: KukkaEventCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    for id in app.ws.take_notifications() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &withdraw(id).c()) };
+    }
+}
+
+fn withdraw(id: NotificationId) -> Builder {
+    let mut e = Builder::new(KukkaEventKind::WithdrawNotification);
+    e.count = id.get();
+    e
 }
 
 /// Owns the strings of one event while the callback runs.

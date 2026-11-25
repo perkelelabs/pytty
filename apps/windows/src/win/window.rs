@@ -1723,13 +1723,6 @@ impl Window {
         }
     }
 
-    /// The user is looking at `pane`: this window is in front and the pane is focused.
-    pub fn is_showing(&self, pane: PaneId) -> bool {
-        // SAFETY: plain query.
-        let foreground = unsafe { GetForegroundWindow() } == self.hwnd();
-        foreground && self.focused_pane() == Some(pane)
-    }
-
     /// A toast was clicked: bring its pane forward (`ActivateWindow` raises the window).
     fn toast_clicked(&self, pane: PaneId) {
         self.app.ws().activate_pane(pane);

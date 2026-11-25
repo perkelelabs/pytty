@@ -123,6 +123,20 @@ pub enum WorkspaceEvent {
     PaneAppearanceChanged {
         pane: PaneId,
     },
+    /// Remove these desktop notifications from the desktop
+    /// ([`Workspace::register_notification`]): their pane came into view or closed.
+    WithdrawNotifications(Vec<NotificationId>),
+}
+
+/// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
+/// count from 1 in each process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NotificationId(u64);
+
+impl NotificationId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// How to start a new pane's program (scripting, IPC). Unset fields use the config.
@@ -365,6 +379,9 @@ pub struct Workspace {
     session_env: Vec<(String, String)>,
     close_requests: Vec<(CloseRequestId, CloseRequest)>,
     next_close_request: u64,
+    /// The desktop notifications of each pane that are still on the desktop.
+    notifications: HashMap<PaneId, Vec<NotificationId>>,
+    next_notification: u64,
     /// tmux clients in control mode (`tmux -CC`).
     tmux: Vec<tmux::TmuxClient>,
     /// Every pane of every window types together ([`Workspace::set_broadcast_all`]).
@@ -405,6 +422,8 @@ impl Workspace {
             session_env: Vec::new(),
             close_requests: Vec::new(),
             next_close_request: 0,
+            notifications: HashMap::new(),
+            next_notification: 0,
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
@@ -716,6 +735,40 @@ impl Workspace {
         true
     }
 
+    /// Whether the user looks at `pane`: its window has the keyboard focus, its tab is
+    /// selected and it is the focused pane of the tab. A notification of a pane in view
+    /// needs no desktop notification.
+    pub fn pane_in_view(&self, pane: PaneId) -> bool {
+        self.window_of(pane)
+            .is_some_and(|window| self.keyboard_focus(&[window]).contains(&pane))
+    }
+
+    /// The frontend shows a desktop notification about `pane`: the id to show it with. A
+    /// [`WorkspaceEvent::WithdrawNotifications`] names it again when the pane comes into
+    /// view or closes, and [`Workspace::take_notifications`] at quit (ADR 0002). `None`
+    /// when the pane is gone: show nothing then.
+    pub fn register_notification(&mut self, pane: PaneId) -> Option<NotificationId> {
+        if !self.panes.contains_key(&pane) {
+            return None;
+        }
+        self.next_notification += 1;
+        let id = NotificationId(self.next_notification);
+        self.notifications.entry(pane).or_default().push(id);
+        Some(id)
+    }
+
+    /// kukka quits: the desktop notifications of all panes, for the frontend to remove
+    /// before it ends. The core forgets them.
+    pub fn take_notifications(&mut self) -> Vec<NotificationId> {
+        let mut ids: Vec<NotificationId> = self
+            .notifications
+            .drain()
+            .flat_map(|(_, ids)| ids)
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// The window with keyboard focus, if any.
     pub fn focused_window(&self) -> Option<WindowId> {
         self.windows.iter().find(|w| w.focused).map(|w| w.id)
@@ -841,6 +894,9 @@ impl Workspace {
         w.focused = focused;
         if let Some(pane) = self.focused_pane(window) {
             self.with_session(pane, |s| s.focus(focused));
+            if focused {
+                self.withdraw_notifications(pane);
+            }
         }
     }
 
@@ -1914,8 +1970,9 @@ impl Workspace {
             .collect()
     }
 
-    /// Tell sessions that gained or lost keyboard focus since `before`.
-    fn sync_focus(&self, before: &[PaneId], windows: &[WindowId]) {
+    /// Tell sessions that gained or lost keyboard focus since `before`. A pane that gained
+    /// it came into view: its desktop notifications go.
+    fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
         let after = self.keyboard_focus(windows);
         for pane in before.iter().filter(|p| !after.contains(p)) {
             self.with_session(*pane, |s| s.focus(false));
@@ -1923,6 +1980,15 @@ impl Workspace {
         for pane in after.iter().filter(|p| !before.contains(p)) {
             self.with_session(*pane, |s| s.focus(true));
             self.select_tmux_pane(*pane);
+            self.withdraw_notifications(*pane);
+        }
+    }
+
+    /// `pane` came into view or closed: ask the frontend to remove its desktop
+    /// notifications.
+    fn withdraw_notifications(&mut self, pane: PaneId) {
+        if let Some(ids) = self.notifications.remove(&pane) {
+            self.push(WorkspaceEvent::WithdrawNotifications(ids));
         }
     }
 
@@ -2028,6 +2094,7 @@ impl Workspace {
     fn drop_pane(&mut self, pane: PaneId) {
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
+        self.withdraw_notifications(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
         }
@@ -3085,5 +3152,102 @@ mod tests {
         assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ids of each `WithdrawNotifications` among `events`.
+    fn withdrawn(events: &[WorkspaceEvent]) -> Vec<Vec<NotificationId>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::WithdrawNotifications(ids) => Some(ids.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn notifications_go_when_their_pane_comes_into_view() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.pane_in_view(first), "the focused pane of the key window");
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(!ws.pane_in_view(first), "its tab is not selected");
+        assert!(ws.pane_in_view(second));
+
+        // Two notifications of a pane in a tab that is not selected: one removal for both
+        // when the user selects the tab.
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        assert_ne!(ids[0], ids[1], "each notification has its own id");
+        ws.poll_events();
+        let first_tab = ws.snapshot(window).unwrap().tabs[0].id;
+        assert!(ws.select_tab(window, first_tab));
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+
+        // A window without the keyboard focus: its focused pane is not in view, also when
+        // its tab is selected. The pane comes into view with the focus of the window.
+        ws.set_window_focused(window, false);
+        assert!(!ws.pane_in_view(first));
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        assert!(ws.focus_pane(second));
+        assert!(withdrawn(&ws.poll_events()).is_empty());
+        assert!(ws.focus_pane(first));
+        assert!(withdrawn(&ws.poll_events()).is_empty());
+        ws.set_window_focused(window, true);
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+        ws.set_window_focused(window, false);
+        ws.set_window_focused(window, true);
+        assert!(withdrawn(&ws.poll_events()).is_empty(), "removed only once");
+
+        // A pane of a split comes into view when it gets the focus.
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let id = ws.register_notification(first).unwrap();
+        assert!(ws.focus_pane(first));
+        assert_eq!(withdrawn(&ws.poll_events()), [vec![id]]);
+
+        // The notifications go with the pane when its tab moves to a new window, and go
+        // when that window takes the focus.
+        assert!(ws.focus_pane(second));
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        ws.poll_events();
+        let first_tab = ws.snapshot(window).unwrap().tabs[0].id;
+        let moved = ws.move_tab_to(first_tab, None, 0).unwrap();
+        assert_ne!(moved, window);
+        assert_eq!(ws.focused_pane(moved), Some(first));
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+    }
+
+    #[test]
+    fn notifications_go_with_their_pane_and_at_quit() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        ws.poll_events();
+        ws.close_pane(first);
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+        assert_eq!(
+            ws.register_notification(first),
+            None,
+            "a closed pane gets no notification"
+        );
+
+        // At quit the frontend takes the rest of every pane.
+        ws.set_window_focused(window, false);
+        assert!(ws.perform(Action::NewTab, second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        let ids = [second, third, second].map(|pane| ws.register_notification(pane).unwrap());
+        let mut taken = ws.take_notifications();
+        taken.sort();
+        assert_eq!(taken, ids);
+        assert!(ws.take_notifications().is_empty());
+        ws.set_window_focused(window, true);
+        assert!(
+            withdrawn(&ws.poll_events()).is_empty(),
+            "taken notifications are forgotten"
+        );
     }
 }

@@ -12,7 +12,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use kukka_core::{
-    ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent,
+    ClipboardTarget, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId, Workspace,
+    WorkspaceEvent,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -530,7 +531,8 @@ impl App {
                 let Some(window) = target else { return };
                 let pane = self.ws().focused_pane(window.core_id());
                 let Some(pane) = pane else { return };
-                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                let tag = format!("pane-{}", pane.get());
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane, &tag) {
                     log!("toast failed: {err}");
                     window.request_attention();
                 }
@@ -633,6 +635,7 @@ impl App {
                     window.pane_appearance_changed(pane);
                 }
             }
+            WorkspaceEvent::WithdrawNotifications(ids) => remove_toasts(&ids),
         }
     }
 
@@ -681,10 +684,15 @@ impl App {
             Event::Notification { title, body } => {
                 let Some(window) = window else { return };
                 let cfg = self.ws().config().notifications.clone();
-                if !cfg.desktop || (cfg.only_when_unfocused && window.is_showing(pane)) {
+                if !cfg.desktop || (cfg.only_when_unfocused && self.ws().pane_in_view(pane)) {
                     return;
                 }
-                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                // The core removes the toast when the pane comes into view (ADR 0002).
+                let Some(id) = self.ws().register_notification(pane) else {
+                    return;
+                };
+                let tag = toast_tag(id);
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane, &tag) {
                     log!("toast failed ({err}); flashing the taskbar instead");
                     window.request_attention();
                 }
@@ -815,7 +823,7 @@ impl App {
         session.answer_clipboard_read(target, Some(text.as_deref().unwrap_or("")));
     }
 
-    fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId) -> Result<()> {
+    fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId, tag: &str) -> Result<()> {
         if self.toaster.borrow().is_none() {
             *self.toaster.borrow_mut() = Some(Toaster::new()?);
         }
@@ -823,7 +831,7 @@ impl App {
         toaster
             .as_ref()
             .expect("created above")
-            .show(title, body, hwnd, pane.get())
+            .show(title, body, hwnd, pane.get(), tag)
     }
 
     /// Paste with the core's safety check; risky text asks first.
@@ -1040,6 +1048,9 @@ impl App {
     }
 
     fn shutdown(&self) {
+        // No toast stays for a pane that is gone.
+        let toasts = self.ws().take_notifications();
+        remove_toasts(&toasts);
         // The dropdown window outlives the last normal window; destroy it so its drop target
         // is revoked before OLE shuts down.
         for window in self.live_windows() {
@@ -1054,6 +1065,22 @@ impl App {
         *self.taskbar.borrow_mut() = None;
         // Dropping the workspace hangs up every session.
         *self.workspace.borrow_mut() = None;
+    }
+}
+
+/// The tag of a pane's toast: one tag for each notification, so a second toast of a pane
+/// does not replace the first.
+fn toast_tag(id: NotificationId) -> String {
+    format!("pane-notification-{}", id.get())
+}
+
+/// Take pane toasts away from the notification center: their pane came into view or
+/// closed, or kukka quits.
+fn remove_toasts(ids: &[NotificationId]) {
+    for &id in ids {
+        if let Err(err) = notify::remove(&toast_tag(id)) {
+            log!("removing a toast failed: {err}");
+        }
     }
 }
 

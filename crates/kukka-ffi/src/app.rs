@@ -246,6 +246,31 @@ pub unsafe extern "C" fn kukka_app_set_window_focused(
         .set_window_focused(WindowId::from_raw(window), focused);
 }
 
+/// Whether the user looks at `pane`: its window has the keyboard focus, its tab is selected
+/// and it is the focused pane. A notification of a pane in view needs no desktop
+/// notification.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pane_in_view(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.pane_in_view(self::pane(pane))
+}
+
+/// The id to show a desktop notification about `pane` with, or 0 when the pane is gone
+/// (show nothing then). A `WITHDRAW_NOTIFICATION` event names it again when the pane comes
+/// into view or closes; `kukka_app_take_notifications` at quit.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_register_notification(app: *mut KukkaApp, pane: u64) -> u64 {
+    unsafe { self::app(app) }
+        .ws
+        .register_notification(self::pane(pane))
+        .map_or(0, |id| id.get())
+}
+
 /// Focus a pane, selecting its tab. Returns whether the layout changed.
 ///
 /// # Safety
