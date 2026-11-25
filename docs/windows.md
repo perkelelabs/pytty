@@ -220,7 +220,11 @@ The terminal window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`), so child c
 be invisible: the bar is an owned popup that follows its pane (re-placed after every layout,
 move and DPI change, hidden while the pane's tab is not selected or the dropdown is hidden).
 The owner keeps its active title bar while focus is in its bar, and the dropdown does not hide
-when focus moves into it. Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
+when focus moves into it. For the core the window also stays focused while its own find bar or
+palette has the keyboard focus (`report_focus`: `WM_KILLFOCUS` to one of them is not reported,
+`WM_APP_ACTIVE` reports when the focus leaves them for another app), so `pane_in_view` stays
+true and a finished command posts no desktop toast for the pane in front of the user
+(ADR 0002). Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
 themes (as Explorer and the file dialog do) plus `WM_CTLCOLOR*`; Win11 small rounded corners;
 icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`).
 Debug-script steps: `find <text>`, `findnext`, `findprev`, `findclose`; `shot` composites the

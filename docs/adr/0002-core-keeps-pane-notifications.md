@@ -36,7 +36,8 @@ and pane, so the rule is in one place for the three frontends.
 - `docs/architecture.md` lists notifications as platform UI. The frontends still post and
   remove them with the API of the platform; only the list and the time of the removal are in
   the core.
-- The rule depends on the focus that each frontend reports. On Windows a control of the window
-  with the keyboard focus (the find bar) makes the pane "not in view".
+- The rule depends on the focus that each frontend reports. On Windows the find bar and the
+  palette are popups of their own: the window reports itself as focused while one of them has
+  the keyboard focus, so the pane stays "in view".
 - Ids count from 1 in each process. A notification that a crashed process left stays until the
   user clears it, or until a new notification with the same id replaces it.

@@ -129,6 +129,9 @@ struct State {
     fullscreen: Option<Fullscreen>,
     active: bool,
     focused: bool,
+    /// The keyboard focus as last told to the core (`report_focus`): also true while the
+    /// window's own find bar or palette has the focus.
+    core_focused: bool,
     theme: Theme,
     snapshot: Option<WindowSnapshot>,
     chrome: ChromeLayout,
@@ -285,6 +288,8 @@ impl Window {
                 fullscreen: None,
                 active: true,
                 focused: false,
+                // A new core window is focused.
+                core_focused: true,
                 theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
                 snapshot: None,
                 chrome: ChromeLayout::default(),
@@ -1549,6 +1554,14 @@ impl Window {
         }
     }
 
+    /// Tell the core whether this window has the keyboard focus, once per change: a second
+    /// report would send a second focus event to the program in the pane.
+    fn report_focus(&self, focused: bool) {
+        if std::mem::replace(&mut self.state.borrow_mut().core_focused, focused) != focused {
+            self.app.ws().set_window_focused(self.core, focused);
+        }
+    }
+
     /// The window keeps its active look while its own find bar has the focus.
     pub fn refresh_active(&self) {
         // SAFETY: posting to our own window; evaluated once activation has settled.
@@ -2667,6 +2680,11 @@ impl Window {
                 if changed {
                     self.invalidate();
                 }
+                // Our own popup has the keyboard focus, or another app has it (ADR 0002);
+                // the window's own focus changes come with WM_SETFOCUS / WM_KILLFOCUS.
+                if foreground != hwnd {
+                    self.report_focus(active);
+                }
                 Some(LRESULT(0))
             }
             WM_MOVE => {
@@ -2942,7 +2960,15 @@ impl Window {
                     // Releases of keys pressed elsewhere must not reach the terminal.
                     st.pressed_keys.clear();
                 }
-                self.app.ws().set_window_focused(self.core, focused);
+                // Focus that goes into our own find bar or palette (wParam: the window that
+                // gets it, maybe a control of the popup) leaves the window focused for the
+                // core: the user still looks at the pane (ADR 0002). `WM_APP_ACTIVE` reports
+                // when the focus leaves them for another app.
+                // SAFETY: plain query.
+                let to = unsafe { GetAncestor(HWND(wp.0 as _), GA_ROOT) };
+                if focused || !self.is_own_popup(to) {
+                    self.report_focus(focused);
+                }
                 self.app.wake_renderer();
                 self.update_blink_timer();
                 self.invalidate();
