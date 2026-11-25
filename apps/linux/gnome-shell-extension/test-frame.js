@@ -15,10 +15,11 @@ const rect = ([x, y, width, height]) => ({x, y, width, height});
 
 let failed = 0;
 for (const c of cases) {
-    const got = hotkeyFrame(c.position, c.size, rect(c.work), rect(c.screen));
+    const got = hotkeyFrame(c.position, c.height, c.width, rect(c.work), rect(c.screen));
     const want = rect(c.frame);
     if (JSON.stringify(got) !== JSON.stringify(want)) {
-        print(`frame-check ${c.position} ${c.size}%: FAIL (${JSON.stringify(got)}, expected ${JSON.stringify(want)})`);
+        const size = `${JSON.stringify(c.height)} x ${JSON.stringify(c.width)}`;
+        print(`frame-check ${c.position} ${size}: FAIL (${JSON.stringify(got)}, expected ${JSON.stringify(want)})`);
         failed++;
     }
 }

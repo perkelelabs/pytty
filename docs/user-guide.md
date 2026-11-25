@@ -305,11 +305,24 @@ on its pane when you click another pane; **Find** in the other pane searches tha
 
 Press the hotkey (`ctrl+grave` by default, the key left of 1) from any app to slide a
 terminal in from the top of the screen; press it again, or click elsewhere, to hide it.
-Change it under `[hotkey]`: shortcut, screen edge, size, animation, whether it hides when
-it loses focus, and the profile its sessions use. To change the shortcut in Settings, click
-the Shortcut row (Linux, Windows) or its button (macOS) and press the new keys: Escape
-cancels, Backspace turns the hotkey off. Settings tells you when the hotkey does not work,
-for example when another app has the same keys.
+Change it in Settings > Hotkey Window: shortcut, screen edge, height and width, animation,
+whether it hides when it loses focus, and the profile its sessions use. To change the
+shortcut in Settings, click the Shortcut row (Linux, Windows) or its button (macOS) and
+press the new keys: Escape cancels, Backspace turns the hotkey off. Settings tells you when
+the hotkey does not work, for example when another app has the same keys.
+
+Height and Width are each a share of the screen in percent, or a number of rows (Height)
+or columns (Width): select the unit next to the number. A width in columns keeps the length
+of a line the same on each screen; on a screen that is too narrow for it, the window is as
+wide as the screen. A window that is narrower than the screen is at the centre of its edge.
+When you do not set them (the reset arrow on Linux, an empty field on Windows), they follow
+the position: at the top and bottom 40 % high and as wide as the screen, at the left and
+right as high as the screen and 40 % wide, in the centre 40 % in both directions. The number
+is the size of the whole window: with timestamps on, the times take 10 of the columns, and
+on Linux a second tab adds the tab bar, which takes rows from the terminal. In the config
+file the keys are `height` and `width` under `[hotkey]`: `height = "40%"` or `height = 30`,
+`width = "100%"` or `width = 160`. macOS does not use them yet: there the window has the
+size of its position.
 
 On Linux, kukka registers the hotkey through the desktop's global shortcuts portal (GNOME
 48 and later, KDE Plasma, Hyprland), which can ask you to confirm it. On older GNOME (for

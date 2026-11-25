@@ -1,5 +1,5 @@
 // kukka Hotkey Window: puts the hotkey window of the kukka terminal where kukka's
-// preferences say ([hotkey] position, screen, size, all_workspaces), and with
+// preferences say ([hotkey] position, screen, height, width, all_workspaces), and with
 // animation_ms = 0 shows and hides it with no animation. GNOME
 // places every new window itself, and an application cannot move its own window on Wayland.
 //
@@ -20,7 +20,7 @@ const BUS_NAME = 'dev.kukka.Kukka';
 const OBJECT_PATH = '/dev/kukka/Kukka/QuickTerminal';
 const INTERFACE = 'dev.kukka.Kukka.QuickTerminal';
 // The `Version` of the D-Bus contract that this extension understands.
-const CONTRACT = 1;
+const CONTRACT = 2;
 // The version of this extension, which kukka compares with its own copy.
 const VERSION = 1;
 
@@ -54,6 +54,10 @@ class Placer {
         this._target = -1;
         this._hidden = false;
         this._hiddenTimeout = 0;
+        // Mutter lays out the monitors in physical pixels (no fractional scaling).
+        this._physical = false;
+        this._layoutCancellable = new Gio.Cancellable();
+        this._readLayout();
 
         this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, BUS_NAME,
             Gio.BusNameWatcherFlags.NONE,
@@ -67,7 +71,10 @@ class Placer {
         this._mapSignal = global.window_manager.connect('map',
             (_wm, actor) => this._guard(() => this._mapped(actor)));
         this._monitorsSignal = Main.layoutManager.connect('monitors-changed',
-            () => this._guard(() => this._place()));
+            () => this._guard(() => {
+                this._readLayout();
+                this._place();
+            }));
         for (const actor of global.get_window_actors())
             this._examine(actor.meta_window);
     }
@@ -81,6 +88,7 @@ class Placer {
             global.display.disconnect(id);
         global.window_manager.disconnect(this._mapSignal);
         Main.layoutManager.disconnect(this._monitorsSignal);
+        this._layoutCancellable.cancel();
         for (const window of [...this._pending.keys()])
             this._forget(window);
         this._release();
@@ -142,6 +150,7 @@ class Placer {
                 // kukka offers an update when this extension is older than its copy.
                 this._call('Hello', new GLib.Variant('(a{sv})', [{
                     version: new GLib.Variant('u', VERSION),
+                    contract: new GLib.Variant('u', CONTRACT),
                     shell: new GLib.Variant('s', Config.PACKAGE_VERSION),
                 }]));
                 this._understood = version.unpack() === CONTRACT;
@@ -319,6 +328,22 @@ class Placer {
         this._window = null;
     }
 
+    /**
+     * Reads the layout mode of Mutter (the property `layout-mode` of DisplayConfig: 1
+     * logical, 2 physical). Without fractional scaling, the stage is in physical pixels.
+     */
+    _readLayout() {
+        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+            'org.gnome.Mutter.DisplayConfig', 'GetCurrentState', null, null,
+            Gio.DBusCallFlags.NO_AUTO_START, -1, this._layoutCancellable,
+            (connection, result) => this._guard(() => {
+                const properties = connection.call_finish(result).get_child_value(3);
+                const mode = properties.lookup_value('layout-mode', new GLib.VariantType('u'));
+                this._physical = mode?.unpack() === 2;
+                this._place();
+            }));
+    }
+
     /** The monitor of [hotkey] screen. */
     _monitor() {
         const display = global.display;
@@ -354,8 +379,12 @@ class Placer {
                 window.move_to_monitor(monitor);
             return;
         }
-        const frame = hotkeyFrame(placement.position, placement.size,
-            plain(window.get_work_area_for_monitor(monitor)),
+        // kukka gives rows and columns in logical pixels. In the physical layout one of them
+        // is `scale` pixels of the stage.
+        const scale = this._physical ? global.display.get_monitor_scale(monitor) : 1;
+        const stage = size => 'pixels' in size ? {pixels: size.pixels * scale} : size;
+        const frame = hotkeyFrame(placement.position, stage(placement.height),
+            stage(placement.width), plain(window.get_work_area_for_monitor(monitor)),
             plain(global.display.get_monitor_geometry(monitor)));
         // First a move that keeps the size, into the work area: Mutter does it at once, also
         // to another monitor, and GNOME animates nothing (move_to_monitor starts GNOME's size

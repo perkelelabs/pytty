@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::config::Appearance;
-use crate::config::Config;
+use crate::config::{Config, PercentOrCount};
 
 /// Synthetic preferences (no real user data): a default profile and a "Prod" profile with
 /// a hotkey window, plus a dynamic profile inheriting from Prod.
@@ -98,7 +98,7 @@ fn imports_profiles_and_settings() {
     assert!(!config.window.confirm_close);
     assert_eq!(config.hotkey.shortcut, "ctrl+grave");
     assert_eq!(config.hotkey.position.as_str(), "top");
-    assert_eq!(config.hotkey.size, 50);
+    assert_eq!(config.hotkey.height, Some(PercentOrCount::Percent(50)));
     assert_eq!(config.hotkey.profile.as_deref(), Some("Prod"));
     assert!(config.hotkey.all_workspaces);
 

@@ -576,6 +576,10 @@ impl KukkaApplication {
             WorkspaceEvent::FontSizeChanged { window, .. } => {
                 if let Some(win) = self.window(window) {
                     win.terminals().iter().for_each(TerminalWidget::reload_font);
+                    // The rows and columns of the hotkey window have the new size.
+                    if self.imp().quick.get() == Some(window) {
+                        quick::config_changed(&win);
+                    }
                 }
             }
             WorkspaceEvent::ActivateWindow(id) => {

@@ -972,7 +972,10 @@ ws.config().option("font.size")   // one option
 see below), `TextList`, `ColorList` (the 16 ANSI colours), `Environment` (environment
 variables: `terminal.env` and the `env` of a profile; the value is a `Table` of names and
 values, written as an inline table; names are not empty and have no `=` or control
-character) and `Table` (edited in the file only).
+character), `Table` (edited in the file only) and `PercentOrCount { unit }` (`hotkey.height`
+and `hotkey.width`: a `Text` such as `"40%"`, 10 to 100, a share of the screen, or an
+`Integer` of `unit`, "rows" or "columns", 1 to 1000; `PercentOrCount::from_value` reads
+it; the default follows `hotkey.position`, see "Hotkey window" below).
 `ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
 `Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
 string-only bridges (`{ EDITOR = "vim" }` is a `Table`).
@@ -1079,8 +1082,9 @@ The C ABI gives the same to Swift (`crates/kukka-ffi/src/profiles.rs`):
 `kukka_app_delete_profile` (false and an owned message on failure),
 `kukka_app_profile_delete_text`, `kukka_app_profile_rules` and
 `kukka_app_set_profile_rules` (`KukkaProfileRule`, NULL for a field that a rule does not
-set). `KUKKA_OPTION_KIND_ENVIRONMENT` is the last value of `KukkaOptionKind`, so the others
-keep their numbers.
+set). `KUKKA_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `KukkaOptionKind`, so the
+others keep their numbers; its `min` and `max` are the limits of the number and `unit` (the
+last field of `KukkaConfigOption`) names what it counts.
 
 ### Problems
 
@@ -1220,9 +1224,9 @@ bundle), and `program_command(path)` quotes any other program.
 
 `[font]`, `[window]` (incl. `opacity`, `blur`, `padding`), `[terminal]`, `[theme]`,
 `[colors]` / `[dark_colors]` / `[light_colors]`, `[hotkey]` (`shortcut`, `position`,
-`screen`, `size`, `animation_ms`, `hide_on_focus_loss`, `all_workspaces`, `profile`),
-`[notifications]` (`desktop`, `long_command_seconds`, `only_when_unfocused`, `bell`,
-`bell_attention`), `[clipboard]` (`copy_on_select`, `confirm_paste`, `osc52_read` =
+`screen`, `height`, `width`, `animation_ms`, `hide_on_focus_loss`, `all_workspaces`,
+`profile`), `[notifications]` (`desktop`, `long_command_seconds`, `only_when_unfocused`,
+`bell`, `bell_attention`), `[clipboard]` (`copy_on_select`, `confirm_paste`, `osc52_read` =
 `ask`/`deny`/`allow`, `osc52_write`), `[profiles.<name>]` and `[keybindings]`. The hotkey,
 notification and OSC 52 options are read by frontends and the session code from
 `ws.config()`.
@@ -1236,6 +1240,21 @@ Shift (`cmd+shift+]`, not `cmd+}`), or `enter`, `tab`, `escape`, `backspace`, `d
 
 Other access: `Config::load(path)`, `Config::parse(text, path)`, `Config::from_toml(text)`,
 `config.keybindings(platform)`, `config.session_config(profile, appearance, size)`.
+
+### Hotkey window
+
+`hotkey.height` and `hotkey.width` are a share of the screen or a number of rows and
+columns; not set, they follow `position` (`HotkeyPosition::default_size`,
+`HotkeyConfig::height_in_effect`). `hotkey_frame::hotkey_lengths(&config.hotkey, cells)`
+makes them `Length::Share` or `Length::Pixels`: `cells` (`Cells`) has the cell size of
+`ws.hotkey_font_config(window)` (the font of `hotkey.profile` at the window's zoom) at the
+scale of the target screen, from `kukka_render::cell_metrics`, and what the window adds
+(the padding on both sides, a tab strip that always shows). `hotkey_frame(position, height,
+width, work, screen)` gives the frame: never more than the work area, centred along its
+edge. Linux, Windows and the GNOME Shell extension (`frame.js`) use it; the shared cases are
+in `crates/kukka-core/src/hotkey_frame/cases.json`. `kukka_app_hotkey_frame` gives the
+whole frame to macOS (points, origin at the top left); the Swift frontend does not call it
+yet. ADR 0001 has the reasons.
 
 ## Pure layout model
 

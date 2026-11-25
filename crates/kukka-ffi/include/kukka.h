@@ -1419,6 +1419,25 @@ void kukka_app_set_window_frame(KukkaApp *app,
 KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
 
 /**
+ * The frame of the hotkey window `window` (0: before it exists) on a screen: `[hotkey]`
+ * `position`, `height` and `width` (their defaults follow the position) by the core's rule
+ * (`kukka_core::hotkey_frame`). Rows and columns are the cells of the window's font (the
+ * font of `hotkey.profile` at the window's zoom) at `scale` device pixels per point, with
+ * the padding. `work` is the visible part of the screen (without the menu bar and the
+ * Dock) and `screen` the whole screen, in points with the origin at the top left (y grows
+ * down): flip AppKit rectangles before and after the call. The result is in the same
+ * coordinates; `valid` is always true.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaWindowFrame kukka_app_hotkey_frame(KukkaApp *app,
+                                        uint64_t window,
+                                        KukkaWindowFrame work,
+                                        KukkaWindowFrame screen,
+                                        float scale);
+
+/**
  * Remembers how a window is shown (`KUKKA_WINDOW_*`) for session restore. Full screen and
  * maximized are states: the frame (`kukka_app_set_window_frame`) keeps the normal size.
  *

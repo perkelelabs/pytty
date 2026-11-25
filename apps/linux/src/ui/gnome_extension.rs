@@ -16,16 +16,18 @@ use std::sync::Mutex;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::config::HotkeyConfig;
+use kukka_core::hotkey_frame::Length;
 
 use super::app::{KukkaApplication, with_ws};
-use super::quick::Desktop;
+use super::quick::{self, Desktop, Lengths};
 use super::{gnome_keys, hotkey};
 
 pub const UUID: &str = "hotkey-window@kukka.dev";
 const OBJECT_PATH: &str = "/dev/kukka/Kukka/QuickTerminal";
 const INTERFACE: &str = "dev.kukka.Kukka.QuickTerminal";
-/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js).
-const CONTRACT: u32 = 1;
+/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). 2: the
+/// placement has `height` and `width` (a share or pixels) in place of a percentage.
+const CONTRACT: u32 = 2;
 /// The version of the bundled extension (`VERSION` in extension.js).
 const VERSION: u32 = 1;
 /// The major versions of GNOME Shell in metadata.json.
@@ -60,6 +62,9 @@ const INTROSPECTION: &str = r#"<node>
 struct Peer {
     name: String,
     version: u32,
+    /// The contract that it reads. An extension of contract 1 says no contract: it does not
+    /// read the placement of this kukka and stays idle until the user updates it.
+    contract: u32,
     /// Ends the watch of its bus name (gio does not export the type of the watch id).
     unwatch: Box<dyn FnOnce()>,
 }
@@ -122,14 +127,12 @@ fn method_call(
             invocation.return_value(Some(&glib::Variant::tuple_from_iter([placement()])));
         }
         "Hello" => {
-            let version = glib::VariantDict::new(Some(&parameters.child_value(0)))
-                .lookup::<u32>("version")
-                .ok()
-                .flatten()
-                .unwrap_or(0);
+            let extension = glib::VariantDict::new(Some(&parameters.child_value(0)));
+            let number = |key| extension.lookup::<u32>(key).ok().flatten();
+            let (version, contract) = (number("version").unwrap_or(0), number("contract"));
             invocation.return_value(None);
             if let Some(sender) = sender {
-                hello(sender, version);
+                hello(sender, version, contract.unwrap_or(1));
             }
         }
         "Goodbye" => {
@@ -145,7 +148,7 @@ fn method_call(
     }
 }
 
-fn hello(sender: &str, version: u32) {
+fn hello(sender: &str, version: u32, contract: u32) {
     let name = sender.to_owned();
     SERVICE.with_borrow_mut(|service| {
         let Some(service) = service else { return };
@@ -162,6 +165,7 @@ fn hello(sender: &str, version: u32) {
         service.peer = Some(Peer {
             name,
             version,
+            contract,
             unwatch: Box::new(move || gio::bus_unwatch_name(watch)),
         });
     });
@@ -216,9 +220,13 @@ pub fn connect_changed(listener: impl Fn() + 'static) {
     });
 }
 
-/// The version of the active extension; `None` when no extension is active.
+/// The version of the active extension; `None` when no extension is active, also when an
+/// extension of an older contract is there: it does not place the window.
 pub fn active() -> Option<u32> {
-    SERVICE.with_borrow(|service| Some(service.as_ref()?.peer.as_ref()?.version))
+    SERVICE.with_borrow(|service| {
+        let peer = service.as_ref()?.peer.as_ref()?;
+        (peer.contract == CONTRACT).then_some(peer.version)
+    })
 }
 
 /// Sends `PlacementChanged` when the placement differs from the last one sent.
@@ -255,17 +263,31 @@ fn placement() -> glib::Variant {
             Some(format!("{path}/window/{id}"))
         })
         .unwrap_or_default();
-    placement_variant(&config, &window)
+    placement_variant(&config, &window, quick::lengths_now())
 }
 
 /// The `a{sv}` of `GetPlacement` and `PlacementChanged`: `window` is the GTK object path of
-/// the hotkey window (empty when there is none).
-fn placement_variant(config: &HotkeyConfig, window: &str) -> glib::Variant {
+/// the hotkey window (empty when there is none); `height` and `width` are `a{sv}` with
+/// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns).
+fn placement_variant(
+    config: &HotkeyConfig,
+    window: &str,
+    (height, width): Lengths,
+) -> glib::Variant {
+    let length = |length| {
+        let dict = glib::VariantDict::new(None);
+        match length {
+            Length::Share(share) => dict.insert("share", share),
+            Length::Pixels(pixels) => dict.insert("pixels", pixels),
+        }
+        dict.end()
+    };
     let dict = glib::VariantDict::new(None);
     dict.insert("window", window);
     dict.insert("position", config.position.as_str());
     dict.insert("screen", config.screen.as_str());
-    dict.insert("size", u32::from(config.size));
+    dict.insert_value("height", &length(height));
+    dict.insert_value("width", &length(width));
     dict.insert("animation_ms", config.animation_ms);
     dict.insert("all_workspaces", config.all_workspaces);
     dict.end()
@@ -732,7 +754,8 @@ mod tests {
     #[test]
     fn placement_content() {
         let config = HotkeyConfig::default();
-        let placement = placement_variant(&config, "/dev/kukka/Kukka/window/2");
+        let lengths = (Length::Share(0.4), Length::Pixels(1286.0));
+        let placement = placement_variant(&config, "/dev/kukka/Kukka/window/2", lengths);
         let dict = glib::VariantDict::new(Some(&placement));
         let get = |key: &str| dict.lookup_value(key, None).expect(key);
         assert_eq!(
@@ -741,7 +764,15 @@ mod tests {
         );
         assert_eq!(get("position").get::<String>().unwrap(), "top");
         assert_eq!(get("screen").get::<String>().unwrap(), "pointer");
-        assert_eq!(get("size").get::<u32>().unwrap(), 40);
+        let length = |key: &str, kind: &str| {
+            glib::VariantDict::new(Some(&get(key)))
+                .lookup::<f64>(kind)
+                .unwrap()
+        };
+        assert_eq!(length("height", "share"), Some(0.4));
+        assert_eq!(length("width", "pixels"), Some(1286.0));
+        assert_eq!(length("width", "share"), None);
+        assert_eq!(get("height").type_().as_str(), "a{sv}");
         assert_eq!(get("animation_ms").get::<u32>().unwrap(), 150);
         assert!(get("all_workspaces").get::<bool>().unwrap());
         assert_eq!(placement.type_().as_str(), "a{sv}");

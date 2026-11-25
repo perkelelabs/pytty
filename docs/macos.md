@@ -267,10 +267,11 @@ config. The Swift side mirrors it and does platform work only:
   not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder
   (`SettingsModel.hotkeyProblem`). The window is a
   borderless floating `NSPanel` holding its own core window (active tab only): `position`
-  (top, bottom, left, right, center, fullscreen), `size` in percent and `screen` (pointer,
-  focused, primary) give its frame (`HotkeyGeometry`: the core's rule `hotkey_frame` in
-  Swift, the share of the visible frame, tested with cases of the core's table),
-  `animation_ms` the
+  (top, bottom, left, right, center, fullscreen) and `screen` (pointer, focused, primary)
+  give its frame (`HotkeyGeometry`): 40 % of the screen, the height at the top and bottom,
+  the width at the left and right, both in the centre. It does not read `height` and
+  `width` yet; `kukka_app_hotkey_frame` gives the frame of the core's rule for them (see
+  [core-api.md](core-api.md#hotkey-window)). `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
   `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
   the previous app.

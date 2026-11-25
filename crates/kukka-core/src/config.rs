@@ -332,8 +332,11 @@ section! {
         position: HotkeyPosition = HotkeyPosition::Top, "Position";
         /// Screen it appears on.
         screen: HotkeyScreen = HotkeyScreen::Pointer, "Screen";
-        /// Percent of the screen it covers (height for top and bottom, width for left and right).
-        size: u8 = 40, "Size (%)", int(10, 100);
+        /// A share of the screen in %, or a number of rows. Never more than the screen.
+        height: Option<PercentOrCount> = None, "Height", OptionKind::PercentOrCount { unit: "rows" };
+        /// A share of the screen in %, or a number of columns; timestamps take 10 of them. Never
+        /// more than the screen.
+        width: Option<PercentOrCount> = None, "Width", OptionKind::PercentOrCount { unit: "columns" };
         /// Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.
         animation_ms: u32 = 150, "Animation (ms)", int(0, 1000);
         /// Hide it when another window gets focus.
@@ -342,6 +345,36 @@ section! {
         all_workspaces: bool = true, "On all workspaces";
         /// Profile that the hotkey window uses. None: the default profile.
         profile: Option<String> = None, "Profile", OptionKind::Profile;
+    }
+}
+
+impl HotkeyPosition {
+    /// The height and the width of the hotkey window at this position when `[hotkey]` sets
+    /// neither: at the top and bottom 40 % high and as wide as the screen, at the left and
+    /// right the reverse, in the centre 40 % both ways.
+    pub fn default_size(self) -> (PercentOrCount, PercentOrCount) {
+        let (height, width) = match self {
+            Self::Top | Self::Bottom => (40, 100),
+            Self::Left | Self::Right => (100, 40),
+            Self::Center => (40, 40),
+            Self::Fullscreen => (100, 100),
+        };
+        (
+            PercentOrCount::Percent(height),
+            PercentOrCount::Percent(width),
+        )
+    }
+}
+
+impl HotkeyConfig {
+    /// The height in effect: `height`, else the default of `position`.
+    pub fn height_in_effect(&self) -> PercentOrCount {
+        self.height.unwrap_or(self.position.default_size().0)
+    }
+
+    /// The width in effect: `width`, else the default of `position`.
+    pub fn width_in_effect(&self) -> PercentOrCount {
+        self.width.unwrap_or(self.position.default_size().1)
     }
 }
 
@@ -743,6 +776,15 @@ impl Config {
             section("hotkey", "Hotkey Window"),
             &mut out,
         );
+        // The defaults of the height and the width follow the position.
+        let (height, width) = hotkey.position.default_size();
+        for option in &mut out {
+            match option.key.as_str() {
+                "hotkey.height" => option.default = height.to_value(),
+                "hotkey.width" => option.default = width.to_value(),
+                _ => {}
+            }
+        }
         notifications.collect_options(
             &defaults.notifications,
             section("notifications", "Notifications"),

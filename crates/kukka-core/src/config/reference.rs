@@ -5,14 +5,34 @@ use std::fmt::Write as _;
 use super::schema::{ConfigValue, OptionKind};
 use super::{Config, color_schemes};
 
-/// Defaults that differ per platform, as the reference states them.
-const PLATFORM_DEFAULTS: &[(&str, &str)] =
-    &[("font.size", "`13` on macOS, `11` on Windows and Linux")];
+/// Defaults that differ per platform or follow another option, as the reference states them.
+const PLATFORM_DEFAULTS: &[(&str, &str)] = &[
+    ("font.size", "`13` on macOS, `11` on Windows and Linux"),
+    (
+        "hotkey.height",
+        "by `position`: `\"40%\"` at the top, bottom and center, `\"100%\"` at the left and right",
+    ),
+    (
+        "hotkey.width",
+        "by `position`: `\"100%\"` at the top and bottom, `\"40%\"` at the left, right and center",
+    ),
+];
 
 /// Notes under the table of a section: what a platform does not support.
 const SECTION_NOTES: &[(&str, &str)] = &[(
     "hotkey",
-    "On Linux the desktop limits some options; the settings window says so on each row. On \
+    "`height` and `width` are a share of the screen as text with a `%` (`height = \"40%\"`) \
+or a number of rows or columns (`width = 160`). Both apply at every position but \
+`fullscreen`, and neither is ever more than the screen (its part without panels and docks): \
+on a narrow screen a width of 160 columns becomes the width of the screen. A window that is \
+smaller than the screen along its edge is at the centre of that edge. The number is the size \
+of the whole window with its padding: with timestamps on, the times take 10 of the columns, \
+and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; \
+the window keeps its size. The tab strip of Windows, which always shows, comes on top of \
+the rows. kukka counts the rows and columns in the font of the hotkey window (its profile \
+and zoom) at the scale of the screen where it opens. macOS does not read `height` and \
+`width` yet: there the window has the default size of its position.\n\n\
+On Linux the desktop limits some options; the settings window says so on each row. On \
 GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
 only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \
 `all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed \

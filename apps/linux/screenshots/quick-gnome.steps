@@ -23,7 +23,8 @@ prefs-subtitle note-position Position: GNOME chooses the place; this sets the sh
 prefs-subtitle note-screen Screen: No effect: GNOME uses the pointer's screen.
 prefs-subtitle note-animation Animation (ms): No effect: GNOME has its own animation.
 prefs-subtitle note-workspaces On all workspaces: No effect: GNOME opens it on the workspace in use.
-prefs-shows size-works Size (%) != No effect
+prefs-shows height-works Height != No effect
+prefs-shows width-works Width != No effect
 prefs-shows focus-works Hide on focus loss != No effect
 prefs-combo position-value Position=[Top]|Bottom|Left|Right|Center|Full Screen
 shot notes
@@ -37,8 +38,8 @@ exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome fullscreen '0,0 1600x1000
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-fullscreen.png
 prefs-choose Position=Bottom
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome bottom '*,* 1600x400'
-# The file changes too: a size of 50 %.
-exec sed -i 's/^hide_on_focus_loss.*/&\nsize = 50/' ~/.config/kukka/config.toml
+# The file changes too: a height of 50 %.
+exec sed -i 's/^hide_on_focus_loss.*/&\nheight = "50%"/' ~/.config/kukka/config.toml
 do reload_config
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome size '*,* 1600x500'
 # Hidden and shown again: a new window for GNOME, the same size.

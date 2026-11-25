@@ -739,8 +739,8 @@ and placement, with different support on each desktop.
 
    | Option | layer-shell (KDE, Sway, Hyprland) | X11 (any EWMH window manager) | GNOME on Wayland, other Wayland |
    |---|---|---|---|
-   | `position` | anchors: an edge spanning the screen, centred, or all four edges | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
-   | `size` | percent of the screen | percent of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`) | percent of the screen; Mutter keeps the window in the work area |
+   | `position` | anchors: its edge, and the two edges across when the window is as wide (or high) as the screen; a smaller window is anchored to its edge only and the compositor centres it; all four edges for `fullscreen` | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
+   | `height`, `width` | a share of the screen, or rows and columns | a share of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`), or rows and columns | a share of the screen, or rows and columns; Mutter keeps the window in the work area |
    | `screen` | `primary` is the first screen; `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
    | `animation_ms` | slide: the margin of the anchored edge | slide: the window moves in from its edge | no effect: the compositor animates the window |
    | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
@@ -755,6 +755,24 @@ and placement, with different support on each desktop.
    the preferences the Animation row shows 0 as "Off" (`quick::show_off`: the spin row
    takes letters, its `output` signal writes "Off" and `input` reads it back). The default
    stays 150.
+
+   `height` and `width` in rows and columns become logical pixels in kukka
+   (`quick::lengths`, the core's `hotkey_lengths`): the cell size of the font of the hotkey
+   window (`hotkey.profile` at the window's zoom, `Workspace::hotkey_font_config`) at the
+   scale of the screen (`gdk::Monitor::scale`, from `kukka_render::cell_metrics`), plus the
+   padding on both sides and what the window always adds (`quick::window_frame`: the CSS
+   border and padding of the window, 5 pixels at each side on X11 without a compositor, and
+   the area of the top bars, 6 pixels with every bar hidden), in whole logical pixels that
+   hold the cells, as the terminal widget measures itself. The tab bar and the config
+   problem banner are not counted: the tab bar shows only with two tabs or more, and both
+   take rows from the terminal while they show, so the window keeps its size (ADR 0001).
+   The find panel is an overlay of its pane (ADR 0003) and adds nothing. The size follows a
+   change of the options, the profile and the zoom of the hotkey window (`FontSizeChanged`
+   calls `quick::config_changed`) at once while the window shows, and the screen that the
+   window enters (`enter-monitor`). In the preferences, Height and Width are spin rows with
+   a drop-down of the unit ("%", "rows" or "columns") and a reset button when the file sets
+   them (`ExtentRow`, `src/ui/extent_row.rs`); not set, they show the default of the
+   selected position.
 
    On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
    bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
@@ -831,10 +849,10 @@ and placement, with different support on each desktop.
 
    | Member | Direction | Content |
    |---|---|---|
-   | Property `Version` | read | `u`, 1: the contract |
-   | Method `GetPlacement` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `size` (`u`), `animation_ms` (`u`), `all_workspaces` (`b`) |
+   | Property `Version` | read | `u`, 2: the contract |
+   | Method `GetPlacement` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
    | Signal `PlacementChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
-   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `shell` (`s`, the GNOME Shell version) |
+   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads; an extension of contract 1 does not send it), `shell` (`s`, the GNOME Shell version) |
    | Method `Goodbye` | extension to kukka | none |
 
    The extension watches the name (never with auto start), reads `Version`, says `Hello`
@@ -843,8 +861,17 @@ and placement, with different support on each desktop.
    that the extension is active between `Hello` and `Goodbye`, or until the sender leaves
    the bus. A new key in the `a{sv}` needs no new `Version`; a change that an old extension
    cannot use does, and the preferences then offer Update (the extension's `VERSION` is
-   older than kukka's). The constants in `extension.js` and `gnome_extension.rs` are
-   checked against each other by a unit test.
+   older than kukka's, or its files differ). The constants in `extension.js` and
+   `gnome_extension.rs` are checked against each other by a unit test.
+
+   **Contract 2** (a height and a width in place of the one percentage of contract 1). An
+   extension of contract 1 that a user installed earlier keeps running with a new kukka
+   until the user selects Update and logs in again: it reads `Version` 2, says `Hello`
+   (version 1, no `contract`), then reads no placement and moves no window. kukka counts
+   only an extension of its own contract as active (`gnome_extension::active`): so kukka
+   sets the size, GNOME places the window, the notes of the rows say so, and the extension
+   row offers Update (the installed files differ). The new extension sends its `contract`
+   in `Hello`.
 
    **The window.** GTK 4 gives Mutter the application id, the window object path
    (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
@@ -922,13 +949,23 @@ and placement, with different support on each desktop.
    plays no close animation for it (not checked why; `_shouldAnimateActor` plays nothing
    for an actor without a texture).
 
-   **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (the rule of
-   the Windows frontend; the share of the work area, sizes and offsets rounded half away
-   from zero, the offset never negative), which Linux and Windows use. `frame.js` is a
-   copy for the extension: `gjs -m apps/linux/gnome-shell-extension/test-frame.js` checks
-   it against `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test.
-   The macOS frontend (`HotkeyGeometry`) has the same rule in Swift, with the same cases
-   in its test.
+   **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (a height
+   and a width that are each a share of the work area or pixels, never more than the work
+   area; a window smaller than the work area along its edge is at the centre of that edge;
+   sizes and offsets rounded half away from zero, the offset never negative), which Linux
+   and Windows use. kukka sends the extension the height and the width as it resolved them
+   (a share, or the logical pixels of the rows and columns), so the extension needs no font.
+   Without fractional scaling Mutter lays out the monitors in physical pixels: the extension
+   reads `layout-mode` of `org.gnome.Mutter.DisplayConfig.GetCurrentState` (an asynchronous
+   call at enable and when the monitors change; 2 is physical) and then multiplies the
+   pixels of kukka by the scale of the monitor. GDK gives such a monitor the scale 1, so
+   kukka takes the scale of the window's surface on it (`quick::screen_scale`); at the first
+   show on such a monitor the size is right one round trip after the window maps.
+   `frame.js` is a copy for the extension: `gjs -m
+   apps/linux/gnome-shell-extension/test-frame.js` checks it against
+   `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test. The macOS
+   frontend (`HotkeyGeometry`) still has the rule of one share in Swift: it does not read
+   `height` and `width` yet.
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
    one timer only (the 500 ms limit of a hidden window, see **The screen**), which it

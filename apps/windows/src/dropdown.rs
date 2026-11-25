@@ -1,8 +1,10 @@
-//! Where the hotkey (dropdown) window goes for `[hotkey] position` and `size`, where its
-//! content slides in from, and which edge resizes it. Pure geometry, unit-tested.
+//! Where the hotkey (dropdown) window goes for `[hotkey] position`, `height` and `width`,
+//! where its content slides in from, which edge resizes it, and what a resize writes. Pure
+//! geometry, unit-tested.
 
-use kukka_core::config::HotkeyPosition;
-use kukka_core::hotkey_frame::{Frame, hotkey_frame};
+use kukka_core::config::schema::{COUNTS, PERCENTS};
+use kukka_core::config::{HotkeyConfig, HotkeyPosition, PercentOrCount};
+use kukka_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame};
 
 use crate::geometry::Rect;
 
@@ -24,11 +26,17 @@ pub enum Edge {
     Right,
 }
 
-/// `work` is the monitor's work area (taskbar excluded), `monitor` its full rectangle. The
-/// rect is the core's rule (`hotkey_frame`), which Linux and its GNOME Shell extension use too.
-pub fn place(position: HotkeyPosition, percent: u8, work: Rect, monitor: Rect) -> Placement {
+/// `work` is the monitor's work area (taskbar excluded), `monitor` its full rectangle, and
+/// `(height, width)` the size from `hotkey_lengths`. The rect is the core's rule
+/// (`hotkey_frame`), which Linux and its GNOME Shell extension use too.
+pub fn place(
+    position: HotkeyPosition,
+    (height, width): (Length, Length),
+    work: Rect,
+    monitor: Rect,
+) -> Placement {
     let frame = |r: Rect| Frame::new(r.x.into(), r.y.into(), r.w.into(), r.h.into());
-    let f = hotkey_frame(position, percent, frame(work), frame(monitor));
+    let f = hotkey_frame(position, height, width, frame(work), frame(monitor));
     let rect = Rect::new(f.x as f32, f.y as f32, f.width as f32, f.height as f32);
     let (away, resize_edge) = match position {
         HotkeyPosition::Top => (Some((0.0, -rect.h)), Some(Edge::Bottom)),
@@ -44,16 +52,55 @@ pub fn place(position: HotkeyPosition, percent: u8, work: Rect, monitor: Rect) -
     }
 }
 
-/// The `size` percent a user-resized window corresponds to.
-pub fn percent_for(position: HotkeyPosition, window: Rect, work: Rect) -> Option<u8> {
-    let share = match position {
-        HotkeyPosition::Top | HotkeyPosition::Bottom => window.h / work.h,
-        HotkeyPosition::Left | HotkeyPosition::Right => window.w / work.w,
+/// What a resize of the window by the user writes: the option of the side that it changes
+/// (`hotkey.height` at the top and bottom, `hotkey.width` at the left and right), in the
+/// unit that the option has now: a share of `work`, or the rows or columns of `cells`
+/// (physical pixels, scale 1) that fit.
+pub fn resized(
+    config: &HotkeyConfig,
+    window: Rect,
+    work: Rect,
+    cells: Cells,
+) -> Option<(&'static str, PercentOrCount)> {
+    let (key, now, size, whole, cell, extra) = match config.position {
+        HotkeyPosition::Top | HotkeyPosition::Bottom => (
+            "hotkey.height",
+            config.height_in_effect(),
+            window.h,
+            work.h,
+            cells.height,
+            cells.extra_height,
+        ),
+        HotkeyPosition::Left | HotkeyPosition::Right => (
+            "hotkey.width",
+            config.width_in_effect(),
+            window.w,
+            work.w,
+            cells.width,
+            cells.extra_width,
+        ),
         HotkeyPosition::Center | HotkeyPosition::Fullscreen => return None,
     };
-    share
-        .is_finite()
-        .then(|| (share * 100.0).round().clamp(10.0, 100.0) as u8)
+    let limits =
+        |range: std::ops::RangeInclusive<i64>| (*range.start() as f32, *range.end() as f32);
+    let value = match now {
+        PercentOrCount::Percent(_) => {
+            let share = size / whole;
+            let (min, max) = limits(PERCENTS);
+            let percent = (share * 100.0).round().clamp(min, max);
+            share
+                .is_finite()
+                .then_some(PercentOrCount::Percent(percent as u8))?
+        }
+        PercentOrCount::Count(_) => {
+            let (min, max) = limits(COUNTS);
+            let count = ((size - extra as f32) / cell as f32)
+                .floor()
+                .clamp(min, max);
+            (cell > 0).then_some(PercentOrCount::Count(count as u16))?
+        }
+    };
+    Some((key, value))
 }
 
 #[cfg(test)]
@@ -62,40 +109,115 @@ mod tests {
 
     const WORK: Rect = Rect::new(0.0, 0.0, 1920.0, 1040.0);
     const MONITOR: Rect = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+    /// Cells of 9x18 physical pixels; 12 of padding and a tab strip of 40 above the rows.
+    const CELLS: Cells = Cells {
+        width: 9,
+        height: 18,
+        extra_width: 12,
+        extra_height: 52,
+        scale: 1.0,
+    };
+
+    fn share(percent: u8) -> Length {
+        Length::Share(f64::from(percent) / 100.0)
+    }
 
     #[test]
     fn edges() {
-        let top = place(HotkeyPosition::Top, 40, WORK, MONITOR);
+        let top = place(HotkeyPosition::Top, (share(40), share(100)), WORK, MONITOR);
         assert_eq!(top.rect, Rect::new(0.0, 0.0, 1920.0, 416.0));
         assert_eq!(top.away, Some((0.0, -416.0)));
         assert_eq!(top.resize_edge, Some(Edge::Bottom));
-        let bottom = place(HotkeyPosition::Bottom, 50, WORK, MONITOR);
+        let bottom = place(
+            HotkeyPosition::Bottom,
+            (share(50), share(100)),
+            WORK,
+            MONITOR,
+        );
         assert_eq!(bottom.rect.bottom(), WORK.bottom());
         assert_eq!(bottom.away, Some((0.0, 520.0)));
-        let right = place(HotkeyPosition::Right, 25, WORK, MONITOR);
+        let right = place(
+            HotkeyPosition::Right,
+            (share(100), share(25)),
+            WORK,
+            MONITOR,
+        );
         assert_eq!(right.rect, Rect::new(1440.0, 0.0, 480.0, 1040.0));
         assert_eq!(right.resize_edge, Some(Edge::Left));
+        // 1452 physical pixels wide (160 columns): at the centre of the top edge.
+        let columns = place(
+            HotkeyPosition::Top,
+            (share(40), Length::Pixels(1452.0)),
+            WORK,
+            MONITOR,
+        );
+        assert_eq!(columns.rect, Rect::new(234.0, 0.0, 1452.0, 416.0));
     }
 
     #[test]
     fn fixed() {
-        let full = place(HotkeyPosition::Fullscreen, 40, WORK, MONITOR);
+        let full = place(
+            HotkeyPosition::Fullscreen,
+            (share(40), share(40)),
+            WORK,
+            MONITOR,
+        );
         assert_eq!(
             (full.rect, full.away, full.resize_edge),
             (MONITOR, None, None)
         );
-        let center = place(HotkeyPosition::Center, 50, WORK, MONITOR);
+        let center = place(
+            HotkeyPosition::Center,
+            (share(50), share(50)),
+            WORK,
+            MONITOR,
+        );
         assert_eq!(center.rect, Rect::new(480.0, 260.0, 960.0, 520.0));
     }
 
+    /// A resize writes the side that it changes, in the unit that the option has now.
     #[test]
-    fn percent_round_trip() {
-        let top = place(HotkeyPosition::Top, 40, WORK, MONITOR);
-        assert_eq!(percent_for(HotkeyPosition::Top, top.rect, WORK), Some(40));
-        assert_eq!(percent_for(HotkeyPosition::Center, top.rect, WORK), None);
+    fn a_resize_keeps_the_unit() {
+        let config = |position, height, width| HotkeyConfig {
+            position,
+            height,
+            width,
+            ..HotkeyConfig::default()
+        };
+        let top = config(HotkeyPosition::Top, None, None);
+        let window = Rect::new(0.0, 0.0, 1920.0, 416.0);
         assert_eq!(
-            percent_for(HotkeyPosition::Left, Rect::new(0.0, 0.0, 5.0, 10.0), WORK),
-            Some(10)
+            resized(&top, window, WORK, CELLS),
+            Some(("hotkey.height", PercentOrCount::Percent(40)))
         );
+        // 30 rows: 30 * 18 + 52 = 592 pixels; 600 still hold 30 rows.
+        let rows = config(
+            HotkeyPosition::Bottom,
+            Some(PercentOrCount::Count(20)),
+            None,
+        );
+        let window = Rect::new(0.0, 440.0, 1920.0, 600.0);
+        assert_eq!(
+            resized(&rows, window, WORK, CELLS),
+            Some(("hotkey.height", PercentOrCount::Count(30)))
+        );
+        let left = config(HotkeyPosition::Left, None, Some(PercentOrCount::Count(80)));
+        let window = Rect::new(0.0, 0.0, 912.0, 1040.0);
+        assert_eq!(
+            resized(&left, window, WORK, CELLS),
+            Some(("hotkey.width", PercentOrCount::Count(100)))
+        );
+        let narrow = Rect::new(0.0, 0.0, 5.0, 10.0);
+        assert_eq!(
+            resized(
+                &config(HotkeyPosition::Right, None, None),
+                narrow,
+                WORK,
+                CELLS
+            ),
+            Some(("hotkey.width", PercentOrCount::Percent(10)))
+        );
+        let center = config(HotkeyPosition::Center, None, None);
+        assert_eq!(resized(&center, window, WORK, CELLS), None);
     }
 }

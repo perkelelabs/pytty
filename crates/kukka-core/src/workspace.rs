@@ -658,6 +658,17 @@ impl Workspace {
             .profile_font_config(self.pane_profile(pane), points)
     }
 
+    /// The renderer font of the hotkey window `window` (`None`: before it exists): the font
+    /// of `hotkey.profile` at the window's zoom. Its cells turn the rows and columns of
+    /// `hotkey.height` and `hotkey.width` into pixels (`hotkey_frame::hotkey_lengths`).
+    pub fn hotkey_font_config(&self, window: Option<WindowId>) -> kukka_text::FontConfig {
+        let points = window
+            .and_then(|w| self.window(w))
+            .map_or(self.config.font.size, |w| w.font_size);
+        self.config
+            .profile_font_config(self.config.hotkey.profile.as_deref(), points)
+    }
+
     /// The profile in effect for a pane: one applied by a `when` rule, else the one it was
     /// started with (`None`: the default profile).
     pub fn pane_profile(&self, pane: PaneId) -> Option<&str> {
@@ -2468,6 +2479,23 @@ mod tests {
                 .contains(&WorkspaceEvent::WindowClosed(window))
         );
         assert!(ws.session(first).is_none());
+    }
+
+    /// The hotkey window counts its rows and columns in the font of its profile at its zoom.
+    #[test]
+    fn the_hotkey_window_has_the_font_of_its_profile_at_its_zoom() {
+        let mut config = Config::from_toml(
+            "[font]\nsize = 12\n[hotkey]\nprofile = \"quake\"\n[profiles.quake]\nfont_size = 18\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        assert_eq!(ws.hotkey_font_config(None).size, 18.0);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        ws.perform(Action::IncreaseFontSize, pane).unwrap();
+        // The window is at 13 points of 12: the profile's 18 points become 19.5.
+        assert_eq!(ws.hotkey_font_config(Some(window)).size, 19.5);
     }
 
     #[test]

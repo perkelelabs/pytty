@@ -849,7 +849,7 @@ impl Import<'_> {
     fn quake(&mut self, chord: &str, args: &Object) {
         self.set(None, "hotkey.shortcut", chord);
         self.set(None, "hotkey.position", "top");
-        self.set(None, "hotkey.size", 50);
+        self.set(None, "hotkey.height", "50%");
         let duration = args.get("dropdownDuration").and_then(Json::as_i64);
         if let Some(ms) = duration {
             self.set(None, "hotkey.animation_ms", ms.clamp(0, 1000));

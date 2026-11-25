@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 use kukka_core::frame_types::Rgb;
+use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
@@ -29,7 +30,7 @@ use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_CONTROL, VK_F4, VK_SPACE,
@@ -1281,7 +1282,8 @@ impl Window {
         self.invalidate();
     }
 
-    /// Hotkey window: slide in at `[hotkey] position` / `screen` / `size`, or slide out.
+    /// Hotkey window: slide in at `[hotkey] position` / `screen` / `height` / `width`, or slide
+    /// out.
     pub fn toggle_dropdown(&self) {
         let hwnd = self.hwnd();
         // SAFETY: plain queries.
@@ -1294,10 +1296,11 @@ impl Window {
         let _ = unsafe { KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE) };
         self.state.borrow_mut().dropdown_hiding = false;
         let cfg = self.app.ws().config().hotkey.clone();
-        let Some((work, monitor)) = dropdown_monitor(cfg.screen) else {
+        let Some((work, monitor, dpi)) = dropdown_monitor(cfg.screen) else {
             return;
         };
-        let placement = crate::dropdown::place(cfg.position, cfg.size, work, monitor);
+        let lengths = hotkey_lengths(&cfg, self.dropdown_cells(dpi));
+        let placement = crate::dropdown::place(cfg.position, lengths, work, monitor);
         let animate = slide_enabled(cfg.animation_ms) && placement.away.is_some();
         {
             let mut st = self.state.borrow_mut();
@@ -1337,6 +1340,34 @@ impl Window {
             None => self.with_tree(|tree| tree.set_offset(0.0, 0.0)),
         }
         self.place_find();
+    }
+
+    /// The cells of the hotkey window's font at `dpi` with its padding and its tab strip, in
+    /// physical pixels: how its rows and columns become the size of the window.
+    fn dropdown_cells(&self, dpi: u32) -> Cells {
+        let scale = Scale::from_dpi(dpi);
+        let (font, padding) = {
+            let ws = self.app.ws();
+            (
+                ws.hotkey_font_config(Some(self.core)),
+                f32::from(ws.config().window.padding),
+            )
+        };
+        let (width, height) = match kukka_render::cell_metrics(&font, scale.0) {
+            Ok(m) => (m.cell_width, m.cell_height),
+            Err(err) => {
+                log!("hotkey window cells: {err}");
+                (8, 16)
+            }
+        };
+        let padding = 2 * (padding * scale.0).round() as u32;
+        Cells {
+            width,
+            height,
+            extra_width: padding,
+            extra_height: padding + scale.px(crate::chrome::STRIP_HEIGHT) as u32,
+            scale: 1.0,
+        }
     }
 
     fn hide_dropdown(&self) {
@@ -2708,7 +2739,8 @@ impl Window {
             }
             WM_EXITSIZEMOVE if self.kind == WindowKind::Quake => {
                 // Keep the size the user dragged the dropdown to: it goes into the config.
-                let position = self.app.ws().config().hotkey.position;
+                let config = self.app.ws().config().hotkey.clone();
+                let cells = self.dropdown_cells(self.state.borrow().dpi);
                 let mut rect = RECT::default();
                 let mut info = MONITORINFO {
                     cbSize: size_of::<MONITORINFO>() as u32,
@@ -2724,12 +2756,16 @@ impl Window {
                         .as_bool()
                 };
                 if ok
-                    && let Some(percent) =
-                        crate::dropdown::percent_for(position, rect_of(rect), rect_of(info.rcWork))
+                    && let Some((key, size)) = crate::dropdown::resized(
+                        &config,
+                        rect_of(rect),
+                        rect_of(info.rcWork),
+                        cells,
+                    )
                 {
-                    let result = self.app.ws().set_config("hotkey.size", i64::from(percent));
+                    let result = self.app.ws().set_config(key, size.to_value());
                     if let Err(err) = result {
-                        log!("saving hotkey.size failed: {err}");
+                        log!("saving {key} failed: {err}");
                     }
                     self.app.pump();
                 }
@@ -2881,18 +2917,22 @@ impl Window {
                         view.rect = Rect::default();
                     }
                 }
+                // The dropdown keeps its frame: `toggle_dropdown` sized its rows and columns
+                // for the DPI of the monitor that it moved to.
                 // SAFETY: lParam is the suggested RECT supplied by the system.
-                unsafe {
-                    let r = &*(lp.0 as *const RECT);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
+                if self.kind == WindowKind::Normal {
+                    unsafe {
+                        let r = &*(lp.0 as *const RECT);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                 }
                 self.sync_panes();
                 self.invalidate();
@@ -3121,8 +3161,8 @@ fn rect_of(r: RECT) -> Rect {
     )
 }
 
-/// Work area and full rectangle of the monitor `[hotkey] screen` names.
-fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect)> {
+/// Work area, full rectangle and DPI of the monitor `[hotkey] screen` names.
+fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect, u32)> {
     use kukka_core::config::HotkeyScreen;
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -3141,9 +3181,11 @@ fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, R
             }
             HotkeyScreen::Primary => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
         };
+        let (mut dpi, mut dpi_y) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
         GetMonitorInfoW(monitor, &mut info)
             .as_bool()
-            .then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor)))
+            .then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor), dpi))
     }
 }
 

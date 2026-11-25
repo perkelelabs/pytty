@@ -654,9 +654,14 @@ pub(crate) mod tests {
                 option.key
             );
             let config = file.set(&option.key, ConfigValue::Unset).unwrap();
+            let unset = match option.kind {
+                // Its default follows another option (the hotkey position): no value.
+                OptionKind::PercentOrCount { .. } => ConfigValue::Unset,
+                _ => option.default,
+            };
             assert_eq!(
                 config.option(&option.key).unwrap().value,
-                option.default,
+                unset,
                 "{}",
                 option.key
             );

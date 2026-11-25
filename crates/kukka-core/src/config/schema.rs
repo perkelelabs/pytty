@@ -835,18 +835,21 @@ mod tests {
     fn reads_percentages_and_counts_from_the_file() {
         #[derive(Debug, serde::Deserialize)]
         struct File {
-            size: PercentOrCount,
+            width: PercentOrCount,
         }
-        let read = |text: &str| toml::from_str::<File>(text).map(|f| f.size);
-        assert_eq!(read("size = \"40%\"").unwrap(), PercentOrCount::Percent(40));
-        assert_eq!(read("size = 160").unwrap(), PercentOrCount::Count(160));
+        let read = |text: &str| toml::from_str::<File>(text).map(|f| f.width);
+        assert_eq!(
+            read("width = \"40%\"").unwrap(),
+            PercentOrCount::Percent(40)
+        );
+        assert_eq!(read("width = 160").unwrap(), PercentOrCount::Count(160));
         let err = |text: &str| read(text).unwrap_err().message().to_owned();
-        assert!(err("size = \"40\"").contains("\"40\" has no %"));
-        assert!(err("size = \"abc%\"").contains("is not a percentage"));
-        assert!(err("size = 0").contains("a number of rows or columns is 1 to 1000"));
-        assert!(err("size = -1").contains("a number of rows or columns is 1 to 1000"));
-        assert!(err("size = \"101%\"").contains("10% to 100%"));
-        assert!(err("size = true").contains("a percentage such as \"40%\""));
+        assert!(err("width = \"40\"").contains("\"40\" has no %"));
+        assert!(err("width = \"abc%\"").contains("is not a percentage"));
+        assert!(err("width = 0").contains("a number of rows or columns is 1 to 1000"));
+        assert!(err("width = -1").contains("a number of rows or columns is 1 to 1000"));
+        assert!(err("width = \"101%\"").contains("10% to 100%"));
+        assert!(err("width = true").contains("a percentage such as \"40%\""));
         assert_eq!(
             PercentOrCount::Percent(40).to_value(),
             ConfigValue::from("40%")

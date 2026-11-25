@@ -96,7 +96,8 @@
 # shortcut = "ctrl+grave"     # global shortcut for the dropdown window; "" turns it off
 # position = "top"            # top, bottom, left, right, center, fullscreen
 # screen = "pointer"          # pointer, focused, primary
-# size = 40                   # percent of the screen
+# height = "40%"              # a share of the screen ("40%") or rows (30); unset: by position
+# width = "100%"              # a share of the screen ("50%") or columns (160); unset: by position
 # animation_ms = 150          # 0: no animation
 # hide_on_focus_loss = true
 # all_workspaces = true       # every Space / workspace, over full-screen apps

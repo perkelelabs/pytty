@@ -150,11 +150,14 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `shortcut` | shortcut | `"ctrl+grave"` | Global shortcut that shows and hides the hotkey window; empty turns it off. |
 | `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
 | `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
-| `size` | integer, 10 to 100 | `40` | Percent of the screen it covers (height for top and bottom, width for left and right). |
+| `height` | percentage, `"10%"` to `"100%"`, or rows, 1 to 1000 | by `position`: `"40%"` at the top, bottom and center, `"100%"` at the left and right | A share of the screen in %, or a number of rows. Never more than the screen. |
+| `width` | percentage, `"10%"` to `"100%"`, or columns, 1 to 1000 | by `position`: `"100%"` at the top and bottom, `"40%"` at the left, right and center | A share of the screen in %, or a number of columns; timestamps take 10 of them. Never more than the screen. |
 | `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 turns it off: it shows and hides at once. |
 | `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
 | `profile` | profile name | unset | Profile that the hotkey window uses. None: the default profile. |
+
+`height` and `width` are a share of the screen as text with a `%` (`height = "40%"`) or a number of rows or columns (`width = 160`). Both apply at every position but `fullscreen`, and neither is ever more than the screen (its part without panels and docks): on a narrow screen a width of 160 columns becomes the width of the screen. A window that is smaller than the screen along its edge is at the centre of that edge. The number is the size of the whole window with its padding: with timestamps on, the times take 10 of the columns, and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; the window keeps its size. The tab strip of Windows, which always shows, comes on top of the rows. kukka counts the rows and columns in the font of the hotkey window (its profile and zoom) at the scale of the screen where it opens. macOS does not read `height` and `width` yet: there the window has the default size of its position.
 
 On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed (Settings > Hotkey Window): then all of them work, but there is no slide: GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
 

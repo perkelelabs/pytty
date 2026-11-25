@@ -459,10 +459,80 @@ fn keybindings_apply_in_file_order() {
 fn tells_set_options_from_defaults() {
     let set = Config::parse("[hotkey]\nshortcut = \"ctrl+grave\"\n", None).unwrap();
     assert!(set.is_set("hotkey.shortcut"));
-    assert!(!set.is_set("hotkey.size"));
+    assert!(!set.is_set("hotkey.height"));
     let inline = Config::parse("hotkey = { shortcut = \"\" }\n", None).unwrap();
     assert!(inline.is_set("hotkey.shortcut"));
-    let unset = Config::parse("[hotkey]\nsize = 30\n", None).unwrap();
+    let unset = Config::parse("[hotkey]\nheight = 30\n", None).unwrap();
     assert!(!unset.is_set("hotkey.shortcut"));
     assert!(!Config::default().is_set("hotkey.shortcut"));
+}
+
+/// `hotkey.height` and `hotkey.width` take a percentage or a number of rows or columns.
+#[test]
+fn hotkey_height_and_width_take_a_percentage_or_a_number() {
+    let config = Config::from_toml("[hotkey]\nheight = 30\nwidth = \"60%\"\n").unwrap();
+    assert_eq!(config.hotkey.height, Some(PercentOrCount::Count(30)));
+    assert_eq!(config.hotkey.width, Some(PercentOrCount::Percent(60)));
+    assert_eq!(
+        config.option("hotkey.height").unwrap().value,
+        ConfigValue::Integer(30)
+    );
+    assert_eq!(
+        config.option("hotkey.width").unwrap().value,
+        ConfigValue::from("60%")
+    );
+    for (text, says) in [
+        ("height = \"40\"", "\"40\" has no %"),
+        ("width = \"abc%\"", "\"abc%\" is not a percentage"),
+        ("height = 0", "a number of rows or columns is 1 to 1000"),
+        ("width = -2", "a number of rows or columns is 1 to 1000"),
+        ("height = \"120%\"", "a share of the screen is 10% to 100%"),
+    ] {
+        let Err(ConfigError::Parse(problem)) = Config::from_toml(&format!("[hotkey]\n{text}\n"))
+        else {
+            panic!("{text} loads");
+        };
+        assert!(problem.message.contains(says), "{text}: {problem}");
+        assert_eq!(problem.line, Some(2), "{text}: {problem}");
+    }
+}
+
+/// The key of the single size of earlier versions is an unknown key, as any other.
+#[test]
+fn the_old_hotkey_size_is_an_unknown_key() {
+    let Err(ConfigError::Parse(problem)) = Config::from_toml("[hotkey]\nsize = 40\n") else {
+        panic!("the old key loads");
+    };
+    assert!(
+        problem.message.contains("unknown field `size`"),
+        "{problem}"
+    );
+    assert_eq!(problem.line, Some(2));
+    // No option has the key: a frontend that asks for it (`kukka_app_config_get`) gets NULL.
+    assert!(Config::default().option("hotkey.size").is_none());
+}
+
+/// Not set, the height and the width are the default of the position, for each frontend.
+#[test]
+fn hotkey_size_defaults_follow_the_position() {
+    for (position, height, width) in [
+        ("top", "40%", "100%"),
+        ("bottom", "40%", "100%"),
+        ("left", "100%", "40%"),
+        ("right", "100%", "40%"),
+        ("center", "40%", "40%"),
+    ] {
+        let config = Config::from_toml(&format!("[hotkey]\nposition = \"{position}\"\n")).unwrap();
+        let option = |key| config.option(key).unwrap();
+        assert_eq!(option("hotkey.height").default, ConfigValue::from(height));
+        assert_eq!(option("hotkey.width").default, ConfigValue::from(width));
+        assert_eq!(option("hotkey.height").value, ConfigValue::Unset);
+        assert_eq!(
+            config.hotkey.height_in_effect().to_value(),
+            ConfigValue::from(height)
+        );
+    }
+    let set = Config::from_toml("[hotkey]\nposition = \"left\"\nwidth = 120\n").unwrap();
+    assert_eq!(set.hotkey.width_in_effect(), PercentOrCount::Count(120));
+    assert_eq!(set.hotkey.height_in_effect(), PercentOrCount::Percent(100));
 }

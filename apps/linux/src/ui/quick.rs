@@ -14,13 +14,14 @@
 //! here. The window has no title bar on each desktop: it is a panel, not a document window.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, LayerShell};
 use kukka_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
-use kukka_core::hotkey_frame::{Frame, hotkey_frame};
+use kukka_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame, hotkey_lengths};
 
 use super::app::with_ws;
 use super::window::KukkaWindow;
@@ -190,10 +191,135 @@ impl From<gdk::Rectangle> for Rect {
     }
 }
 
-/// Where the quick terminal goes for `position` and `percent`: `work` is the part of the
-/// screen without panels and docks, `screen` the whole screen. The rule of the core
+/// The height and the width of the quick terminal, as the frame rule takes them.
+pub type Lengths = (Length, Length);
+
+/// The height and the width of the quick terminal `win` (`None`: not made yet) for `config`
+/// on `monitor`: rows and columns in the cells of its font at the scale of that screen, with
+/// the padding and the frame of the window (`hotkey_lengths`). The tab bar is not counted:
+/// it shows only with two tabs or more, and then the terminal gets fewer rows.
+pub fn lengths(
+    win: Option<&KukkaWindow>,
+    config: &HotkeyConfig,
+    monitor: Option<&gdk::Monitor>,
+) -> Lengths {
+    let scale = screen_scale(win, monitor);
+    let (font, padding) = with_ws(|ws| {
+        let window = win.and_then(KukkaWindow::id);
+        (ws.hotkey_font_config(window), ws.config().window.padding)
+    });
+    let (width, height) = match kukka_render::cell_metrics(&font, scale as f32) {
+        Ok(metrics) => (metrics.cell_width, metrics.cell_height),
+        Err(err) => {
+            glib::g_warning!("kukka", "quick terminal cells: {err}");
+            (8, 16)
+        }
+    };
+    // The renderer rounds the padding to device pixels on each side.
+    let padding = 2 * (f64::from(padding) * scale).round() as u32;
+    let (frame_width, frame_height) = win.map_or((0, 0), window_frame);
+    let device = |logical: i32| (f64::from(logical) * scale).round() as u32;
+    let cells = Cells {
+        width,
+        height,
+        extra_width: padding + device(frame_width),
+        extra_height: padding + device(frame_height),
+        scale,
+    };
+    hotkey_lengths(config, cells)
+}
+
+/// The scale at which the quick terminal draws on `monitor`: the scale of its surface there
+/// when it shows on it, else the last one seen there, else the scale of the monitor. GDK
+/// gives a monitor of the physical layout of Mutter (GNOME without fractional scaling) the
+/// scale 1, but the window draws at the scale of the monitor.
+fn screen_scale(win: Option<&KukkaWindow>, monitor: Option<&gdk::Monitor>) -> f64 {
+    let Some(monitor) = monitor else {
+        return 1.0;
+    };
+    let key = monitor.connector().map(String::from).unwrap_or_default();
+    let shown = win
+        .filter(|win| win.is_mapped() && current_monitor(win).as_ref() == Some(monitor))
+        .and_then(|win| win.surface())
+        .map(|surface| surface.scale());
+    match shown {
+        Some(scale) => {
+            SURFACE_SCALES.with_borrow_mut(|scales| scales.insert(key, scale));
+            scale
+        }
+        None => SURFACE_SCALES
+            .with_borrow(|scales| scales.get(&key).copied())
+            .unwrap_or_else(|| monitor.scale()),
+    }
+}
+
+/// What the window adds to its tabs in logical pixels, across and along: its CSS border and
+/// padding (GTK draws a frame of 5 pixels at each side on X11 without a compositor), and the
+/// area of the top bars (6 pixels with every bar hidden). The tab bar and the config problem
+/// banner do not count: they take rows from the terminal while they show (ADR 0001).
+fn window_frame(win: &KukkaWindow) -> (i32, i32) {
+    use gtk::Orientation::Vertical;
+    let Some(content) = win.content() else {
+        return (0, 0);
+    };
+    // The allocation of a window does not include its frame, and its size request depends on
+    // the layout in progress: read its CSS box.
+    #[allow(deprecated)]
+    let (border, padding) = {
+        let style = win.style_context();
+        (style.border(), style.padding())
+    };
+    let sum = |sides: [i16; 4]| sides.into_iter().map(i32::from).sum::<i32>();
+    let across = sum([
+        border.left(),
+        border.right(),
+        padding.left(),
+        padding.right(),
+    ]);
+    let along = sum([
+        border.top(),
+        border.bottom(),
+        padding.top(),
+        padding.bottom(),
+    ]);
+    let natural = |widget: &gtk::Widget| widget.measure(Vertical, -1).1;
+    // The layout of a hidden window can be from an earlier state of its bars.
+    let laid_out = win.is_mapped() && content.height() > 0;
+    let height = |widget: &gtk::Widget| match laid_out {
+        true => widget.height(),
+        false => natural(widget),
+    };
+    let root: &gtk::Widget = win.upcast_ref();
+    let tab_bar = find_child::<adw::TabBar>(root)
+        .filter(adw::TabBar::is_tabs_revealed)
+        .map_or(0, |bar| height(bar.upcast_ref()));
+    let banner = find_child::<adw::Banner>(root)
+        .filter(adw::Banner::is_revealed)
+        .map_or(0, |banner| height(banner.upcast_ref()));
+    let tabs: &gtk::Widget = win.tab_view().upcast_ref();
+    let above = (height(&content) - height(tabs) - tab_bar - banner).max(0);
+    (across, along + above)
+}
+
+/// The first widget of type `T` under `root`.
+fn find_child<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = widget.downcast_ref::<T>() {
+            return Some(found.clone());
+        }
+        if let Some(found) = find_child(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// Where the quick terminal goes for `position` and its `lengths`: `work` is the part of
+/// the screen without panels and docks, `screen` the whole screen. The rule of the core
 /// ([`hotkey_frame`]), which the other frontends and the GNOME Shell extension use too.
-pub fn frame(position: HotkeyPosition, percent: u8, work: Rect, screen: Rect) -> Rect {
+pub fn frame(position: HotkeyPosition, lengths: Lengths, work: Rect, screen: Rect) -> Rect {
     let to_frame = |r: Rect| {
         Frame::new(
             f64::from(r.x),
@@ -202,7 +328,8 @@ pub fn frame(position: HotkeyPosition, percent: u8, work: Rect, screen: Rect) ->
             f64::from(r.height),
         )
     };
-    let f = hotkey_frame(position, percent, to_frame(work), to_frame(screen));
+    let (height, width) = lengths;
+    let f = hotkey_frame(position, height, width, to_frame(work), to_frame(screen));
     // The core rounds: the values are whole pixels.
     Rect {
         x: f.x as i32,
@@ -284,8 +411,11 @@ thread_local! {
     static RUNNING: RefCell<Option<gtk::TickCallbackId>> = const { RefCell::new(None) };
     /// On Wayland: the window entered a screen since it mapped.
     static PLACED_ON: Cell<bool> = const { Cell::new(false) };
-    /// The `[hotkey]` config that the window has.
-    static APPLIED: RefCell<Option<HotkeyConfig>> = const { RefCell::new(None) };
+    /// The `[hotkey]` config that the window has, with its height and width.
+    static APPLIED: RefCell<Option<(HotkeyConfig, Lengths)>> = const { RefCell::new(None) };
+    /// The scale of the surface of the quick terminal on each monitor (by connector) where
+    /// it showed (`screen_scale`).
+    static SURFACE_SCALES: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
 }
 
 /// Makes `win` the quick terminal: no title bar, the desktop's way to place it, and hiding
@@ -383,13 +513,20 @@ fn slide_in(win: &KukkaWindow) {
     }
 }
 
-/// The config changed: when `[hotkey]` changed, a quick terminal on screen takes the new
-/// place and size at once; a hidden one takes them when it shows.
+/// The config or the font size changed: when `[hotkey]` or the size of its rows and
+/// columns changed, a quick terminal on screen takes the new place and size at once; a
+/// hidden one takes them when it shows.
 pub fn config_changed(win: &KukkaWindow) {
-    gnome_extension::placement_changed();
     let config = hotkey();
-    if win.is_visible() && APPLIED.with_borrow(|applied| applied.as_ref() != Some(&config)) {
-        apply(win, &config, current_monitor(win));
+    let monitor = current_monitor(win);
+    let shown = (
+        config.clone(),
+        lengths(Some(win), &config, monitor.as_ref()),
+    );
+    if win.is_visible() && APPLIED.with_borrow(|applied| applied.as_ref() != Some(&shown)) {
+        apply(win, &config, monitor);
+    } else {
+        gnome_extension::placement_changed();
     }
 }
 
@@ -426,6 +563,19 @@ fn hotkey() -> HotkeyConfig {
     with_ws(|ws| ws.config().hotkey.clone())
 }
 
+/// The height and the width of the quick terminal now, for the GNOME Shell extension: on the
+/// screen where it shows, else on the screen where it will show.
+pub fn lengths_now() -> Lengths {
+    let config = hotkey();
+    let win = super::app::KukkaApplication::get().and_then(|app| app.quick_window());
+    let monitor = win
+        .as_ref()
+        .filter(|win| win.is_mapped())
+        .and_then(current_monitor)
+        .or_else(|| chosen_monitor(&config));
+    lengths(win.as_ref(), &config, monitor.as_ref())
+}
+
 /// Before a show: the config on the screen of `[hotkey] screen`.
 fn prepare(win: &KukkaWindow) {
     let config = hotkey();
@@ -438,15 +588,18 @@ fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>
     let Some(monitor) = monitor.or_else(first_monitor) else {
         return;
     };
-    APPLIED.set(Some(config.clone()));
+    let lengths = lengths(Some(win), config, Some(&monitor));
+    APPLIED.set(Some((config.clone(), lengths)));
+    // The extension gets the pixels of this screen and this font.
+    gnome_extension::placement_changed();
     let screen = Rect::from(monitor.geometry());
     match Desktop::current() {
-        Desktop::LayerShell => layer_shell(win, config, &monitor),
+        Desktop::LayerShell => layer_shell(win, config, lengths, &monitor),
         Desktop::X11 => {
             let work = monitor
                 .downcast_ref::<gdk4_x11::X11Monitor>()
                 .map_or(screen, |m| m.workarea().into());
-            let frame = frame(config.position, config.size, work, screen);
+            let frame = frame(config.position, lengths, work, screen);
             if config.position == HotkeyPosition::Fullscreen {
                 TARGET.set(None);
                 SLIDE.set(None);
@@ -478,22 +631,17 @@ fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>
             }
             win.unfullscreen();
             if gnome_extension::active().is_none() || !win.is_mapped() {
-                let frame = frame(config.position, config.size, screen, screen);
+                let frame = frame(config.position, lengths, screen, screen);
                 win.set_default_size(frame.width, frame.height);
             }
         }
     }
 }
 
-fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, monitor: &gdk::Monitor) {
-    let anchors: &[Edge] = match config.position {
-        HotkeyPosition::Top => &[Edge::Top, Edge::Left, Edge::Right],
-        HotkeyPosition::Bottom => &[Edge::Bottom, Edge::Left, Edge::Right],
-        HotkeyPosition::Left => &[Edge::Left, Edge::Top, Edge::Bottom],
-        HotkeyPosition::Right => &[Edge::Right, Edge::Top, Edge::Bottom],
-        HotkeyPosition::Center => &[],
-        HotkeyPosition::Fullscreen => &[Edge::Top, Edge::Bottom, Edge::Left, Edge::Right],
-    };
+fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, lengths: Lengths, monitor: &gdk::Monitor) {
+    let screen = Rect::from(monitor.geometry());
+    let frame = frame(config.position, lengths, screen, screen);
+    let anchors = layer_anchors(config.position, frame, screen);
     for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
         win.set_anchor(edge, anchors.contains(&edge));
         win.set_margin(edge, 0);
@@ -503,8 +651,6 @@ fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, monitor: &gdk::Monitor)
         HotkeyScreen::Primary => Some(monitor),
         HotkeyScreen::Pointer | HotkeyScreen::Focused => None,
     });
-    let screen = Rect::from(monitor.geometry());
-    let frame = frame(config.position, config.size, screen, screen);
     win.set_default_size(frame.width, frame.height);
     // The first anchor is the edge it slides in from.
     let slide = match config.position {
@@ -523,6 +669,29 @@ fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, monitor: &gdk::Monitor)
                 extent,
             }),
     );
+}
+
+/// The edges that a layer surface at `position` with `frame` on `screen` is anchored to.
+/// First the edge that it slides in from; then the two edges across, when it is as wide (or
+/// as high) as the screen, so that it fills the part that the desktop leaves free. A
+/// smaller window is anchored to its edge only, and the compositor centres it along that
+/// edge.
+fn layer_anchors(position: HotkeyPosition, frame: Rect, screen: Rect) -> Vec<Edge> {
+    let wide = frame.width >= screen.width;
+    let high = frame.height >= screen.height;
+    let (edge, across) = match position {
+        HotkeyPosition::Top => (Edge::Top, wide.then_some([Edge::Left, Edge::Right])),
+        HotkeyPosition::Bottom => (Edge::Bottom, wide.then_some([Edge::Left, Edge::Right])),
+        HotkeyPosition::Left => (Edge::Left, high.then_some([Edge::Top, Edge::Bottom])),
+        HotkeyPosition::Right => (Edge::Right, high.then_some([Edge::Top, Edge::Bottom])),
+        HotkeyPosition::Center => return Vec::new(),
+        HotkeyPosition::Fullscreen => {
+            return vec![Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+        }
+    };
+    std::iter::once(edge)
+        .chain(across.into_iter().flatten())
+        .collect()
 }
 
 /// The monitor for `[hotkey] screen`. On X11 kukka asks the X server; on Wayland a client
@@ -762,9 +931,25 @@ mod tests {
         height: 968,
     };
 
+    /// The height and the width that a config with neither option has at `position`.
+    fn defaults(position: HotkeyPosition) -> Lengths {
+        let config = HotkeyConfig {
+            position,
+            ..HotkeyConfig::default()
+        };
+        let cells = Cells {
+            width: 10,
+            height: 20,
+            extra_width: 0,
+            extra_height: 0,
+            scale: 1.0,
+        };
+        hotkey_lengths(&config, cells)
+    }
+
     #[test]
     fn frames_for_each_position() {
-        let at = |position| frame(position, 40, WORK, SCREEN);
+        let at = |position| frame(position, defaults(position), WORK, SCREEN);
         assert_eq!(
             at(HotkeyPosition::Top),
             Rect {
@@ -812,17 +997,74 @@ mod tests {
         );
         assert_eq!(at(HotkeyPosition::Fullscreen), SCREEN);
         // 100 % of an edge position is the whole work area.
-        assert_eq!(frame(HotkeyPosition::Bottom, 100, WORK, SCREEN), WORK);
+        let whole = (Length::Share(1.0), Length::Share(1.0));
+        assert_eq!(frame(HotkeyPosition::Bottom, whole, WORK, SCREEN), WORK);
+        // 1200 pixels wide at the top: at the centre of the top edge.
+        let narrow = (Length::Share(0.4), Length::Pixels(1200.0));
+        assert_eq!(
+            frame(HotkeyPosition::Top, narrow, WORK, SCREEN),
+            Rect {
+                x: 2120,
+                y: 32,
+                width: 1200,
+                height: 387
+            }
+        );
+    }
+
+    /// A layer surface as wide as the screen fills the free part between the side edges; a
+    /// narrower one is anchored to its edge only, and the compositor centres it.
+    #[test]
+    fn layer_surfaces_anchor_across_only_when_they_fill_the_screen() {
+        let top = |width| {
+            let frame = Rect {
+                width,
+                height: 400,
+                ..SCREEN
+            };
+            layer_anchors(HotkeyPosition::Top, frame, SCREEN)
+        };
+        assert_eq!(top(1600), [Edge::Top, Edge::Left, Edge::Right]);
+        assert_eq!(top(1200), [Edge::Top]);
+        let left = |height| {
+            let frame = Rect {
+                width: 640,
+                height,
+                ..SCREEN
+            };
+            layer_anchors(HotkeyPosition::Left, frame, SCREEN)
+        };
+        assert_eq!(left(1000), [Edge::Left, Edge::Top, Edge::Bottom]);
+        assert_eq!(left(500), [Edge::Left]);
+        assert_eq!(
+            layer_anchors(HotkeyPosition::Bottom, SCREEN, SCREEN)[0],
+            Edge::Bottom
+        );
+        assert!(layer_anchors(HotkeyPosition::Center, SCREEN, SCREEN).is_empty());
+        assert_eq!(
+            layer_anchors(HotkeyPosition::Fullscreen, SCREEN, SCREEN).len(),
+            4
+        );
     }
 
     #[test]
     fn slides_start_off_the_edge() {
-        let top = frame(HotkeyPosition::Top, 40, WORK, SCREEN);
+        let top = frame(
+            HotkeyPosition::Top,
+            defaults(HotkeyPosition::Top),
+            WORK,
+            SCREEN,
+        );
         assert_eq!(
             slide_start(HotkeyPosition::Top, top),
             Some(Rect { y: 32 - 387, ..top })
         );
-        let right = frame(HotkeyPosition::Right, 40, WORK, SCREEN);
+        let right = frame(
+            HotkeyPosition::Right,
+            defaults(HotkeyPosition::Right),
+            WORK,
+            SCREEN,
+        );
         assert_eq!(
             slide_start(HotkeyPosition::Right, right),
             Some(Rect {
@@ -907,7 +1149,8 @@ mod tests {
             "shortcut",
             "position",
             "screen",
-            "size",
+            "height",
+            "width",
             "animation_ms",
             "hide_on_focus_loss",
             "all_workspaces",

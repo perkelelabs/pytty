@@ -1,5 +1,5 @@
-//! Links, IME preedit, OSC 52 reads, accessibility text, session restore, Find in All
-//! Panes, the command palette and close confirmation.
+//! Links, IME preedit, OSC 52 reads, accessibility text, session restore, the frame of the
+//! hotkey window, Find in All Panes, the command palette and close confirmation.
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
@@ -336,6 +336,54 @@ pub unsafe extern "C" fn kukka_app_window_frame(
             width: f.width,
             height: f.height,
         })
+}
+
+/// The frame of the hotkey window `window` (0: before it exists) on a screen: `[hotkey]`
+/// `position`, `height` and `width` (their defaults follow the position) by the core's rule
+/// (`kukka_core::hotkey_frame`). Rows and columns are the cells of the window's font (the
+/// font of `hotkey.profile` at the window's zoom) at `scale` device pixels per point, with
+/// the padding. `work` is the visible part of the screen (without the menu bar and the
+/// Dock) and `screen` the whole screen, in points with the origin at the top left (y grows
+/// down): flip AppKit rectangles before and after the call. The result is in the same
+/// coordinates; `valid` is always true.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_hotkey_frame(
+    app: *mut KukkaApp,
+    window: u64,
+    work: KukkaWindowFrame,
+    screen: KukkaWindowFrame,
+    scale: f32,
+) -> KukkaWindowFrame {
+    use kukka_core::hotkey_frame::{Cells, Frame, hotkey_frame, hotkey_lengths};
+
+    let ws = &unsafe { self::app(app) }.ws;
+    let window = (window != 0).then(|| WindowId::from_raw(window));
+    let font = ws.hotkey_font_config(window);
+    let (width, height) = log_err("fonts", kukka_render::cell_metrics(&font, scale))
+        .map_or((8, 16), |m| (m.cell_width, m.cell_height));
+    // The renderer rounds the padding to device pixels on each side.
+    let padding = 2 * (f32::from(ws.config().window.padding) * scale).round() as u32;
+    let cells = Cells {
+        width,
+        height,
+        extra_width: padding,
+        extra_height: padding,
+        scale: f64::from(scale),
+    };
+    let config = &ws.config().hotkey;
+    let (height, width) = hotkey_lengths(config, cells);
+    let frame = |f: KukkaWindowFrame| Frame::new(f.x, f.y, f.width, f.height);
+    let f = hotkey_frame(config.position, height, width, frame(work), frame(screen));
+    KukkaWindowFrame {
+        valid: true,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+    }
 }
 
 /// A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).

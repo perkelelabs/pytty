@@ -165,7 +165,11 @@ code; revisit only if users hit gaps.
   on first hotkey press as its own core window, no caption buttons, strip is not a drag area.
   `[hotkey]` drives it (`src/dropdown.rs`, unit-tested): `position` top/bottom/left/right
   (docked to that edge of the work area), `center` or `fullscreen` (monitor rect); `screen`
-  with the pointer, with the focused window, or primary; `size` percent of the work area. It
+  with the pointer, with the focused window, or primary; `height` and `width` a share of the
+  work area or rows and columns (`dropdown::place` with `hotkey_lengths`: the cells of the
+  font of the hotkey window at the DPI of that monitor, `GetDpiForMonitor`, with the padding,
+  and the tab strip on top of the rows), never more than the work area and centred along the
+  edge. It keeps that frame at `WM_DPICHANGED`. It
   slides in from its edge and out again over `animation_ms`: the window is positioned and laid
   out while hidden, the root visual is parked outside it, then a DComp cubic animation
   (ease-out in, ease-in out) runs on the compositor, so no UI-thread timer drives frames; the
@@ -174,7 +178,9 @@ code; revisit only if users hit gaps.
   Windows" off (`SPI_GETCLIENTAREAANIMATION`) just show and hide. `hide_on_focus_loss` hides it
   on deactivation (not when focus moves into its own find bar). `WS_THICKFRAME` with an empty
   frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
-  a resize handle; the new size is written to `hotkey.size` with `set_config`. Not yet:
+  a resize handle; the new size is written with `set_config` to `hotkey.height` (top, bottom)
+  or `hotkey.width` (left, right), in the unit that the option has (`dropdown::resized`: a
+  percentage, or the rows or columns that fit). Not yet:
   `hotkey.profile`, `all_workspaces` (virtual desktops).
 - **Fullscreen** (core action `toggle_fullscreen`, `F11` by default): saves style and
   placement, switches to `WS_POPUP` over the monitor rect, hides the strip.
@@ -247,7 +253,10 @@ config, a missing name as "(Missing)", which writes nothing) and a "Manage profi
 that shows the Profiles page; when there is no profile or it is missing, the help adds what
 to do (`ProfileChoices::note`, in the error colour for a missing one), `FontFamily` editable
 combo of the system's monospaced families (DirectWrite `IsMonospacedFont`), `Color` hex edit
-+ swatch opening the system colour picker (`ChooseColorW`), `ColorList`/`Table`/`Environment`
++ swatch opening the system colour picker (`ChooseColorW`), `PercentOrCount` (Height and Width
+of the hotkey window) a number edit + a drop-down of its unit ("%", "rows" or "columns"; the
+empty field shows the default of the selected position, and another unit with a number in the
+field writes that number in the new unit), `ColorList`/`Table`/`Environment`
 "Edit in config file". Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
