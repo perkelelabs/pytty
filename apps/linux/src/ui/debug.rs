@@ -29,7 +29,10 @@
 //! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
-//! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
+//! | `find <text>` / `find-regex <pattern>` | Search with the find panel (it opens on the focused pane when closed) |
+//! | `find-close` | Close the find panel as Escape does |
+//! | `find-panel <what> open\|clear\|see-through\|closed [focused\|unfocused]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the find panel is closed, or open at the top right corner of the pane that it searches with the margin, inside the pane, and opaque with the selected match (if any) clear of it (`open`), opaque with a selected match clear of it (`clear`) or translucent with the selected match under it (`see-through`); with `focused` the searched pane has the focus, with `unfocused` not |
+//! | `in-quick <step>` | Run `step` on the quick terminal (hotkey window) in place of the first window |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
 //! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
@@ -144,6 +147,18 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
         settle(win).await;
         let Some(app) = KukkaApplication::get() else {
             return;
+        };
+        let quick = match step {
+            "in-quick" if app.quick_window().is_none() => {
+                eprintln!("KUKKA_DEBUG_SCRIPT: {line:?}: no quick terminal");
+                continue;
+            }
+            "in-quick" => app.quick_window(),
+            _ => None,
+        };
+        let (win, (step, arg)) = match &quick {
+            Some(quick) => (quick, arg.split_once(' ').unwrap_or((arg, ""))),
+            None => (win, (step, arg)),
         };
         match step {
             "do" => app.perform(arg, win.focused_pane()),
@@ -454,7 +469,36 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("KUKKA_DEBUG_SCRIPT: stats {arg}: {err}");
                 }
             }
-            "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
+            "find" | "find-regex" => {
+                win.find_text(arg, step == "find-regex");
+                // Else the field's delayed `search-changed` searches again after a
+                // `find_next` of the next step, and the selection goes.
+                glib::timeout_future(SEARCH_DELAY).await;
+            }
+            "find-close" => match win
+                .find_panel()
+                .and_then(|(_, panel)| panel.first_child())
+                .and_downcast::<gtk::SearchEntry>()
+            {
+                // What Escape in the field does.
+                Some(entry) => entry.emit_by_name::<()>("stop-search", &[]),
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: find-close: the find panel is closed"),
+            },
+            "find-panel" => {
+                let mut words = arg.split_whitespace();
+                let what = words.next().unwrap_or_default();
+                let want = words.next().unwrap_or("open");
+                let focus = words.next();
+                let start = Instant::now();
+                let (ok, detail) = loop {
+                    let (ok, detail) = find_panel_state(win, want, focus);
+                    if ok || start.elapsed() > EXPECT_TIMEOUT {
+                        break (ok, detail);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                check(screenshot, what, ok, &detail);
+            }
             "resize" | "prefs-resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
                 if let (Some(w), Some(h)) = (size.next(), size.next()) {
@@ -887,6 +931,59 @@ fn in_view(row: &gtk::Widget) -> Result<String, String> {
     } else {
         Err(detail)
     }
+}
+
+/// For `find-panel`: whether the find panel of `win` is in state `want` (`closed`, `open`,
+/// `clear` or `see-through`) and, with `focus` (`focused` or `unfocused`), whether the searched
+/// pane has the focus; and the geometry, in logical pixels of the searched pane.
+fn find_panel_state(win: &KukkaWindow, want: &str, focus: Option<&str>) -> (bool, String) {
+    let Some((pane, panel)) = win.find_panel() else {
+        return (want == "closed", "closed".into());
+    };
+    let Some(term) = win.terminals().into_iter().find(|t| t.pane() == Some(pane)) else {
+        return (false, "no view of the searched pane".into());
+    };
+    let Some(at) = panel.compute_bounds(&term) else {
+        return (false, "the panel is not placed".into());
+    };
+    let (width, height) = (term.width() as f32, term.height() as f32);
+    let margin = super::tab::FIND_MARGIN as f32;
+    let right = width - at.x() - at.width();
+    let corner = (right - margin).abs() <= 1.0 && (at.y() - margin).abs() <= 1.0;
+    let inside = at.x() >= margin - 1.0 && at.y() + at.height() <= height;
+    let covered = with_ws(|ws| ws.session(pane).map(|s| s.search_match_covered()));
+    let see_through = panel.is_see_through();
+    let selected = {
+        let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&term);
+        let frame = imp.frame.borrow();
+        frame
+            .overlays
+            .iter()
+            .find(|o| o.kind == kukka_core::frame_types::OverlayKind::ActiveSearchMatch)
+            .map(|o| (o.rect.row, o.rect.col))
+    };
+    let focused = win.focused_pane() == Some(pane);
+    let state = match want {
+        "open" => !see_through && covered == Some(false),
+        "clear" => !see_through && covered == Some(false) && selected.is_some(),
+        "see-through" => see_through && covered == Some(true) && selected.is_some(),
+        _ => false,
+    };
+    let ok = panel.is_mapped()
+        && corner
+        && inside
+        && state
+        && focus.is_none_or(|f| (f == "focused") == focused);
+    let detail = format!(
+        "pane {width}x{height}, panel at {},{} {}x{}, mapped={}, see-through={see_through}, \
+         selected match (row, col) {selected:?} covered={covered:?}, searched pane focused={focused}",
+        at.x(),
+        at.y(),
+        at.width(),
+        at.height(),
+        panel.is_mapped()
+    );
+    (ok, detail)
 }
 
 fn window_state(win: &KukkaWindow) -> &'static str {

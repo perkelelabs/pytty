@@ -3,7 +3,8 @@
 //! Panes and dividers are placed at the rectangles `Workspace::layout_rects` computes, so the
 //! core is the only layout model (ratios, zoom, gaps). Dragging a divider sets the split ratio
 //! in the core and re-reads the rectangles. Panes are created and dropped as the tab's
-//! snapshot gains or loses them.
+//! snapshot gains or loses them. While the window's find panel searches a pane of this tab,
+//! it is a child here too, over the top right corner of that pane (ADR 0003).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ use super::terminal::TerminalWidget;
 const GAP: f32 = 1.0;
 /// Extra grab area on each side of a divider line.
 const GRIP: f32 = 3.0;
+/// Gap between the find panel and the top and right edges of its pane.
+pub const FIND_MARGIN: i32 = 8;
 
 pub struct Pane {
     offload: gtk::GraphicsOffload,
@@ -43,6 +46,8 @@ mod imp {
         pub dividers: RefCell<Vec<Divider>>,
         /// Rectangles of the last allocation, for divider drags.
         pub rects: RefCell<Option<LayoutRects>>,
+        /// The window's find panel and the pane it searches (`set_find_panel`).
+        pub find: RefCell<Option<(PaneId, gtk::Widget)>>,
     }
 
     #[glib::object_subclass]
@@ -96,6 +101,19 @@ mod imp {
                     divider.grip.size_allocate(&allocation(d.rect, GRIP), -1);
                 }
             }
+            if let Some((pane, panel)) = self.find.borrow().as_ref() {
+                let area = rects.panes.iter().find(|r| r.pane == *pane);
+                panel.set_child_visible(area.is_some());
+                if let (Some(area), Some(searched)) = (area, self.panes.borrow().get(pane)) {
+                    let area = allocation(area.rect, 0.0);
+                    let at = find_panel_allocation(panel, &area);
+                    panel.size_allocate(&at, -1);
+                    searched.terminal.set_search_cover(Some((
+                        at.x() - area.x(),
+                        at.y() + at.height() - area.y(),
+                    )));
+                }
+            }
             self.rects.replace(Some(rects));
         }
     }
@@ -113,6 +131,20 @@ fn allocation(rect: Rect, grow: f32) -> gtk::Allocation {
     let x1 = (rect.x + rect.width + grow).round() as i32;
     let y1 = (rect.y + rect.height + grow).round() as i32;
     gtk::Allocation::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+}
+
+/// The find panel at the top right corner of `pane`: as wide as it wants where the pane
+/// leaves room for it and the margins, else as wide as the room (at least its minimum).
+fn find_panel_allocation(panel: &gtk::Widget, pane: &gtk::Allocation) -> gtk::Allocation {
+    let (min, natural, ..) = panel.measure(gtk::Orientation::Horizontal, -1);
+    let width = natural.min(pane.width() - 2 * FIND_MARGIN).max(min);
+    let (_, height, ..) = panel.measure(gtk::Orientation::Vertical, width);
+    gtk::Allocation::new(
+        pane.x() + pane.width() - FIND_MARGIN - width,
+        pane.y() + FIND_MARGIN,
+        width,
+        height,
+    )
 }
 
 impl TabContent {
@@ -145,6 +177,36 @@ impl TabContent {
             .borrow()
             .get(&pane)
             .map(|p| p.terminal.clone())
+    }
+
+    /// Shows `panel`, the window's find panel, over the top right corner of `pane`, above the
+    /// panes and dividers, and gives the pane the area that it covers (ADR 0003). `None`
+    /// takes the panel away. A panel in another tab leaves that tab.
+    pub fn set_find_panel(&self, find: Option<(PaneId, &gtk::Widget)>) {
+        let imp = self.imp();
+        if let Some((pane, panel)) = imp.find.take() {
+            if let Some(terminal) = self.terminal(pane) {
+                terminal.set_search_cover(None);
+            }
+            if find.is_none_or(|(_, new)| *new != panel) {
+                panel.unparent();
+            }
+        }
+        if let Some((pane, panel)) = find {
+            if panel.parent().as_ref() != Some(self.upcast_ref()) {
+                if let Some(other) = panel.parent().and_downcast::<TabContent>() {
+                    other.set_find_panel(None);
+                }
+                panel.set_parent(self);
+            }
+            imp.find.replace(Some((pane, panel.clone())));
+        }
+        self.queue_allocate();
+    }
+
+    /// The pane that the find panel in this tab searches.
+    pub fn find_pane(&self) -> Option<PaneId> {
+        self.imp().find.borrow().as_ref().map(|(pane, _)| *pane)
     }
 
     /// Moves keyboard focus to the core's focused pane.
@@ -208,6 +270,10 @@ impl TabContent {
                 let divider = self.divider(split, axis);
                 imp.dividers.borrow_mut().push(divider);
             }
+        }
+        // The find panel stays above new dividers.
+        if let Some((_, panel)) = imp.find.borrow().as_ref() {
+            panel.insert_before(self, None::<&gtk::Widget>);
         }
 
         imp.focused.set(Some(tab.focused));

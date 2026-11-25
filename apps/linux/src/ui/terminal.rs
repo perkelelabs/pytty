@@ -17,7 +17,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use kukka_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, MouseShape, PaneId, Session,
+    MouseOutcome, MouseShape, PaneId, SearchCover, Session,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -507,6 +507,20 @@ impl TerminalWidget {
             return false;
         };
         with_ws(|ws| ws.open_link(pane, Some(kukka_core::CellPoint { col, row })))
+    }
+
+    /// The find panel covers this pane right of `left` and above `bottom` (logical pixels
+    /// from the pane's top left corner), or nothing (`None`).
+    pub fn set_search_cover(&self, cover: Option<(i32, i32)>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let scale = self.imp().scale.get();
+        let px = |v: i32| (f64::from(v.max(0)) * scale).round() as u32;
+        session.set_search_cover(cover.map(|(left, bottom)| SearchCover {
+            left: px(left),
+            bottom: px(bottom),
+        }));
     }
 
     /// Cell size and padding in logical pixels, for scripted mouse input.

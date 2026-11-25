@@ -28,8 +28,9 @@ config; GTK mirrors it:
 | `src/shell.rs` | POSIX quoting for dropped file paths |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
-| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
-| `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios |
+| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
+| `src/ui/tab.rs` | `TabContent`: one core tab; places panes and dividers at `Workspace::layout_rects`, divider drags set split ratios; the find panel over the searched pane |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
@@ -61,12 +62,13 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
     AdwToolbarView
       AdwHeaderBar                             new tab | AdwWindowTitle (active tab title) | AdwTabButton, primary menu
       AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
-      GtkSearchBar                             find: entry, "n of m", regex and case toggles, previous/next
       AdwToastOverlay
         AdwTabView                             pages mirror core tabs; its own shortcuts are disabled
           TabContent                           one per core TabId
             GtkGraphicsOffload > TerminalWidget    one per core PaneId, at layout_rects
             GtkSeparator + grip                    one per split, drag -> set_split_ratio
+            FindPanel                              over the searched pane: entry, "n of m", regex and
+                                                   case toggles, previous/next, close (ADR 0003)
 ```
 
 Dialogs are `AdwDialog`s (`AdwAboutDialog`, the command palette, Find in All Panes).
@@ -493,10 +495,28 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   and Enter or a click on it does nothing and keeps the dialog open. Escape
   closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
   dialog on that signal (Find in All Panes too).
+- **Find panel** (`find` action, `find_panel.rs`, ADR 0003): a panel over the top right
+  corner of the pane that it searches, 8 px from its edges, 432 px wide where the pane
+  leaves room, else the pane's width less the margins. It is a child of the `TabContent` of
+  that pane, not a bar: to open and close it changes no grid size. Its field takes what the
+  other controls leave; below 100 px for the field, the controls go in this order: Match
+  Case, Regular Expression, the count, previous/next, close. Every edit or toggle calls
+  `search_query`; Enter and the arrow buttons run `find_next` / `find_previous` on the
+  searched pane; Escape (in the field or on a button) and the close button close it, clear
+  the highlights and give the focus back to the terminal. On each allocation `TabContent`
+  gives the searched pane the area that the panel covers (`Session::set_search_cover`, in
+  device pixels), so `find_next` scrolls a match clear of the panel; on each rendered frame
+  the panel is translucent (35 % opacity) while `search_match_covered()` is true (the
+  scrollback did not permit to scroll the match clear). One panel per window: a focus move
+  to another pane leaves it on the pane it searches; the find action in another pane moves
+  it there, searches that pane with the same text and clears the old pane's highlights. It
+  shows only with the tab of its pane, and closes when its pane closes or its tab goes to
+  another window. With the timestamp column, it covers the times of the top rows.
 - **Find in All Panes** (`global_find.rs`): `search_all` on every edit (after the search
   delay), one row per pane with its match count and the newest match in context (bold);
   activating a row calls `reveal_match`. `SearchUpdated` refreshes the rows from
-  `search_results()` while panes search their history.
+  `search_results()` while panes search their history. It is an `AdwDialog` over the
+  window, so it does not change the grid size either.
 ## Terminal pane
 
 - **Crash containment.** The frame tick runs rendering under `catch_unwind`: a panic there
@@ -1142,7 +1162,10 @@ flatpak override --user --unset-env=KUKKA_LOG dev.kukka.Kukka
 scripts/linux.sh test                        # unit tests (workspace) + desktop-file-validate
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
-scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
+scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
+                                             # of it, translucent on a first screen, a split, a
+                                             # narrow window, timestamps, light (find-*.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot find-quick  # the find panel in the quick terminal
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
                                              # (build/linux/prefs-*-preferences.png)
 scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
@@ -1304,7 +1327,8 @@ debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's ste
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
-`find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
+`find` / `find-regex`, `find-close`, `find-panel` (checks the place and state of the find
+panel), `in-quick <step>` (a step on the quick terminal), `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
 `close-window` (the close button; saves the final screenshot first), `close-all` (every

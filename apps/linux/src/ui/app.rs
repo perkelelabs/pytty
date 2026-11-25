@@ -290,6 +290,12 @@ impl KukkaApplication {
             ".kukka-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
             ".kukka-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
             "font-size: smaller; background: alpha(currentColor, 0.15); }\n",
+            // The find panel over a pane (ui/find_panel.rs): an edge against any terminal
+            // colours; translucent while the selected match is under it.
+            ".kukka-find-panel { background-color: var(--popover-bg-color); ",
+            "color: var(--popover-fg-color); border-radius: 12px; padding: 6px; ",
+            "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px 1px rgb(0 0 0 / 0.3); }\n",
+            ".kukka-find-panel.see-through { opacity: 0.35; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,

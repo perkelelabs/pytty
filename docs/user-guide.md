@@ -287,9 +287,17 @@ the pointer.
 
 **Find** searches the pane's screen and its whole scrollback, highlighting every match. It
 is literal and ignores case unless you type an uppercase letter; switch to regular
-expressions in the find bar. **Find Next** and **Find Previous** move between matches.
+expressions in the find panel. **Find Next** and **Find Previous** move between matches.
 **Find in All Panes** searches every pane of every window at once and jumps to a match in
 any of them.
+
+The find panel shows at the top right corner of the pane that it searches, over the
+terminal: the terminal keeps its size, so the program in it is not disturbed. Escape
+closes it. On Linux, when the selected match is under the panel, the view scrolls so that
+the match shows below the panel; on the first screen of output, where the view cannot
+scroll, the panel becomes translucent while the match is under it. With splits, the panel
+stays on its pane when you click another pane; **Find** in the other pane searches that
+pane.
 
 ## Hotkey window
 
