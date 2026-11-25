@@ -15,8 +15,8 @@ use kukka_core::frame_types::Rgb;
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, SearchCase, SearchQuery, Session, TabId, WindowId,
-    WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, SearchCase, SearchCover, SearchQuery, Session, TabId,
+    WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -1391,12 +1391,13 @@ impl Window {
             }
         }
         let previous = self.find_pane.replace(Some(pane));
-        if previous.is_some_and(|p| p != pane) {
-            // Moving to another pane: clear the old pane's highlights.
-            let _ = self
-                .app
-                .ws()
-                .search_query(previous.expect("checked"), &SearchQuery::default());
+        if let Some(previous) = previous.filter(|p| *p != pane) {
+            // Moving to another pane: clear the old pane's highlights and cover.
+            let mut ws = self.app.ws();
+            let _ = ws.search_query(previous, &SearchQuery::default());
+            if let Some(session) = ws.session(previous) {
+                session.set_search_cover(None);
+            }
         }
         self.place_find();
         let bar = self.find.borrow().clone();
@@ -1436,6 +1437,7 @@ impl Window {
             status.as_ref(),
             q.pattern.is_empty(),
         ));
+        self.refresh_find_see_through();
         self.app.wake_renderer();
     }
 
@@ -1459,6 +1461,22 @@ impl Window {
             let empty = bar.query().pattern.is_empty();
             bar.set_count(&crate::labels::search_count(Some(status), empty));
         }
+        self.refresh_find_see_through();
+    }
+
+    /// The bar is translucent while the selected match shows under it: the scrollback did not
+    /// permit to scroll the match clear (ADR 0003). Find next and previous report through
+    /// `find_status` after their scroll; the count timer catches a scroll by the user.
+    fn refresh_find_see_through(&self) {
+        let (Some(pane), Some(bar)) = (self.find_pane.get(), self.find.borrow().clone()) else {
+            return;
+        };
+        let covered = self
+            .app
+            .ws()
+            .session(pane)
+            .is_some_and(|s| s.search_match_covered());
+        bar.set_see_through(covered);
     }
 
     fn refresh_find_count(&self) {
@@ -1476,9 +1494,16 @@ impl Window {
         let Some(pane) = self.find_pane.take() else {
             return;
         };
-        let _ = self.app.ws().search_query(pane, &SearchQuery::default());
+        {
+            let mut ws = self.app.ws();
+            let _ = ws.search_query(pane, &SearchQuery::default());
+            if let Some(session) = ws.session(pane) {
+                session.set_search_cover(None);
+            }
+        }
         if let Some(bar) = self.find.borrow().as_ref() {
             bar.hide();
+            bar.set_see_through(false);
         }
         // SAFETY: timer and focus on our own window.
         unsafe {
@@ -1489,7 +1514,9 @@ impl Window {
         self.app.wake_renderer();
     }
 
-    /// Keep the bar at its pane's top right; hide it while that pane is not visible.
+    /// Keep the bar at its pane's top right, no wider than the pane, and give the pane the
+    /// area that it covers (ADR 0003); hide it while that pane is not visible. Every layout
+    /// pass (split, resize, DPI change) ends here.
     fn place_find(&self) {
         let Some(bar) = self.find.borrow().clone() else {
             return;
@@ -1500,21 +1527,23 @@ impl Window {
             let top = st.chrome.height();
             // SAFETY: plain query.
             let shown = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
-            shown.then(|| RECT {
-                left: view.rect.x as i32,
-                top: (top + view.rect.y) as i32,
-                right: view.rect.right() as i32,
-                bottom: (top + view.rect.bottom()) as i32,
+            shown.then(|| {
+                let area = Rect::new(view.rect.x, top + view.rect.y, view.rect.w, view.rect.h);
+                (pane, area)
             })
         });
         match target {
-            Some(rect) => {
+            Some((pane, area)) => {
                 let (dark, dpi) = {
                     let st = self.state.borrow();
                     (st.theme.dark, st.dpi)
                 };
                 bar.set_style(dark, dpi);
-                bar.place(self.hwnd(), rect);
+                let (left, bottom) = bar.place(self.hwnd(), area);
+                if let Some(session) = self.app.ws().session(pane) {
+                    session.set_search_cover(Some(SearchCover { left, bottom }));
+                }
+                self.refresh_find_see_through();
             }
             None => bar.hide(),
         }

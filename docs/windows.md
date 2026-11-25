@@ -201,6 +201,21 @@ highlights) and returns focus to the terminal. The count follows `SearchUpdated`
 `search_status()` poll while the bar is open (output keeps arriving). Highlights are frame
 overlays drawn by the renderer.
 
+The bar is an overlay of its pane and never changes the grid size (ADR 0003). `find_layout.rs`
+(tested on every host) places it 8 DIP from the top and right edges of the pane, 424 by 36
+DIP, or the pane's width and height less the margins. The field takes what the other controls
+leave; when it would get less than 100 DIP, controls hide in the order of the Linux find
+panel: `Aa`, `.*`, the count, previous and next, close. `place_find` gives the pane the area
+that the bar covers (`Session::set_search_cover`, physical pixels at the window's DPI), so
+`find_next` scrolls a match clear of the bar; the cover goes when the bar closes or moves to
+another pane. While `search_match_covered()` is true (the scrollback could not move the
+match: a first screen, the alternate screen) the bar is translucent, 35 % opacity as on
+Linux: it gets `WS_EX_LAYERED` with `SetLayeredWindowAttributes` only meanwhile, so the opaque
+bar keeps its normal look. The window checks it after `SearchUpdated` (find next and previous
+report after their scroll), on a new query, on each placement and with the 250 ms count poll
+(a scroll by the user). The find action in another pane moves the bar there with its text and
+clears the old pane's highlights; a focus move leaves it on its pane.
+
 The terminal window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`), so child controls would
 be invisible: the bar is an owned popup that follows its pane (re-placed after every layout,
 move and DPI change, hidden while the pane's tab is not selected or the dropdown is hidden).
@@ -563,7 +578,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |

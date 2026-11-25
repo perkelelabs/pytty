@@ -9,6 +9,7 @@
 mod a11y_model;
 mod chrome;
 mod dropdown;
+mod find_layout;
 mod geometry;
 mod import_model;
 mod keymap;

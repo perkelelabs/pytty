@@ -295,11 +295,11 @@ any of them.
 
 The find panel shows at the top right corner of the pane that it searches, over the
 terminal: the terminal keeps its size, so the program in it is not disturbed. Escape
-closes it. On Linux, when the selected match is under the panel, the view scrolls so that
-the match shows below the panel; on the first screen of output, where the view cannot
-scroll, the panel becomes translucent while the match is under it. With splits, the panel
-stays on its pane when you click another pane; **Find** in the other pane searches that
-pane.
+closes it. On Linux and Windows, when the selected match is under the panel, the view
+scrolls so that the match shows below the panel; on the first screen of output, where the
+view cannot scroll, the panel becomes translucent while the match is under it; and in a
+narrow pane the panel gets narrower and shows fewer buttons. With splits, the panel stays
+on its pane when you click another pane; **Find** in the other pane searches that pane.
 
 ## Hotkey window
 
