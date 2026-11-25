@@ -395,6 +395,12 @@ impl KukkaWindow {
         banner.set_revealed(!diagnostics.is_empty());
     }
 
+    /// The text of the config problem banner while it shows (for scripted checks).
+    pub fn banner_text(&self) -> Option<String> {
+        let banner = self.imp().banner.get()?;
+        banner.is_revealed().then(|| banner.title().to_string())
+    }
+
     /// `window.opacity` below 1 needs a transparent window background behind the panes.
     fn apply_opacity(&self) {
         if with_ws(|ws| ws.config().window.opacity) < 1.0 {

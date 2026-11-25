@@ -23,6 +23,7 @@
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
 //! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
 //! | `config-problem <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when a config problem of the banner contains `text` within 15 s |
+//! | `banner <what> hidden` / `banner <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the config problem banner of this window (with `in-quick`: of the quick terminal) is hidden, or shows and its text contains `text` |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
@@ -211,6 +212,19 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shows(), &app.diagnostics().join("|"));
+            }
+            "banner" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let ok = || match win.banner_text() {
+                    None => text == "hidden",
+                    Some(shown) => text != "hidden" && shown.contains(text),
+                };
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let shown = win.banner_text().unwrap_or_else(|| "hidden".into());
+                check(screenshot, what, ok(), &shown);
             }
             "expect" => {
                 let start = Instant::now();

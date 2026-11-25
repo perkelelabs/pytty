@@ -1271,7 +1271,10 @@ scripts/linux.sh screenshot find             # find panel: no grid change, a mat
 COMPOSITOR=x11 scripts/linux.sh screenshot find-quick  # the find panel in the quick terminal
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
                                              # (build/linux/prefs-*-preferences.png)
-scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
+scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays
+COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
+                                             # applies; banner in each window and the quick
+                                             # terminal; preferences write and fix; relaunch
 scripts/linux.sh screenshot config-file      # config file row: Copy Path (pasted into the
                                              # terminal), Open in Text Editor (no editor in the
                                              # container: the toast gives the error), Shortcuts page
