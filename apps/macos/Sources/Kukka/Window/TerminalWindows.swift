@@ -149,6 +149,8 @@ final class TerminalWindows: CoreDelegate {
             attention.bell(pane: event.pane)
         case KUKKA_EVENT_KIND_NOTIFICATION:
             attention.notify(pane: event.pane, title: event.title, body: event.text ?? "")
+        case KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION:
+            attention.withdraw(event.count)
         case KUKKA_EVENT_KIND_PROGRESS:
             let value = PaneProgress(state: KukkaProgressState(rawValue: UInt32(event.code)),
                                      percent: event.index < 0 ? nil : Int(event.index))

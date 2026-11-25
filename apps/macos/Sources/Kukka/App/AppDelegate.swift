@@ -95,6 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         core.saveOnQuit()
+        // No notification stays in Notification Center for a pane that is gone (ADR 0002).
+        for id in core.takeNotifications() { windows.attention.withdraw(id) }
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()

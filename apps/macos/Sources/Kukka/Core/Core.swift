@@ -139,6 +139,29 @@ final class Core {
     }
     func setWindowFocused(_ window: UInt64, _ focused: Bool) { kukka_app_set_window_focused(handle, window, focused) }
     @discardableResult func focus(_ pane: PaneID) -> Bool { kukka_app_focus_pane(handle, pane.raw) }
+
+    // MARK: Desktop notifications of panes (ADR 0002)
+
+    /// The user looks at the pane: its window has the keyboard focus, its tab is selected and
+    /// it is the focused pane. A pane in view gets no desktop notification.
+    func paneInView(_ pane: PaneID) -> Bool { kukka_app_pane_in_view(handle, pane.raw) }
+    /// The id to post a desktop notification about `pane` with; nil when the pane is gone.
+    /// A `WITHDRAW_NOTIFICATION` event names it when the pane comes into view or closes.
+    func registerNotification(_ pane: PaneID) -> UInt64? {
+        let id = kukka_app_register_notification(handle, pane.raw)
+        return id == 0 ? nil : id
+    }
+    /// When the app ends: the notifications that are still on the desktop (the core forgets them).
+    func takeNotifications() -> [UInt64] {
+        var ids: [UInt64] = []
+        withUnsafeMutablePointer(to: &ids) { sink in
+            kukka_app_take_notifications(handle, { userdata, event in
+                guard let userdata, let event else { return }
+                userdata.assumingMemoryBound(to: [UInt64].self).pointee.append(event.pointee.count)
+            }, sink)
+        }
+        return ids
+    }
     func selectTab(window: UInt64, tab: UInt64) { kukka_app_select_tab(handle, window, tab) }
     func setRatio(_ split: SplitID, _ ratio: Double) { kukka_app_set_split_ratio(handle, split.raw, Float(ratio)) }
     /// `window` nil: into a new window.

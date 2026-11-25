@@ -56,6 +56,26 @@ grep -q 'Close this pane? sleep is still running' "$tmp/log.txt" \
   || fail "close confirmation did not name sleep: $(cat "$tmp/log.txt")"
 echo "checks: close confirmation ok"
 
+# Two notifications of a pane in a tab that is not selected go when the pane comes into
+# view (ADR 0002): smoke runs log each post and each removal. A smoke run never makes a
+# window key, so corefocus gives the window the keyboard focus in the core.
+"$here/smoke.sh" - <<STEPS
+wait:1
+type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
+enter
+core:new_tab
+wait:2.5
+core:select_tab:1
+corefocus
+wait:0.5
+notifications:$tmp/notify.txt
+quit
+STEPS
+[[ $(grep -c ': one$\|: two$' "$tmp/notify.txt") == 2 ]] || fail "two notifications were not posted: $(cat "$tmp/notify.txt")"
+[[ $(grep -c '^withdraw pane-notification-' "$tmp/notify.txt") == 2 ]] \
+  || fail "the notifications of the pane did not go: $(cat "$tmp/notify.txt")"
+echo "checks: notifications go ok"
+
 # The `windows:` line of a panel, by its window controller's class.
 panel() { grep "controller $1 " "$tmp/windows.txt" || true; }
 
