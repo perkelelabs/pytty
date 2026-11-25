@@ -37,7 +37,7 @@ pub use kukka_vt::{
     AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize,
     KeyAction, KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent,
     MouseShape, OptionAsAlt, ProgramState, Progress, ScreenPoint, Scroll, Scrollbar, SearchCase,
-    SearchQuery, SearchStatus, SemanticMark, TermColors,
+    SearchCover, SearchQuery, SearchStatus, SemanticMark, TermColors,
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,

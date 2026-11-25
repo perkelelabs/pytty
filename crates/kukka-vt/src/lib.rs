@@ -54,7 +54,7 @@ pub use render::{
     CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
     RowPrompt, RowView, TriggerHighlight, VtCell, VtColor,
 };
-pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
+pub use search::{MatchPreview, SearchCase, SearchCover, SearchQuery, SearchStatus};
 pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
 pub use text::{LineText, ScreenPoint};
 pub use triggers::ScreenLine;
@@ -291,6 +291,8 @@ pub struct Vt {
     search: Option<search::SearchState>,
     /// The search status last handed out by `take_search_update`.
     search_reported: SearchStatus,
+    /// The find panel over the pane ([`Vt::set_search_cover`]).
+    search_cover: Option<SearchCover>,
     /// The engine's compression activity when a compression pass last finished.
     compressed_at: Option<CompressionActivity>,
     /// The generation and viewport top `content_counter` was counted for.
@@ -395,6 +397,7 @@ impl Vt {
             release: ReleaseEvent::new()?,
             search: None,
             search_reported: SearchStatus::default(),
+            search_cover: None,
             compressed_at: None,
             content_seen: (u64::MAX, 0),
             content_counter: 0,
@@ -1434,12 +1437,35 @@ impl Vt {
         self.reveal_match(found)
     }
 
+    /// The find panel covers the top right corner of the pane (`None`: it is closed).
+    /// Selecting a match then scrolls it clear of the panel where the scrollback permits.
+    pub fn set_search_cover(&mut self, cover: Option<SearchCover>) {
+        self.search_cover = cover;
+    }
+
+    /// The selected match shows under the find panel ([`Vt::set_search_cover`]): the
+    /// scrollback did not permit to scroll it clear (a first screen, the alternate screen),
+    /// or the view moved since. The frontend makes the panel translucent meanwhile.
+    pub fn search_match_covered(&self) -> bool {
+        let Some(found) = self.search.as_ref().and_then(|s| s.selected_match()) else {
+            return false;
+        };
+        let top = self.scrollbar().offset;
+        let in_view = found.start.row >= top && found.end.row < top + u64::from(self.size.rows);
+        in_view && self.covered_cells().hides(found, top, self.size.cols)
+    }
+
+    fn covered_cells(&self) -> search::CoveredCells {
+        self.search_cover
+            .map(|cover| cover.cells(self.size))
+            .unwrap_or_default()
+    }
+
     fn reveal_match(&mut self, found: Option<search::MatchSpan>) -> SearchStatus {
         if let Some(found) = found {
             let top = self.scrollbar().offset;
-            let rows = u64::from(self.size.rows);
-            if found.start.row < top || found.end.row >= top + rows {
-                let target = found.start.row.saturating_sub(rows / 2);
+            let (rows, cols) = (self.size.rows, self.size.cols);
+            if let Some(target) = search::reveal_top(found, top, rows, cols, self.covered_cells()) {
                 self.term
                     .scroll_viewport(ScrollViewport::Row(usize::try_from(target).unwrap_or(0)));
             }

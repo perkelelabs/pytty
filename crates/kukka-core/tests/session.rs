@@ -10,8 +10,8 @@ use common::{script, without_pty};
 use kukka_core::frame_types::{Attrs, OverlayKind};
 use kukka_core::{
     CellPoint, Event, Frame, GridSize, KeyCode, KeyEvent, LinkTarget, Mods, MouseAction,
-    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchQuery, Session,
-    SessionConfig, Theme,
+    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchCover,
+    SearchQuery, Session, SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -582,6 +582,38 @@ fn searches_the_history_in_the_background() {
     });
     let done = h.session.search_status().unwrap();
     assert_eq!((done.total_matches, done.complete), (600, true));
+    h.session.write(b"\n");
+}
+
+/// The find panel covers part of the pane (ADR 0003): to open it, search, select a match
+/// under it and close it changes neither the grid nor the size that the program sees.
+#[cfg(unix)]
+#[test]
+fn the_find_panel_leaves_the_grid_and_the_pty_alone() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "trap 'echo winch' WINCH; i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x; stty size; read y",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("row 59");
+    let before = h.session.size();
+    h.session.set_search_cover(Some(SearchCover {
+        left: 70 * CELL_W,
+        bottom: 2 * CELL_H,
+    }));
+    h.session
+        .search_query(&SearchQuery::literal("row 5"))
+        .unwrap();
+    h.session.search_next(true).unwrap();
+    h.session.search_match_covered();
+    h.session.set_search_cover(None);
+    h.session.search_query(&SearchQuery::default()).unwrap();
+    assert_eq!(h.session.size(), before);
+    h.session.write(b"\n");
+    h.wait_for_text("24 80");
+    assert!(!h.lines().iter().any(|l| l == "winch"), "{:?}", h.lines());
     h.session.write(b"\n");
 }
 

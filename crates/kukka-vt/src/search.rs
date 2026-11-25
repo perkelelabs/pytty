@@ -16,6 +16,7 @@ use libghostty_vt::screen::{Screen, TrackedGridRef};
 use libghostty_vt::terminal::PointSpace;
 use regex::{Match, Regex, RegexBuilder};
 
+use crate::GridSize;
 use crate::text::{
     LineText, RowCells, ScreenPoint, is_wrapped, line_start, line_through, may_wrap, point,
     row_cells, rows_text,
@@ -117,6 +118,85 @@ pub struct MatchPreview {
     pub text: String,
     /// The match within `text`, in bytes.
     pub range: Range<usize>,
+}
+
+/// The find panel over the top right corner of a pane (ADR 0003), in device pixels from the
+/// top left corner of the pane's surface: it hides what is right of `left` and above
+/// `bottom`. Find next and previous scroll the selected match clear of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SearchCover {
+    pub left: u32,
+    pub bottom: u32,
+}
+
+impl SearchCover {
+    /// The cells that it hides in a grid of `size`, also those that it hides in part.
+    pub(crate) fn cells(self, size: GridSize) -> CoveredCells {
+        if size.cell_width == 0 || size.cell_height == 0 {
+            return CoveredCells::default();
+        }
+        let first_col = self.left.saturating_sub(size.padding_x) / size.cell_width;
+        let rows = self
+            .bottom
+            .saturating_sub(size.padding_y)
+            .div_ceil(size.cell_height);
+        CoveredCells {
+            rows: u16::try_from(rows).unwrap_or(u16::MAX).min(size.rows),
+            cols: size
+                .cols
+                .saturating_sub(u16::try_from(first_col).unwrap_or(u16::MAX)),
+        }
+    }
+}
+
+/// A block of cells at the top right of the viewport: `rows` rows from the top, `cols`
+/// columns from the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoveredCells {
+    pub(crate) rows: u16,
+    pub(crate) cols: u16,
+}
+
+impl CoveredCells {
+    /// Whether a cell of `span` is under the block, with the viewport from screen row `top`
+    /// in a grid `cols` wide.
+    pub(crate) fn hides(self, span: MatchSpan, top: u64, cols: u16) -> bool {
+        if self.rows == 0 || self.cols == 0 {
+            return false;
+        }
+        let first_col = cols.saturating_sub(self.cols);
+        let rows = span.start.row.max(top)..=span.end.row.min(top + u64::from(self.rows) - 1);
+        // Only the last row of a match can end left of the block.
+        rows.into_iter()
+            .any(|row| row < span.end.row || span.end.col >= first_col)
+    }
+}
+
+/// The viewport top (a screen row) that shows `span` clear of `covered`, or `None` when the
+/// viewport from `top`, `rows` rows high in a grid `cols` wide, shows it so already. A
+/// match out of view comes to the middle, a match under the block to the row below it.
+/// Near the top of the scrollback the result is 0, and the match can stay under the block.
+pub(crate) fn reveal_top(
+    span: MatchSpan,
+    top: u64,
+    rows: u16,
+    cols: u16,
+    covered: CoveredCells,
+) -> Option<u64> {
+    let in_view = span.start.row >= top && span.end.row < top + u64::from(rows);
+    if in_view && !covered.hides(span, top, cols) {
+        return None;
+    }
+    let at = if in_view {
+        covered.rows
+    } else {
+        (rows / 2).max(covered.rows)
+    };
+    Some(
+        span.start
+            .row
+            .saturating_sub(u64::from(at.min(rows.saturating_sub(1)))),
+    )
 }
 
 /// Only this many matches, the newest, are kept.
@@ -531,6 +611,84 @@ mod tests {
             Some((lines - MAX_MATCHES) as u64)
         );
         assert_eq!(rows(state.matches.spans.back()), Some(lines as u64 - 1));
+    }
+
+    fn span(start: (u16, u64), end: (u16, u64)) -> MatchSpan {
+        MatchSpan {
+            start: ScreenPoint::new(start.0, start.1),
+            end: ScreenPoint::new(end.0, end.1),
+        }
+    }
+
+    #[test]
+    fn the_find_panel_covers_the_cells_it_touches() {
+        let size = GridSize {
+            cell_width: 10,
+            cell_height: 20,
+            padding_x: 4,
+            padding_y: 6,
+            ..GridSize::new(80, 24)
+        };
+        let cells = |left, bottom| SearchCover { left, bottom }.cells(size);
+        // From the left edge of column 70, down to the bottom edge of row 1.
+        assert_eq!(cells(704, 46), CoveredCells { rows: 2, cols: 10 });
+        // One pixel more on each side touches column 69 and row 2.
+        assert_eq!(cells(703, 47), CoveredCells { rows: 3, cols: 11 });
+        // Only padding: no cell. Past the grid: all of it.
+        assert_eq!(cells(900, 6), CoveredCells { rows: 0, cols: 0 });
+        assert_eq!(cells(0, 9999), CoveredCells { rows: 24, cols: 80 });
+        // Before the frontend knows its font metrics.
+        let unknown = SearchCover {
+            left: 1,
+            bottom: 99,
+        };
+        assert_eq!(
+            unknown.cells(GridSize::new(80, 24)),
+            CoveredCells::default()
+        );
+    }
+
+    #[test]
+    fn a_match_is_hidden_when_one_of_its_cells_is_under_the_panel() {
+        let covered = CoveredCells { rows: 2, cols: 10 };
+        let hides = |start, end| covered.hides(span(start, end), 100, 80);
+        assert!(hides((70, 101), (75, 101)));
+        assert!(!hides((60, 101), (69, 101)));
+        assert!(!hides((70, 102), (79, 102)));
+        // Above the view: not hidden.
+        assert!(!hides((70, 99), (79, 99)));
+        // A wrapped match: its first row runs to the right edge.
+        assert!(hides((60, 101), (5, 102)));
+        // It ends left of the panel on a covered row, and starts above the view.
+        assert!(!hides((60, 99), (5, 100)));
+        assert!(hides((60, 99), (75, 100)));
+        // Nothing is covered while the panel is closed.
+        let closed = CoveredCells::default();
+        assert!(!closed.hides(span((70, 100), (79, 100)), 100, 80));
+    }
+
+    #[test]
+    fn reveals_a_match_clear_of_the_panel() {
+        let covered = CoveredCells { rows: 2, cols: 10 };
+        let reveal = |start, end, covered| reveal_top(span(start, end), 100, 24, 80, covered);
+        // In view and clear of the panel: no scroll.
+        assert_eq!(reveal((70, 102), (75, 102), covered), None);
+        // In view under the panel: to the row below it.
+        assert_eq!(reveal((70, 101), (75, 101), covered), Some(99));
+        // Out of view: to the middle, as without a panel.
+        assert_eq!(reveal((0, 50), (3, 50), covered), Some(38));
+        assert_eq!(reveal((0, 50), (3, 50), CoveredCells::default()), Some(38));
+        // Near the top of the scrollback: row 0, where it stays under the panel.
+        assert_eq!(
+            reveal_top(span((70, 1), (75, 1)), 0, 24, 80, covered),
+            Some(0)
+        );
+        // A panel over most of a small pane: below it, not in the middle.
+        let tall = CoveredCells { rows: 3, cols: 10 };
+        assert_eq!(
+            reveal_top(span((70, 50), (75, 50)), 0, 4, 80, tall),
+            Some(47)
+        );
     }
 
     #[test]

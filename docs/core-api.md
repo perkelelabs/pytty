@@ -454,6 +454,20 @@ let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): liter
   arrives as `WorkspaceEvent::SearchUpdated { pane, status }` (session level:
   `Event::SearchUpdated`, only the latest is queued). `session.search_status()` reads it
   on demand.
+- The find panel is an overlay of the top right corner of the pane that it searches and
+  never changes the grid size (ADR 0003). While it shows, give the pane the area that it
+  covers: `session.set_search_cover(Some(SearchCover { left, bottom }))`, in device pixels
+  from the top left corner of the pane's surface (the panel hides what is right of `left`
+  and above `bottom`; the timestamp column is part of the surface); `None` when it closes.
+  The core turns it into cells with the pane's cell size and padding; a cell that the
+  panel covers in part counts as covered. `find_next`, `find_previous` and
+  `search_select` then scroll a selected match that has a cell under the panel so that it
+  shows on the first row below the panel (a match out of view goes to the middle row, or
+  below the panel if that is lower). Where the scrollback does not permit it (the first
+  screen of output, the alternate screen) the match stays under the panel:
+  `session.search_match_covered()` is true while the selected match shows under the
+  panel; make the panel translucent meanwhile (check it after each rendered frame, the
+  viewport can move).
 
 How it stays off the hot path: starting a search covers the screen and the newest 2 000
 rows of history at once (about a millisecond, so a short scrollback is complete
@@ -909,7 +923,7 @@ off until the next one.
 | `select(start, end, block)`, `selection() -> Option<SelectionRange { start, end, block }>` | Set and read the selection in viewport cells (`selection` is cut to the viewport, `None` when out of view): accessibility selection APIs (ITextRangeProvider::Select, setSelectedTextRange, AT-SPI). |
 | `accessibility_text() -> AccessibilityText` | The viewport for screen readers: `text` (one line per row, trailing blanks left out except up to the cursor), `line_starts`, `cursor` and `selection` as offsets in Unicode scalar values (AT-SPI) and the same in UTF-16 units (`line_starts_utf16`, `cursor_utf16`, `selection_utf16`: NSAccessibility, UI Automation). Computed on demand. |
 | `content_generation() -> u64` | Changes whenever the visible text may have changed (output, resize, reset, scrolling): compare after frames to post UIA TextChanged or NSAccessibility value-changed notifications. |
-| `search_query`, `search`, `search_next(older)`, `search_status`, `search_active` | [Search](#search). |
+| `search_query`, `search`, `search_next(older)`, `search_status`, `search_active`, `set_search_cover`, `search_match_covered` | [Search](#search). |
 | `hyperlink_at(x, y)` | OSC 8 link under a surface position (cells carry `Attrs::HYPERLINK`). |
 | `title`, `cwd`, `child_pid`, `exit_status`, `hangup` | Session facts; dropping the session hangs up the child. |
 | `foreground_process() -> Option<ProcessInfo { pid, name }>` | The program in front: on Unix the leader of the terminal's foreground process group, on Windows the newest process at the end of the chain started under the shell; the shell itself when nothing else runs. |

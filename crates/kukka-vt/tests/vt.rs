@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use kukka_vt::{
     CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, ProgramState,
-    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchQuery, SearchStatus,
-    SemanticMark, Vt, VtCell, VtColor, VtEvent,
+    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchCover, SearchQuery,
+    SearchStatus, SemanticMark, Vt, VtCell, VtColor, VtEvent,
 };
 
 /// Render every row and return the text of each, trailing blanks trimmed.
@@ -668,6 +668,102 @@ fn follows_rows_rewritten_in_place() {
         highlights(&mut vt, &mut view),
         vec![(1, 0, 2, false), (2, 0, 2, true)]
     );
+}
+
+/// A grid of `cols` x `rows` cells of 10 x 20 device pixels with 4 pixels of padding, and a
+/// find panel that covers its top two rows and its right ten columns (both in part).
+fn find_panel_over(cols: u16, rows: u16) -> (Vt, SearchCover) {
+    let mut vt = Vt::new(cols, rows).unwrap();
+    vt.resize(GridSize {
+        cell_width: 10,
+        cell_height: 20,
+        padding_x: 4,
+        padding_y: 4,
+        ..GridSize::new(cols, rows)
+    })
+    .unwrap();
+    let cover = SearchCover {
+        left: 4 + u32::from(cols - 10) * 10 + 5,
+        bottom: 4 + 2 * 20 - 3,
+    };
+    (vt, cover)
+}
+
+#[test]
+fn scrolls_the_selected_match_clear_of_the_find_panel() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    let mut view = RenderView::new().unwrap();
+    vt.set_search_cover(Some(cover));
+    for i in 0..50 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    // The match ends at the right edge of the top row of the screen, under the panel.
+    vt.feed(format!("{:>40}\r\n", "needle").as_bytes());
+    for i in 0..8 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.feed(b"$ ");
+    let bottom = vt.scrollbar().offset;
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    // The view moved up by the two rows of the panel: the match is on the third row.
+    assert_eq!(vt.scrollbar().offset, bottom - 2);
+    assert_eq!(highlights(&mut vt, &mut view), vec![(2, 34, 39, true)]);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_on_the_first_screen_stays_under_the_find_panel() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    vt.set_search_cover(Some(cover));
+    // No scrollback above the match: the view cannot move.
+    vt.feed(format!("{:>40}\r\n$ ", "needle").as_bytes());
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    assert_eq!(vt.scrollbar().offset, 0);
+    assert!(vt.search_match_covered());
+    // Closed, the panel covers nothing.
+    vt.set_search_cover(None);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_beside_the_find_panel_does_not_scroll() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    vt.set_search_cover(Some(cover));
+    for i in 0..50 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    // On the top row, but left of the panel.
+    vt.feed(b"needle at the left\r\n");
+    for i in 0..8 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.feed(b"$ ");
+    let bottom = vt.scrollbar().offset;
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    vt.search_select(true);
+    assert_eq!(vt.scrollbar().offset, bottom);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_out_of_view_comes_below_the_find_panel() {
+    // Three rows: the middle row is under the panel, so the match comes to the last one.
+    let (mut vt, cover) = find_panel_over(40, 3);
+    let mut view = RenderView::new().unwrap();
+    vt.set_search_cover(Some(cover));
+    for i in 0..20 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    vt.feed(format!("{:>40}\r\n", "needle").as_bytes());
+    for i in 0..20 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    vt.search_select(true);
+    assert_eq!(highlights(&mut vt, &mut view), vec![(2, 34, 39, true)]);
+    assert!(!vt.search_match_covered());
 }
 
 #[test]

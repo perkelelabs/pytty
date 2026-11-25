@@ -23,7 +23,7 @@ use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, P
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus,
+    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchCover, SearchQuery, SearchStatus,
     SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
@@ -1718,6 +1718,18 @@ impl Session {
 
     pub fn search_active(&self) -> bool {
         self.shared.vt.lock().search_active()
+    }
+
+    /// The find panel shows over the top right corner of this pane (`None`: it closed), in
+    /// device pixels of the pane's surface. Find next and previous then scroll the selected
+    /// match clear of it where the scrollback permits (ADR 0003).
+    pub fn set_search_cover(&self, cover: Option<SearchCover>) {
+        self.shared.vt.lock().set_search_cover(cover);
+    }
+
+    /// The selected match is in view under the find panel: make the panel translucent.
+    pub fn search_match_covered(&self) -> bool {
+        self.shared.vt.lock().search_match_covered()
     }
 
     /// Catch the search up with new output.
