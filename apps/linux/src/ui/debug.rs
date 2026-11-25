@@ -11,7 +11,7 @@
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
 //! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
 //! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
-//! | `windows` | Print every window's id, visibility, mapping and size |
+//! | `windows` | Print every window's id, visibility, mapping and size, the size of its content, its tabs and its focused terminal, and each monitor with its scale |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
 //! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
@@ -22,6 +22,7 @@
 //! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
 //! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
+//! | `config-problem <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when a config problem of the banner contains `text` within 15 s |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
@@ -49,7 +50,7 @@
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
 //! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
-//! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title` |
+//! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title`, or in the drop-down of that row (the unit of Height and Width) |
 //! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
 //! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
@@ -201,6 +202,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 let (ok, windows) = shows();
                 check(screenshot, what, ok, &format!("windows={windows}: {text}"));
+            }
+            "config-problem" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || app.diagnostics().iter().any(|p| p.contains(text));
+                while !shows() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shows(), &app.diagnostics().join("|"));
             }
             "expect" => {
                 let start = Instant::now();
@@ -404,15 +414,38 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "windows" => {
                 for w in app.kukka_windows() {
                     let (normal_width, normal_height) = w.default_size();
+                    let size = |widget: Option<gtk::Widget>| {
+                        widget.map_or_else(String::new, |w| format!("{}x{}", w.width(), w.height()))
+                    };
                     eprintln!(
-                        "window {:?}: visible={} mapped={} size={}x{} normal={normal_width}x{normal_height} {} classes={:?}",
+                        "window {:?}: visible={} mapped={} size={}x{} normal={normal_width}x{normal_height} {} classes={:?} content={} tabs={} terminal={}",
                         w.id(),
                         w.is_visible(),
                         w.is_mapped(),
                         w.width(),
                         w.height(),
                         window_state(&w),
-                        w.css_classes()
+                        w.css_classes(),
+                        size(w.content()),
+                        size(Some(w.tab_view().clone().upcast())),
+                        size(w.focused_terminal().map(Cast::upcast)),
+                    );
+                }
+                let monitors = gtk::gdk::Display::default().map(|d| d.monitors());
+                for monitor in monitors
+                    .iter()
+                    .flat_map(|list| list.iter::<gtk::gdk::Monitor>().flatten())
+                {
+                    let g = monitor.geometry();
+                    eprintln!(
+                        "monitor {:?}: {},{} {}x{} scale={} scale_factor={}",
+                        monitor.connector(),
+                        g.x(),
+                        g.y(),
+                        g.width(),
+                        g.height(),
+                        monitor.scale(),
+                        monitor.scale_factor()
                     );
                 }
             }
@@ -774,12 +807,21 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "prefs-choose" => {
                 let (title, item) = arg.split_once('=').unwrap_or((arg, ""));
-                let row = preferences_row(title).and_downcast::<adw::ComboRow>();
-                let index = row
-                    .as_ref()
-                    .and_then(|row| combo_items(row).iter().position(|i| i == item));
-                match (row, index) {
-                    (Some(row), Some(index)) => row.set_selected(index as u32),
+                let found = preferences_row(title);
+                let row = found.clone().and_downcast::<adw::ComboRow>();
+                // Else a drop-down in the row: the unit of Height and Width.
+                let unit = found
+                    .and_then(|row| find(&row, &|w| w.is::<gtk::DropDown>()))
+                    .and_downcast::<gtk::DropDown>();
+                let items = match (&row, &unit) {
+                    (Some(row), _) => combo_items(row),
+                    (None, Some(unit)) => drop_down_items(unit),
+                    (None, None) => Vec::new(),
+                };
+                let index = items.iter().position(|i| i == item).map(|i| i as u32);
+                match (row, unit, index) {
+                    (Some(row), _, Some(index)) => row.set_selected(index),
+                    (None, Some(unit), Some(index)) => unit.set_selected(index),
                     _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-choose {arg:?}: no such item"),
                 }
             }
@@ -1027,6 +1069,17 @@ fn cut_labels(widget: &gtk::Widget) -> Vec<String> {
 /// The labels of the items of a combo row with a string list.
 fn combo_items(row: &adw::ComboRow) -> Vec<String> {
     let Some(model) = row.model() else {
+        return Vec::new();
+    };
+    (0..model.n_items())
+        .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
+        .map(|item| item.string().into())
+        .collect()
+}
+
+/// The labels of the items of a drop-down of strings.
+fn drop_down_items(unit: &gtk::DropDown) -> Vec<String> {
+    let Some(model) = unit.model() else {
         return Vec::new();
     };
     (0..model.n_items())

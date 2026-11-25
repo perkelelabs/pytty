@@ -15,7 +15,8 @@ export DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus"
 if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
     extension=/root/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev
     mkdir -p "$extension"
-    cp /src/apps/linux/gnome-shell-extension/{metadata.json,extension.js,frame.js} "$extension/"
+    cp "/src/${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"/{metadata.json,extension.js,frame.js} \
+        "$extension/"
     list="@as []"
     [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
     gsettings set org.gnome.shell enabled-extensions "$list"

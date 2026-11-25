@@ -91,20 +91,25 @@ step_screenshots() {
     local vars=(COMPOSITOR=weston) again=()
     style=dark
     case $name in
-      quick | quick-screens | download | new-tab-profile) vars=(COMPOSITOR=sway) ;;
+      quick | quick-screens | download | new-tab-profile | hotkey-size-sway) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
-      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette) vars=(COMPOSITOR=x11) ;;
+      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times) vars=(COMPOSITOR=x11) ;;
       window-size | window-state | ended-state | timestamps-restore) vars=(COMPOSITOR=mutter) ;;
       quick-gnome | notifications) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
       hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
-      extension-gnome | extension-animation | extension-screen) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
+      extension-gnome | extension-animation | extension-screen | hotkey-size-gnome) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
+      # It needs the files of an older extension (its header says how to run it).
+      extension-old) continue ;;
       extension-later) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off) ;;
       extension-install) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1500) ;;
       extension-rows) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500) ;;
       extension-scale)
         vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000)
         again=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2) ;;
+      hotkey-size-scale)
+        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2)
+        again=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 KUKKA_LAYOUT=physical) ;;
       extension-absent)
         vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE)
         again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;

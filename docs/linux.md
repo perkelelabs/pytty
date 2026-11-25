@@ -963,7 +963,8 @@ and placement, with different support on each desktop.
    call at enable and when the monitors change; 2 is physical) and then multiplies the
    pixels of kukka by the scale of the monitor. GDK gives such a monitor the scale 1, so
    kukka takes the scale of the window's surface on it (`quick::screen_scale`); at the first
-   show on such a monitor the size is right one round trip after the window maps.
+   show on such a monitor the size is right one round trip after the window maps. Preset
+   `hotkey-size-scale`: the logical and the physical layout at scale 2.
    `frame.js` is a copy for the extension: `gjs -m
    apps/linux/gnome-shell-extension/test-frame.js` checks it against
    `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test. The macOS
@@ -1297,6 +1298,16 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
                                              # screen (no frame on the other screen)
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
+                                             # height and width in rows and columns with
+                                             # the extension, on a wide and a narrow screen;
+                                             # also hotkey-size-x11 (COMPOSITOR=x11),
+                                             # hotkey-size-sway (COMPOSITOR=sway),
+                                             # hotkey-size-scale (scale 2, also with
+                                             # KUKKA_LAYOUT=physical), hotkey-profile-times
+                                             # (COMPOSITOR=x11: no times in the hotkey window
+                                             # through its profile) and extension-old (an
+                                             # extension of contract 1; not in CI)
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
@@ -1423,8 +1434,8 @@ address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or
 `COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
 its animations (`--force-animations`: it turns them off with software rendering); the app
 runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
-installs kukka's GNOME Shell extension in the container before the shell starts; `KUKKA_MONITORS` default `1600x1000 1280x800`, and
-`KUKKA_SCALE` as for mutter; the shell on its own session bus and a private stand-in for
+installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes its files from another directory of the repository, such as an older version for `extension-old`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+`KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
 frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen), runs the

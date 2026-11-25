@@ -30,7 +30,7 @@ main() {
         -v "$run/home-gnome-shell:/root/.local/share/gnome-shell")
     shell="kukka-gnome46-$$"
     docker run -d --rm --name "$shell" "${shared[@]}" -v "$ROOT:/src:ro" \
-        -e KUKKA_GNOME_EXTENSION -e KUKKA_MONITORS kukka-linux-gnome46:dev /src/docker/gnome46-shell.sh > /dev/null
+        -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_MONITORS kukka-linux-gnome46:dev /src/docker/gnome46-shell.sh > /dev/null
     trap 'docker stop -t 2 "$shell" > /dev/null 2>&1; rm -rf "$run"' EXIT
     for _ in $(seq 300); do
         [[ -e "$run/ready" ]] && break

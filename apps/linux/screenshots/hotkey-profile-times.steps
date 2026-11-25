@@ -1,0 +1,59 @@
+# No timestamps in the hotkey window while the other windows show them, as a user does it in
+# the preferences only: COMPOSITOR=x11. Terminal > Timestamps on, a new profile on the
+# Profiles page with its Timestamps field off, and that profile in Hotkey Window > Profile.
+# The field has three states: not set (it shows the general setting, with no reset button),
+# on and off (each with the reset button). The hotkey window is 100 columns wide: its text
+# has all 100 with no times, and 90 with the times. Cells of 9x18 pixels. Checks print
+# "hotkey-profile-times-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 100\nheight = 20\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+do reload_config
+type echo main window\n
+expect main window
+do preferences
+prefs terminal
+prefs-row Timestamps
+exec sleep 0.3; grep -q '^timestamps = true$' ~/.config/kukka/config.toml && echo "hotkey-profile-times-check general-on: ok" || { echo "hotkey-profile-times-check general-on: FAIL"; cat ~/.config/kukka/config.toml; }
+# The times are in the hotkey window too, with no profile: 90 of the 100 columns.
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick shown shown
+in-quick type echo with times\n
+timestamps-quick times-on on
+check-grid times-grid 90x20
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-times '339,0 922x388*'
+exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-profile-times-on.png
+gaction app.toggle-quick-terminal
+expect-quick hidden hidden
+# A profile for the hotkey window: its Timestamps field is not set and shows the general
+# setting (on).
+prefs profiles
+prefs-row New Profile
+exec sleep 0.3
+dialog-text Hotkey
+dialog-response create
+exec sleep 0.3
+prefs profile:Hotkey
+prefs-shows field-unset Timestamps = Not set: uses the general setting.
+prefs-shows field-no-reset Timestamps != Reset to the General Setting
+prefs-focus Timestamps
+shot field-unset
+prefs-row Timestamps
+exec sleep 0.5; c=~/.config/kukka/config.toml; sed -n '/^\[profiles.Hotkey\]/,/^\[/p' $c | grep -q '^timestamps = false$' && echo "hotkey-profile-times-check field-off: ok" || { echo "hotkey-profile-times-check field-off: FAIL"; cat $c; }
+prefs-shows field-reset Timestamps = Reset to the General Setting
+prefs-focus Timestamps
+shot field-off
+prefs hotkey
+prefs-choose Profile=Hotkey
+exec sleep 0.3; grep -q '^profile = "Hotkey"$' ~/.config/kukka/config.toml && echo "hotkey-profile-times-check hotkey-profile: ok" || { echo "hotkey-profile-times-check hotkey-profile: FAIL"; cat ~/.config/kukka/config.toml; }
+shot hotkey-page
+prefs-close
+# The hotkey window: no times and all 100 columns; the main window keeps its times.
+gaction app.toggle-quick-terminal
+expect-quick shown-again shown
+in-quick type echo no times\n
+in-quick check-text text no times
+timestamps-quick no-times off
+check-grid no-times-grid 100x20
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-no-times '339,0 922x388*'
+timestamps main-times on
+exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-profile-times-off.png

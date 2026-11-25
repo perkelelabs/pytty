@@ -11,7 +11,8 @@
 #           or off: kukka's GNOME Shell extension is installed in the container first)
 # mutter and gnome run in the image kukka-linux-gnome:dev (scripts/linux.sh), not in the
 # main image: Mutter brings GNOME's schemas.
-# mutter and gnome take KUKKA_MONITORS (one virtual monitor per size) and KUKKA_SCALE (the
+# mutter and gnome take KUKKA_MONITORS (one virtual monitor per size), KUKKA_LAYOUT=physical
+# (Mutter without fractional scaling) and KUKKA_SCALE (the
 # scale of the first monitor, with gdctl on the bus in $XDG_RUNTIME_DIR/mutter-bus; gdctl
 # keeps only the monitors it names, so use KUKKA_SCALE with one monitor).
 # Needs $app (the kukka binary) for the X11 hotkey binding. Kills the server on exit.
@@ -70,10 +71,13 @@ case "${COMPOSITOR:-weston}" in
         dbus-daemon --session --address="$system_bus" --fork >/dev/null
         # KUKKA_GNOME_EXTENSION=on (or off): kukka's GNOME Shell extension is installed in
         # this container before the shell starts, turned on (or off), as after a login.
+        # KUKKA_GNOME_EXTENSION_FROM: another directory of its files, relative to the
+        # repository (an older version, for a check of an update).
         if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
             extension="$HOME/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev"
             mkdir -p "$extension"
-            cp "$(dirname "${BASH_SOURCE[0]}")"/../apps/linux/gnome-shell-extension/{metadata.json,extension.js,frame.js} \
+            from="$(dirname "${BASH_SOURCE[0]}")/../${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
+            cp "$from"/{metadata.json,extension.js,frame.js} \
                 "$extension/"
             list="@as []"
             [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
@@ -115,10 +119,11 @@ if [[ "${COMPOSITOR:-}" == gnome ]]; then
     done
 fi
 
-# KUKKA_SCALE on Mutter and GNOME Shell: the scale of the first monitor.
+# KUKKA_SCALE on Mutter and GNOME Shell: the scale of the first monitor. KUKKA_LAYOUT=physical:
+# the layout of Mutter without fractional scaling (the stage in physical pixels).
 if [[ ("${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome) && -n "${KUKKA_SCALE:-}" ]]; then
-    DBUS_SESSION_BUS_ADDRESS="$bus" gdctl set --logical-monitor --primary --monitor Meta-0 \
-        --scale "$KUKKA_SCALE" >> "$log" 2>&1
+    DBUS_SESSION_BUS_ADDRESS="$bus" gdctl set ${KUKKA_LAYOUT:+--layout-mode "$KUKKA_LAYOUT"} \
+        --logical-monitor --primary --monitor Meta-0 --scale "$KUKKA_SCALE" >> "$log" 2>&1
 fi
 
 if [[ "${COMPOSITOR:-}" == x11 ]]; then
