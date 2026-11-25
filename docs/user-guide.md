@@ -170,8 +170,9 @@ A profile is used in these places:
 
 - Settings > Terminal > General > "Default profile" (Windows: Settings > General): the
   profile of new windows and tabs. "None" uses the general settings.
-- Settings > Hotkey Window > "Profile": the profile of the hotkey window. "None" uses the
-  default profile.
+- Settings > Hotkey Window > "Profile": the profile of the hotkey window and of its new tabs.
+  "None" uses the default profile. Another profile here applies at once to the open tabs of
+  the hotkey window that used the old one (their programs keep running).
 - The menu: "New Window with Profile" and "New Tab with Profile" list the profiles, and
   "Manage Profiles" opens the Profiles page. On Linux they are in the main menu (the button
   with three lines); on Windows in the window menu (Alt+Space, or a right-click on the tab
@@ -323,6 +324,10 @@ on Linux a second tab adds the tab bar, which takes rows from the terminal. In t
 file the keys are `height` and `width` under `[hotkey]`: `height = "40%"` or `height = 30`,
 `width = "100%"` or `width = 160`. macOS does not use them yet: there the window has the
 size of its position.
+
+To keep timestamps out of the hotkey window while the other windows show them, make a
+profile on the Profiles page, set its Timestamps to off, and select that profile in Hotkey
+Window > Profile.
 
 On Linux, kukka registers the hotkey through the desktop's global shortcuts portal (GNOME
 48 and later, KDE Plasma, Hyprland), which can ask you to confirm it. On older GNOME (for

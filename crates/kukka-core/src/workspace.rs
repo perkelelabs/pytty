@@ -820,6 +820,18 @@ impl Workspace {
         self.open_window_with(size, &SpawnOptions::default())
     }
 
+    /// Opens the hotkey window and marks it ([`Workspace::set_hotkey_window`]): its session
+    /// uses `hotkey.profile`, and so do its later tabs and splits.
+    pub fn open_hotkey_window(&mut self) -> Result<WindowId> {
+        let spawn = SpawnOptions {
+            profile: self.config.hotkey.profile.clone(),
+            ..SpawnOptions::default()
+        };
+        let window = self.open_window_with(None, &spawn)?;
+        self.set_hotkey_window(window);
+        Ok(window)
+    }
+
     /// [`Workspace::open_window`] with a directory, command or profile for its session.
     pub fn open_window_with(
         &mut self,
@@ -2034,6 +2046,14 @@ impl Workspace {
         contents: Option<&[u8]>,
     ) -> Result<PaneId> {
         let pane = PaneId::new();
+        // The tabs and splits of the hotkey window use its profile.
+        let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
+            .then(|| self.config.hotkey.profile.clone())
+            .flatten();
+        let spawn = &SpawnOptions {
+            profile: spawn.profile.clone().or(hotkey_profile),
+            ..spawn.clone()
+        };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
         // New tabs and splits start where the current pane is.
@@ -2167,11 +2187,35 @@ impl Workspace {
         self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
     }
 
+    /// `hotkey.profile` changed from `old`: the panes of the hotkey window that use the old
+    /// profile take the new one, so that a change in the settings shows at once. Their
+    /// programs keep running; colours, font, timestamps and triggers follow (the refresh of
+    /// `apply_config`).
+    fn follow_hotkey_profile(&mut self, old: Option<&str>) {
+        let new = self.config.hotkey.profile.clone();
+        let Some(window) = self.hotkey_window.filter(|_| new.as_deref() != old) else {
+            return;
+        };
+        let panes: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| p.window == window && p.profile.as_deref() == old)
+            .map(|(&pane, _)| pane)
+            .collect();
+        for pane in panes {
+            if let Some(state) = self.panes.get_mut(&pane) {
+                state.profile.clone_from(&new);
+            }
+            self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
+        }
+    }
+
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
         match result {
             Ok(config) => {
-                let old_size = self.config.font.size;
-                self.config = config;
+                let old = std::mem::replace(&mut self.config, config);
+                let old_size = old.font.size;
+                self.follow_hotkey_profile(old.hotkey.profile.as_deref());
                 self.bindings = self.config.keybindings(self.platform).0;
                 self.check_commands();
                 let warnings = self.config_warnings();
@@ -2496,6 +2540,38 @@ mod tests {
         ws.perform(Action::IncreaseFontSize, pane).unwrap();
         // The window is at 13 points of 12: the profile's 18 points become 19.5.
         assert_eq!(ws.hotkey_font_config(Some(window)).size, 19.5);
+    }
+
+    /// The hotkey window opens with `hotkey.profile`, its new tabs use it too, and another
+    /// profile in the settings applies to its open panes at once.
+    #[test]
+    fn the_hotkey_window_uses_its_profile() {
+        let mut config = Config::from_toml(
+            "[hotkey]\nprofile = \"quake\"\n[profiles.quake]\ntimestamps = false\n[profiles.other]\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_| {}));
+        let normal = ws.open_window(None).unwrap();
+        let normal_pane = ws.focused_pane(normal).unwrap();
+        let hotkey = ws.open_hotkey_window().unwrap();
+        let first = ws.focused_pane(hotkey).unwrap();
+        assert_eq!(ws.pane_profile(first), Some("quake"));
+        assert_eq!(ws.pane_profile(normal_pane), None);
+        ws.perform(Action::NewTab, first).unwrap();
+        let tab = ws.focused_pane(hotkey).unwrap();
+        assert_ne!(tab, first);
+        assert_eq!(ws.pane_profile(tab), Some("quake"));
+        ws.poll_events();
+        config.hotkey.profile = Some("other".into());
+        ws.apply_config(Ok(config));
+        assert_eq!(ws.pane_profile(first), Some("other"));
+        assert_eq!(ws.pane_profile(tab), Some("other"));
+        assert_eq!(ws.pane_profile(normal_pane), None);
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::PaneAppearanceChanged { pane: first })
+        );
     }
 
     #[test]

@@ -1482,6 +1482,16 @@ void kukka_app_save_on_quit(KukkaApp *app);
 void kukka_app_set_hotkey_window(KukkaApp *app, uint64_t window);
 
 /**
+ * Opens the hotkey window, marked as with `kukka_app_set_hotkey_window`: its session uses
+ * `hotkey.profile`, and so do its later tabs. Returns its id, or 0 when the shell could not
+ * start. `WINDOW_OPENED` and `LAYOUT_CHANGED` events follow.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_open_hotkey_window(KukkaApp *app);
+
+/**
  * Starts `pattern` in every pane (empty ends every search) and reports each pane's
  * matches so far; histories keep being searched in the background (`SEARCH_UPDATED`, then
  * `kukka_app_search_results`). An invalid regex returns false with an owned message.

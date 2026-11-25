@@ -180,8 +180,8 @@ code; revisit only if users hit gaps.
   frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
   a resize handle; the new size is written with `set_config` to `hotkey.height` (top, bottom)
   or `hotkey.width` (left, right), in the unit that the option has (`dropdown::resized`: a
-  percentage, or the rows or columns that fit). Not yet:
-  `hotkey.profile`, `all_workspaces` (virtual desktops).
+  percentage, or the rows or columns that fit). It opens with `hotkey.profile`
+  (`Workspace::open_hotkey_window`). Not yet: `all_workspaces` (virtual desktops).
 - **Fullscreen** (core action `toggle_fullscreen`, `F11` by default): saves style and
   placement, switches to `WS_POPUP` over the monitor rect, hides the strip.
 
@@ -579,7 +579,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 - Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
-  `hotkey.profile`, `all_workspaces`.
+  `all_workspaces`.
 
 ## Source map
 

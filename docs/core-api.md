@@ -604,8 +604,8 @@ for window in restored {
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
 // whenever it is maximized, made full screen or shown normally again
 ws.set_window_state(window, WindowState::Maximized);
-// the hotkey window is never saved
-ws.set_hotkey_window(window);
+// the hotkey window is never saved; open it with `hotkey.profile` (also for its new tabs)
+let hotkey = ws.open_hotkey_window()?; // or ws.set_hotkey_window(window) for one made before
 // the desktop asks several windows to close at once (GNOME dock "Quit", Windows taskbar
 // "Close all windows"): every open window at once is a quit, else each one closes
 ws.close_windows(&[first, second])?;

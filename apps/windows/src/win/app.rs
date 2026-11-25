@@ -409,7 +409,7 @@ impl App {
         if self.dropdown_pending.replace(true) {
             return;
         }
-        let opened = self.ws().open_window(None);
+        let opened = self.ws().open_hotkey_window();
         if let Err(err) = opened {
             log!("failed to open dropdown window: {err}");
             self.dropdown_pending.set(false);

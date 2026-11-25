@@ -774,6 +774,9 @@ and placement, with different support on each desktop.
    them (`ExtentRow`, `src/ui/extent_row.rs`); not set, they show the default of the
    selected position.
 
+   The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
+   do its new tabs; another profile in the preferences applies at once to its open tabs that
+   used the old one (`Workspace::follow_hotkey_profile`: colours, font, timestamps).
    On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
    bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
    `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no

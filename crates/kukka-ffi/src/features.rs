@@ -460,6 +460,18 @@ pub unsafe extern "C" fn kukka_app_set_hotkey_window(app: *mut KukkaApp, window:
         .set_hotkey_window(WindowId::from_raw(window));
 }
 
+/// Opens the hotkey window, marked as with `kukka_app_set_hotkey_window`: its session uses
+/// `hotkey.profile`, and so do its later tabs. Returns its id, or 0 when the shell could not
+/// start. `WINDOW_OPENED` and `LAYOUT_CHANGED` events follow.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_hotkey_window(app: *mut KukkaApp) -> u64 {
+    let app = unsafe { self::app(app) };
+    log_err("open hotkey window", app.ws.open_hotkey_window()).map_or(0, WindowId::get)
+}
+
 // ---- Find in All Panes --------------------------------------------------------------
 
 /// One pane's matches. Strings valid during the callback.

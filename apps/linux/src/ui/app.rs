@@ -1111,7 +1111,10 @@ impl KukkaApplication {
         let imp = self.imp();
         let Some(win) = imp.quick.get().and_then(|id| self.window(id)) else {
             imp.quick_pending.set(true);
-            self.open_window();
+            match with_ws(|ws| ws.open_hotkey_window()) {
+                Ok(_) => self.pump(),
+                Err(err) => glib::g_critical!("kukka", "cannot open the quick terminal: {err}"),
+            }
             return;
         };
         if win.is_visible() && win.is_active() {
