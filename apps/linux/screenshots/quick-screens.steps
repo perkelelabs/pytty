@@ -1,0 +1,22 @@
+# The slide of the quick terminal stays on its screen: COMPOSITOR=sway. A second output
+# (1280x800) comes at the right of the first one (1600x1000) after kukka started, so GDK
+# lists it second and Screen "Primary" (GDK's first monitor) is the first output. kukka slides
+# a layer surface in from the edge of its output with the margin of that edge; Right starts
+# at the edge that the second output touches. No frame may show the window there: a slide
+# of 3 s, captured after 1 s, must leave the second output as it was. Where no output
+# touches the edge, the slide stays. Checks print "quick-screens-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 3000\nscreen = "primary"\nposition = "right"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec export SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock); swaymsg -q create_output && swaymsg -q "output HEADLESS-2 resolution 1280x800 position 1600 0, output HEADLESS-1 position 0 0"
+exec sleep 0.5; grim -g "1600,0 1280x800" /src/build/linux/quick-screens-before.png
+gaction app.toggle-quick-terminal
+exec sleep 1; grim /src/build/linux/quick-screens-slide.png; grim -g "1600,0 1280x800" /src/build/linux/quick-screens-right.png; n=$(magick compare -metric AE /src/build/linux/quick-screens-before.png /src/build/linux/quick-screens-right.png null: 2>&1); [ "${n%% *}" = 0 ] && echo "quick-screens-check right-stays: ok" || echo "quick-screens-check right-stays: FAIL ($n pixels of the second output changed)"
+expect-windows 2
+exec sleep 2.5; grim /src/build/linux/quick-screens-output.png
+quick-slide right-no-slide none
+exec sed -i 's/^position = .*/position = "left"/' ~/.config/kukka/config.toml
+do reload_config
+quick-slide left-slide ready
+exec sed -i 's/^position = .*/position = "top"/' ~/.config/kukka/config.toml
+do reload_config
+quick-slide top-slide ready

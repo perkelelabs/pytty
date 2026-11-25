@@ -229,6 +229,23 @@ pub fn slide_start(position: HotkeyPosition, frame: Rect) -> Option<Rect> {
     })
 }
 
+/// Whether two rectangles share pixels.
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/// Whether a slide that starts at `start` (see [`slide_start`]) stays off the screens other
+/// than `monitor`. The window starts just outside its own screen, so another screen at that
+/// edge would show it there (X11 moves the window, and Sway draws the part of a layer
+/// surface outside its output on the output next to it).
+fn slide_stays_on(monitor: &gdk::Monitor, start: Rect) -> bool {
+    let monitors = monitor.display().monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .filter(|other| other != monitor)
+        .all(|other| !overlap(start, Rect::from(other.geometry())))
+}
+
 /// How the quick terminal slides in from its edge: on X11 kukka moves the window from `from`
 /// to `to`; with layer-shell it moves the margin of the anchored `edge` from about `-extent`
 /// to 0.
@@ -441,6 +458,7 @@ fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>
             SLIDE.set(
                 slide_start(config.position, frame)
                     .filter(|_| config.animation_ms > 0)
+                    .filter(|&from| slide_stays_on(&monitor, from))
                     .map(|from| Slide::Move { from, to: frame }),
             );
             win.set_default_size(frame.width, frame.height);
@@ -497,6 +515,9 @@ fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, monitor: &gdk::Monitor)
     SLIDE.set(
         slide
             .filter(|_| config.animation_ms > 0)
+            .filter(|_| {
+                slide_start(config.position, frame).is_none_or(|from| slide_stays_on(monitor, from))
+            })
             .map(|extent| Slide::Margin {
                 edge: anchors[0],
                 extent,
@@ -811,6 +832,43 @@ mod tests {
         );
         assert_eq!(slide_start(HotkeyPosition::Center, top), None);
         assert_eq!(slide_start(HotkeyPosition::Fullscreen, top), None);
+    }
+
+    /// Two screens side by side: a slide that starts on the other screen does not stay.
+    #[test]
+    fn slide_starts_overlap_the_screen_next_to_the_edge() {
+        let right_screen = Rect {
+            x: 1600,
+            y: 0,
+            width: 1280,
+            height: 800,
+        };
+        // Right on the left screen (frame 960,32 640x968) starts on the right screen.
+        let start = Rect {
+            x: 1600,
+            y: 32,
+            width: 640,
+            height: 968,
+        };
+        assert!(overlap(start, right_screen));
+        // The frame itself only touches it.
+        assert!(!overlap(Rect { x: 960, ..start }, right_screen));
+        // Top starts above the screens, and Bottom of the right screen below it.
+        assert!(!overlap(
+            Rect {
+                y: -387,
+                height: 387,
+                ..right_screen
+            },
+            right_screen
+        ));
+        assert!(!overlap(
+            Rect {
+                y: 800,
+                ..right_screen
+            },
+            right_screen
+        ));
     }
 
     /// The extension applies on GNOME on Wayland only.

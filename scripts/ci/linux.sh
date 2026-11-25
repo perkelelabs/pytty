@@ -91,7 +91,7 @@ step_screenshots() {
     local vars=(COMPOSITOR=weston) again=()
     style=dark
     case $name in
-      quick | download | new-tab-profile) vars=(COMPOSITOR=sway) ;;
+      quick | quick-screens | download | new-tab-profile) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
       x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette) vars=(COMPOSITOR=x11) ;;
       window-size | window-state | ended-state | timestamps-restore) vars=(COMPOSITOR=mutter) ;;

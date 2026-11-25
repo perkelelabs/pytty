@@ -324,8 +324,9 @@ On Linux the desktop decides how much of the placement kukka can do. Settings sa
 each option that has no effect on your desktop.
 
 - **X11** (any desktop): every option works. The window opens at the chosen edge of the
-  chosen screen and slides in.
-- **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in. It is
+  chosen screen and slides in, but not from an edge where another screen is.
+- **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in, but
+  not from an edge where another screen is. It is
   on every workspace. With "Screen with the Pointer" or "Screen with the Focused Window",
   the desktop chooses the screen.
 - **GNOME on Wayland**: GNOME chooses where a new window opens, on the screen with the

@@ -764,7 +764,14 @@ and placement, with different support on each desktop.
    window's XID after each map, as the window manager places each new map itself. The slide
    moves the window on X11, and on layer-shell the margin of the anchored edge, from one
    pixel row in view (a surface out of view gets no frame callbacks, and GTK's frame clock
-   would stop) to 0, eased, over `animation_ms`; it hides the same way. A change of the
+   would stop) to 0, eased, over `animation_ms`; it hides the same way. It does not slide
+   from an edge that another screen touches (`quick::slide_stays_on`): the slide starts
+   with the window just outside its screen, and that part would show on the other screen.
+   X11 moves the window there, and Sway draws the part of a layer surface outside its
+   output on the output next to it (preset `quick-screens`, two outputs). The window then
+   shows and hides at once, as with 0. On layer-shell with Screen "Pointer" or "Focused"
+   the compositor chooses the output, so kukka checks the screen that it guessed.
+   A change of the
    config applies at once to a quick terminal on screen (`quick::config_changed` from
    `ConfigReloaded`), and to a hidden one when it shows. On GNOME and other Wayland
    desktops the size follows the screen that the window enters (`enter-monitor`), and the
@@ -1224,6 +1231,8 @@ scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal: slide, sizes per
                                              # position, notes (build/linux/quick-output*.png)
+COMPOSITOR=sway scripts/linux.sh screenshot quick-screens  # two outputs: no slide from the edge
+                                             # next to the other output (quick-screens-*.png)
 COMPOSITOR=x11 scripts/linux.sh screenshot quick-x11  # quick terminal on X11: place per position,
                                              # hints, hot reload, slide (quick-x11-*.png)
 COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell: size per position,
