@@ -45,8 +45,9 @@ different sizes wants the same line length on each screen.
 
 - With timestamps on, `tput cols` in the hotkey window is the width less 10; with two tabs
   on Linux, `tput lines` is the height less the rows of the tab bar.
-- A config file with `size` gives the problem of an unknown key, and kukka keeps the
-  previous config (at start: the defaults) until the file changes.
+- A config file with `size` gives the problem of an unknown key in the banner. kukka skips
+  the key and applies the rest of the file, so `height` and `width`, or their defaults,
+  give the size (ADR 0004).
 - An installed GNOME Shell extension of contract 1 does not place the window until the user
   selects Update and logs in again; until then GNOME places it and kukka sets its size.
 - The size follows the font and the scale of the screen: a change of the zoom or of the

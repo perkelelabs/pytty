@@ -8,8 +8,14 @@ How to use kukka day to day. Every option mentioned here is described in the
 kukka keeps all settings in one TOML file, `~/.config/kukka/config.toml` on macOS and Linux
 and `%APPDATA%\kukka\config.toml` on Windows. Open it with **Open Configuration** (in the
 app menu, the command palette or the settings window); kukka writes a commented template the
-first time. Changes apply as soon as you save. If a change does not load, a banner says
-which line is wrong and the previous settings stay in effect.
+first time. Changes apply as soon as you save. When a line has a problem (a setting that
+kukka does not know, or a value that it cannot use), kukka ignores only that line, uses the
+default for it and applies all other settings. A banner at the top of each terminal window
+says which lines are wrong and stays until you correct them. To correct a wrong value, set
+the option in the settings window or use its reset button; to remove an unknown setting,
+click **Open Configuration** in the banner and delete the line. Only when the file is not
+valid TOML (for example a missing quote or bracket) does kukka read none of it: the banner
+gives the line, and the previous settings stay in effect (at start, the defaults).
 
 If something does not work as expected, run `kukka doctor` in a kukka window: it checks the
 config, fonts, shell integration and the terminal setup and says what to fix.

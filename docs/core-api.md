@@ -1006,8 +1006,10 @@ ws.set_config("window.opacity", ConfigValue::Unset)?; // back to the default
 ```
 
 The value is validated against the schema (type, range, choice, colour, shortcut, existing
-scheme, existing profile) and the whole file must still load; nothing is written otherwise
-(`ConfigError::Invalid { key, message }`, or `Parse` if the file is currently broken). The
+scheme, existing profile); nothing is written otherwise (`ConfigError::Invalid { key,
+message }`, or `Parse` if the file has a syntax error now). Entries of the file that kukka
+skips ([Problems](#problems)) do not stop a write and stay as they are, but for those of
+the option that the write replaces. The
 edit goes through `toml_edit`, so the user's comments, ordering and formatting stay; a
 replaced value keeps its trailing comment. A missing file is created from the template.
 The write is atomic (temporary file and rename, permissions kept, symlinks followed so a
@@ -1018,7 +1020,8 @@ without a workspace (`load`, `set`, `watch`, `create_if_missing`).
 ### Profiles
 
 A settings window makes and edits profiles through the core, with the same writer as
-`set_config` (comments kept, the whole file must load, nothing written otherwise):
+`set_config` (comments kept, a file with a syntax error is not written, entries that kukka
+skips stay):
 
 ```rust
 config::PROFILES_DESCRIPTION                     // what a profile is, for the page's top
@@ -1088,16 +1091,36 @@ last field of `KukkaConfigOption`) names what it counts.
 
 ### Problems
 
-Config errors never crash. `ConfigFailed(ConfigDiagnostic)` means the file did not load
-(syntax, unknown key, wrong type) and the previous config stays in effect;
-`ConfigReloaded { warnings: Vec<ConfigDiagnostic> }` lists entries that were skipped
-(invalid colours, unknown shortcuts or actions, missing schemes or profiles, secret-looking
-environment variables). `ConfigDiagnostic { message, key, path, line, column }` points at
+Config errors never crash. `Config::parse` (and `ConfigFile::load`, `Config::load`) fails
+only on a TOML syntax error (`ConfigError::Parse`). Each other entry that kukka cannot use is
+skipped and the rest of the file applies (ADR 0004, `config/check.rs`): an unknown key or
+section, a value of the wrong type, a number outside the range of its option, a value that
+the kind of its option does not take (`PercentOrCount`). The skipped option has its default
+(a field of a profile: the general setting), also when the previous file had a good value
+for it. An item of `[[triggers]]`, `[[links.rules]]` or `profiles.<name>.when` with a fault is
+skipped as a whole. `config.load_problems()` lists the skipped entries in file order, with
+messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
+ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
+to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
+value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
+`ConfigFile::set` and the other writes work while the file has skipped entries and keep them
+as written; a new value or a reset of an option replaces the skipped entries in it. The
+importers refuse a result with a skipped entry that the file did not have before.
+
+`ConfigFailed(ConfigDiagnostic)` means the file did not load (a syntax error, or it cannot
+be read) and the previous config stays in effect; until a load succeeds, the problem stays
+the first line of the warnings of each later `ConfigReloaded`.
+`ConfigReloaded { warnings: Vec<ConfigDiagnostic> }` lists the entries that were skipped:
+first `load_problems()`, then invalid colours, unknown shortcuts or actions, missing schemes
+or profiles, secret-looking environment variables, and commands that cannot start.
+`ConfigDiagnostic { message, key, path, line, column }` points at
 the offending key (1-based line and column); its `Display` is `path:line:column: message`.
 `key` is a dotted TOML key, written as the option keys are: a part that is not a bare key
 is quoted (`profiles."My Work".command`, `keybindings."cmd+t"`), so a settings row finds
 the problem of its option by its key.
-Show a non-modal banner and clear it on a `ConfigReloaded` without warnings.
+Show a non-modal banner and clear it on a `ConfigReloaded` without warnings. A file can have
+very many problems: show the first ones and a count of the rest (Linux and Windows show the
+first line and "(and N more)"), and log all of them.
 `Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
 them for any config.
 
