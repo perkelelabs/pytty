@@ -41,3 +41,6 @@ and pane, so the rule is in one place for the three frontends.
   the keyboard focus, so the pane stays "in view".
 - Ids count from 1 in each process. A notification that a crashed process left stays until the
   user clears it, or until a new notification with the same id replaces it.
+- macOS does not use this rule yet. Its frontend has its own check of the focus, posts with
+  its own ids and removes no notification. The Swift part waits for a build and a test on
+  a macOS host.

@@ -38,3 +38,6 @@ panel, and the panel becomes translucent where the scrollback cannot move the ma
   translucent panel.
 - A new control in the panel must fit the narrow layouts. Do not make the panel a bar
   again to get space for it.
+- macOS does not give the area of the panel to the session yet, and the C ABI has no
+  function for it. The find bar of macOS is over the top right corner of the pane and does
+  not change the grid size, but a selected match can stay under it.
