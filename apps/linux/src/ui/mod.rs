@@ -2,6 +2,7 @@
 
 mod app;
 mod color_schemes;
+mod config_banner;
 mod debug;
 mod editor_chooser;
 mod env_editor;
@@ -17,6 +18,7 @@ mod list_editor;
 mod menus;
 mod palette;
 mod preferences;
+mod problems_page;
 mod profile_picker;
 mod profile_rules;
 mod profiles_page;

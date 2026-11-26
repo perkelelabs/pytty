@@ -4,20 +4,23 @@
 //! `LayoutChanged` brings the view in line.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::config::{ProblemBanner, ProblemFix};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     Action, KeyAction, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, WindowId,
 };
 
 use super::app::{KukkaApplication, with_ws};
+use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
-use super::{keys, menus, preferences};
+use super::{keys, menus, preferences, problems_page};
 
 mod imp {
     use super::*;
@@ -30,7 +33,7 @@ mod imp {
         pub toasts: OnceCell<adw::ToastOverlay>,
         pub title: OnceCell<adw::WindowTitle>,
         pub menu_button: OnceCell<gtk::MenuButton>,
-        pub banner: OnceCell<adw::Banner>,
+        pub banner: OnceCell<Rc<ConfigBanner>>,
         pub find_panel: OnceCell<FindPanel>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
         pub find_status: OnceCell<gtk::Label>,
@@ -384,21 +387,19 @@ impl KukkaWindow {
         page.set_needs_attention(rank <= 2 && !page.is_selected());
     }
 
-    /// Shows config problems (`path:line:column: message`) in a banner; empty hides it.
-    pub fn show_diagnostics(&self, diagnostics: &[String]) {
-        let banner = self.imp().banner.get().expect("built");
-        match diagnostics {
-            [] => banner.set_revealed(false),
-            [one] => banner.set_title(one),
-            [first, rest @ ..] => banner.set_title(&format!("{first} (and {} more)", rest.len())),
-        }
-        banner.set_revealed(!diagnostics.is_empty());
+    /// Shows the config problem banner (`ProblemBanner::of` the problems); `None` hides it.
+    pub fn show_problems(&self, banner: Option<ProblemBanner>) {
+        self.imp().banner.get().expect("built").show(banner);
+    }
+
+    /// The config problem banner (for scripted checks).
+    pub fn banner(&self) -> Option<Rc<ConfigBanner>> {
+        self.imp().banner.get().cloned()
     }
 
     /// The text of the config problem banner while it shows (for scripted checks).
     pub fn banner_text(&self) -> Option<String> {
-        let banner = self.imp().banner.get()?;
-        banner.is_revealed().then(|| banner.title().to_string())
+        self.imp().banner.get()?.text()
     }
 
     /// `window.opacity` below 1 needs a transparent window background behind the panes.
@@ -594,12 +595,7 @@ impl KukkaWindow {
             .view(&tab_view)
             .autohide(true)
             .build();
-        let banner = adw::Banner::builder()
-            .button_label("Open Configuration")
-            .use_markup(false)
-            .build();
-        banner.set_action_name(Some("win.do"));
-        banner.set_action_target_value(Some(&"open_config".to_variant()));
+        let banner = self.build_banner();
         // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
@@ -608,7 +604,7 @@ impl KukkaWindow {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
-        toolbar.add_top_bar(&banner);
+        toolbar.add_top_bar(&banner.root);
         toolbar.set_content(Some(&toasts));
 
         let overview = adw::TabOverview::builder()
@@ -751,8 +747,56 @@ impl KukkaWindow {
         imp.toasts.set(toasts).expect("once");
         imp.title.set(title).expect("once");
         imp.menu_button.set(menu_button).expect("once");
-        imp.banner.set(banner).expect("once");
+        if imp.banner.set(banner).is_err() {
+            unreachable!("the window builds its banner once");
+        }
         self.apply_opacity();
+    }
+
+    /// The config problem banner; its buttons act for this window.
+    fn build_banner(&self) -> Rc<ConfigBanner> {
+        let win = self.downgrade();
+        let fix = glib::clone!(
+            #[strong]
+            win,
+            move |fix: &ProblemFix| {
+                if let Some(win) = win.upgrade() {
+                    let parent = win.clone();
+                    problems_page::apply_fix(fix, &parent, move |fix| win.fix_config_problem(fix));
+                }
+            }
+        );
+        let show_problems = glib::clone!(
+            #[strong]
+            win,
+            move || {
+                if let (Some(win), Some(app)) = (win.upgrade(), KukkaApplication::get()) {
+                    preferences::present_problems(&app, Some(&win));
+                }
+            }
+        );
+        let open_configuration = move || {
+            if let Some(win) = win.upgrade() {
+                win.perform("open_config", None);
+            }
+        };
+        ConfigBanner::new(BannerActions {
+            fix: Box::new(fix),
+            show_problems: Box::new(show_problems),
+            open_configuration: Box::new(open_configuration),
+        })
+    }
+
+    /// Applies `fix` to the config file; a problem shows as a toast. `ConfigReloaded` updates
+    /// the banner of every window.
+    fn fix_config_problem(&self, fix: &ProblemFix) {
+        let result = with_ws(|ws| ws.fix_config_problem(fix));
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+        if let Err(err) = result {
+            self.toast(&err.to_string());
+        }
     }
 
     fn build_find_panel(&self) {

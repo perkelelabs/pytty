@@ -176,6 +176,13 @@ impl Removal {
 }
 
 impl ProblemFix {
+    /// Whether the fix resets an option, as the reset button of its row does (its default or
+    /// the general setting applies); else it removes an entry that kukka does not use. A
+    /// frontend that shows an icon in place of the label chooses it by this.
+    pub fn resets(&self) -> bool {
+        matches!(self.removal.kind, RemovalKind::Option { .. })
+    }
+
     pub(crate) fn new(removal: Removal) -> Self {
         let label = match removal.kind {
             RemovalKind::Option { profile: false } => "Reset to the Default",

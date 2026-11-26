@@ -25,6 +25,7 @@ use super::editor_chooser::{self, EditorChooser};
 use super::env_editor::EnvEditor;
 use super::extent_row::ExtentRow;
 use super::list_editor::ListEditor;
+use super::problems_page::{self, ProblemsPage};
 use super::profile_picker::ProfilePicker;
 use super::profiles_page::ProfilesPage;
 use super::scheme_preview::{SchemePreview, swatch_factory};
@@ -90,6 +91,25 @@ pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
     if let Some(prefs) = current() {
         prefs.show(SHORTCUTS_PAGE);
     }
+}
+
+/// Opens the preferences window on the Problems page (the "Show Problems" button of the
+/// config problem banner).
+pub fn present_problems(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+    present(app, parent);
+    if let Some(prefs) = current() {
+        prefs.show(problems_page::PAGE);
+    }
+}
+
+/// The titles of the rows of the Problems page of the open window, for scripted checks.
+pub fn debug_problems() -> Option<Vec<String>> {
+    current().map(|prefs| prefs.problems.titles())
+}
+
+/// Whether the Problems page of the open window is in the sidebar, for scripted checks.
+pub fn debug_problems_shown() -> Option<bool> {
+    current().map(|prefs| prefs.stack.page(&prefs.problems.page).is_visible())
 }
 
 /// The config was applied (`ConfigReloaded`) or did not load (`ConfigFailed`): show the
@@ -210,6 +230,8 @@ struct SearchItem {
     subtitle: String,
     page: &'static str,
     row: gtk::Widget,
+    /// The key of the option of the row, for a row of an option.
+    key: Option<String>,
 }
 
 pub struct Prefs {
@@ -232,6 +254,7 @@ pub struct Prefs {
     schemes_page: SchemesPage,
     profiles_page: ProfilesPage,
     shortcuts: Rc<ShortcutsPage>,
+    problems: ProblemsPage,
     search: Vec<SearchItem>,
     /// What the scheme lists show, to rebuild them only after a change.
     shown: RefCell<Option<Rc<SchemeList>>>,
@@ -255,6 +278,8 @@ impl Prefs {
             let profiles_page = ProfilesPage::new(weak.clone());
             let overrides = ColorOverrides::new(weak.clone(), overridden_colors);
             let shortcuts = ShortcutsPage::new(weak.clone());
+            let problems = ProblemsPage::new(weak.clone());
+            problems.attach(&stack);
             let (preview, pickers, lists, envs, profile_pickers, extents, editor, search) =
                 add_pages(
                     app,
@@ -265,6 +290,8 @@ impl Prefs {
                     &shortcuts,
                     &overrides,
                 );
+            // Also while the Problems page, first in the sidebar, shows.
+            stack.set_visible_child_name("appearance");
 
             let (search_bar, search_entry, results) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -341,6 +368,12 @@ impl Prefs {
                     adw::SidebarMode::Sidebar
                 })
             ));
+            let prefs = weak.clone();
+            split.connect_collapsed_notify(move |_| {
+                if let Some(prefs) = prefs.upgrade() {
+                    prefs.update_problems();
+                }
+            });
             sidebar.connect_activated(glib::clone!(
                 #[weak]
                 split,
@@ -474,6 +507,7 @@ impl Prefs {
                 schemes_page,
                 profiles_page,
                 shortcuts,
+                problems,
                 search,
                 shown: RefCell::new(None),
                 config_only: Cell::new(false),
@@ -591,6 +625,15 @@ impl Prefs {
         }
         self.shortcuts.update();
         self.profiles_page.update(&list, rebuild);
+        self.update_problems();
+    }
+
+    /// Shows the problems of the config on the Problems page, with icon buttons in a narrow
+    /// window.
+    fn update_problems(&self) {
+        let problems = with_ws(|ws| ws.config_problems());
+        let compact = self.split.is_collapsed();
+        self.problems.update(&self.stack, self, problems, compact);
     }
 
     /// Shows a page by stack name, a scheme's page with `scheme:<name>`, a profile's page
@@ -625,6 +668,28 @@ impl Prefs {
             }
         }
         self.split.set_show_content(true);
+    }
+
+    /// Whether the window has a row for the option at `key`: a field of a profile is on the
+    /// page of its profile.
+    pub fn has_row(&self, key: &str) -> bool {
+        match kukka_core::config::split_profile_key(key) {
+            Some((profile, _)) => with_ws(|ws| ws.config().profiles.contains_key(&profile)),
+            None => self
+                .search
+                .iter()
+                .any(|item| item.key.as_deref() == Some(key)),
+        }
+    }
+
+    /// Shows the row of the option at `key`, or the page of the profile of a field of a
+    /// profile (a problem of the Problems page leads there).
+    pub fn reveal_option(&self, key: &str) {
+        if let Some((profile, _)) = kukka_core::config::split_profile_key(key) {
+            self.show(&format!("profile:{profile}"));
+        } else if let Some(item) = self.search.iter().find(|i| i.key.as_deref() == Some(key)) {
+            self.reveal(item.page, &item.row);
+        }
     }
 
     fn reveal(&self, page: &str, row: &gtk::Widget) {
@@ -722,6 +787,7 @@ fn add_pages(
                     subtitle: title.to_owned(),
                     page: name,
                     row: group.upcast(),
+                    key: None,
                 });
             }
         }
@@ -813,6 +879,7 @@ fn add_pages(
                 subtitle: format!("{title} › {}", section_title(option)),
                 page: name,
                 row,
+                key: Some(option.key.clone()),
             });
         }
         if name == "terminal" {
@@ -842,6 +909,7 @@ fn add_pages(
                     subtitle,
                     page: PROFILES_PAGE,
                     row,
+                    key: None,
                 });
             }
         }
@@ -858,6 +926,7 @@ fn add_pages(
                     subtitle: format!("Keyboard Shortcuts › {group}"),
                     page: SHORTCUTS_PAGE,
                     row,
+                    key: None,
                 });
             }
         }

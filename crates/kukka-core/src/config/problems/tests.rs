@@ -165,6 +165,7 @@ fn each_fault_has_a_fix_that_says_what_goes() {
         let problem = problem(text);
         let fix = problem.fix.unwrap_or_else(|| panic!("{text}: no fix"));
         assert_eq!(fix.label, label, "{text}");
+        assert_eq!(fix.resets(), label.starts_with("Reset"), "{text}");
         assert_eq!(fix.description, description, "{text}");
         assert_eq!(
             fix.confirm.as_ref().map(|c| c.heading.as_str()),

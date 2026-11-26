@@ -24,6 +24,10 @@
 //! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
 //! | `config-problem <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when a config problem of the banner contains `text` within 15 s |
 //! | `banner <what> hidden` / `banner <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the config problem banner of this window (with `in-quick`: of the quick terminal) is hidden, or shows and its text contains `text` |
+//! | `banner-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the config problem banner of this window have the labels `labels`, separated by `\|` (`none`: no button) |
+//! | `banner-click <label>` | Click the button labelled `label` of the config problem banner of this window |
+//! | `problems <what> <texts>` / `problems <what> none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the Problems page of the open preferences window has one row for each of `texts` (separated by `\|`), in order, and the title of each row contains its text; or no row |
+//! | `problems-page <what> shown\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the Problems page of the open preferences window is in its sidebar (`shown`) or not |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
@@ -225,6 +229,54 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 let shown = win.banner_text().unwrap_or_else(|| "hidden".into());
                 check(screenshot, what, ok(), &shown);
+            }
+            "banner-buttons" => {
+                let (what, labels) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let buttons = win.banner().map(|b| b.buttons()).unwrap_or_default();
+                    if buttons.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        buttons.join("|")
+                    }
+                };
+                let start = Instant::now();
+                while shown() != labels && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == labels, &shown());
+            }
+            "banner-click" => {
+                if !win.banner().is_some_and(|b| b.click(arg)) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: banner-click {arg:?}: no such button");
+                }
+            }
+            "problems" => {
+                let (what, texts) = arg.split_once(' ').unwrap_or((arg, ""));
+                let wanted: Vec<&str> = match texts {
+                    "none" => Vec::new(),
+                    texts => texts.split('|').collect(),
+                };
+                let shown = || preferences::debug_problems().unwrap_or_default();
+                let ok = || {
+                    let shown = shown();
+                    shown.len() == wanted.len()
+                        && shown
+                            .iter()
+                            .zip(&wanted)
+                            .all(|(row, text)| row.contains(text))
+                };
+                let start = Instant::now();
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, ok(), &shown().join("|"));
+            }
+            "problems-page" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = preferences::debug_problems_shown();
+                let detail = format!("{shown:?}");
+                check(screenshot, what, shown == Some(want == "shown"), &detail);
             }
             "expect" => {
                 let start = Instant::now();

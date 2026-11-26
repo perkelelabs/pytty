@@ -293,9 +293,10 @@ fn window_frame(win: &KukkaWindow) -> (i32, i32) {
     let tab_bar = find_child::<adw::TabBar>(root)
         .filter(adw::TabBar::is_tabs_revealed)
         .map_or(0, |bar| height(bar.upcast_ref()));
-    let banner = find_child::<adw::Banner>(root)
-        .filter(adw::Banner::is_revealed)
-        .map_or(0, |banner| height(banner.upcast_ref()));
+    let banner = win
+        .banner()
+        .filter(|banner| banner.is_revealed())
+        .map_or(0, |banner| height(&banner.root));
     let tabs: &gtk::Widget = win.tab_view().upcast_ref();
     let above = (height(&content) - height(tabs) - tab_bar - banner).max(0);
     (across, along + above)

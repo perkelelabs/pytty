@@ -12,7 +12,7 @@ use std::sync::Arc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::config::{AppearanceMode, BellStyle};
+use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
 use kukka_core::workspace::{AppUi, SpawnOptions, WindowState};
 use kukka_core::{
@@ -223,6 +223,11 @@ fn system_appearance(style: &adw::StyleManager) -> Appearance {
 ///
 /// Never call GTK from inside `f`: GTK may re-enter our handlers, which borrow the workspace
 /// again. Collect what you need, return it, and act after the borrow ends.
+/// The config problem banner of every terminal window, from the problems of the workspace.
+fn problem_banner() -> Option<ProblemBanner> {
+    with_ws(|ws| ProblemBanner::of(&ws.config_problems()))
+}
+
 pub fn with_ws<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {
     let app = KukkaApplication::get().expect("application is running");
     let ws = app
@@ -310,6 +315,10 @@ impl KukkaApplication {
             "color: var(--popover-fg-color); border-radius: 12px; padding: 6px; ",
             "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px 1px rgb(0 0 0 / 0.3); }\n",
             ".kukka-find-panel.see-through { opacity: 0.35; }\n",
+            // The buttons of the config problem banner (ui/config_banner.rs) dim in the
+            // backdrop as those of AdwBanner do.
+            "banner > revealer > widget:backdrop > box.kukka-banner-buttons > button { ",
+            "filter: opacity(0.5); transition: filter 200ms ease-out; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -363,9 +372,10 @@ impl KukkaApplication {
         for message in &diagnostics {
             glib::g_warning!("kukka", "config: {message}");
         }
-        self.imp().diagnostics.replace(diagnostics.clone());
+        self.imp().diagnostics.replace(diagnostics);
+        let banner = problem_banner();
         for win in self.kukka_windows() {
-            win.show_diagnostics(&diagnostics);
+            win.show_problems(banner.clone());
         }
     }
 
@@ -655,7 +665,7 @@ impl KukkaApplication {
         }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
-        win.show_diagnostics(&self.diagnostics());
+        win.show_problems(problem_banner());
         if self.imp().quick_pending.take() {
             self.imp().quick.set(Some(id));
             with_ws(|ws| ws.set_hotkey_window(id));
