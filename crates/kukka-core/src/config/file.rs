@@ -165,6 +165,27 @@ impl ConfigFile {
         Ok(config)
     }
 
+    /// Apply the fix of a config problem ([`super::ConfigProblem::fix`]): remove its entry
+    /// from the file, as it is now. Only when the file still has that faulty entry at that
+    /// place; else [`ConfigError::Changed`] and nothing is written. The comments and blank
+    /// lines above the entry stay, and so does the rest of the file. Returns the new config;
+    /// apply it directly, the watcher will not report this write.
+    pub fn fix(&self, fix: &super::ProblemFix) -> Result<Config, ConfigError> {
+        let removal = &fix.removal;
+        let invalid = |message: String| ConfigError::Invalid {
+            key: removal.keys.join("."),
+            message,
+        };
+        self.edit_document(|doc| {
+            // The same check as a load, on the text that the edit changes.
+            let now = Config::parse(&doc.to_string(), Some(&self.path))?;
+            if !now.source.removals.contains(removal) {
+                return Err(ConfigError::Changed);
+            }
+            remove_entry(doc, &removal.keys).map_err(invalid)
+        })
+    }
+
     /// Replace the whole file with `text`, which must load (have no syntax error); written
     /// atomically, and the watcher skips it like [`ConfigFile::set`]. Returns the new config.
     pub fn write_text(&self, text: &str) -> Result<Config, ConfigError> {
@@ -329,6 +350,260 @@ pub(crate) fn edit(
         keep_header_on_top(doc, leaf);
     }
     Ok(())
+}
+
+/// A table, an inline table, a list of tables or a list of `doc`, on the way to an entry.
+enum Node<'a> {
+    Table(&'a mut toml_edit::Table),
+    Inline(&'a mut toml_edit::InlineTable),
+    Tables(&'a mut toml_edit::ArrayOfTables),
+    Array(&'a mut toml_edit::Array),
+}
+
+impl<'a> Node<'a> {
+    fn of_item(item: &'a mut toml_edit::Item) -> Option<Self> {
+        match item {
+            toml_edit::Item::Table(table) => Some(Self::Table(table)),
+            toml_edit::Item::ArrayOfTables(tables) => Some(Self::Tables(tables)),
+            toml_edit::Item::Value(value) => Self::of_value(value),
+            toml_edit::Item::None => None,
+        }
+    }
+
+    fn of_value(value: &'a mut toml_edit::Value) -> Option<Self> {
+        match value {
+            toml_edit::Value::InlineTable(table) => Some(Self::Inline(table)),
+            toml_edit::Value::Array(array) => Some(Self::Array(array)),
+            _ => None,
+        }
+    }
+
+    /// The entry `key` of this node; an item of a list by its index.
+    fn child(self, key: &str) -> Option<Self> {
+        match self {
+            Self::Table(table) => Self::of_item(table.get_mut(key)?),
+            Self::Inline(table) => Self::of_value(table.get_mut(key)?),
+            Self::Tables(tables) => Some(Self::Table(tables.get_mut(key.parse().ok()?)?)),
+            Self::Array(array) => Self::of_value(array.get_mut(key.parse().ok()?)?),
+        }
+    }
+}
+
+/// The lines above an entry that went, which have no place in its table: they go above the
+/// first table header after `after` (a header position; `None`: the top-level keys), or to
+/// the end of the file.
+struct Orphan {
+    lines: String,
+    after: Option<isize>,
+}
+
+/// Remove the entry at `keys` (table names, then the key; an item of a list is its index)
+/// from `doc`, with the comment at the end of its line. The comments and blank lines above it
+/// stay: they go above the next entry of its table, or above the next table header.
+pub(crate) fn remove_entry(
+    doc: &mut toml_edit::DocumentMut,
+    keys: &[String],
+) -> Result<(), String> {
+    let (last, parents) = keys.split_last().ok_or("empty key")?;
+    let mut node = Node::Table(doc.as_table_mut());
+    // The header of the lines of `node`: a value goes with them.
+    let mut header = None;
+    for key in parents {
+        node = node.child(key).ok_or("the entry is not in the file")?;
+        if let Node::Table(table) = &node
+            && !table.is_implicit()
+            && !table.is_dotted()
+        {
+            header = table.position();
+        }
+    }
+    let orphan = remove_child(node, last, header).ok_or("the entry is not in the file")?;
+    let Some(orphan) = orphan.filter(|o| o.lines.contains('#')) else {
+        return Ok(());
+    };
+    let next = following_header(doc.as_table(), orphan.after);
+    match next.and_then(|position| table_at(doc.as_table_mut(), position)) {
+        Some(table) => {
+            let old = table
+                .decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default();
+            let prefix = format!("{}{old}", orphan.lines);
+            table.decor_mut().set_prefix(prefix);
+        }
+        None => {
+            let trailing = format!(
+                "{}{}",
+                orphan.lines,
+                doc.trailing().as_str().unwrap_or_default()
+            );
+            doc.set_trailing(trailing);
+        }
+    }
+    Ok(())
+}
+
+/// Remove entry `key` of `node`. The lines above a value go above the next value of its
+/// table when there is one; else they are the `Orphan`, as the lines above a table header.
+/// `None` when there is no such entry.
+fn remove_child(node: Node<'_>, key: &str, header: Option<isize>) -> Option<Option<Orphan>> {
+    match node {
+        Node::Table(table) => {
+            let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
+            let index = names.iter().position(|name| name == key)?;
+            let is_line = |item: &toml_edit::Item| match item {
+                toml_edit::Item::Value(_) => true,
+                toml_edit::Item::Table(table) => table.is_dotted(),
+                _ => false,
+            };
+            if !is_line(table.get(key)?) {
+                let (lines, after) = match table.remove(key)? {
+                    toml_edit::Item::Table(removed) => {
+                        (lines_above(removed.decor()), removed.position())
+                    }
+                    toml_edit::Item::ArrayOfTables(removed) => removed
+                        .get(0)
+                        .map(|first| (lines_above(first.decor()), first.position()))
+                        .unwrap_or_default(),
+                    _ => return Some(None),
+                };
+                return Some(Some(Orphan { lines, after }));
+            }
+            let lines = first_line(table, key).map(lines_above).unwrap_or_default();
+            table.remove(key);
+            let next = names[index + 1..]
+                .iter()
+                .find(|name| table.get(name).is_some_and(is_line));
+            match next.and_then(|name| first_line_mut(table, name)) {
+                Some(mut next) => {
+                    let old = next
+                        .leaf_decor()
+                        .prefix()
+                        .and_then(|p| p.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    next.leaf_decor_mut().set_prefix(joined(&lines, &old));
+                    Some(None)
+                }
+                None => Some(Some(Orphan {
+                    lines,
+                    after: header,
+                })),
+            }
+        }
+        Node::Inline(table) => table.remove(key).map(|_| None),
+        Node::Tables(tables) => {
+            let index: usize = key.parse().ok()?;
+            let removed = tables.get(index)?;
+            let orphan = Orphan {
+                lines: lines_above(removed.decor()),
+                after: removed.position(),
+            };
+            tables.remove(index);
+            Some(Some(orphan))
+        }
+        Node::Array(array) => {
+            let index: usize = key.parse().ok()?;
+            let prefix = array.get(index)?.decor().prefix().cloned();
+            array.remove(index);
+            // The first item keeps the space after `[` as it was.
+            if index == 0
+                && let Some(next) = array.get_mut(0)
+            {
+                next.decor_mut().set_prefix(prefix.unwrap_or_default());
+            }
+            Some(None)
+        }
+    }
+}
+
+/// The decor of the first line of entry `name` of `table`: of its key, or for a dotted key
+/// (`colors.foreground = "red"`) of its last key, which has the decor of the line.
+fn first_line<'a>(table: &'a toml_edit::Table, name: &str) -> Option<&'a toml_edit::Decor> {
+    match table.get(name)? {
+        toml_edit::Item::Table(dotted) => first_line(dotted, dotted.iter().next()?.0),
+        _ => table.key(name).map(toml_edit::Key::leaf_decor),
+    }
+}
+
+/// The key that has the decor of the first line of entry `name` (see [`first_line`]).
+fn first_line_mut<'a>(
+    table: &'a mut toml_edit::Table,
+    name: &str,
+) -> Option<toml_edit::KeyMut<'a>> {
+    if table.get(name)?.is_table() {
+        let dotted = table.get_mut(name)?.as_table_mut()?;
+        let first = dotted.iter().next()?.0.to_owned();
+        return first_line_mut(dotted, &first);
+    }
+    table.key_mut(name)
+}
+
+/// The whole lines of a decor prefix: the comments and blank lines above an entry, without
+/// the space before the entry on its own line.
+fn lines_above(decor: &toml_edit::Decor) -> String {
+    let prefix = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
+    prefix[..prefix.rfind('\n').map_or(0, |end| end + 1)].to_owned()
+}
+
+/// The prefix of the entry after a removed one: the lines above the removed entry, then its
+/// own. A blank line above both stays one blank line.
+fn joined(lines: &str, old: &str) -> String {
+    if lines.contains('#') || !old.contains('\n') {
+        format!("{lines}{old}")
+    } else {
+        old.to_owned()
+    }
+}
+
+/// The position of the first table header after position `after` (`None`: the first one).
+fn following_header(table: &toml_edit::Table, after: Option<isize>) -> Option<isize> {
+    let mut positions = Vec::new();
+    header_positions(table, &mut positions);
+    positions
+        .into_iter()
+        .filter(|position| after.is_none_or(|after| *position > after))
+        .min()
+}
+
+fn header_positions(table: &toml_edit::Table, out: &mut Vec<isize>) {
+    for (_, item) in table.iter() {
+        let tables: Vec<&toml_edit::Table> = match item {
+            toml_edit::Item::Table(table) => vec![table],
+            toml_edit::Item::ArrayOfTables(tables) => tables.iter().collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            if !table.is_implicit()
+                && !table.is_dotted()
+                && let Some(position) = table.position()
+            {
+                out.push(position);
+            }
+            header_positions(table, out);
+        }
+    }
+}
+
+/// The table with the header at `position`.
+fn table_at(table: &mut toml_edit::Table, position: isize) -> Option<&mut toml_edit::Table> {
+    for (_, item) in table.iter_mut() {
+        let tables: Vec<&mut toml_edit::Table> = match item {
+            toml_edit::Item::Table(table) => vec![table],
+            toml_edit::Item::ArrayOfTables(tables) => tables.iter_mut().collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            if !table.is_implicit() && !table.is_dotted() && table.position() == Some(position) {
+                return Some(table);
+            }
+            if let Some(found) = table_at(table, position) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// The decor of the value of `[keybindings]` entry `chord`, if the entry exists.

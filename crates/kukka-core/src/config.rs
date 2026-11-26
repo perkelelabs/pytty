@@ -14,6 +14,7 @@ mod diagnostic;
 pub(crate) mod file;
 mod link_rules;
 mod private_fs;
+mod problems;
 mod profile_choices;
 mod profiles;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use diagnostic::ConfigDiagnostic;
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
+pub use problems::{BannerMore, ConfigProblem, FixConfirmation, ProblemBanner, ProblemFix};
 pub use profile_choices::ProfileChoices;
 pub use profiles::{PROFILES_DESCRIPTION, ProfileUses, split_profile_key};
 pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind, PercentOrCount};
@@ -541,6 +543,8 @@ struct Source {
     triggers: OnceLock<triggers::CompiledTriggers>,
     /// The entries that kukka skipped, in file order.
     problems: Vec<ConfigDiagnostic>,
+    /// What a fix of each of `problems` removes from the file, in the same order.
+    removals: Vec<problems::Removal>,
     /// The items that went from each list of tables: the path of the list and their
     /// indexes in the file.
     skipped_items: Vec<(Vec<String>, Vec<usize>)>,
@@ -602,6 +606,12 @@ pub enum ConfigError {
     /// There is no config file (the workspace was created from a `Config`).
     #[error("there is no config file")]
     NoFile,
+    /// The fix of a config problem found the file changed: the entry at that place is not
+    /// the faulty entry of the problem now. Nothing was written.
+    #[error(
+        "the configuration file changed after kukka showed this problem, so kukka did not change the file"
+    )]
+    Changed,
 }
 
 impl ConfigError {
@@ -616,7 +626,7 @@ impl ConfigError {
                 key: Some(key.clone()),
                 ..ConfigDiagnostic::new(message.clone())
             },
-            Self::NoFile => ConfigDiagnostic::new(self.to_string()),
+            Self::NoFile | Self::Changed => ConfigDiagnostic::new(self.to_string()),
         }
     }
 }
@@ -677,15 +687,18 @@ impl Config {
     pub fn parse(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
         let (mut config, skips) =
             check::read(text).map_err(|problem| ConfigError::Parse(problem.in_file(path)))?;
-        let mut problems: Vec<ConfigDiagnostic> = skips
+        let mut problems: Vec<(ConfigDiagnostic, problems::Removal)> = skips
             .entries
-            .iter()
+            .into_iter()
             .map(|skipped| {
                 let keys: Vec<&str> = skipped.keys.iter().map(String::as_str).collect();
-                ConfigDiagnostic::at_key(&skipped.message, Some(text), &keys).in_file(path)
+                let problem =
+                    ConfigDiagnostic::at_key(&skipped.message, Some(text), &keys).in_file(path);
+                (problem, skipped.removal)
             })
             .collect();
-        problems.sort_by_key(|problem| (problem.line, problem.column));
+        problems.sort_by_key(|(problem, _)| (problem.line, problem.column));
+        let (problems, removals) = problems.into_iter().unzip();
         let themes_dir = path.map(Self::themes_dir);
         let mut schemes = BTreeMap::new();
         for name in config.scheme_names() {
@@ -701,6 +714,7 @@ impl Config {
             links: OnceLock::new(),
             triggers: OnceLock::new(),
             problems,
+            removals,
             skipped_items: skips.items,
         };
         Ok(config)
@@ -711,6 +725,37 @@ impl Config {
     /// first.
     pub fn load_problems(&self) -> &[ConfigDiagnostic] {
         &self.source.problems
+    }
+
+    /// `diagnostic` (one of [`Config::diagnostics`]) as the banner and the problem list of
+    /// the settings window show it: with its fix when kukka skipped the entry, and the
+    /// option that it is about.
+    pub fn problem(&self, diagnostic: &ConfigDiagnostic) -> ConfigProblem {
+        let fix = self
+            .source
+            .problems
+            .iter()
+            .position(|problem| problem == diagnostic)
+            .map(|index| ProblemFix::new(self.source.removals[index].clone()));
+        ConfigProblem {
+            diagnostic: diagnostic.clone(),
+            fix,
+            option: diagnostic
+                .key
+                .as_deref()
+                .and_then(|key| self.option_of(key)),
+        }
+    }
+
+    /// The option at dotted `key` or the option that holds it (`terminal.env` for
+    /// `terminal.env.A`), as its key.
+    fn option_of(&self, key: &str) -> Option<String> {
+        let keys = toml_edit::Key::parse(key).ok()?;
+        let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
+        (1..=keys.len())
+            .rev()
+            .map(|n| diagnostic::dotted_key(&keys[..n]))
+            .find(|key| self.option(key).is_some())
     }
 
     /// Load a file; a missing file is the default config.

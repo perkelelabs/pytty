@@ -29,8 +29,8 @@ use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
-    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
-    ConfigWatcher, PaneContext, ProfileRule,
+    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
+    ConfigValue, ConfigWatcher, PaneContext, ProblemFix, ProfileRule,
 };
 use crate::layout::{
     LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
@@ -395,6 +395,9 @@ pub struct Workspace {
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
+    /// Why the config file is not watched (no hot reload): the last line of the config
+    /// warnings.
+    watch_failure: Option<ConfigDiagnostic>,
     /// A program that ends sooner than this after its start ended at once
     /// ([`ended::QUICK_EXIT`]; tests change it).
     quick_exit: std::time::Duration,
@@ -435,6 +438,7 @@ impl Workspace {
             broadcast_source: None,
             command_problems: Default::default(),
             config_failure: None,
+            watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
         };
         workspace.set_reported_warnings(&warnings);
@@ -461,8 +465,6 @@ impl Workspace {
             .unwrap_or_default();
         let (mut workspace, _) = Self::new(config, notifier);
         workspace.config_failure = failure;
-        let mut diagnostics = workspace.config_warnings();
-        workspace.set_reported_warnings(&diagnostics);
         if let Some(file) = file {
             let reloaded = workspace.reloaded.clone();
             let notifier = workspace.notifier.clone();
@@ -475,12 +477,16 @@ impl Workspace {
             });
             match watcher {
                 Ok(watcher) => workspace._watcher = Some(watcher),
-                Err(err) => diagnostics.push(ConfigDiagnostic::new(format!(
-                    "config hot reload is off: {err}"
-                ))),
+                Err(err) => {
+                    workspace.watch_failure = Some(ConfigDiagnostic::new(format!(
+                        "config hot reload is off: {err}"
+                    )))
+                }
             }
             workspace.config_file = Some(file);
         }
+        let diagnostics = workspace.config_warnings();
+        workspace.set_reported_warnings(&diagnostics);
         (workspace, diagnostics)
     }
 
@@ -504,6 +510,47 @@ impl Workspace {
         let config = file.set(key, value)?;
         self.apply_config(Ok(config));
         Ok(())
+    }
+
+    /// The config problems for the banner of each terminal window and for the problem list of
+    /// the settings window, with what the user can do about each: the warnings of the last
+    /// `ConfigReloaded` ([`Workspace::config_warnings_shown`]). While the file has a syntax
+    /// error (after a `ConfigFailed`), only that problem: kukka reads none of the file, and
+    /// the other warnings are of an older text. [`ProblemBanner::of`] gives the banner.
+    ///
+    /// [`ProblemBanner::of`]: crate::config::ProblemBanner::of
+    pub fn config_problems(&self) -> Vec<ConfigProblem> {
+        if let Some(failure) = &self.config_failure {
+            return vec![ConfigProblem {
+                diagnostic: failure.clone(),
+                fix: None,
+                option: None,
+            }];
+        }
+        self.config_warnings_shown()
+            .iter()
+            .map(|warning| self.config.problem(warning))
+            .collect()
+    }
+
+    /// Apply `fix` (of one of [`Workspace::config_problems`]) to the config file and apply
+    /// the file (`ConfigReloaded` follows: the banner of every window and the problem list
+    /// update). Only when the file as it is now still has that faulty entry at that place
+    /// (another program or window can have changed it): else [`ConfigError::Changed`], the
+    /// file stays as it is and kukka reads it again.
+    pub fn fix_config_problem(&mut self, fix: &ProblemFix) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        match file.fix(fix) {
+            Ok(config) => {
+                self.apply_config(Ok(config));
+                Ok(())
+            }
+            Err(ConfigError::Changed) => {
+                self.reload_config();
+                Err(ConfigError::Changed)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Open a new tab after `target` (`Action::NewTab`) or a new window (`Action::NewWindow`)
@@ -3117,6 +3164,94 @@ mod tests {
             .filter_map(|w| w.key)
             .collect();
         assert_eq!(keys, ["window.columns", "hotkey.size"]);
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fix of the first problem of the banner writes the file and reports the problems
+    /// that stay to every window. A fix of a file that changed since the report writes
+    /// nothing and reads the file again.
+    #[test]
+    fn a_fix_of_a_config_problem_writes_the_file_and_reports_the_rest() {
+        use crate::config::{BannerMore, ProblemBanner};
+        let dir = std::env::temp_dir().join(format!("kukka-fix-problem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[hotkey]\nsize = 40\n\n[window]\ncolumns = \"wide\"\nrows = 30\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::ShowProblems);
+        let remove = banner.fix.unwrap();
+        assert_eq!(remove.label, "Remove");
+
+        ws.fix_config_problem(&remove).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[hotkey]\n\n[window]\ncolumns = \"wide\"\nrows = 30\n"
+        );
+        let warnings = ws.poll_events().into_iter().find_map(|event| match event {
+            WorkspaceEvent::ConfigReloaded { warnings } => Some(warnings),
+            _ => None,
+        });
+        let keys: Vec<_> = warnings
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["window.columns"]);
+        let problems = ws.config_problems();
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::OpenConfiguration);
+        let reset = banner.fix.unwrap();
+        assert_eq!(reset.label, "Reset to the Default");
+
+        // Another window applies the same fix again: the entry is gone.
+        assert!(matches!(
+            ws.fix_config_problem(&remove),
+            Err(ConfigError::Changed)
+        ));
+        // Another program corrects the value before the click: kukka keeps it, reads the
+        // file again, and the problem goes.
+        let corrected = "[hotkey]\n\n[window]\ncolumns = 100\nrows = 30\n";
+        std::fs::write(&path, corrected).unwrap();
+        assert!(matches!(
+            ws.fix_config_problem(&reset),
+            Err(ConfigError::Changed)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrected);
+        assert_eq!(ws.config().window.columns, 100);
+        assert!(ws.config_problems().is_empty());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the file has a syntax error, the banner and the problem list show only that
+    /// error, without a fix: kukka reads none of the file.
+    #[test]
+    fn a_syntax_error_is_the_only_config_problem() {
+        use crate::config::{BannerMore, ProblemBanner};
+        let dir = std::env::temp_dir().join(format!("kukka-syntax-problem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[hotkey]\nsize = 40\n").unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        assert_eq!(ws.config_problems().len(), 1);
+        std::fs::write(&path, "[hotkey]\nsize = 40\n[window\n").unwrap();
+        assert!(ws.reload_config());
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].diagnostic.line, Some(3));
+        assert_eq!(problems[0].fix, None);
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::OpenConfiguration);
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }

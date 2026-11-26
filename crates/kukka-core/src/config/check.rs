@@ -11,6 +11,7 @@
 use toml::{Table, Value};
 
 use super::diagnostic::dotted_key;
+use super::problems::{Removal, RemovalKind, shown};
 use super::profiles;
 use super::schema::{ConfigValue, OptionKind, PercentOrCount, validate};
 use super::{Config, ConfigDiagnostic};
@@ -21,6 +22,8 @@ pub(super) struct Skipped {
     /// Table names, then the key; an item of a list is its index (`triggers.2.colr`).
     pub keys: Vec<String>,
     pub message: String,
+    /// What a fix of the problem removes: the entry, or the whole item of a list.
+    pub removal: Removal,
 }
 
 /// What kukka skipped of a file.
@@ -51,7 +54,7 @@ pub(super) fn read(text: &str) -> Result<(Config, Skips), ConfigDiagnostic> {
     let out_of_range = out_of_range(&config, &table);
     if !out_of_range.is_empty() {
         for problem in out_of_range {
-            remove(&mut table, &problem.keys);
+            remove(&mut table, &problem.removal.keys);
             skips.entries.push(problem);
         }
         config = deserialize(&table)?;
@@ -116,9 +119,11 @@ fn check_entry(value: &mut Value, path: &mut Vec<Step>, skips: &mut Skips) -> bo
         }
         return true;
     }
+    let (message, kind) = describe(path, value, &error);
     skips.entries.push(Skipped {
         keys: keys(path),
-        message: describe(path, value, &error),
+        message,
+        removal: Removal::new(keys(path), value, kind, None),
     });
     false
 }
@@ -144,10 +149,19 @@ fn check_items(items: &mut Vec<Value>, path: &mut Vec<Step>, skips: &mut Skips) 
     }
 }
 
-/// The problem of an item that goes: at its first field that `Config` cannot read alone.
+/// The problem of an item that goes: at its first field that `Config` cannot read alone. Its
+/// fix removes the whole item.
 fn item_problem(path: &mut Vec<Step>, item: &Value, error: &str) -> Skipped {
     let (noun, name) = item_name(path);
     let consequence = format!("kukka ignores this {noun}");
+    let item_keys = keys(path);
+    let removal = |fault: Option<&str>| {
+        let kind = RemovalKind::Item {
+            name: name.clone(),
+            noun,
+        };
+        Removal::new(item_keys.clone(), item, kind, fault.map(str::to_owned))
+    };
     let fields = item.as_table().into_iter().flatten();
     for (field, value) in fields {
         path.push(Step::Key(field.clone()));
@@ -163,12 +177,17 @@ fn item_problem(path: &mut Vec<Step>, item: &Value, error: &str) -> Skipped {
                     plain(&error, value)
                 )
             };
-            return Skipped { keys, message };
+            return Skipped {
+                keys,
+                message,
+                removal: removal(Some(field)),
+            };
         }
     }
     Skipped {
         keys: keys(path),
         message: format!("{name} {}: {consequence}", plain(error, item)),
+        removal: removal(None),
     }
 }
 
@@ -190,13 +209,14 @@ fn item_name(path: &[Step]) -> (&'static str, String) {
     }
 }
 
-/// The problem of an entry that goes, which is not an item of a list.
-fn describe(path: &[Step], value: &Value, error: &str) -> String {
+/// The problem of an entry that goes, which is not an item of a list, and what kind of entry
+/// its fix removes.
+fn describe(path: &[Step], value: &Value, error: &str) -> (String, RemovalKind) {
     let Some((Step::Key(name), parent)) = path.split_last() else {
-        return plain(error, value);
+        return (plain(error, value), RemovalKind::Entry);
     };
     if is_unknown(error) {
-        return match (parent.is_empty(), value) {
+        let message = match (parent.is_empty(), value) {
             (true, Value::Table(_)) => {
                 format!("unknown section [{name}]: kukka ignores it and the settings in it")
             }
@@ -214,16 +234,31 @@ fn describe(path: &[Step], value: &Value, error: &str) -> String {
                 )
             }
         };
+        return (message, RemovalKind::Unknown);
     }
     let what = what(path);
     // The one table whose keys are numbers.
     if str_keys(parent).last() == Some(&"palette_overrides") && name.parse::<u8>().is_err() {
-        return format!("{what} is not a colour of the palette, 0 to 255: kukka ignores it");
+        let message = format!("{what} is not a colour of the palette, 0 to 255: kukka ignores it");
+        return (message, RemovalKind::Entry);
     }
     match option_kind(path) {
-        Some((kind, consequence)) => format!("{what} {}: {consequence}", reason(kind, value)),
-        None => format!("{what} {}: kukka ignores it", plain(error, value)),
+        Some((kind, consequence)) => (
+            format!("{what} {}: {consequence}", reason(kind, value)),
+            RemovalKind::Option {
+                profile: is_profile(path),
+            },
+        ),
+        None => (
+            format!("{what} {}: kukka ignores it", plain(error, value)),
+            RemovalKind::Entry,
+        ),
     }
+}
+
+/// Whether `path` is in a profile.
+fn is_profile(path: &[Step]) -> bool {
+    matches!(path.first(), Some(Step::Key(key)) if key == "profiles")
 }
 
 /// The entry at `path` as a person finds it in the file: `` `size` in [font] ``.
@@ -331,19 +366,6 @@ fn plain(error: &str, value: &Value) -> String {
     format!("cannot be read ({error})")
 }
 
-/// `value` as the file writes it, cut short when it is long.
-fn shown(value: &Value) -> String {
-    const MAX: usize = 40;
-    let text = match value {
-        Value::Table(table) => format!("{{ {} }}", table.to_string().trim().replace('\n', ", ")),
-        other => other.to_string(),
-    };
-    match text.char_indices().nth(MAX) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text,
-    }
-}
-
 fn config_value(value: &Value) -> Option<ConfigValue> {
     ConfigValue::parse(&value.to_string()).ok()
 }
@@ -381,8 +403,12 @@ fn out_of_range(config: &Config, table: &Table) -> Vec<Skipped> {
         };
         if validate(kind, value).is_err() {
             let path: Vec<Step> = keys.iter().cloned().map(Step::Key).collect();
+            let fix = RemovalKind::Option {
+                profile: is_profile(&path),
+            };
             out.push(Skipped {
                 message: format!("{} {}: {consequence}", what(&path), reason(kind, written)),
+                removal: Removal::new(keys.clone(), written, fix, None),
                 keys,
             });
         }
