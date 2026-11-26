@@ -347,6 +347,20 @@ typedef enum {
   KUKKA_MOUSE_BUTTON_FORWARD,
 } KukkaMouseButton;
 
+/**
+ * The second button of the config problem banner.
+ */
+typedef enum {
+  /**
+   * Open the config file (`open_config`): the banner has the only problem.
+   */
+  KUKKA_BANNER_MORE_OPEN_CONFIGURATION,
+  /**
+   * Show the problem list of the Settings window: there are more problems.
+   */
+  KUKKA_BANNER_MORE_SHOW_PROBLEMS,
+} KukkaBannerMore;
+
 typedef enum {
   /**
    * Children side by side; the divider is vertical.
@@ -818,6 +832,69 @@ typedef struct {
 } KukkaSurfaceTimeline;
 
 typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
+
+/**
+ * One config problem. Strings valid during the callback; an empty string means "none".
+ */
+typedef struct {
+  /**
+   * `path:line:column: message`, as the banner shows it. It names the problem for
+   * `kukka_app_fix_config_problem`.
+   */
+  const char *text;
+  /**
+   * The problem in the problem list: the message with a capital letter.
+   */
+  const char *title;
+  /**
+   * The line below the title in the list, such as "Line 5: `size = 40`".
+   */
+  const char *subtitle;
+  /**
+   * The label of the fix button: "Remove", "Reset to the Default" or "Reset to the General
+   * Setting". Empty: the problem has no fix (show no button).
+   */
+  const char *fix_label;
+  /**
+   * What the fix removes, for the tooltip of its button.
+   */
+  const char *fix_description;
+  /**
+   * Not empty: ask with this heading, `confirm_body` and a button `confirm_accept`
+   * (destructive) next to Cancel before the fix.
+   */
+  const char *confirm_heading;
+  const char *confirm_body;
+  const char *confirm_accept;
+  /**
+   * The key of the option that the problem is about (`font.size`,
+   * `profiles.work.font_size`): the problem list leads to its row. Empty: none.
+   */
+  const char *option;
+} KukkaConfigProblem;
+
+typedef void (*KukkaConfigProblemCallback)(void *userdata, const KukkaConfigProblem *problem);
+
+/**
+ * The config problem banner. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The first problem, and "(and N more)" for the others.
+   */
+  const char *text;
+  /**
+   * The first problem: its fix is the fix button of the banner.
+   */
+  KukkaConfigProblem first;
+  KukkaBannerMore more;
+  /**
+   * "Open Configuration" or "Show Problems".
+   */
+  const char *more_label;
+} KukkaConfigBanner;
+
+typedef void (*KukkaConfigBannerCallback)(void *userdata, const KukkaConfigBanner *banner);
 
 /**
  * One profile of the config. Strings valid during the callback.
@@ -1733,6 +1810,41 @@ char *kukka_list_add_label(const char *key, size_t count);
  * `literal` is NULL or a valid string; `callback` is valid.
  */
 void kukka_list_items(const char *literal, KukkaListItemCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each config problem, in the order of the banner, for the problem
+ * list of the Settings window (`Workspace::config_problems`). While the file has a syntax
+ * error there is only that problem. Call it again after `CONFIG_RELOADED` and
+ * `CONFIG_FAILED`: the list updates live.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_config_problems(KukkaApp *app, KukkaConfigProblemCallback callback, void *userdata);
+
+/**
+ * Calls `callback` once with the config problem banner of every terminal window (the
+ * hotkey window too); not at all when the config has no problems: hide the banner then.
+ * Call it after `CONFIG_RELOADED` and `CONFIG_FAILED`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_config_banner(KukkaApp *app, KukkaConfigBannerCallback callback, void *userdata);
+
+/**
+ * Applies the fix of the config problem whose `KukkaConfigProblem::text` is `problem`: it
+ * removes the entry from the config file and applies the file (`CONFIG_RELOADED` follows,
+ * for the banner of every window and the problem list). Ask first when the problem has a
+ * `confirm_heading`. On failure returns false and, if `error` is not NULL, stores an owned
+ * message there (`kukka_string_free`): the problem is gone, or the file changed since the
+ * problem was shown (kukka then reads the file again and writes nothing).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `problem` is a valid string; `error` is NULL or
+ * writable.
+ */
+bool kukka_app_fix_config_problem(KukkaApp *app, const char *problem, char **error);
 
 /**
  * What a profile is and where kukka uses one, for the top of a profiles page (owned,
