@@ -67,6 +67,33 @@ pub fn confirm_delete_profile(owner: Option<HWND>, name: &str, text: &str) -> bo
     pressed == Some(ID_DELETE)
 }
 
+/// The question of the core before a fix of a config problem that removes settings without a
+/// fault (`FixConfirmation`). True when the user chose to remove.
+pub fn confirm_fix(owner: Option<HWND>, confirm: &kukka_core::config::FixConfirmation) -> bool {
+    let instruction = wide(&confirm.heading);
+    let content = wide(&confirm.body);
+    let accept = wide(confirm.accept);
+    let buttons = [TASKDIALOG_BUTTON {
+        nButtonID: ID_DELETE,
+        pszButtonText: pcwstr(&accept),
+    }];
+    let pressed = show(TASKDIALOGCONFIG {
+        hwndParent: owner.unwrap_or_default(),
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Cancel is the default: Enter must not remove by accident.
+        nDefaultButton: IDCANCEL.0,
+        ..Default::default()
+    });
+    pressed == Some(ID_DELETE)
+}
+
 /// "Close <what>?" with the programs that would end. True when the user chose to close.
 pub fn confirm_close(owner: Option<HWND>, what: &str, count: usize, programs: &[String]) -> bool {
     let instruction = wide(&format!("Close {what}?"));

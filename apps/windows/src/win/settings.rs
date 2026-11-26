@@ -28,7 +28,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    ConfigOption, ConfigValue, OptionKind, ProfileChoices, ProgramError, split_command_line,
+    ConfigOption, ConfigProblem, ConfigValue, OptionKind, ProfileChoices, ProgramError,
+    split_command_line,
 };
 use kukka_core::{Action, KeyChord, Platform};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -60,7 +61,7 @@ use windows::core::{PCWSTR, w};
 use super::app::App;
 use super::input::{self, KeyDown};
 use super::util::{hiword, log, loword, pcwstr, wide};
-use crate::settings_model::{self, Section};
+use crate::settings_model::{self, ProblemAction, Section};
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaSettings");
 const PAGE_CLASS: PCWSTR = w!("KukkaSettingsPage");
@@ -83,6 +84,8 @@ const CONTROL_H: f32 = 30.0;
 const OPEN_W: f32 = 120.0;
 /// The unit drop-down ("%", "rows", "columns") right of the number of a percentage-or-count.
 const UNIT_W: f32 = 110.0;
+/// The button of a card of the Problems page: "Reset to the General Setting" fits.
+const PROBLEM_W: f32 = 220.0;
 const STATUS_H: f32 = 28.0;
 
 const ID_NAV: u16 = 10;
@@ -238,6 +241,11 @@ pub struct Settings {
     shown_profiles: RefCell<Vec<String>>,
     /// After the next rebuild of the rows, focus the name of the profile (a new profile).
     focus_name: Cell<bool>,
+    /// The config problems that the Problems page shows (`Workspace::config_problems`).
+    problems: RefCell<Vec<ConfigProblem>>,
+    /// After the next rebuild of the rows, scroll to the row of this option and focus it (a
+    /// problem leads there).
+    focus_option: RefCell<Option<String>>,
 }
 
 impl Settings {
@@ -296,6 +304,8 @@ impl Settings {
             profile: RefCell::default(),
             shown_profiles: RefCell::default(),
             focus_name: Cell::new(false),
+            problems: RefCell::new(app.ws().config_problems()),
+            focus_option: RefCell::new(None),
         });
         let raw = Rc::into_raw(settings.clone());
         let title = wide("kukka Settings");
@@ -449,7 +459,14 @@ impl Settings {
         }
         self.style();
         self.load_sections();
-        self.select(0);
+        // The Problems page opens with "Show Problems" of the banner, not by default.
+        let first = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key != settings_model::PROBLEMS)
+            .unwrap_or(0);
+        self.select(first);
         Ok(())
     }
 
@@ -613,6 +630,7 @@ impl Settings {
             return;
         };
         let sections = settings_model::sections(app.ws().config().options());
+        let sections = settings_model::with_problems(sections, !self.problems.borrow().is_empty());
         let nav = self.nav.get();
         // SAFETY: filling our own list box.
         unsafe {
@@ -668,8 +686,15 @@ impl Settings {
             }
         }
         self.scroll.set(0);
+        let cards = settings_model::problem_cards(&self.problems.borrow());
         let options: Vec<ConfigOption> = if self.on_profiles_page() {
             self.profile_page()
+        } else if self.on_problems_page() {
+            cards
+                .iter()
+                .enumerate()
+                .map(|(i, card)| settings_model::problem_row(i, card))
+                .collect()
         } else {
             self.sections
                 .borrow()
@@ -693,6 +718,14 @@ impl Settings {
             let id = ID_ROW + (i as u16) * 4;
             match make_row(page, hinstance, id, option, body, small, dark) {
                 Ok(mut row) => {
+                    if let Some(card) = cards
+                        .get(i)
+                        .filter(|_| row.option.key.starts_with(settings_model::PROBLEM_ROW))
+                    {
+                        let title = wide(&card.title);
+                        // SAFETY: our own label.
+                        let _ = unsafe { SetWindowTextW(row.title, pcwstr(&title)) };
+                    }
                     if row.option.key == settings_model::PROFILE_SELECT {
                         row.schemes = self.shown_profiles.borrow().clone();
                         for name in &row.schemes {
@@ -716,6 +749,13 @@ impl Settings {
         *self.rows.borrow_mut() = rows;
         self.refresh_values();
         self.layout_rows();
+    }
+
+    fn on_problems_page(&self) -> bool {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .is_some_and(|s| s.key == settings_model::PROBLEMS)
     }
 
     fn on_profiles_page(&self) -> bool {
@@ -835,6 +875,9 @@ impl Settings {
     /// `WM_REBUILD_ROWS`: build the rows again, then focus the name of a new profile.
     fn rebuild_rows(&self) {
         self.build_rows();
+        if let Some(key) = self.focus_option.take() {
+            self.focus_row(&key);
+        }
         if !self.focus_name.replace(false) {
             return;
         }
@@ -850,6 +893,21 @@ impl Settings {
                 let _ = SetFocus(Some(name));
                 SendMessageW(name, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             }
+        }
+    }
+
+    /// Scrolls the card of the option at `key` into view and focuses its control.
+    fn focus_row(&self, key: &str) {
+        let index = self.rows.borrow().iter().position(|r| r.option.key == key);
+        let Some(index) = index else { return };
+        let top = self.cards.borrow().get(index).map(|&(top, _)| top);
+        if let Some(top) = top {
+            self.scroll_to(top);
+        }
+        let control = self.rows.borrow().get(index).map(|r| r.control);
+        if let Some(control) = control {
+            // SAFETY: our own control.
+            let _ = unsafe { SetFocus(Some(control)) };
         }
     }
 
@@ -875,10 +933,13 @@ impl Settings {
                 row.option.key.as_str(),
                 settings_model::PROFILE_SELECT | settings_model::PROFILE_NAME
             );
+            let problem_row = row.option.key.starts_with(settings_model::PROBLEM_ROW);
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
                 OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
                 _ if profile_row => self.px(CONTROL_W + 6.0 + OPEN_W),
+                _ if problem_row && row.extra.is_some() => self.px(PROBLEM_W + 6.0 + OPEN_W),
+                _ if problem_row => self.px(PROBLEM_W),
                 _ if editor => self.px(EDITOR_W),
                 _ => self.px(CONTROL_W),
             };
@@ -910,6 +971,7 @@ impl Settings {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
                     (OptionKind::Profile, Some(_)) => (self.px(CONTROL_W), self.px(OPEN_W)),
                     (_, Some(_)) if profile_row => (self.px(CONTROL_W), self.px(OPEN_W)),
+                    (_, Some(_)) if problem_row => (self.px(PROBLEM_W), self.px(OPEN_W)),
                     (_, Some(_)) if editor => {
                         let button = self.px(EDITOR_BUTTON_W);
                         (control_w - button - self.px(6.0), button)
@@ -1027,11 +1089,12 @@ impl Settings {
         self.refresh_values();
         self.layout_rows();
         self.show_hotkey_problem();
+        self.update_problems();
     }
 
     /// The status line names a hotkey that does not work (another app has it, or the keyboard
     /// layout has no such key), else a command that cannot start or that ended right after
-    /// it started (Windows has no config problem banner); else it is empty.
+    /// it started (the banner shows it too); else it is empty.
     fn show_hotkey_problem(&self) {
         let problem = self.app.upgrade().and_then(|app| {
             app.hotkey_problem().or_else(|| {
@@ -1049,6 +1112,7 @@ impl Settings {
 
     pub fn config_failed(&self, message: &str) {
         self.set_status(&format!("The config file has a problem: {message}"), true);
+        self.update_problems();
     }
 
     fn set_status(&self, text: &str, error: bool) {
@@ -1223,6 +1287,12 @@ impl Settings {
                 row.option.key.clone(),
             )
         };
+        if key.starts_with(settings_model::PROBLEM_ROW) {
+            if code == BN_CLICKED {
+                self.problem_clicked(index, is_extra);
+            }
+            return;
+        }
         let editor = key == settings_model::EDITOR;
         match (kind, code) {
             (_, BN_CLICKED) if is_extra && editor => self.choose_editor(index),
@@ -1294,6 +1364,116 @@ impl Settings {
             (_, EN_KILLFOCUS) => self.commit_text(index),
             _ => {}
         }
+    }
+
+    // ---- Problems page ---------------------------------------------------------------------
+
+    /// A button of card `index` of the Problems page: its fix, the row of its option, or the
+    /// config file; `show`: its second button, "Show setting".
+    fn problem_clicked(&self, index: usize, show: bool) {
+        let Some(card) = settings_model::problem_cards(&self.problems.borrow())
+            .into_iter()
+            .nth(index)
+        else {
+            return;
+        };
+        let action = match (show, card.show) {
+            (true, Some(key)) => ProblemAction::ShowSetting(key),
+            _ => card.action,
+        };
+        match action {
+            ProblemAction::Fix(fix) => {
+                let Some(app) = self.app.upgrade() else {
+                    return;
+                };
+                // The reload that follows builds the cards again, after this click.
+                match app.fix_config_problem(self.hwnd(), &fix) {
+                    Ok(true) => self.set_status("", false),
+                    Ok(false) => {}
+                    Err(err) => self.set_status(&err.to_string(), true),
+                }
+            }
+            ProblemAction::ShowSetting(key) => self.show_option(&key),
+            ProblemAction::OpenConfig => self.open_config_file(),
+        }
+    }
+
+    /// Shows the row of the option at `key` with the focus in it; a field of a profile on the
+    /// Profiles page of its profile.
+    fn show_option(&self, key: &str) {
+        let profile = kukka_core::config::split_profile_key(key).map(|(profile, _)| profile);
+        let index = self.sections.borrow().iter().position(|s| match profile {
+            Some(_) => s.key == settings_model::PROFILES,
+            None => s.options.iter().any(|o| o.key == key),
+        });
+        if profile.is_some() {
+            *self.profile.borrow_mut() = profile;
+        }
+        if let Some(index) = index {
+            self.show_section(index);
+            *self.focus_option.borrow_mut() = Some(key.to_owned());
+            self.post_rebuild();
+        }
+    }
+
+    /// Shows the Problems page ("Show Problems" of the banner).
+    pub fn show_problems(&self) {
+        let index = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key == settings_model::PROBLEMS);
+        if let Some(index) = index {
+            self.show_section(index);
+            self.post_rebuild();
+        }
+    }
+
+    /// After a load: the Problems page shows the problems of the config, and the navigation
+    /// list has the page only while there are problems. The cards are built again after the
+    /// message that changed them (a click on a card).
+    fn update_problems(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let problems = app.ws().config_problems();
+        if *self.problems.borrow() == problems {
+            return;
+        }
+        let had = !self.problems.borrow().is_empty();
+        let on_page = self.on_problems_page();
+        let empty = problems.is_empty();
+        *self.problems.borrow_mut() = problems;
+        if had == empty {
+            let current = self
+                .sections
+                .borrow()
+                .get(self.current.get())
+                .map(|s| s.key);
+            self.load_sections();
+            let index = {
+                let sections = self.sections.borrow();
+                sections
+                    .iter()
+                    .position(|s| Some(s.key) == current)
+                    .or_else(|| {
+                        sections
+                            .iter()
+                            .position(|s| s.key != settings_model::PROBLEMS)
+                    })
+                    .unwrap_or(0)
+            };
+            self.show_section(index);
+            self.post_rebuild();
+            if on_page && empty {
+                self.set_status("The configuration file has no problems now.", false);
+            }
+        } else if on_page {
+            self.post_rebuild();
+        }
+        // The count in the navigation list.
+        // SAFETY: our own list box.
+        let _ = unsafe { InvalidateRect(Some(self.nav.get()), None, true) };
     }
 
     // ---- shortcut recorder -----------------------------------------------------------------
@@ -1598,12 +1778,13 @@ impl Settings {
         let gdi = self.gdi.borrow();
         let r = item.rcItem;
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let text = self
-            .sections
-            .borrow()
-            .get(item.itemID as usize)
-            .map(|s| s.title)
-            .unwrap_or("");
+        let text = match self.sections.borrow().get(item.itemID as usize) {
+            Some(s) if s.key == settings_model::PROBLEMS => {
+                format!("{} ({})", s.title, self.problems.borrow().len())
+            }
+            Some(s) => s.title.to_owned(),
+            None => String::new(),
+        };
         // SAFETY: drawing into the DC the list box handed us for this item.
         unsafe {
             FillRect(item.hDC, &r, gdi.bg);
@@ -1996,6 +2177,37 @@ fn make_row(
         let tab = WS_TABSTOP.0;
         let edit_style = tab | ES_AUTOHSCROLL as u32;
         let (control, extra, schemes) = match option.kind {
+            // A card of the Problems page: the button of the problem (`set_control_value` gives
+            // it its label), and "Show setting" when the card has it.
+            _ if option.key.starts_with(settings_model::PROBLEM_ROW) => {
+                let button = create(
+                    w!("BUTTON"),
+                    "",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                let show = match &option.default {
+                    ConfigValue::Text(label) => {
+                        let show = create(
+                            w!("BUTTON"),
+                            label,
+                            tab | BS_PUSHBUTTON as u32,
+                            WINDOW_EX_STYLE(0),
+                            id + 3,
+                        )?;
+                        SendMessageW(
+                            show,
+                            WM_SETFONT,
+                            Some(WPARAM(body.0 as usize)),
+                            Some(LPARAM(0)),
+                        );
+                        Some(show)
+                    }
+                    _ => None,
+                };
+                (button, show, Vec::new())
+            }
             // The profile that the Profiles page edits (`Settings::build_rows` fills it).
             _ if option.key == settings_model::PROFILE_SELECT => {
                 let combo = create(

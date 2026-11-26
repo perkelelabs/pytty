@@ -271,6 +271,7 @@ pub fn nc_hit_test(hwnd: HWND, wp: WPARAM, lp: LPARAM, p: HitParams<'_>) -> LRES
         | ChromeHit::TabClose(_)
         | ChromeHit::NewTab
         | ChromeHit::Banner
+        | ChromeHit::BannerFix
         | ChromeHit::BannerButton
         | ChromeHit::None => HTCLIENT,
     };

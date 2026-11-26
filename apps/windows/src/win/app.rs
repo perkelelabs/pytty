@@ -11,9 +11,10 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use kukka_core::config::{ProblemBanner, ProblemFix};
 use kukka_core::{
-    ClipboardTarget, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId, Workspace,
-    WorkspaceEvent,
+    ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
+    Workspace, WorkspaceEvent,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -92,9 +93,9 @@ pub struct App {
     ipc: RefCell<Option<kukka_ipc::Server>>,
     /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
     closing: RefCell<Vec<WindowId>>,
-    /// The config problems that the banner of each window shows
-    /// (`path:line:column: message`), until a load has none.
-    config_problems: RefCell<Vec<String>>,
+    /// The config problem banner of each window (`ProblemBanner::of` the config problems),
+    /// until the config has none.
+    config_banner: RefCell<Option<ProblemBanner>>,
 }
 
 impl App {
@@ -122,7 +123,7 @@ impl App {
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
             closing: RefCell::new(Vec::new()),
-            config_problems: RefCell::new(Vec::new()),
+            config_banner: RefCell::new(None),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -155,7 +156,6 @@ impl App {
             };
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
-        self.set_config_problems(&diagnostics);
         workspace.set_appearance(theme::system_appearance());
         // Scripting: `kukka <command>` from any terminal talks to us over a named pipe.
         match kukka_ipc::Server::start(&mut workspace) {
@@ -163,6 +163,7 @@ impl App {
             Err(err) => log!("scripting server unavailable: {err}"),
         }
         *self.workspace.borrow_mut() = Some(workspace);
+        self.set_config_problems(&diagnostics);
     }
 
     /// The workspace if it is not borrowed right now (for messages that can arrive while a
@@ -385,21 +386,48 @@ impl App {
         self.live_windows().into_iter().find(|w| w.hwnd() == hwnd)
     }
 
-    /// The config problems that the banners show (`path:line:column: message`).
-    pub fn config_problems(&self) -> Vec<String> {
-        self.config_problems.borrow().clone()
+    /// The config problem banner of each window; `None` without problems.
+    pub fn config_banner(&self) -> Option<ProblemBanner> {
+        self.config_banner.borrow().clone()
     }
 
-    /// Log each config problem and show them in the banner of each window (the hotkey window
-    /// too); none removes the banners.
+    /// Log each config problem and show the banner of the problems of the workspace in each
+    /// window (the hotkey window too); none removes the banners.
     fn set_config_problems(&self, problems: &[kukka_core::ConfigDiagnostic]) {
-        let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
-        for line in &lines {
-            log!("config: {line}");
+        for problem in problems {
+            log!("config: {problem}");
         }
-        *self.config_problems.borrow_mut() = lines.clone();
+        let banner = ProblemBanner::of(&self.ws().config_problems());
+        *self.config_banner.borrow_mut() = banner.clone();
         for window in self.live_windows() {
-            window.show_config_problems(&lines);
+            window.show_config_banner(banner.clone());
+        }
+    }
+
+    /// Applies `fix` of a config problem for a button in `owner`; asks first when the fix
+    /// removes settings without a fault. `Ok(false)`: the user cancelled. `ConfigReloaded`
+    /// updates the banner of each window and the Problems page of the settings.
+    pub fn fix_config_problem(
+        self: &Rc<Self>,
+        owner: HWND,
+        fix: &ProblemFix,
+    ) -> std::result::Result<bool, ConfigError> {
+        if let Some(confirm) = &fix.confirm
+            && !super::dialogs::confirm_fix(Some(owner), confirm)
+        {
+            return Ok(false);
+        }
+        let result = self.ws().fix_config_problem(fix);
+        self.pump();
+        result.map(|()| true)
+    }
+
+    /// Opens the settings on the Problems page (the "Show Problems" button of the banner).
+    pub fn show_problems(self: &Rc<Self>) {
+        self.open_settings();
+        let settings = self.settings.borrow().clone();
+        if let Some(settings) = settings {
+            settings.show_problems();
         }
     }
 

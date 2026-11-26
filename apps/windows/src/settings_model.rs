@@ -1,12 +1,12 @@
 //! The Settings window's model, built from the core's config schema (platform independent,
 //! unit-tested): sections for the navigation list, text <-> value conversion for the edit
-//! fields, the texts of the shortcut recorder, and the Profiles page.
+//! fields, the texts of the shortcut recorder, the Profiles page and the Problems page.
 
 use kukka_core::Config;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, PercentOrCount,
-    ProfileChoices, ProgramError, SchemeInfo,
+    COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, OptionKind, PROFILES_DESCRIPTION,
+    PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
 };
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
@@ -21,6 +21,12 @@ pub const PROFILES: &str = "profiles";
 /// (with "New profile"), and its name (with "Delete…"). They are not option keys.
 pub const PROFILE_SELECT: &str = "#profile";
 pub const PROFILE_NAME: &str = "#profile-name";
+
+/// The section of the Problems page: first in the navigation list while the config has
+/// problems (`Workspace::config_problems`).
+pub const PROBLEMS: &str = "problems";
+/// The keys of the rows of the Problems page: `#problem:` and the number of the problem.
+pub const PROBLEM_ROW: &str = "#problem:";
 
 pub struct Section {
     pub key: &'static str,
@@ -59,6 +65,96 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
         },
     );
     out
+}
+
+/// `sections` with the Problems page first when the config has problems.
+pub fn with_problems(mut sections: Vec<Section>, problems: bool) -> Vec<Section> {
+    if problems {
+        let page = Section {
+            key: PROBLEMS,
+            title: "Problems",
+            options: Vec::new(),
+        };
+        sections.insert(0, page);
+    }
+    sections
+}
+
+/// What the button of a card of the Problems page does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProblemAction {
+    /// Apply the fix of the problem; ask first when it has a question.
+    Fix(Box<ProblemFix>),
+    /// Show the row of the option at this key.
+    ShowSetting(String),
+    /// Open the config file: the settings cannot correct this problem.
+    OpenConfig,
+}
+
+/// One card of the Problems page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemCard {
+    /// Where the problem is and what its fix removes: "Line 5: `size = 40`".
+    pub title: String,
+    /// The problem in the words of the banner.
+    pub help: String,
+    /// The label of the button.
+    pub label: String,
+    pub action: ProblemAction,
+    /// The key of the option of a problem that also has a fix: a second button "Show
+    /// setting" goes to its row.
+    pub show: Option<String>,
+}
+
+/// The cards of the Problems page for `problems` (`Workspace::config_problems`), in order.
+pub fn problem_cards(problems: &[ConfigProblem]) -> Vec<ProblemCard> {
+    problems
+        .iter()
+        .map(|problem| {
+            let (label, action) = match (&problem.fix, &problem.option) {
+                (Some(fix), _) => (
+                    fix.label.to_owned(),
+                    ProblemAction::Fix(Box::new(fix.clone())),
+                ),
+                (None, Some(key)) => (
+                    SHOW_SETTING.to_owned(),
+                    ProblemAction::ShowSetting(key.clone()),
+                ),
+                (None, None) => ("Open config file".to_owned(), ProblemAction::OpenConfig),
+            };
+            ProblemCard {
+                title: problem
+                    .subtitle()
+                    .unwrap_or_else(|| "Configuration file".to_owned()),
+                help: problem.title(),
+                label,
+                action,
+                show: problem.option.clone().filter(|_| problem.fix.is_some()),
+            }
+        })
+        .collect()
+}
+
+/// The label of the second button of a card that has one.
+pub const SHOW_SETTING: &str = "Show setting";
+
+/// Card `index` of the Problems page as a row of the page: `value` is the label of its
+/// button, `default` the label of its second button ([`SHOW_SETTING`]) or `Unset`. The title
+/// of a card is not static, so `Settings` gives the row its title.
+pub fn problem_row(index: usize, card: &ProblemCard) -> ConfigOption {
+    ConfigOption {
+        key: format!("{PROBLEM_ROW}{index}"),
+        section: PROBLEMS,
+        section_title: "Problems",
+        title: "",
+        help: card.help.clone(),
+        kind: OptionKind::Text,
+        default: match card.show {
+            Some(_) => ConfigValue::Text(SHOW_SETTING.to_owned()),
+            None => ConfigValue::Unset,
+        },
+        value: ConfigValue::Text(card.label.clone()),
+    }
 }
 
 /// The rows of the Profiles page for `profile` (the profile that the page edits): the
@@ -400,6 +496,72 @@ mod tests {
             .into_iter()
             .find(|o| o.key == key)
             .expect("schema option")
+    }
+
+    #[test]
+    fn the_problems_page_is_first_while_there_are_problems() {
+        let without = with_problems(sections(kukka_core::Config::schema()), false);
+        assert_eq!(without[0].title, "General");
+        assert!(without.iter().all(|s| s.key != PROBLEMS));
+        let with = with_problems(sections(kukka_core::Config::schema()), true);
+        assert_eq!((with[0].key, with[0].title), (PROBLEMS, "Problems"));
+        assert!(with[0].options.is_empty());
+        assert_eq!(with.len(), without.len() + 1);
+    }
+
+    /// Each card has the words of the banner, where the problem is, and one button: the fix,
+    /// else the setting, else the config file.
+    #[test]
+    fn a_problem_card_has_the_fix_or_the_way_to_the_setting() {
+        let config = kukka_core::Config::parse(
+            "default_profile = \"Petrus\"\n[hotkey]\nsize = 40\n[font]\nsize = \"big\"\n",
+            Some(std::path::Path::new("c.toml")),
+        )
+        .unwrap();
+        let mut problems: Vec<ConfigProblem> = config
+            .diagnostics(Platform::Windows)
+            .iter()
+            .map(|p| config.problem(p))
+            .collect();
+        problems.push(ConfigProblem {
+            diagnostic: kukka_core::ConfigDiagnostic::new("unclosed table"),
+            fix: None,
+            option: None,
+        });
+        let cards = problem_cards(&problems);
+        let summary: Vec<(&str, &str, Option<&str>)> = cards
+            .iter()
+            .map(|c| (c.title.as_str(), c.label.as_str(), c.show.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Line 3: `size = 40`", "Remove", None),
+                (
+                    "Line 5: `size = \"big\"`",
+                    "Reset to the Default",
+                    Some("font.size")
+                ),
+                ("Line 1", "Show setting", None),
+                ("Configuration file", "Open config file", None),
+            ]
+        );
+        assert!(
+            cards[0]
+                .help
+                .starts_with("Unknown setting `size` in [hotkey]")
+        );
+        assert!(matches!(cards[0].action, ProblemAction::Fix(_)));
+        assert_eq!(
+            cards[2].action,
+            ProblemAction::ShowSetting("default_profile".into())
+        );
+        assert_eq!(cards[3].action, ProblemAction::OpenConfig);
+        let row = problem_row(1, &cards[1]);
+        assert_eq!(row.key, "#problem:1");
+        assert_eq!(value_text(&row.value), "Reset to the Default");
+        assert_eq!(value_text(&row.default), SHOW_SETTING, "the second button");
+        assert_eq!(problem_row(0, &cards[0]).default, ConfigValue::Unset);
     }
 
     #[test]

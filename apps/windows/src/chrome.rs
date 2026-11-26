@@ -1,8 +1,11 @@
 //! Geometry of the custom title bar: tab strip plus caption buttons, laid out the way
 //! Windows Terminal does it (tabs from the left, a new-tab button, free drag space, then
 //! minimize / maximize / close at the right edge), and below it the config problem banner
-//! while the config has problems. Pure layout and hit testing; drawing is in `win::paint`,
-//! the Win32 hit-test mapping in `win::frame`.
+//! while the config has problems (`ProblemBanner`: the first problem, the button of its fix
+//! and a second button). Pure layout and hit testing; drawing is in `win::paint`, the Win32
+//! hit-test mapping in `win::frame`.
+
+use kukka_core::config::ProblemBanner;
 
 use crate::geometry::{Rect, Scale};
 
@@ -15,8 +18,12 @@ pub const BANNER_HEIGHT: f32 = 40.0;
 /// Space at the left and right of the banner and between its parts, in DIPs.
 pub const BANNER_PADDING: f32 = 8.0;
 const BANNER_ICON: f32 = 16.0;
-const BANNER_BUTTON_WIDTH: f32 = 148.0;
 const BANNER_BUTTON_HEIGHT: f32 = 28.0;
+/// The width of a character of the 12 DIP semibold label of a banner button, about, and the
+/// space at the two sides of the label.
+const BANNER_CHAR_WIDTH: f32 = 7.0;
+const BANNER_LABEL_SPACE: f32 = 24.0;
+const BANNER_BUTTON_MIN_WIDTH: f32 = 80.0;
 /// Windows 11 caption button size in DIPs.
 pub const CAPTION_BUTTON_WIDTH: f32 = 46.0;
 const TAB_TOP: f32 = 8.0;
@@ -50,9 +57,11 @@ pub enum ChromeHit {
     TabClose(usize),
     NewTab,
     Button(CaptionButton),
-    /// The config problem banner outside its button: does nothing.
+    /// The config problem banner outside its buttons: does nothing.
     Banner,
-    /// "Open Configuration" in the banner.
+    /// The fix of the first problem in the banner ("Remove", "Reset to the Default").
+    BannerFix,
+    /// The second button of the banner: "Open Configuration" or "Show Problems".
     BannerButton,
 }
 
@@ -62,13 +71,37 @@ pub struct TabSlot {
     pub close: Option<Rect>,
 }
 
-/// The config problem banner: a warning icon, the problem and "Open Configuration".
+/// The config problem banner: a warning icon, the problem, the button of its fix (when it has
+/// one) and the second button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BannerLayout {
     pub rect: Rect,
     pub icon: Rect,
     pub text: Rect,
+    pub fix: Option<Rect>,
     pub button: Rect,
+}
+
+/// The buttons of the banner, as the widths of their labels in DIPs ([`label_width`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BannerButtons {
+    pub fix: Option<f32>,
+    pub more: f32,
+}
+
+impl BannerButtons {
+    pub fn of(banner: &ProblemBanner) -> Self {
+        Self {
+            fix: banner.fix.as_ref().map(|fix| label_width(fix.label)),
+            more: label_width(banner.more.label()),
+        }
+    }
+}
+
+/// The width of a banner button with `label`, in DIPs.
+pub fn label_width(label: &str) -> f32 {
+    let text = BANNER_CHAR_WIDTH * label.chars().count() as f32;
+    (text + BANNER_LABEL_SPACE).max(BANNER_BUTTON_MIN_WIDTH)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,8 +124,9 @@ pub struct ChromeParams {
     pub caption_buttons: bool,
     /// Fullscreen hides the strip entirely.
     pub visible: bool,
-    /// The config has problems: the banner shows below the strip, also in fullscreen.
-    pub banner: bool,
+    /// The config has problems: the banner with these buttons shows below the strip, also in
+    /// fullscreen.
+    pub banner: Option<BannerButtons>,
 }
 
 impl ChromeLayout {
@@ -102,8 +136,13 @@ impl ChromeLayout {
         } else {
             Self::default()
         };
-        if p.banner {
-            layout.banner = Some(BannerLayout::compute(p.width, layout.strip.h, p.scale));
+        if let Some(buttons) = p.banner {
+            layout.banner = Some(BannerLayout::compute(
+                p.width,
+                layout.strip.h,
+                p.scale,
+                buttons,
+            ));
         }
         layout
     }
@@ -207,6 +246,8 @@ impl ChromeLayout {
         if let Some(banner) = self.banner.filter(|b| b.rect.contains(x, y)) {
             return if banner.button.contains(x, y) {
                 ChromeHit::BannerButton
+            } else if banner.fix.is_some_and(|fix| fix.contains(x, y)) {
+                ChromeHit::BannerFix
             } else {
                 ChromeHit::Banner
             };
@@ -236,38 +277,31 @@ impl ChromeLayout {
 
 impl BannerLayout {
     /// The banner across a window `width` wide, at `top`: the icon and the text from the
-    /// left, the button at the right edge. A narrow window shortens the text first.
-    fn compute(width: f32, top: f32, s: Scale) -> Self {
+    /// left, the second button at the right edge and the fix button left of it. A narrow
+    /// window shortens the text first.
+    fn compute(width: f32, top: f32, s: Scale, buttons: BannerButtons) -> Self {
         let rect = Rect::new(0.0, top, width, s.px(BANNER_HEIGHT));
         let pad = s.px(BANNER_PADDING);
-        let button_w = s.px(BANNER_BUTTON_WIDTH).min((width - 2.0 * pad).max(0.0));
         let button_h = s.px(BANNER_BUTTON_HEIGHT);
-        let button = Rect::new(
-            (width - pad - button_w).max(0.0),
-            top + (rect.h - button_h) / 2.0,
-            button_w,
-            button_h,
-        );
+        let y = top + (rect.h - button_h) / 2.0;
+        // A button of `label` DIPs that ends at `right`, inside the padding of the banner.
+        let button = |label: f32, right: f32| {
+            let w = s.px(label).min((right - pad).max(0.0));
+            Rect::new((right - w).max(0.0), y, w, button_h)
+        };
+        let more = button(buttons.more, width - pad);
+        let fix = buttons.fix.map(|label| button(label, more.x - pad));
         let icon = Rect::new(pad, top, s.px(BANNER_ICON), rect.h);
         let text_x = icon.right() + pad;
-        let text = Rect::new(text_x, top, (button.x - pad - text_x).max(0.0), rect.h);
+        let left = fix.unwrap_or(more).x;
+        let text = Rect::new(text_x, top, (left - pad - text_x).max(0.0), rect.h);
         Self {
             rect,
             icon,
             text,
-            button,
+            fix,
+            button: more,
         }
-    }
-}
-
-/// The text of the banner for the config problems (`path:line:column: message`, in order):
-/// the first one and a count of the others, as on Linux, so that very many problems never
-/// make the banner larger. `None` without a problem: no banner.
-pub fn banner_text(problems: &[String]) -> Option<String> {
-    match problems {
-        [] => None,
-        [one] => Some(one.clone()),
-        [first, rest @ ..] => Some(format!("{first} (and {} more)", rest.len())),
     }
 }
 
@@ -283,7 +317,7 @@ mod tests {
             selected: 0,
             caption_buttons: true,
             visible: true,
-            banner: false,
+            banner: None,
         }
     }
 
@@ -361,10 +395,25 @@ mod tests {
         assert_eq!(l.hit(10.0, 0.0), ChromeHit::None);
     }
 
+    /// A banner with only "Open Configuration": its problem has no fix.
     fn with_banner(width: f32, tabs: usize) -> ChromeParams {
         ChromeParams {
-            banner: true,
+            banner: Some(BannerButtons {
+                fix: None,
+                more: label_width("Open Configuration"),
+            }),
             ..params(width, tabs)
+        }
+    }
+
+    /// A banner with "Remove" and "Show Problems".
+    fn with_fix(width: f32) -> ChromeParams {
+        ChromeParams {
+            banner: Some(BannerButtons {
+                fix: Some(label_width("Remove")),
+                more: label_width("Show Problems"),
+            }),
+            ..params(width, 1)
         }
     }
 
@@ -427,10 +476,58 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_shows_the_first_problem_and_a_count_of_the_rest() {
-        let lines = |n: usize| -> Vec<String> { (1..=n).map(|i| format!("p{i}")).collect() };
-        assert_eq!(banner_text(&lines(0)), None);
-        assert_eq!(banner_text(&lines(1)).as_deref(), Some("p1"));
-        assert_eq!(banner_text(&lines(3)).as_deref(), Some("p1 (and 2 more)"));
+    fn the_fix_button_is_left_of_the_second_button() {
+        let l = ChromeLayout::compute(&with_fix(1000.0));
+        let banner = l.banner.unwrap();
+        let fix = banner.fix.unwrap();
+        assert_eq!(banner.button.right(), 1000.0 - BANNER_PADDING);
+        assert_eq!(fix.right(), banner.button.x - BANNER_PADDING);
+        assert_eq!(fix.w, label_width("Remove"));
+        assert!(banner.text.right() <= fix.x);
+        let (x, y) = fix.center();
+        assert_eq!(l.hit(x, y), ChromeHit::BannerFix);
+        let (x, y) = banner.button.center();
+        assert_eq!(l.hit(x, y), ChromeHit::BannerButton);
+        assert_eq!(l.hit(banner.text.x + 1.0, y), ChromeHit::Banner);
+
+        let without = ChromeLayout::compute(&with_banner(1000.0, 1));
+        assert_eq!(without.banner.unwrap().fix, None);
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_both_buttons_inside() {
+        for width in [0.0, 60.0, 150.0, 260.0, 400.0] {
+            let banner = ChromeLayout::compute(&with_fix(width)).banner.unwrap();
+            let fix = banner.fix.unwrap();
+            assert!(fix.x >= 0.0 && fix.w >= 0.0, "{width}: {fix:?}");
+            assert!(fix.right() <= banner.button.x, "{width}");
+            assert!(banner.button.right() <= width.max(0.0), "{width}");
+            assert!(banner.text.w >= 0.0, "{width}");
+        }
+    }
+
+    #[test]
+    fn the_buttons_are_as_wide_as_their_labels() {
+        assert_eq!(label_width("Open Configuration"), 150.0);
+        assert!(label_width("Reset to the General Setting") > label_width("Show Problems"));
+        assert_eq!(label_width("Remove"), BANNER_BUTTON_MIN_WIDTH);
+        let config = kukka_core::Config::parse(
+            "[hotkey]\nsize = 40\n\n[font]\nsize = \"big\"\n",
+            Some(std::path::Path::new("c.toml")),
+        )
+        .unwrap();
+        let problems: Vec<_> = config
+            .load_problems()
+            .iter()
+            .map(|p| config.problem(p))
+            .collect();
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(
+            BannerButtons::of(&banner),
+            BannerButtons {
+                fix: Some(label_width("Remove")),
+                more: label_width("Show Problems"),
+            }
+        );
     }
 }

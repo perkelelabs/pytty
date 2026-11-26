@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
+use kukka_core::config::{BannerMore, ProblemBanner};
 use kukka_core::frame_types::Rgb;
 use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
 use kukka_core::workspace::WindowState;
@@ -51,8 +52,8 @@ use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
 use super::uia;
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
-use super::{clipboard, frame};
-use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
+use super::{clipboard, dialogs, frame};
+use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
 use crate::profile_menu::{self, Opens};
 use windows::Win32::UI::Accessibility::{
@@ -172,8 +173,9 @@ struct State {
     dropdown_hiding: bool,
     /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
     fit_pending: bool,
-    /// The text of the config problem banner (`chrome::banner_text`); `None`: no banner.
-    banner: Option<String>,
+    /// The config problem banner (`ProblemBanner::of` the config problems); `None`: no
+    /// banner.
+    banner: Option<ProblemBanner>,
 }
 
 impl State {
@@ -212,7 +214,7 @@ impl State {
             selected,
             caption_buttons: kind == WindowKind::Normal,
             visible: self.fullscreen.is_none(),
-            banner: self.banner.is_some(),
+            banner: self.banner.as_ref().map(BannerButtons::of),
         });
     }
 
@@ -323,7 +325,7 @@ impl Window {
                 slide_away: None,
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
-                banner: crate::chrome::banner_text(&app.config_problems()),
+                banner: app.config_banner(),
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
@@ -575,10 +577,9 @@ impl Window {
         self.invalidate();
     }
 
-    /// Show the config problems (`path:line:column: message`) in the banner below the tab
-    /// strip, or remove it when there are none. The banner takes its rows from the panes.
-    pub fn show_config_problems(&self, problems: &[String]) {
-        let banner = crate::chrome::banner_text(problems);
+    /// Show the config problem banner below the tab strip, or remove it for `None`. The
+    /// banner takes its rows from the panes.
+    pub fn show_config_banner(&self, banner: Option<ProblemBanner>) {
         {
             let mut st = self.state.borrow_mut();
             if st.banner == banner {
@@ -1162,7 +1163,7 @@ impl Window {
                 maximized: st.maximized,
                 palette: &palette,
                 indicators: &indicators,
-                banner: st.banner.as_deref(),
+                banner: st.banner.as_ref(),
             };
             gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| {
                 paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view)
@@ -2010,7 +2011,10 @@ impl Window {
                     }
                     return;
                 }
-                ChromeHit::TabClose(_) | ChromeHit::NewTab | ChromeHit::BannerButton => {
+                ChromeHit::TabClose(_)
+                | ChromeHit::NewTab
+                | ChromeHit::BannerFix
+                | ChromeHit::BannerButton => {
                     self.state.borrow_mut().pressed = hit;
                     self.invalidate();
                     return;
@@ -2111,9 +2115,33 @@ impl Window {
                     return self.close_tab(a);
                 }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::BannerFix, ChromeHit::BannerFix) => {
+                    self.invalidate();
+                    let fix = self
+                        .state
+                        .borrow()
+                        .banner
+                        .as_ref()
+                        .and_then(|b| b.fix.clone());
+                    if let Some(fix) = fix
+                        && let Err(err) = self.app.fix_config_problem(self.hwnd(), &fix)
+                    {
+                        dialogs::notice(
+                            self.hwnd(),
+                            "The configuration file did not change",
+                            &err.to_string(),
+                            true,
+                        );
+                    }
+                    return;
+                }
                 (ChromeHit::BannerButton, ChromeHit::BannerButton) => {
                     self.invalidate();
-                    return self.perform("open_config", None);
+                    let more = self.state.borrow().banner.as_ref().map(|b| b.more);
+                    return match more {
+                        Some(BannerMore::ShowProblems) => self.app.show_problems(),
+                        _ => self.perform("open_config", None),
+                    };
                 }
                 (ChromeHit::None, _) => {}
                 _ => return self.invalidate(),
@@ -2145,7 +2173,7 @@ impl Window {
         let hit = self.state.borrow().chrome.hit(x, y);
         self.set_hover(match hit {
             ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
-            ChromeHit::BannerButton => hit,
+            ChromeHit::BannerFix | ChromeHit::BannerButton => hit,
             _ => ChromeHit::None,
         });
         if hit != ChromeHit::None {
