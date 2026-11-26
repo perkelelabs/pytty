@@ -228,7 +228,9 @@ config. The Swift side mirrors it and does platform work only:
   settings, so tests never read the user's. Smoke runs never offer it on their own.
 - **Config problems.** Startup diagnostics, `CONFIG_FAILED` and reload warnings (with
   `path:line:column`) show as a non-modal banner at the top of every terminal window and in
-  Settings, with "Open Config File"; a clean reload removes it.
+  Settings, with "Open Config File"; a clean reload removes it. Not on macOS yet: the fix
+  button of the banner and the Problems page of Linux and Windows. The C ABI has them
+  (`kukka_app_config_banner`, `kukka_app_config_problems`, `kukka_app_fix_config_problem`).
 - **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
   notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
   default only for panes not being looked at (`only_when_unfocused`; looked at = app

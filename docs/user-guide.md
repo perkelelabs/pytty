@@ -11,9 +11,14 @@ app menu, the command palette or the settings window); kukka writes a commented 
 first time. Changes apply as soon as you save. When a line has a problem (a setting that
 kukka does not know, or a value that it cannot use), kukka ignores only that line, uses the
 default for it and applies all other settings. A banner at the top of each terminal window
-says which lines are wrong and stays until you correct them. To correct a wrong value, set
-the option in the settings window or use its reset button; to remove an unknown setting,
-click **Open Configuration** in the banner and delete the line. Only when the file is not
+says which lines are wrong and stays until you correct them. Its first button corrects the
+first line: **Remove** removes a setting that kukka does not know, and **Reset to the
+Default** removes a wrong value, so the default applies. When there are more lines, **Show
+Problems** opens the Problems page of the settings window, which lists each line with the
+same button; a click on a line that belongs to a setting shows that setting, where you can
+choose another value. Before kukka removes a whole section or a trigger, it asks and names
+the settings that go. **Open Configuration** opens the file, if you prefer to correct a line
+there (on macOS this is the only way for now). Only when the file is not
 valid TOML (for example a missing quote or bracket) does kukka read none of it: the banner
 gives the line, and the previous settings stay in effect (at start, the defaults).
 

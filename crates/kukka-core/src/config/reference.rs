@@ -78,6 +78,24 @@ whole file: at start kukka uses the defaults, and after a change the previous se
 in effect. The settings window can change options while the file has problems. A change
 keeps the skipped entries of the other options as they are; the new value or the reset of
 an option replaces the skipped entries in it.
+
+The problems can be corrected without an edit of the file (Linux and Windows; macOS has the
+C ABI only). The banner has the button of the fix of its first problem: **Remove** for an
+entry that kukka does not use (an unknown key or section, a shortcut, a variable of `env` or
+a colour of `palette_overrides` with a wrong value), and for a wrong value of an option the
+words of the reset button of its row, **Reset to the Default** (in a profile: **Reset to the
+General Setting**). Its second button is **Open Configuration** when the file has one
+problem, and **Show Problems** when it has more: the Problems page of the settings window,
+first in its sidebar while the file has problems, lists each problem in the words of the
+banner, with its line, what its fix removes and the same button. A problem of an option
+leads to the row of the option. A fix removes only the faulty entry, with the comment at the
+end of its line; the comments and blank lines above it and the rest of the file stay. An
+unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]` or `when` go
+as a whole, so kukka asks first and names the settings that go (one typo in a trigger does
+not make the trigger worthless: to keep it, correct the line in the file). A fix acts on the
+file as it is now, and only when the entry at that place is still the reported faulty one;
+else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
+offers Open Configuration.
 ";
 
 const OUTRO: &str = "## Commands

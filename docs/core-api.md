@@ -1122,7 +1122,37 @@ Show a non-modal banner and clear it on a `ConfigReloaded` without warnings. A f
 very many problems: show the first ones and a count of the rest (Linux and Windows show the
 first line and "(and N more)"), and log all of them.
 `Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
-them for any config.
+them for any config. A watcher that cannot start adds "config hot reload is off: ..." as
+the last warning.
+
+The core also decides what the user can do about each problem without the file
+(`config/problems.rs`), so every frontend shows the same buttons with the same words.
+`ws.config_problems() -> Vec<ConfigProblem>` gives the problems of the last
+`ConfigReloaded` in banner order; while the file has a syntax error, only that error (kukka
+reads none of the file, the other warnings are of an older text). A `ConfigProblem` has the
+`diagnostic`; `text()` (the banner line, also its identity in the C ABI); `title()` (the
+message with a capital letter, for a problem list); `subtitle()` ("Line 5: `size = 40`":
+where it is and what its fix removes); `option` (the key of the option that it is about,
+or of the option that holds it: `terminal.env` for `terminal.env.A`); and `fix`, for an
+entry that kukka skips (`config.problem(diagnostic)` builds it from the check). A
+`ProblemFix` has its button `label` ("Remove" for an unknown key or section or for an entry
+that is not an option; for a wrong value of an option the words of the reset button of its
+row, "Reset to the Default", in a profile "Reset to the General Setting"; `resets()` tells
+which), a `description` for the tooltip (``Remove `size = 40` from [hotkey]``), the short
+`target`, and `confirm: Option<FixConfirmation>` (`heading`, `body`, `accept`) when
+settings without a fault go too: an unknown section with settings, an item of a list of
+tables with more than its faulty setting. Ask first then. `ProblemBanner::of(&problems)`
+gives the banner: `text` (the first problem and "(and N more)"), the `fix` of the first
+problem, and `more`, `BannerMore::OpenConfiguration` for one problem or
+`BannerMore::ShowProblems` (open the problem list of the settings) for more, with
+`label()`. `ws.fix_config_problem(&fix)` removes the entry from the file
+(`ConfigFile::fix`), as it is now: only when the file still has that faulty entry at that
+place (the same keys, an item of a list by its index in the file, and the same value). Else
+it returns `ConfigError::Changed`, writes nothing and loads the file again. The comment at
+the end of the line of the entry goes with it; the comments and blank lines above it go
+above the next entry, so they and the rest of the file stay. A success applies the file
+like `set_config` (`ConfigReloaded` follows). C ABI: `kukka_app_config_problems`,
+`kukka_app_config_banner`, `kukka_app_fix_config_problem` (by the text of the problem).
 
 A command that cannot start never stops a window from opening. After each config load the
 workspace checks the program of `terminal.command` and of each profile's `command` on a

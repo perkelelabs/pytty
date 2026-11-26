@@ -36,6 +36,8 @@ config; GTK mirrors it:
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
+| `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
+| `src/ui/config_banner.rs` | The config problem banner of each window: the first problem, the button of its fix and "Open Configuration" or "Show Problems" (`ProblemBanner`), with the CSS nodes and layout of `AdwBanner` |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
@@ -82,7 +84,8 @@ AdwWindow "Preferences"                       one at a time; the action presents
         AdwViewSwitcherSidebar                 the pages of the AdwViewStack; page mode when collapsed
       content: AdwNavigationView               scheme and profile pages are pushed here
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
-          AdwPreferencesPage                   Appearance, Color Schemes, Terminal, Profiles,
+          AdwPreferencesPage                   Problems (only while the config has problems),
+                                               Appearance, Color Schemes, Terminal, Profiles,
                                                Hotkey Window, Keyboard Shortcuts, Other
 ```
 
@@ -290,8 +293,30 @@ page scrolls to its header, so its items can be below the visible part.
   fails, a toast gives the path and the error (in Preferences if the window is open, else
   in a terminal window). The Keyboard Shortcuts page shows the same path and buttons.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
-  show as an `AdwBanner` in every window (`path:line:column: message`, "Open
-  Configuration" runs `open_config`) and clear on the next clean load.
+  show in a banner in every window, the quick terminal too, and clear on the next clean
+  load. The banner (`config_banner.rs`) shows `ProblemBanner::of(ws.config_problems())`:
+  the first problem (`path:line:column: message`) and "(and N more)", the button of the
+  fix of the first problem ("Remove", "Reset to the Default"), and "Open Configuration"
+  (`open_config`) for one problem or "Show Problems" for more. `AdwBanner` has one button
+  only, so the banner copies its CSS nodes (`banner > revealer > widget`) and its layout:
+  the buttons beside the bold, centred text when all fits on one line, else centred below
+  it. The text has at most three lines, as in `AdwBanner`; its tooltip has the whole text.
+  The size of the quick terminal does not count the banner (`quick::window_frame`, ADR
+  0001). A fix that removes settings without a fault asks first in an `AdwAlertDialog` with
+  the words of the core (`FixConfirmation`); `Workspace::fix_config_problem` writes the
+  file, and the `ConfigReloaded` that follows updates every window. A file that changed
+  since the problem showed gives a toast, and nothing is written.
+- **Problems page** (`problems_page.rs`), first in the sidebar with the number of problems,
+  only while the config has problems; "Show Problems" of the banner opens it, Preferences
+  from the menu still opens Appearance. A row per problem: the title is the message of the
+  banner with a capital letter, the subtitle `ConfigProblem::subtitle` ("Line 5:
+  `size = 40`"), and the button of the fix. A problem of an option has an arrow and leads to
+  the row of the option (`Prefs::reveal_option`; a field of a profile: the page of the
+  profile). In a narrow window (the split view collapsed) the buttons show an icon:
+  `edit-undo-symbolic` for a reset, as the reset buttons of the option rows,
+  `user-trash-symbolic` for a removal. "Open Configuration" is a button row below the list.
+  When the last problem goes while the page shows, it says "No Problems" until another page
+  shows; then the page leaves the sidebar.
 - **Fonts**: `ws.font_config(window)`; the frontend has no font mapping of its own.
 - **Appearance**: `theme.appearance` drives `AdwStyleManager` (system, force dark, force
   light) for the chrome; while it follows the system, `notify::dark` feeds
@@ -1275,6 +1300,9 @@ scripts/linux.sh screenshot config-error     # syntax error -> banner, old confi
 COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
                                              # applies; banner in each window and the quick
                                              # terminal; preferences write and fix; relaunch
+COMPOSITOR=x11 scripts/linux.sh screenshot config-fix   # the fixes of the banner (also in the quick
+                                             # terminal) and of the Problems page, the
+                                             # questions, the file text, narrow windows
 scripts/linux.sh screenshot config-file      # config file row: Copy Path (pasted into the
                                              # terminal), Open in Text Editor (no editor in the
                                              # container: the toast gives the error), Shortcuts page

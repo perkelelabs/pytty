@@ -27,7 +27,8 @@ wide with an 8 DIP drag gap above them, selected tab merges into the terminal ar
 corners plus bottom "ears"), separators between unselected tabs, `+` button, then at least
 46 DIP of free drag space before the caption buttons. Below the strip, the config problem
 banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
-problems. Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
+problems, with the button of the fix of its first problem left of its second button (both
+as wide as their labels). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
 host.
 
 ## Non-client area (the important trick)
@@ -112,7 +113,7 @@ tab.
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
-| Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen): a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others (`chrome::banner_text`, as on Linux), and an "Open Configuration" button that runs `open_config`. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
+| Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen), from `ProblemBanner::of(ws.config_problems())` as on Linux: a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others, the button of the fix of the first problem ("Remove", "Reset to the Default"; `ChromeHit::BannerFix`), and "Open Configuration" (`open_config`) for one problem or "Show Problems" (the Problems page of the settings) for more. A fix that removes settings without a fault asks first in a task dialog (`dialogs::confirm_fix`, Cancel is the default); a fix that finds the file changed shows the reason in a task dialog and writes nothing. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while the pane is in view (`Workspace::pane_in_view`: its window has the keyboard focus, its tab is selected and it is the focused pane) if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
@@ -297,6 +298,18 @@ the profiles (also in the file) builds the page again; the rebuild is posted
 (`WM_APP + 2`), so that no control is destroyed while it handles its own notification.
 Not on Windows yet: Duplicate, the automatic switching rules (`when`) and the environment
 variables of a profile (both "Edit in config file" or the file only).
+
+The Problems page (`settings_model::problem_cards`, unit-tested) is first in the navigation
+list, as "Problems (N)", only while the config has problems (`Workspace::config_problems`);
+the window opens on the first other page, and "Show Problems" of the banner opens it. A card
+per problem: the title says where the problem is and what its fix removes
+(`ConfigProblem::subtitle`, "Line 5: `size = 40`"), the help is the problem in the words of
+the banner, and the button is the fix ("Remove", "Reset to the Default"), else "Show
+setting" for a problem of an option, else "Open config file". A problem with a fix and an
+option also gets "Show setting", which selects the page of the option (a field of a profile:
+the Profiles page with that profile), scrolls to its card and focuses its control. After
+each reload the cards follow the problems; the rebuild is posted, as on the Profiles page,
+and the page leaves the list with its last problem.
 
 The `Shortcut` button (`hotkey.shortcut`) shows the shortcut (`Ctrl+``, or "Off"). A click
 or Enter starts the recording: a subclass of the button asks for all keys (`WM_GETDLGCODE`,
