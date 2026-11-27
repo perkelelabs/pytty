@@ -12,9 +12,10 @@ public enum HotkeyGeometry {
     }
 
     /// The frame the panel slides in from and back to: its shown frame moved out of the
-    /// edge of `position`. Equal to `shown` when the panel does not slide (centre, full
-    /// screen).
-    public static func hidden(of shown: CGRect, position: String) -> CGRect {
+    /// edge of `position`. Equal to `shown` when the panel does not slide: at the centre
+    /// or full screen, and when the moved frame would show on another screen (`others`, the
+    /// frames of the other screens), which touches that edge.
+    public static func hidden(of shown: CGRect, position: String, others: [CGRect] = []) -> CGRect {
         let hidden: CGRect
         switch position {
         case "bottom": hidden = shown.offsetBy(dx: 0, dy: -shown.height)
@@ -23,6 +24,10 @@ public enum HotkeyGeometry {
         case "center", "fullscreen": return shown
         default: hidden = shown.offsetBy(dx: 0, dy: shown.height) // top
         }
-        return hidden
+        let overlaps = others.contains {
+            let common = $0.intersection(hidden)
+            return !common.isNull && common.width > 0 && common.height > 0
+        }
+        return overlaps ? shown : hidden
     }
 }

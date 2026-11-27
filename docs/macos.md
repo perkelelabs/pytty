@@ -322,7 +322,10 @@ config. The Swift side mirrors it and does platform work only:
   from is the shown frame moved out of its edge (`HotkeyGeometry.hidden`). The controller
   computes both at each show and again while the panel shows: after a config reload, a
   change of the profile, a zoom of the panel (`FONT_SIZE_CHANGED`) and a change of the
-  screens (`didChangeScreenParametersNotification`). Settings shows `height` and `width` as a number and a unit (%, or rows
+  screens (`didChangeScreenParametersNotification`). The panel does not slide from an edge
+  that another screen touches (it would show on that screen): it shows there at once, and
+  a panel that is visible on another screen jumps to the target screen, it does not
+  animate across. Settings shows `height` and `width` as a number and a unit (%, or rows
   or columns): a percentage is written as `"40%"`, a count as an integer; a row that is
   not set shows the default of the position. `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
@@ -384,10 +387,10 @@ config. The Swift side mirrors it and does platform work only:
   windows, tabs, splits, working directories and (with `contents`) scrollback;
   `kukka_app_window_frame` puts each window back where it was. The app stays open when its
   last window closes, so the core keeps no closed window on macOS: only the windows open at
-  quit come back. The hotkey panel's core window is marked with
-  `kukka_app_set_hotkey_window` and never saved. It opens with `kukka_app_open_window`, so
-  it does not use `hotkey.profile` yet: `kukka_app_open_hotkey_window` opens it with that
-  profile (also for its new tabs). Smoke runs set
+  quit come back. The hotkey panel's core window is opened with
+  `kukka_app_open_hotkey_window`, which marks it as never saved and makes it use
+  `hotkey.profile` (also for its new tabs and splits; a change of the profile applies at
+  once). Smoke runs set
   `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
   before the core starts, so they never read or write the real state.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
@@ -535,7 +538,16 @@ controls of one role); AXPress and AXConfirm do not take the keyboard focus. The
 the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
 in full screen (the transition activates the app), the slide of the hotkey panel (the VM
 does not animate it), and a move or resize by the user (the delegate calls are only
-simulated with `setframe:`).
+simulated with `setframe:`). The VM has one screen, so the hotkey panel next to another
+screen is by hand on real hardware (`HotkeyGeometryTests` has the logic): with a second
+screen above or beside the primary one (System Settings > Displays > Arrange), set
+`hotkey.screen = "primary"`, `animation_ms = 400` and `shortcut = "ctrl+grave"`; at
+`position = "top"` the panel must show at once, not slide in from the screen above (check
+the other edges that touch the other screen: `left`, `right`, `bottom`), and from an edge
+that no screen touches it slides. Then set `hotkey.screen = "pointer"` and
+`hide_on_focus_loss = false`: show the panel with the pointer on one screen, click
+another app so that the panel is visible but not key, move the pointer to the other
+screen and press the shortcut: the panel must jump to that screen, not fly across.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.

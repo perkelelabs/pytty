@@ -62,16 +62,22 @@ final class HotkeyWindowController {
         if !NSApp.isActive { previousApp = NSWorkspace.shared.frontmostApplication }
         if windows.groups[coreWindow] == nil {
             windows.pendingPanel = panel
-            coreWindow = windows.core.openWindow()
-            core.setHotkeyWindow(coreWindow)
+            coreWindow = core.openHotkeyWindow()
+            guard coreWindow != 0 else {
+                windows.pendingPanel = nil
+                return
+            }
         }
 
         panel.collectionBehavior = core.configBool("hotkey.all_workspaces") != false
             ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.moveToActiveSpace, .ignoresCycle]
         let (target, hidden) = placement(on: screen)
         hiddenFrame = hidden
-        if !panel.isVisible {
-            panel.setFrame(hidden, display: false)
+        // A panel that is visible (but not key) on another screen jumps to this one: it
+        // never slides from its old screen to the new one.
+        let jumps = panel.isVisible && !screen.frame.contains(NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        if !panel.isVisible || jumps {
+            panel.setFrame(jumps ? target : hidden, display: false)
         }
         FocusPolicy.show(panel)
         FocusPolicy.activate()
@@ -94,7 +100,9 @@ final class HotkeyWindowController {
         let shown = flip(core.hotkeyFrame(
             window: coreWindow, work: flip(screen.visibleFrame), screen: flip(screen.frame),
             scale: screen.backingScaleFactor))
-        let hidden = HotkeyGeometry.hidden(of: shown, position: core.configString("hotkey.position") ?? "top")
+        let hidden = HotkeyGeometry.hidden(
+            of: shown, position: core.configString("hotkey.position") ?? "top",
+            others: NSScreen.screens.filter { $0 != screen }.map(\.frame))
         return (shown, hidden)
     }
 
@@ -126,6 +134,8 @@ final class HotkeyWindowController {
     }
 
     private func animate(to frame: NSRect, completion: @escaping @MainActor () -> Void) {
+        // No slide where there is nothing to slide (centre, full screen, a shared edge).
+        guard frame != panel.frame else { return completion() }
         animating = true
         NSAnimationContext.runAnimationGroup { context in
             context.duration = (core.configNumber("hotkey.animation_ms") ?? 150) / 1000

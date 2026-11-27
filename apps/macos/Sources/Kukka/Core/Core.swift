@@ -764,8 +764,9 @@ extension Core {
     /// Reopens the last session (`[restore]`); how many windows came back.
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
     func saveOnQuit() { kukka_app_save_on_quit(handle) }
-    /// The hotkey window is not saved with the session.
-    func setHotkeyWindow(_ window: UInt64) { kukka_app_set_hotkey_window(handle, window) }
+    /// Opens the hotkey window: not saved with the session, and its sessions use
+    /// `hotkey.profile`. 0 when the shell could not start.
+    func openHotkeyWindow() -> UInt64 { kukka_app_open_hotkey_window(handle) }
 
     /// The frame of the hotkey window on a screen by the core's rule (ADR 0001). All
     /// rectangles are in points with the origin at the top left (y grows down), as the

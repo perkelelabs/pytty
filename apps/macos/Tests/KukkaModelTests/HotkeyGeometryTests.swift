@@ -23,3 +23,20 @@ import Testing
     #expect(HotkeyGeometry.hidden(of: shown, position: "center") == shown)
     #expect(HotkeyGeometry.hidden(of: shown, position: "fullscreen") == shown)
 }
+
+/// Screen "Primary" 0,0 1000x800 with another screen to its right and one above it.
+@Test func thePanelDoesNotSlideFromAnEdgeThatAnotherScreenTouches() {
+    let shown = CGRect(x: 0, y: 500, width: 1000, height: 300) // at the top of the screen
+    let right = CGRect(x: 1000, y: 0, width: 1000, height: 800)
+    let above = CGRect(x: 0, y: 800, width: 1000, height: 600)
+    // Only a screen on the right: the top edge is free.
+    #expect(HotkeyGeometry.hidden(of: shown, position: "top", others: [right]) == shown.offsetBy(dx: 0, dy: 300))
+    // A screen above: it would show the sliding panel there.
+    #expect(HotkeyGeometry.hidden(of: shown, position: "top", others: [right, above]) == shown)
+    // The right edge touches the other screen.
+    let side = CGRect(x: 700, y: 0, width: 300, height: 800)
+    #expect(HotkeyGeometry.hidden(of: side, position: "right", others: [right]) == side)
+    // A screen that only shares a corner is not in the way.
+    let corner = CGRect(x: 1000, y: 800, width: 500, height: 500)
+    #expect(HotkeyGeometry.hidden(of: shown, position: "top", others: [corner]) == shown.offsetBy(dx: 0, dy: 300))
+}
