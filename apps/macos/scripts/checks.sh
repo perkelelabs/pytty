@@ -16,6 +16,9 @@ fail() { echo "checks: FAIL, $1" >&2; exit 1; }
 # `vm.sh checks problems` runs only the checks of the config problems.
 [[ ${1:-} != problems ]] || { source "$here/checks-problems.sh"; exit 0; }
 
+# `vm.sh checks editors` runs only the checks of the editors of the settings.
+[[ ${1:-} != editors ]] || { source "$here/checks-editors.sh"; exit 0; }
+
 # The pane's screen as the accessibility value (one line per row).
 screen() { sed -n '/^value:/,$p' "$tmp/ax.txt"; }
 
@@ -668,3 +671,6 @@ source "$here/checks-round2.sh"
 
 # The config problems: banner, fixes, the Problems page (issue 10).
 source "$here/checks-problems.sh"
+
+# The editors of triggers, link rules, shortcuts and environment variables (issue 13).
+source "$here/checks-editors.sh"

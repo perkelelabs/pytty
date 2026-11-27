@@ -169,7 +169,7 @@ grep -q '^command' "$tmp/q-reset-size.toml" || fail "B9: Reset of the size remov
 grep -q '^command' "$tmp/q-reset-command.toml" && fail "B10: Reset left command: $(cat "$tmp/q-reset-command.toml")"
 grep -q 'Kukka Light' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-light.txt" || fail "B9: light schemes: $(cat "$tmp/q-light.txt")"
 grep -qE 'Dracula|Kukka Dark|Mocha|Tokyo Night(,|$)' "$tmp/q-light.txt" && fail "B9: the light picker lists a dark scheme: $(cat "$tmp/q-light.txt")"
-grep -q 'edited in the config file' "$tmp/q-texts.txt" && grep -q 'environment and the automatic switching rules' "$tmp/q-texts.txt" \
+grep -q 'uses the general setting' "$tmp/q-texts.txt" && grep -q 'A terminal switches to this profile' "$tmp/q-texts.txt" \
   || fail "B10: the text at the bottom: $(tail -3 "$tmp/q-texts.txt")"
 echo "checks: profile fields, command list and Reset ok (B9, B10)"
 
