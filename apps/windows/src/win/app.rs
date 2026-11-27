@@ -883,7 +883,16 @@ impl App {
 
     /// Paste with the core's safety check; risky text asks first.
     pub fn paste(&self, pane: PaneId, text: &str) {
-        let outcome = self.ws().paste(pane, text);
+        self.paste_confirmed(pane, text, false);
+    }
+
+    /// Like `paste`; with `confirm` always asks first (dropped paths the core flags).
+    pub fn paste_confirmed(&self, pane: PaneId, text: &str, confirm: bool) {
+        let outcome = if confirm {
+            Ok(PasteOutcome::NeedsConfirmation)
+        } else {
+            self.ws().paste(pane, text)
+        };
         match outcome {
             Ok(PasteOutcome::Pasted) => {}
             Ok(PasteOutcome::NeedsConfirmation) => {

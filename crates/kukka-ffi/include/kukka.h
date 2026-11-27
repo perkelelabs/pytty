@@ -1614,14 +1614,20 @@ void kukka_app_search_results(KukkaApp *app, KukkaPaneMatchesCallback callback, 
 bool kukka_app_reveal_match(KukkaApp *app, uint64_t pane, size_t index);
 
 /**
- * `path` as one word for a POSIX shell (`kukka_core::shell_quote::quote_posix`), owned
- * (free with `kukka_string_free`); NULL when `path` is NULL or not UTF-8. The caller joins
- * several paths with spaces.
+ * The text to type for `count` files dropped on `pane` (`Workspace::dropped_paths`), owned
+ * (free with `kukka_string_free`), without a trailing space. `*confirm` tells to show the
+ * text and ask, then `kukka_app_paste_unchecked`; otherwise `kukka_app_paste`. Paths that
+ * are NULL or not UTF-8 are skipped; NULL when none is left.
  *
  * # Safety
- * `path` is NULL or a valid NUL-terminated string.
+ * `app` is a live `KukkaApp` (main thread); `paths` points to `count` strings (each NULL or
+ * NUL-terminated); `confirm` is a valid pointer.
  */
-char *kukka_quote_path_posix(const char *path);
+char *kukka_app_dropped_paths(KukkaApp *app,
+                              uint64_t pane,
+                              const char *const *paths,
+                              size_t count,
+                              bool *confirm);
 
 /**
  * Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;

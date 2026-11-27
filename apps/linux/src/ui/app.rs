@@ -1086,7 +1086,17 @@ impl KukkaApplication {
     }
 
     pub fn paste_text(&self, pane: PaneId, text: &str) {
-        match with_ws(|ws| ws.paste(pane, text)) {
+        self.paste_text_confirmed(pane, text, false);
+    }
+
+    /// Like `paste_text`; with `confirm` always asks first (dropped paths the core flags).
+    pub fn paste_text_confirmed(&self, pane: PaneId, text: &str, confirm: bool) {
+        let outcome = if confirm {
+            Ok(PasteOutcome::NeedsConfirmation)
+        } else {
+            with_ws(|ws| ws.paste(pane, text))
+        };
+        match outcome {
             Ok(PasteOutcome::Pasted) => {}
             Ok(PasteOutcome::NeedsConfirmation) => self.confirm_paste(pane, text.to_owned()),
             Err(err) => glib::g_warning!("kukka", "paste: {err}"),

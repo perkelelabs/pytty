@@ -153,8 +153,9 @@ config. The Swift side mirrors it and does platform work only:
 - **Clipboard.** Copy and paste are core actions; the core answers with
   `COPY_TO_CLIPBOARD` / `PASTE_REQUESTED`. Pasted, dropped and Services text goes through
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
-  files become single-quoted POSIX paths plus a trailing space (the core's
-  `kukka_quote_path_posix`, the same text as on Linux).
+  files become paths quoted by the core (`kukka_app_dropped_paths`: POSIX, single quotes,
+  the same text as on Linux) plus a trailing space, with a confirmation sheet when the
+  core asks for one.
 - **Inline images** (imgcat / OSC 1337, kitty graphics, sixel) arrive in the core's frames
   and the renderer draws them; nothing in the frontend. **Downloads** (OSC 1337 File with
   `inline=0`, `it2dl`) arrive as `DOWNLOAD` with the name and bytes: a save panel opens as a

@@ -116,7 +116,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
-| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
+| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
 | `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
 
@@ -426,17 +426,31 @@ each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_
 ## Quoting of dropped paths
 
 ```rust
-shell_quote::quote_paths_posix(paths) / quote_paths_windows(paths) -> String   // joined with " "
-shell_quote::quote_posix(path) / quote_windows(path) -> String                 // one word
+ws.dropped_paths(pane, paths) -> DroppedPaths { text, confirm }
 ```
 
-What a frontend types for files dropped on a pane. POSIX (sh, bash, zsh, fish): safe words
-stay as they are, anything else goes in single quotes, `'` as `'\''`. Windows (cmd,
-PowerShell): double quotes around a path with white space or a character that either shell
-treats specially. Any trailing space is the frontend's choice. The C ABI has
-`kukka_quote_path_posix(path)` (free with `kukka_string_free`); Swift joins with spaces. A
-frontend cannot tell whether a Windows pane runs cmd, WSL or ssh, so Windows uses the
-Windows rule always.
+What a frontend types for files dropped on a pane (all frontends call it; the C ABI is
+`kukka_app_dropped_paths(app, pane, paths, count, &confirm)`, free the text with
+`kukka_string_free`). A path that is not valid Unicode is skipped by the frontend: another
+name would reach the shell. `text` has each path quoted for the shell that reads it, joined
+with spaces; a trailing space is the frontend's choice. When `confirm` is set, show `text`
+and ask, then `paste_unchecked`; otherwise `paste`. It is set when a path has a control
+character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit a shell line), and on
+Windows for an unknown program when a path has `$`, a backtick, `%` or a curly double
+quote.
+
+- macOS and Linux: POSIX (sh, bash, zsh, fish). Safe words stay as they are, anything else
+  goes in single quotes. Nothing that fish reads as an escape stays inside the quotes: `'`
+  is `'\''` and `\` is `'\\'`. A word that starts with `=` is quoted (zsh expands it).
+- Windows: the foreground program of the pane (`foreground_process`, which follows the
+  children of the shell through the ConPTY) decides. `cmd.exe`: double quotes around a path
+  with white space or a special character (`%` needs confirmation). `powershell.exe`,
+  `pwsh.exe`: single quotes, where nothing expands; `'` and the curly quotes U+2018 to
+  U+201B are doubled. `wsl.exe`, `ssh.exe`, `bash.exe` and other POSIX shells: the POSIX
+  rule (the path is not translated: `C:\x` stays a Windows path inside WSL). Any other
+  program: double quotes, with confirmation for what PowerShell would expand.
+- Without bracketed paste a control character other than tab needs confirmation in
+  `paste` too (`paste_is_safe`).
 
 ## Search
 

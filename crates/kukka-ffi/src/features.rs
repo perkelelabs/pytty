@@ -596,17 +596,32 @@ pub unsafe extern "C" fn kukka_app_reveal_match(
 
 // ---- quoting of dropped paths -------------------------------------------------------
 
-/// `path` as one word for a POSIX shell (`kukka_core::shell_quote::quote_posix`), owned
-/// (free with `kukka_string_free`); NULL when `path` is NULL or not UTF-8. The caller joins
-/// several paths with spaces.
+/// The text to type for `count` files dropped on `pane` (`Workspace::dropped_paths`), owned
+/// (free with `kukka_string_free`), without a trailing space. `*confirm` tells to show the
+/// text and ask, then `kukka_app_paste_unchecked`; otherwise `kukka_app_paste`. Paths that
+/// are NULL or not UTF-8 are skipped; NULL when none is left.
 ///
 /// # Safety
-/// `path` is NULL or a valid NUL-terminated string.
+/// `app` is a live `KukkaApp` (main thread); `paths` points to `count` strings (each NULL or
+/// NUL-terminated); `confirm` is a valid pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_quote_path_posix(path: *const c_char) -> *mut c_char {
-    unsafe { read_str(path) }.map_or(std::ptr::null_mut(), |p| {
-        crate::owned_string(&kukka_core::shell_quote::quote_posix(p))
-    })
+pub unsafe extern "C" fn kukka_app_dropped_paths(
+    app: *mut KukkaApp,
+    pane: u64,
+    paths: *const *const c_char,
+    count: usize,
+    confirm: *mut bool,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let paths: Vec<&str> = (0..count)
+        .filter_map(|i| unsafe { read_str(*paths.add(i)) })
+        .collect();
+    if paths.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let dropped = app.ws.dropped_paths(self::pane(pane), paths);
+    unsafe { *confirm = dropped.confirm };
+    crate::owned_string(&dropped.text)
 }
 
 // ---- command palette ----------------------------------------------------------------

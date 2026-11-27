@@ -1308,6 +1308,29 @@ impl Workspace {
         Ok(outcome)
     }
 
+    /// The text to type for files dropped on `pane`, quoted for the shell that reads it: on
+    /// Windows by the pane's foreground program (cmd, PowerShell, wsl, ssh, ...), elsewhere
+    /// for a POSIX shell. When `confirm` is set, show the text and ask before
+    /// [`Workspace::paste_unchecked`]; otherwise [`Workspace::paste`] it.
+    pub fn dropped_paths<'a>(
+        &self,
+        pane: PaneId,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> crate::shell_quote::DroppedPaths {
+        use crate::shell_quote::Shell;
+        let shell = if cfg!(windows) {
+            // ConPTY consoles have no foreground group: the newest descendant of the shell.
+            self.session(pane)
+                .and_then(|s| s.foreground_process())
+                .map_or(Shell::Unknown, |p| {
+                    Shell::from_program(&p.name, Shell::Unknown)
+                })
+        } else {
+            Shell::Posix
+        };
+        crate::shell_quote::quote_dropped(shell, paths)
+    }
+
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
         let Some(session) = self.session(pane) else {
             return Ok(());

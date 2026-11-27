@@ -1112,30 +1112,30 @@ impl TerminalWidget {
             #[upgrade_or]
             false,
             move |_, value, _, _| {
-                let text = if let Ok(files) = value.get::<gdk::FileList>() {
+                let (Some(app), Some(pane)) = (KukkaApplication::get(), term.pane()) else {
+                    return false;
+                };
+                if let Ok(files) = value.get::<gdk::FileList>() {
+                    // A name that is not UTF-8 would reach the shell as another name: skip it.
                     let paths: Vec<String> = files
                         .files()
                         .iter()
-                        .map(|f| {
-                            f.path().map_or_else(
-                                || f.uri().to_string(),
-                                |p| p.to_string_lossy().into_owned(),
-                            )
+                        .filter_map(|f| match f.path() {
+                            Some(p) => p.to_str().map(str::to_owned),
+                            None => Some(f.uri().to_string()),
                         })
                         .collect();
+                    if paths.is_empty() {
+                        return false;
+                    }
+                    let dropped =
+                        with_ws(|ws| ws.dropped_paths(pane, paths.iter().map(String::as_str)));
                     // Trailing space so typing can continue.
-                    let mut text = kukka_core::shell_quote::quote_paths_posix(
-                        paths.iter().map(String::as_str),
-                    );
-                    text.push(' ');
-                    text
+                    app.paste_text_confirmed(pane, &format!("{} ", dropped.text), dropped.confirm);
                 } else if let Ok(text) = value.get::<String>() {
-                    text
+                    app.paste_text(pane, &text);
                 } else {
                     return false;
-                };
-                if let (Some(app), Some(pane)) = (KukkaApplication::get(), term.pane()) {
-                    app.paste_text(pane, &text);
                 }
                 true
             }

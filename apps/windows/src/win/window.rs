@@ -41,7 +41,7 @@ use windows::core::{PCWSTR, Result};
 
 use super::app::App;
 use super::compositor::{Gpu, Layer, WindowTree};
-use super::dragdrop::{DropTarget, Dropped, paths_as_text};
+use super::dragdrop::{DropTarget, Dropped};
 use super::findbar::FindBar;
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
@@ -1904,14 +1904,22 @@ impl Window {
     }
 
     fn on_drop(&self, dropped: Dropped) {
-        let text = match dropped {
-            Dropped::Paths(paths) => paths_as_text(&paths),
-            Dropped::Text(text) => text,
+        let Some(pane) = self.focused_pane() else {
+            return;
         };
-        if let Some(pane) = self.focused_pane() {
-            self.app.paste(pane, &text);
-            self.app.wake_renderer();
+        match dropped {
+            Dropped::Paths(paths) => {
+                // A name that is not valid Unicode would reach the shell as another name.
+                let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+                if !paths.is_empty() {
+                    let dropped = self.app.ws().dropped_paths(pane, paths);
+                    self.app
+                        .paste_confirmed(pane, &dropped.text, dropped.confirm);
+                }
+            }
+            Dropped::Text(text) => self.app.paste(pane, &text),
         }
+        self.app.wake_renderer();
     }
 
     fn set_hover(&self, hover: ChromeHit) {

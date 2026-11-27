@@ -225,6 +225,17 @@ final class Core {
         return text.withUTF8 { kukka_app_paste(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }
     }
 
+    /// The core's text for files dropped on `pane` (quoted for the shell, no trailing space);
+    /// `confirm` means ask the user before typing it. nil when there is nothing to type.
+    func droppedPaths(_ paths: [String], pane: PaneID) -> (text: String, confirm: Bool)? {
+        var cPaths: [UnsafePointer<CChar>?] = paths.map { UnsafePointer(strdup($0)) }
+        defer { cPaths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        var confirm = false
+        guard let raw = kukka_app_dropped_paths(handle, pane.raw, &cPaths, cPaths.count, &confirm) else { return nil }
+        defer { kukka_string_free(raw) }
+        return (String(cString: raw), confirm)
+    }
+
     func pasteUnchecked(_ text: String, pane: PaneID) {
         var text = text
         text.withUTF8 { kukka_app_paste_unchecked(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }

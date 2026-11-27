@@ -155,8 +155,8 @@ final class TerminalWindows: CoreDelegate {
             pb.clearContents()
             pb.setString(text, forType: .string)
         case KUKKA_EVENT_KIND_PASTE_REQUESTED:
-            guard !event.primary, let text = NSPasteboard.general.terminalText() else { return }
-            paneViews[event.pane]?.paste(text: text)
+            guard !event.primary else { return }
+            _ = paneViews[event.pane]?.insert(NSPasteboard.general)
         case KUKKA_EVENT_KIND_FONT_SIZE_CHANGED:
             for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
         case KUKKA_EVENT_KIND_TOGGLE_FULLSCREEN:
