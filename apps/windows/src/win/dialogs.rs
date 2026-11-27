@@ -43,9 +43,20 @@ fn show(mut config: TASKDIALOGCONFIG) -> Option<i32> {
 /// "Delete “<name>”?" with what else the delete changes (`ProfileUses::delete_text`). True
 /// when the user chose to delete.
 pub fn confirm_delete_profile(owner: Option<HWND>, name: &str, text: &str) -> bool {
-    let instruction = wide(&format!("Delete “{name}”?"));
+    confirm_destructive(owner, &format!("Delete “{name}”?"), text, "Delete")
+}
+
+/// The question before an entry of a list goes (`remove_entry_text`). True when the user chose
+/// to remove it.
+pub fn confirm_remove(owner: Option<HWND>, heading: &str, text: &str) -> bool {
+    confirm_destructive(owner, heading, text, "Remove")
+}
+
+/// A warning with the button `accept` and Cancel, which is the default.
+fn confirm_destructive(owner: Option<HWND>, heading: &str, text: &str, accept: &str) -> bool {
+    let instruction = wide(heading);
     let content = wide(text);
-    let delete_label = wide("Delete");
+    let delete_label = wide(accept);
     let buttons = [TASKDIALOG_BUTTON {
         nButtonID: ID_DELETE,
         pszButtonText: pcwstr(&delete_label),

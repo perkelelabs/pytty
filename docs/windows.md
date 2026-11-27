@@ -260,8 +260,12 @@ combo of the system's monospaced families (DirectWrite `IsMonospacedFont`), `Col
 + swatch opening the system colour picker (`ChooseColorW`), `PercentOrCount` (Height and Width
 of the hotkey window) a number edit + a drop-down of its unit ("%", "rows" or "columns"; the
 empty field shows the default of the selected position, and another unit with a number in the
-field writes that number in the new unit), `ColorList`/`Table`/`Environment`
-"Edit in config file". Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
+field writes that number in the new unit), `Environment` (`terminal.env`, the `env` of a
+profile) a multi-line edit with one `NAME=value` on each line (`settings_model::env_text`,
+`parse_env`: blank lines skipped, sorted by name; a line without `NAME=` is refused in the
+status line; the core checks the names), written when the edit loses the focus. `ColorList`
+and `Table` options have no row (`settings_model::sections` drops them: colours come from
+schemes, link rules have their own page). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
 selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
@@ -296,8 +300,37 @@ profile does not set shows the general setting: an empty edit (cue banner "Not s
 set (<general scheme>)" of a scheme drop-down; selecting these writes `Unset`. A change of
 the profiles (also in the file) builds the page again; the rebuild is posted
 (`WM_APP + 2`), so that no control is destroyed while it handles its own notification.
-Not on Windows yet: Duplicate, the automatic switching rules (`when`) and the environment
-variables of a profile (both "Edit in config file" or the file only).
+Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the
+file only.
+
+The Triggers and Link Rules pages (after Profiles; `settings_model::entry_page`, one list
+editor for both `EntryKind`s, everything from the core: `kind.fields()`, `config.entries`,
+`entry_summary`, `check_entry`, `ws.add_entry/set_entry/delete_entry/move_entry`) work like
+the Profiles page. The first card is a drop-down of the entries (their `entry_summary`
+titles) with the list's description as help (`kind.empty_text()` while the list is empty) and
+"New trigger" / "New link rule", which makes an empty draft with the first field focused.
+A saved entry has an "Order" card ("Move up", "Move down", disabled at the ends) and a
+"Remove…" card (a task dialog before `ws.delete_entry`). Then one card for each field of the
+entry that its `only_when` shows: text and regex fields are edits, colours edit + swatch,
+choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`.
+Changes of a saved entry are written when the field loses the focus or the choice changes
+(`ws.set_entry`), only when `check_entry` finds no problem. While the user types, and after
+each change, the help of a field with a problem shows the core's message in the error colour
+(`Row::problem`). A choice that shows or hides fields builds the page again (the rebuild
+keeps the scroll position, and the form's values stay in `Settings::entry` while they are
+invalid). A draft is written by its "Add trigger" / "Add link rule" button (`ws.add_entry`);
+with a problem it shows the problems instead. The page follows a change of the file
+(`lists_changed`).
+
+The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a card for each action of
+`ws.shortcuts()` (its default in the help) with a button that shows all its shortcuts, or
+"Off". The button opens a menu (`shortcut_choices`): "Change <shortcut>…" and "Remove
+<shortcut>" for each shortcut, "Add another shortcut…" (or "Set a shortcut…" without one) and
+"Revert to the default" while the config changes the action. Change and Add record the next
+key press with the recorder of the hotkey (Escape cancels, Backspace removes the shortcut
+being changed; a key that types text without Ctrl, Alt or Win is refused). The first shortcut
+is changed with `ws.set_shortcut`, another with `remove_shortcut` and `add_shortcut`; a
+shortcut that another action had moves to this one, and the status line says so.
 
 The sections `colors`, `dark_colors` and `light_colors` are no pages (`settings_model::sections`
 drops the options of `config::is_color_override_section`; the Profiles page drops the `colors` of

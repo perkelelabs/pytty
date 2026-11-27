@@ -3,11 +3,12 @@
 //! fields, the texts of the shortcut recorder, the Profiles page and the Problems page.
 
 use kukka_core::Config;
+use kukka_core::ShortcutInfo;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, OptionKind, PROFILES_DESCRIPTION,
-    PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
-    is_color_override_section,
+    COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
+    EntryKind, EntryValues, OptionKind, PROFILES_DESCRIPTION, PercentOrCount, ProblemFix,
+    ProfileChoices, ProgramError, SchemeInfo, is_color_override_section,
 };
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
@@ -33,9 +34,10 @@ pub const PROBLEM_ROW: &str = "#problem:";
 /// They are on the Theme page and the Profiles page; the button of the row removes the colour.
 pub const COLOR_ROW: &str = "#color:";
 
-/// Whether a row is a single button (a card of the Problems page or a set colour).
+/// Whether a row is a button (a card of the Problems page, a set colour, or a button of a
+/// list page).
 pub fn is_button_row(key: &str) -> bool {
-    key.starts_with(PROBLEM_ROW) || key.starts_with(COLOR_ROW)
+    key.starts_with(PROBLEM_ROW) || key.starts_with(COLOR_ROW) || is_entry_button_row(key)
 }
 
 /// One row for each colour of `options` that the config sets in a colour override section
@@ -71,7 +73,7 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     for option in options
         .into_iter()
-        .filter(|o| !is_color_override_section(o.section))
+        .filter(|o| !is_color_override_section(o.section) && !is_list_or_table(o.kind))
     {
         match out.iter_mut().find(|s| s.key == option.section) {
             Some(section) => section.options.push(option),
@@ -90,15 +92,29 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
         .iter()
         .position(|s| s.key == "terminal")
         .map_or(out.len(), |i| i + 1);
-    out.insert(
-        after,
-        Section {
-            key: PROFILES,
-            title: "Profiles",
-            options: Vec::new(),
-        },
-    );
+    let pages = [
+        (PROFILES, "Profiles"),
+        (TRIGGERS, "Triggers"),
+        (LINK_RULES, "Link Rules"),
+        (SHORTCUTS, "Keyboard Shortcuts"),
+    ];
+    for (offset, (key, title)) in pages.into_iter().enumerate() {
+        out.insert(
+            after + offset,
+            Section {
+                key,
+                title,
+                options: Vec::new(),
+            },
+        );
+    }
     out
+}
+
+/// The kinds that a settings window edits on a page of their own, or not at all: the colour
+/// lists (colours come from colour schemes) and the tables (the link rules).
+fn is_list_or_table(kind: OptionKind) -> bool {
+    matches!(kind, OptionKind::ColorList | OptionKind::Table)
 }
 
 /// `sections` with the Problems page first when the config has problems.
@@ -223,7 +239,7 @@ pub fn profile_page(config: &Config, profile: Option<&str>) -> Vec<ConfigOption>
     rows.extend(
         options
             .iter()
-            .filter(|o| !is_color_override_section(o.section))
+            .filter(|o| !is_color_override_section(o.section) && !is_list_or_table(o.kind))
             .cloned(),
     );
     rows.extend(color_rows(&options));
@@ -308,6 +324,9 @@ pub fn value_text(value: &ConfigValue) -> String {
 /// items shows what its items are, separated by commas ("Path to command, Argument 1,
 /// Argument 2").
 pub fn default_hint(option: &ConfigOption) -> String {
+    if option.key.starts_with(ENTRY_FIELD) {
+        return String::new();
+    }
     let default = value_text(&option.default);
     match (is_profile_field(option), default.is_empty()) {
         (true, true) => "Not set".to_owned(),
@@ -365,6 +384,7 @@ pub fn parse_text(
             text.parse()
                 .map_err(|_| format!("`{text}` is not a number"))?,
         ),
+        OptionKind::Environment => parse_env(text)?,
         OptionKind::ColorList => ConfigValue::List(
             text.split(',')
                 .map(str::trim)
@@ -526,6 +546,362 @@ pub fn editor_label<'a>(command: &str, choices: &'a [EditorChoice]) -> &'a str {
         .iter()
         .find(|choice| choice.command == command)
         .map_or("Custom", |choice| choice.name)
+}
+
+// ---- Environment variables ---------------------------------------------------------------
+
+/// What the edit of an `Environment` option shows: one `NAME=value` per line.
+pub fn env_text(value: &ConfigValue) -> String {
+    match value {
+        ConfigValue::Table(pairs) => pairs
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("\r\n"),
+        _ => String::new(),
+    }
+}
+
+/// The variables of the edit's text: one `NAME=value` per line, blank lines skipped, sorted by
+/// name as the config keeps them; no variable is `Unset`. The core checks the names.
+pub fn parse_env(text: &str) -> Result<ConfigValue, String> {
+    let mut pairs = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let name_and_value = line
+            .split_once('=')
+            .map(|(name, value)| (name.trim(), value))
+            .filter(|(name, _)| !name.is_empty());
+        let Some((name, value)) = name_and_value else {
+            return Err(format!("Line {}: write it as NAME=value", number + 1));
+        };
+        pairs.push((name.to_owned(), value.to_owned()));
+    }
+    pairs.sort();
+    Ok(if pairs.is_empty() {
+        ConfigValue::Unset
+    } else {
+        ConfigValue::Table(pairs)
+    })
+}
+
+// ---- Triggers and Link Rules -------------------------------------------------------------
+
+/// The sections of the two lists and of the shortcuts; they have no options of the schema.
+pub const TRIGGERS: &str = "triggers";
+pub const LINK_RULES: &str = "link-rules";
+pub const SHORTCUTS: &str = "keyboard-shortcuts";
+
+/// The keys of the rows of a list page (not option keys): the entry that the page edits (with
+/// "New ..."), the buttons that move and remove it, the button that adds a draft, and
+/// `#field:` and the key of a field.
+pub const ENTRY_SELECT: &str = "#entry";
+pub const ENTRY_ORDER: &str = "#entry-order";
+pub const ENTRY_REMOVE: &str = "#entry-remove";
+pub const ENTRY_ADD: &str = "#entry-add";
+pub const ENTRY_FIELD: &str = "#field:";
+
+/// The key of a shortcut row of the Keyboard Shortcuts page: `#shortcut:` and the action id.
+pub const SHORTCUT_ROW: &str = "#shortcut:";
+
+/// The list that the page of section `key` edits.
+pub fn entry_kind_of(key: &str) -> Option<EntryKind> {
+    match key {
+        TRIGGERS => Some(EntryKind::Trigger),
+        LINK_RULES => Some(EntryKind::LinkRule),
+        _ => None,
+    }
+}
+
+/// The buttons of the rows of a list page are single or double buttons, as in a card of
+/// the Problems page.
+pub fn is_entry_button_row(key: &str) -> bool {
+    matches!(key, ENTRY_ORDER | ENTRY_REMOVE | ENTRY_ADD)
+}
+
+/// Whether `field` shows with `values`: the field that `only_when` names has one of its
+/// values, or its default.
+pub fn is_shown(kind: EntryKind, field: &EntryField, values: &[Option<String>]) -> bool {
+    let Some((key, wanted)) = field.only_when else {
+        return true;
+    };
+    let fields = kind.fields();
+    let Some(at) = fields.iter().position(|f| f.key == key) else {
+        return true;
+    };
+    let current = values
+        .get(at)
+        .and_then(|v| v.as_deref())
+        .unwrap_or(fields[at].default);
+    wanted.contains(&current)
+}
+
+/// `values` without the fields that `is_shown` hides.
+pub fn hide_unused(kind: EntryKind, values: &mut EntryValues) {
+    let snapshot = values.clone();
+    for (i, field) in kind.fields().iter().enumerate() {
+        if !is_shown(kind, field, &snapshot) {
+            values[i] = None;
+        }
+    }
+}
+
+/// The names of the entries for the drop-down, then "New <noun>" while a draft is edited.
+pub fn entry_labels(config: &Config, kind: EntryKind, draft: bool) -> Vec<String> {
+    let mut labels: Vec<String> = config
+        .entries(kind)
+        .iter()
+        .map(|values| config.entry_summary(kind, values).0)
+        .collect();
+    if draft {
+        labels.push(format!("New {}", kind.noun()));
+    }
+    labels
+}
+
+/// What a field of an entry stores for the value of its control: nothing for an empty text, a
+/// switch that is off and a choice that is the default. A regular expression and the text
+/// of a trigger keep their spaces.
+pub fn entry_value(field: &EntryField, value: &ConfigValue) -> Option<String> {
+    let keep_spaces = field.kind == EntryFieldKind::Regex || field.key == "text";
+    let text = match value {
+        ConfigValue::Text(text) if keep_spaces => text.clone(),
+        ConfigValue::Text(text) => text.trim().to_owned(),
+        ConfigValue::Bool(true) => "true".to_owned(),
+        _ => String::new(),
+    };
+    Some(text)
+        .filter(|text| !text.is_empty())
+        .filter(|text| field.kind != EntryFieldKind::Choice || text != field.default)
+}
+
+/// The control of a field of an entry, with `value`.
+fn field_option(section: &'static str, field: &EntryField, value: Option<&str>) -> ConfigOption {
+    let text = |value: Option<&str>| value.map_or(ConfigValue::Unset, ConfigValue::from);
+    let (kind, default, value) = match field.kind {
+        EntryFieldKind::Text | EntryFieldKind::Regex => {
+            (OptionKind::Text, ConfigValue::Unset, text(value))
+        }
+        EntryFieldKind::Color => (OptionKind::Color, ConfigValue::Unset, text(value)),
+        EntryFieldKind::Profile => (OptionKind::Profile, ConfigValue::Unset, text(value)),
+        EntryFieldKind::Bool => (
+            OptionKind::Bool,
+            ConfigValue::Bool(false),
+            ConfigValue::Bool(value == Some("true")),
+        ),
+        EntryFieldKind::Choice => (
+            OptionKind::Choice(field.choices),
+            ConfigValue::from(field.default),
+            ConfigValue::from(value.unwrap_or(field.default)),
+        ),
+    };
+    ConfigOption {
+        key: format!("{ENTRY_FIELD}{}", field.key),
+        section,
+        section_title: "",
+        title: field.title,
+        help: field.help.to_owned(),
+        kind,
+        default,
+        value,
+    }
+}
+
+/// The rows of a list page for `kind`: the drop-down of the entries (the page edits the
+/// selected one) with "New ...", for a saved entry the buttons that move and remove it, the
+/// fields that matter for `values`, and for a draft (`index` is `None`) the button that adds
+/// it. Without an entry only the drop-down.
+pub fn entry_page(
+    config: &Config,
+    kind: EntryKind,
+    current: Option<(Option<usize>, &EntryValues)>,
+) -> Vec<ConfigOption> {
+    let section = match kind {
+        EntryKind::Trigger => TRIGGERS,
+        EntryKind::LinkRule => LINK_RULES,
+    };
+    let row = |key: &str, title: &'static str, help: String, value: &str, default: ConfigValue| {
+        ConfigOption {
+            key: key.to_owned(),
+            section,
+            section_title: "",
+            title,
+            help,
+            kind: OptionKind::Text,
+            default,
+            value: ConfigValue::from(value),
+        }
+    };
+    let count = config.entries(kind).len();
+    let mut help = kind.description().to_owned();
+    if current.is_none() {
+        help = format!("{help}\n{}", kind.empty_text());
+    }
+    let selected = match current {
+        Some((Some(index), _)) => index,
+        Some((None, _)) => count,
+        None => 0,
+    };
+    let mut rows = vec![ConfigOption {
+        value: ConfigValue::Integer(selected as i64),
+        ..row(
+            ENTRY_SELECT,
+            kind.title(),
+            help,
+            "",
+            ConfigValue::from(format!("New {}", kind.noun()).as_str()),
+        )
+    }];
+    let Some((index, values)) = current else {
+        return rows;
+    };
+    if index.is_some() {
+        // Two buttons: the value and the default are their labels.
+        rows.push(row(
+            ENTRY_ORDER,
+            "Order",
+            format!("A {} that is higher in the list comes first.", kind.noun()),
+            MOVE_UP,
+            ConfigValue::from(MOVE_DOWN),
+        ));
+        rows.push(row(
+            ENTRY_REMOVE,
+            "Remove",
+            format!(
+                "Removes this {} from the list and from the config file.",
+                kind.noun()
+            ),
+            "Remove\u{2026}",
+            ConfigValue::Unset,
+        ));
+    }
+    for (field, value) in kind.fields().iter().zip(values) {
+        if is_shown(kind, field, values) {
+            rows.push(field_option(section, field, value.as_deref()));
+        }
+    }
+    if index.is_none() {
+        rows.push(row(
+            ENTRY_ADD,
+            kind.add_label(),
+            format!("Adds the {} at the end of the list.", kind.noun()),
+            kind.add_label(),
+            ConfigValue::Unset,
+        ));
+    }
+    rows
+}
+
+/// The labels of the two buttons of the order row.
+pub const MOVE_UP: &str = "Move up";
+pub const MOVE_DOWN: &str = "Move down";
+
+/// The question before an entry goes: (heading, text).
+pub fn remove_entry_text(kind: EntryKind, title: &str) -> (String, String) {
+    (
+        format!("Remove the {}?", kind.noun()),
+        format!(
+            "The {} {title} is removed from the config file. Its comment lines go with it.",
+            kind.noun()
+        ),
+    )
+}
+
+// ---- Keyboard Shortcuts ------------------------------------------------------------------
+
+/// A shortcut row for each action: its shortcuts as text (the button's label; empty is
+/// "Off"), the default in the help. The titles are `shortcut_titles` (an option's title is
+/// a `&'static str`).
+pub fn shortcut_rows(infos: &[ShortcutInfo]) -> Vec<ConfigOption> {
+    infos
+        .iter()
+        .map(|info| ConfigOption {
+            key: format!("{SHORTCUT_ROW}{}", info.id),
+            section: SHORTCUTS,
+            section_title: "Keyboard Shortcuts",
+            title: "",
+            help: shortcut_help(info),
+            kind: OptionKind::Shortcut,
+            default: ConfigValue::Unset,
+            value: ConfigValue::Text(shortcut_labels(&info.chords)),
+        })
+        .collect()
+}
+
+pub fn shortcut_titles(infos: &[ShortcutInfo]) -> Vec<String> {
+    infos.iter().map(|info| info.title.clone()).collect()
+}
+
+fn shortcut_labels(chords: &[KeyChord]) -> String {
+    let labels: Vec<String> = chords
+        .iter()
+        .map(|chord| chord.label(Platform::Windows))
+        .collect();
+    labels.join(", ")
+}
+
+fn shortcut_help(info: &ShortcutInfo) -> String {
+    let default = if info.defaults.is_empty() {
+        "No default shortcut.".to_owned()
+    } else {
+        format!("Default: {}.", shortcut_labels(&info.defaults))
+    };
+    if info.is_overridden() {
+        format!("{default} Changed in the config file.")
+    } else {
+        default
+    }
+}
+
+/// What a choice of the menu of a shortcut row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShortcutChoice {
+    /// Record a key press that replaces this shortcut.
+    Change(KeyChord),
+    Remove(KeyChord),
+    /// Record a key press for one more shortcut.
+    Add,
+    /// Give the action its default shortcuts again.
+    Revert,
+}
+
+/// The menu of a shortcut row: change and remove each shortcut, add another, revert.
+pub fn shortcut_choices(info: &ShortcutInfo) -> Vec<(ShortcutChoice, String)> {
+    let mut choices = Vec::new();
+    for chord in &info.chords {
+        let label = chord.label(Platform::Windows);
+        choices.push((
+            ShortcutChoice::Change(*chord),
+            format!("Change {label}\u{2026}"),
+        ));
+        choices.push((ShortcutChoice::Remove(*chord), format!("Remove {label}")));
+    }
+    let add = if info.chords.is_empty() {
+        "Set a shortcut\u{2026}"
+    } else {
+        "Add another shortcut\u{2026}"
+    };
+    choices.push((ShortcutChoice::Add, add.to_owned()));
+    if info.is_overridden() {
+        choices.push((ShortcutChoice::Revert, "Revert to the default".to_owned()));
+    }
+    choices
+}
+
+/// The shortcut of a recorded key press, or why a shortcut of kukka cannot be it: a key that
+/// types text needs Ctrl, Alt or Win.
+pub fn recorded_chord(chord: KeyChord) -> Result<KeyChord, String> {
+    recorded_shortcut(chord).map(|_| chord)
+}
+
+/// The status line after a shortcut moved from another action to `own`.
+pub fn shortcut_moved_text(chord: &KeyChord, other: &str, own: &str) -> String {
+    format!(
+        "{} was the shortcut of {other}. It is the shortcut of {own} now.",
+        chord.label(Platform::Windows)
+    )
 }
 
 fn format_float(f: f64) -> String {
@@ -910,5 +1286,167 @@ mod tests {
         let ligatures = option("font.ligatures");
         assert!(bool_value(&ligatures));
         assert!(default_hint(&option("font.family")).starts_with("Default"));
+    }
+
+    #[test]
+    fn environment_is_one_variable_a_line() {
+        let value = parse_env("PATH_X=/a=b\r\n\r\n EDITOR = vim\n").unwrap();
+        assert_eq!(
+            value,
+            ConfigValue::Table(vec![
+                ("EDITOR".into(), " vim".into()),
+                ("PATH_X".into(), "/a=b".into())
+            ])
+        );
+        assert_eq!(env_text(&value), "EDITOR= vim\r\nPATH_X=/a=b");
+        assert_eq!(parse_env("  \n").unwrap(), ConfigValue::Unset);
+        assert_eq!(
+            parse_env("A=1\nB").unwrap_err(),
+            "Line 2: write it as NAME=value"
+        );
+        assert!(parse_env("=x").is_err());
+        assert_eq!(
+            parse_text(OptionKind::Environment, "A=1").unwrap(),
+            ConfigValue::Table(vec![("A".into(), "1".into())])
+        );
+    }
+
+    #[test]
+    fn the_lists_and_the_shortcuts_have_pages_and_no_file_button() {
+        let s = sections(kukka_core::Config::schema());
+        let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
+        let profiles = keys.iter().position(|k| *k == PROFILES).unwrap();
+        assert_eq!(
+            keys[profiles..profiles + 4],
+            [PROFILES, TRIGGERS, LINK_RULES, SHORTCUTS]
+        );
+        assert!(
+            s.iter()
+                .flat_map(|s| &s.options)
+                .all(|o| !is_list_or_table(o.kind)),
+            "tables and colour lists have no row"
+        );
+        assert_eq!(entry_kind_of(LINK_RULES), Some(EntryKind::LinkRule));
+        assert_eq!(entry_kind_of("font"), None);
+    }
+
+    fn config_with_trigger() -> Config {
+        Config::parse(
+            "[[triggers]]\nregex = \"error\"\naction = \"highlight\"\n\n[[triggers]]\nregex = \"done\"\naction = \"notify\"\n",
+            Some(std::path::Path::new("c.toml")),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_list_page_has_the_fields_that_matter() {
+        let config = config_with_trigger();
+        let kind = EntryKind::Trigger;
+        let entries = config.entries(kind);
+        let keys =
+            |rows: &[ConfigOption]| -> Vec<String> { rows.iter().map(|r| r.key.clone()).collect() };
+        let rows = entry_page(&config, kind, Some((Some(0), &entries[0])));
+        let keys0 = keys(&rows);
+        assert_eq!(keys0[..3], [ENTRY_SELECT, ENTRY_ORDER, ENTRY_REMOVE]);
+        assert!(keys0.contains(&"#field:regex".to_owned()));
+        assert!(keys0.contains(&"#field:color".to_owned()), "highlight");
+        assert!(!keys0.contains(&"#field:text".to_owned()));
+        assert!(!keys0.contains(&ENTRY_ADD.to_owned()), "a saved entry");
+        assert_eq!(rows[0].value, ConfigValue::Integer(0));
+        assert_eq!(rows[0].default, ConfigValue::from("New trigger"));
+        assert_eq!(rows[1].value, ConfigValue::from(MOVE_UP));
+        let rows = entry_page(&config, kind, Some((Some(1), &entries[1])));
+        assert!(!keys(&rows).contains(&"#field:color".to_owned()), "notify");
+        // A draft: no order or remove, the add button last.
+        let draft = kind.empty_values();
+        let rows = entry_page(&config, kind, Some((None, &draft)));
+        let keys2 = keys(&rows);
+        assert_eq!(keys2[0], ENTRY_SELECT);
+        assert_eq!(keys2[1], "#field:regex");
+        assert_eq!(keys2.last().map(String::as_str), Some(ENTRY_ADD));
+        assert_eq!(rows[0].value, ConfigValue::Integer(2), "after the entries");
+        assert_eq!(
+            entry_labels(&config, kind, true).last().map(String::as_str),
+            Some("New trigger")
+        );
+        // No entry at all.
+        let empty = Config::default();
+        let rows = entry_page(&empty, kind, None);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].help.ends_with(kind.empty_text()));
+    }
+
+    #[test]
+    fn a_field_stores_nothing_for_its_default() {
+        let fields = EntryKind::Trigger.fields();
+        let field = |key: &str| fields.iter().find(|f| f.key == key).unwrap();
+        let text = |s: &str| ConfigValue::from(s);
+        assert_eq!(
+            entry_value(field("regex"), &text(" a ")),
+            Some(" a ".into())
+        );
+        assert_eq!(
+            entry_value(field("color"), &text(" red ")),
+            Some("red".into())
+        );
+        assert_eq!(entry_value(field("color"), &text("  ")), None);
+        assert_eq!(entry_value(field("action"), &text("highlight")), None);
+        assert_eq!(
+            entry_value(field("action"), &text("notify")),
+            Some("notify".into())
+        );
+        let switch = fields
+            .iter()
+            .find(|f| f.kind == EntryFieldKind::Bool)
+            .unwrap();
+        assert_eq!(
+            entry_value(switch, &ConfigValue::Bool(true)),
+            Some("true".into())
+        );
+        assert_eq!(entry_value(switch, &ConfigValue::Bool(false)), None);
+        let mut values = EntryKind::Trigger.empty_values();
+        let color = fields.iter().position(|f| f.key == "color").unwrap();
+        values[color] = Some("red".into());
+        values[1] = Some("notify".into());
+        hide_unused(EntryKind::Trigger, &mut values);
+        assert_eq!(values[color], None, "the colour matters for highlight only");
+    }
+
+    #[test]
+    fn a_shortcut_row_changes_adds_and_removes_each_shortcut() {
+        let config = Config::default();
+        let infos = config.shortcuts(Platform::Windows);
+        let info = infos.iter().find(|i| i.id == "new_tab").unwrap();
+        let rows = shortcut_rows(std::slice::from_ref(info));
+        assert_eq!(rows[0].key, "#shortcut:new_tab");
+        assert_eq!(shortcut_label(&rows[0]), "Ctrl+Shift+T");
+        assert_eq!(shortcut_titles(&infos[..0]).len(), 0);
+        let choices: Vec<ShortcutChoice> =
+            shortcut_choices(info).into_iter().map(|c| c.0).collect();
+        assert_eq!(
+            choices,
+            [
+                ShortcutChoice::Change(info.chords[0]),
+                ShortcutChoice::Remove(info.chords[0]),
+                ShortcutChoice::Add
+            ],
+            "nothing to revert"
+        );
+        let mut changed = info.clone();
+        changed.chords.push("ctrl+alt+n".parse().unwrap());
+        let labels: Vec<String> = shortcut_choices(&changed)
+            .into_iter()
+            .map(|c| c.1)
+            .collect();
+        assert_eq!(labels.last().unwrap(), "Revert to the default");
+        assert!(
+            labels.contains(&"Remove Ctrl+Alt+N".to_owned()),
+            "{labels:?}"
+        );
+        assert!(shortcut_rows(&[changed])[0].help.contains("Changed"));
+        let mut none = info.clone();
+        none.chords.clear();
+        assert_eq!(shortcut_label(&shortcut_rows(&[none.clone()])[0]), "Off");
+        assert_eq!(shortcut_choices(&none)[0].1, "Set a shortcut\u{2026}");
     }
 }

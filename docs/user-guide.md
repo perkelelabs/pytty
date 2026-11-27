@@ -68,7 +68,10 @@ Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboar
 tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
 a shortcut with a key press, shows the GNOME shortcuts that use the same keys and can
 remove them from GNOME. The plus button of a row adds another shortcut to the action, and
-the cross at a shortcut removes it. Or change any shortcut in `[keybindings]`:
+the cross at a shortcut removes it. On Windows, Settings > Keyboard Shortcuts has a button
+for each action: it opens a menu to change or remove each shortcut, add another one (the
+button records the next key press), or revert to the default. Or change any shortcut in
+`[keybindings]`:
 
 ```toml
 [keybindings]
@@ -176,8 +179,8 @@ macOS below):
 On Windows, Settings > Profiles edits one profile at a time: select it in "Profile", or
 click "New profile". Type in "Name" to rename it; "Delete…" asks first. An empty field, a
 checkbox in its third state and "Not set" in a scheme list mean that the profile does not
-set the setting. Duplicate, the environment variables and the automatic switching rules of
-a profile are in the config file on Windows.
+set the setting. "Environment" is a box with one `NAME=value` on each line. Duplicate and
+the automatic switching rules of a profile are in the config file on Windows.
 
 On macOS, Settings > Profiles has a picker of the profiles with "New Profile…",
 "Rename…", "Duplicate…" and "Delete…", and the settings of the selected profile. "Reset"
@@ -294,8 +297,9 @@ and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
-Preferences > Link Rules (Add Link Rule: a name, a regular expression and the address
-to open, where `$0` is the match), or in the file with `[[links.rules]]`. The first rule that
+Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a
+regular expression and the address to open, where `$0` is the match), or in the file with
+`[[links.rules]]`. The first rule that
 matches wins, so move a rule up to put it before another:
 
 ```toml
@@ -398,8 +402,11 @@ Triggers match a regular expression against the output and act on it: highlight 
 match, post a notification, send text, set a user variable or mark the line, optionally only
 in one profile. On Linux, Preferences > Triggers adds, changes, reorders and removes them (a
 form with the regular expression, the action and the fields of the action; Save writes the
-file with your comments kept, and a mistake in the regular expression shows at once). In the
-file they are `[[triggers]]`:
+file with your comments kept, and a mistake in the regular expression shows at once). On
+Windows, Settings > Triggers does the same: pick a trigger in the list or click "New
+trigger", fill in the form (a change is written when you leave the field, "Add trigger"
+writes a new one, "Move up" and "Move down" reorder, "Remove…" asks first). In the file they
+are `[[triggers]]`:
 
 ```toml
 [[triggers]]
