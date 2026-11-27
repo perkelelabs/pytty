@@ -64,10 +64,21 @@ use osc::{OscSniffer, Sniffed};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// An error of the engine. Opaque: only its text is part of this API.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct EngineError(libghostty_vt::Error);
+
+impl From<libghostty_vt::Error> for Error {
+    fn from(err: libghostty_vt::Error) -> Self {
+        Self::Engine(EngineError(err))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("terminal engine error: {0}")]
-    Engine(#[from] libghostty_vt::Error),
+    Engine(EngineError),
     /// The pasted text could run commands (a newline outside bracketed paste, or the
     /// bracketed-paste terminator). Confirm with the user, then paste with `allow_unsafe`.
     #[error("paste could run commands and needs confirmation")]
@@ -1346,7 +1357,7 @@ impl Vt {
     ) -> Result<()> {
         let at = |p: ScreenPoint| {
             text::point(&self.term, p.col.min(self.size.cols - 1), p.row)
-                .ok_or(Error::Engine(libghostty_vt::Error::InvalidValue))
+                .ok_or(Error::from(libghostty_vt::Error::InvalidValue))
         };
         let (start, end) = (at(start)?, at(end)?);
         let selection = Selection::new(self.term.grid_ref(start)?, self.term.grid_ref(end)?, block);
