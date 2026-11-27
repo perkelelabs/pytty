@@ -68,7 +68,10 @@ Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboar
 tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
 a shortcut with a key press, shows the GNOME shortcuts that use the same keys and can
 remove them from GNOME. The plus button of a row adds another shortcut to the action, and
-the cross at a shortcut removes it. On Windows, Settings > Keyboard Shortcuts has a button
+the cross at a shortcut removes it. On macOS, Settings > Keyboard Shortcuts (`⌘/`) lists every
+action with all its shortcuts: "Add Shortcut" records one more (the last one added is shown
+in the menus), the cross at a shortcut removes it, and "Revert" brings the defaults back. A
+shortcut that another action has moves here after a question. On Windows, Settings > Keyboard Shortcuts has a button
 for each action: it opens a menu to change or remove each shortcut, add another one (the
 button records the next key press), or revert to the default. Or change any shortcut in
 `[keybindings]`:
@@ -184,8 +187,9 @@ the automatic switching rules of a profile are in the config file on Windows.
 
 On macOS, Settings > Profiles has a picker of the profiles with "New Profile…",
 "Rename…", "Duplicate…" and "Delete…", and the settings of the selected profile. "Reset"
-removes a setting from the profile. The environment variables and the automatic
-switching rules of a profile are in the config file on macOS.
+removes a setting from the profile. The environment variables of a profile have rows ("Add
+Variable", `NAME=value`); "Automatic Switching" adds rules (host, user, directory, program) that
+switch a pane to the profile by itself.
 
 A profile is used in these places:
 
@@ -298,7 +302,8 @@ and Settings tells why. A command without `{path}` gets the path at the end, so
 
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
 Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a
-regular expression and the address to open, where `$0` is the match), or in the file with
+regular expression and the address to open, where `$0` is the match), on macOS in Settings >
+Link Rules (the same list as Triggers), or in the file with
 `[[links.rules]]`. The first rule that
 matches wins, so move a rule up to put it before another:
 
@@ -405,7 +410,9 @@ form with the regular expression, the action and the fields of the action; Save 
 file with your comments kept, and a mistake in the regular expression shows at once). On
 Windows, Settings > Triggers does the same: pick a trigger in the list or click "New
 trigger", fill in the form (a change is written when you leave the field, "Add trigger"
-writes a new one, "Move up" and "Move down" reorder, "Remove…" asks first). In the file they
+writes a new one, "Move up" and "Move down" reorder, "Remove…" asks first). On macOS,
+Settings > Triggers lists them with Move Up, Move Down, Edit (a sheet with the form; Save
+is off while the core finds a problem) and Remove (asks first). In the file they
 are `[[triggers]]`:
 
 ```toml

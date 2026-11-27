@@ -223,7 +223,12 @@ config. The Swift side mirrors it and does platform work only:
   by the core (`kukka_list_item_title`: "Path to command", "Argument 1"), with a Remove
   button each and an add button that says what it adds (`kukka_list_add_label`); the items
   come from `kukka_list_items`, and the list is written when a field is submitted or an item is
-  removed, as `kukka_list_value` says (trimmed, `[]` when the default has items). Colour lists and tables get "Edit in Config File". A
+  removed, as `kukka_list_value` says (trimmed, `[]` when the default has items). An environment option (`terminal.env`, the `env`
+  of a profile) has a row per variable (`EnvironmentRow.swift`, `NAME=value`, written when
+  a field is submitted or a row removed) through `kukka_table_items` and `kukka_table_literal`;
+  a row has its own title ("Variable 1"), because rows with one title are one element in the
+  accessibility tree. A colour list or table that no page edits shows only its label (colours
+  come from schemes). A
   profile option (`default_profile` on General, `hotkey.profile`) is a picker of the core's
   choices: "None", the profiles of the file, and a name that no profile has as
   "(Missing)", which writes nothing. Below it the core's note (when there is no profile or
@@ -241,8 +246,20 @@ config. The Swift side mirrors it and does platform work only:
   the colours that the file sets (value not the default), each with a "Remove" button that
   writes the empty literal through `kukka_app_set_config`. The section is absent when the file
   sets none.
-  The command of a profile has the list rows; its environment and its `when` rules are
-  edited in the config file on macOS. Every change goes
+  The command and the environment of a profile have rows; its `when` rules are an
+  "Automatic Switching" section (`ProfileRulesSection` in `ProfilesView.swift`: a rule is a
+  host, user, directory and program field, written through `kukka_app_set_profile_rules`
+  when a field is submitted or a rule removed; a rule with no field is not written; each rule
+  has its own field titles, "Rule 1 host").
+  The last three tabs are Triggers and Link Rules (`EntriesView.swift`: rows from
+  `kukka_app_entries` with Move Up, Move Down, Edit and Remove; Remove asks with an
+  `NSAlert` sheet; a sheet edits an entry with a control per `kukka_entry_fields` field, the
+  profile picker says `empty_label`, a field hidden by `only_when` is passed as NULL, the
+  problems come from `kukka_app_check_entry` at each change and Save is off while there is
+  one) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
+  shortcuts of an action, a Remove button each, an "Add Shortcut" recorder that asks before it
+  takes a shortcut from another action (`kukka_app_shortcut_owner`), "Revert"). It replaces the
+  read-only shortcuts window: `show_shortcuts` opens this tab. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
@@ -369,8 +386,8 @@ config. The Swift side mirrors it and does platform work only:
   tabs never dim, and window focus does not matter. Recomputed after every event batch, so
   layout changes and config reloads apply at once, without redrawing frames.
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
-  (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts window
-  (`show_shortcuts`: every action with the shortcut bound now, searchable), Find in All
+  (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts tab of Settings
+  (`show_shortcuts`: every action with all its shortcuts, searchable, editable), Find in All
   Panes, the command palette, or toggles the hotkey window. The menu shows the core's
   shortcuts for all of them; nothing is overridden natively.
 - **Command palette** (`CommandPaletteController.swift`, `command_palette`, cmd+shift+p): a
@@ -550,6 +567,14 @@ checks the config problems: three problems in the banner of the windows and the 
 the fix button and its confirmation, a syntax error, Reset of a skipped value and the
 Problems page. Its configs that open the hotkey panel set `[hotkey] shortcut` (the default
 is empty, issue 11).
+
+`scripts/checks-editors.sh` (also the end of `checks.sh`; `vm.sh checks editors` runs only it)
+checks the editors of issue 13: a trigger and a link rule added (with the core's problem text
+and Save off for a broken regex), moved, changed and removed (the question's Cancel keeps it),
+a second and a third shortcut (`record:` on the Keyboard Shortcuts tab) and the removal of
+one, environment variables on Terminal and on a profile, and the automatic switching rules of a
+profile. In a sheet "Save" is the last
+button; the buttons of an `NSAlert` are in screen order (Cancel first).
 
 `scripts/checks-round2.sh` (the end of `checks.sh`; `vm.sh checks round2` runs only it) checks
 the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
