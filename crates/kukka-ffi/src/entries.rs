@@ -52,6 +52,9 @@ pub struct KukkaEntryField {
     pub only_when_field: *const c_char,
     pub only_when_values: *const *const c_char,
     pub only_when_count: usize,
+    /// What a field without a value says in its picker (a profile field: "All profiles");
+    /// empty for the other fields. Added last.
+    pub empty_label: *const c_char,
 }
 
 /// One entry. Strings valid during the callback.
@@ -139,6 +142,7 @@ pub unsafe extern "C" fn kukka_entry_fields(
             c_string(field.title),
             c_string(field.help),
             c_string(field.default),
+            c_string(field.empty_label),
         ];
         let (only_field, only_values) = match field.only_when {
             Some((key, values)) => (
@@ -166,6 +170,7 @@ pub unsafe extern "C" fn kukka_entry_fields(
             only_when_field: only_field.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             only_when_values: only_pointers.as_ptr(),
             only_when_count: only_pointers.len(),
+            empty_label: strings[4].as_ptr(),
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };

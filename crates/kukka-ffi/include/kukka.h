@@ -646,6 +646,11 @@ typedef struct {
   const char *only_when_field;
   const char *const *only_when_values;
   size_t only_when_count;
+  /**
+   * What a field without a value says in its picker (a profile field: "All profiles");
+   * empty for the other fields. Added last.
+   */
+  const char *empty_label;
 } KukkaEntryField;
 
 typedef void (*KukkaEntryFieldCallback)(void *userdata, const KukkaEntryField *field);
@@ -2094,6 +2099,26 @@ void kukka_list_items(const char *literal, KukkaListItemCallback callback, void 
  * or a valid string.
  */
 char *kukka_list_value(const char *const *items, size_t count, const char *default_value);
+
+/**
+ * Calls `callback` with the name and the value of each variable of `literal`, a table of
+ * strings as a TOML literal, as `KukkaConfigOption` gives values of the `ENVIRONMENT` kind
+ * (`{ EDITOR = "vim" }`); both valid during the call. Nothing for another value.
+ *
+ * # Safety
+ * `literal` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_table_items(const char *literal, KukkaTextPairCallback callback, void *userdata);
+
+/**
+ * The TOML literal of a table of strings with `count` `names` and `values`, for
+ * `kukka_app_set_config`: `{ EDITOR = "vim" }` (owned, `kukka_string_free`). Empty for no
+ * variable, which removes the key.
+ *
+ * # Safety
+ * `names` and `values` point to `count` valid strings.
+ */
+char *kukka_table_literal(const char *const *names, const char *const *values, size_t count);
 
 /**
  * Calls `callback` for each config problem, in the order of the banner, for the problem

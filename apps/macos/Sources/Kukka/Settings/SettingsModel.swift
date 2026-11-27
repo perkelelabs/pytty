@@ -33,6 +33,12 @@ final class SettingsModel {
     /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
     private(set) var colorOverrides: [ConfigOption] = []
     private(set) var profileColorOverrides: [ConfigOption] = []
+    /// The triggers and the link rules of the config, for their pages.
+    private(set) var entries: [EntryKind: [EntryInfo]] = [:]
+    /// Every action with its shortcuts, for the Keyboard Shortcuts page.
+    private(set) var shortcuts: [ShortcutInfo] = []
+    /// The names of the profiles for the profile field of an entry.
+    var profileNames: [String] { profiles.map(\.name) }
     /// Shows the Profiles page; the window sets it. The rows that name a profile send the
     /// user there.
     @ObservationIgnored var showProfiles: () -> Void = {}
@@ -41,11 +47,13 @@ final class SettingsModel {
     /// Called after each `reload` (the window adds and removes the Problems page).
     @ObservationIgnored var onReload: () -> Void = {}
 
+    /// The Settings window: the sheets and the questions of the pages are its.
+    @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private let core: Core
 
-    /// Sections edited in the file only (key bindings); the colour override sections are
-    /// hidden by the core's rule (`ConfigOption.isColorOverride`), and the Profiles page edits
-    /// profiles. The top-level section ("", "General") is shown:
+    /// Sections with a page of their own: the Profiles page edits profiles, the Keyboard
+    /// Shortcuts page `[keybindings]`. The colour override sections are hidden by the core's
+    /// rule (`ConfigOption.isColorOverride`). The top-level section ("", "General") is shown:
     /// `default_profile` picks a profile.
     static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
 
@@ -75,6 +83,8 @@ final class SettingsModel {
         }
         loadProfileOptions()
         problems = core.configProblems()
+        for kind in [EntryKind.trigger, .linkRule] { entries[kind] = core.entries(kind) }
+        shortcuts = core.shortcuts()
         onReload()
     }
 
@@ -117,6 +127,36 @@ final class SettingsModel {
 
     func option(_ key: String) -> ConfigOption? {
         sections.lazy.flatMap(\.options).first { $0.key == key } ?? profileOptions.first { $0.key == key }
+    }
+
+    // MARK: Triggers, link rules, shortcuts
+
+    func checkEntry(_ kind: EntryKind, _ values: [String?]) -> [EntryProblem] { core.checkEntry(kind, values) }
+    func entrySummary(_ kind: EntryKind, _ values: [String?]) -> (title: String, subtitle: String) {
+        core.entrySummary(kind, values)
+    }
+
+    /// These return the error message on failure.
+    func addEntry(_ kind: EntryKind, _ values: [String?]) -> String? { entryEdit(core.addEntry(kind, values)) }
+    func setEntry(_ kind: EntryKind, _ index: Int, _ values: [String?]) -> String? {
+        entryEdit(core.setEntry(kind, index, values))
+    }
+    func deleteEntry(_ kind: EntryKind, _ index: Int) -> String? { entryEdit(core.deleteEntry(kind, index)) }
+    func moveEntry(_ kind: EntryKind, from: Int, to: Int) -> String? {
+        entryEdit(core.moveEntry(kind, from: from, to: to))
+    }
+    func addShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.addShortcut(action, chord)) }
+    func removeShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.removeShortcut(action, chord)) }
+    func revertShortcut(_ action: String) -> String? { entryEdit(core.revertShortcut(action)) }
+    /// The title of the action that has `chord` now, nil when none.
+    func shortcutOwner(_ chord: String) -> (action: String, title: String)? {
+        guard let action = core.shortcutOwner(chord) else { return nil }
+        return (action, shortcuts.first { $0.action == action }?.title ?? action)
+    }
+
+    private func entryEdit(_ error: String?) -> String? {
+        reload()
+        return error
     }
 
     // MARK: Profiles

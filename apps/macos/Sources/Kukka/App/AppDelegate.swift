@@ -153,7 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @IBAction func showSettings(_ sender: Any?) { settings.show() }
 
-    private lazy var shortcuts = ShortcutsWindowController(core: core)
     private(set) lazy var palette = CommandPaletteController(core: core)
     private(set) lazy var iTerm2Import = ITerm2ImportWindowController(core: core)
 
@@ -161,7 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func show(_ ui: KukkaUi) {
         switch ui {
         case KUKKA_UI_PREFERENCES: settings.show()
-        case KUKKA_UI_SHORTCUTS: shortcuts.show(core: core)
+        case KUKKA_UI_SHORTCUTS:
+            settings.show()
+            settings.select(section: SettingsWindowController.shortcutsTab)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)

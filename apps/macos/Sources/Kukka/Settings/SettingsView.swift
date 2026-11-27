@@ -151,11 +151,11 @@ struct OptionRow: View {
             ProfileRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_TEXT_LIST:
             ListRow(model: model, option: option) { label }
+        case KUKKA_OPTION_KIND_ENVIRONMENT:
+            EnvironmentRow(model: model, option: option) { label }
         default:
-            // Colour lists and tables: edited in the file.
-            LabeledContent {
-                Button("Edit in Config File") { model.openConfigFile() }
-            } label: { label }
+            // Colour lists and tables: no page edits them (the colours come from the schemes).
+            label
         }
     }
 }

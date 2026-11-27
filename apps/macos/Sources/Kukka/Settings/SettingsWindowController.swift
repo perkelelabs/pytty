@@ -2,13 +2,17 @@ import AppKit
 import SwiftUI
 
 /// The Settings window: a native toolbar-style tab per config section, each a SwiftUI form
-/// built from the core's schema, and the Profiles page after Terminal.
+/// built from the core's schema, the Profiles page after Terminal, and the Triggers, Link Rules and Keyboard Shortcuts pages last.
 final class SettingsWindowController: NSWindowController {
     let model: SettingsModel
     private let tabs = SettingsTabs()
 
     /// The identifier of the Profiles tab, which has no section of the schema.
     private static let profilesTab = "profiles"
+    /// The pages of the lists and the shortcuts, after the sections of the schema.
+    static let triggersTab = "triggers"
+    static let linkRulesTab = "link-rules"
+    static let shortcutsTab = "shortcuts"
     /// The Problems page: first, only while the config has problems.
     static let problemsTab = "problems"
 
@@ -16,6 +20,9 @@ final class SettingsWindowController: NSWindowController {
         "font": "textformat", "window": "macwindow", "terminal": "terminal", "theme": "circle.lefthalf.filled",
         "hotkey": "keyboard", "notifications": "bell", "clipboard": "doc.on.clipboard",
         SettingsWindowController.profilesTab: "person.2",
+        SettingsWindowController.triggersTab: "bolt",
+        SettingsWindowController.linkRulesTab: "link",
+        SettingsWindowController.shortcutsTab: "command",
         SettingsWindowController.problemsTab: "exclamationmark.triangle",
     ]
 
@@ -27,6 +34,7 @@ final class SettingsWindowController: NSWindowController {
         window.toolbarStyle = .preference
         window.isRestorable = false
         super.init(window: window)
+        model.window = window
         model.showProfiles = { [weak self] in self?.select(section: Self.profilesTab) }
         model.showSection = { [weak self] in self?.select(section: $0) }
         model.onReload = { [weak self] in self?.syncProblemsTab() }
@@ -47,6 +55,12 @@ final class SettingsWindowController: NSWindowController {
                 addTab(NSHostingController(rootView: ProfilesView(model: model)), id: Self.profilesTab, title: "Profiles")
             }
         }
+        addTab(NSHostingController(rootView: EntriesView(model: model, kind: .trigger)),
+               id: Self.triggersTab, title: EntryKind.trigger.title)
+        addTab(NSHostingController(rootView: EntriesView(model: model, kind: .linkRule)),
+               id: Self.linkRulesTab, title: EntryKind.linkRule.title)
+        addTab(NSHostingController(rootView: ShortcutsEditorView(model: model)),
+               id: Self.shortcutsTab, title: "Keyboard Shortcuts")
         window?.title = tabs.tabViewItems.first?.label ?? "Settings"
     }
 

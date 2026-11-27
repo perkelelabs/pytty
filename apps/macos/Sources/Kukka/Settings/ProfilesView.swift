@@ -67,7 +67,7 @@ struct ProfilesView: View {
             if model.selectedProfile != nil {
                 Section {
                     HStack {
-                        Text("A setting that this profile does not set uses the general setting. The environment and the automatic switching rules of a profile are edited in the config file.")
+                        Text("A setting that this profile does not set uses the general setting. The automatic switching rules of a profile are edited in the config file.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
