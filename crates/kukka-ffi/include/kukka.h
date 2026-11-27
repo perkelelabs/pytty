@@ -2037,6 +2037,30 @@ bool kukka_app_search(KukkaApp *app,
 KukkaSearchStatus kukka_app_search_status(KukkaApp *app, uint64_t pane);
 
 /**
+ * The find bar shows over the top right corner of `pane` (ADR 0003): it hides what is right
+ * of `left` and above `bottom`, in device pixels from the top left corner of the pane's
+ * surface. Find next and previous then scroll the selected match clear of it where the
+ * scrollback permits. `present` false (the bar closed) clears the cover.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_search_cover(KukkaApp *app,
+                                uint64_t pane,
+                                uint32_t left,
+                                uint32_t bottom,
+                                bool present);
+
+/**
+ * The selected match of `pane` shows under the find bar: the frontend makes the bar
+ * translucent. Check it after a search update, a new query, a new cover and a scroll.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_search_match_covered(KukkaApp *app, uint64_t pane);
+
+/**
  * The window's tabs and split trees, or NULL for an unknown window. Free with
  * `kukka_snapshot_free`.
  *

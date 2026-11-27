@@ -1,4 +1,5 @@
 import AppKit
+import KukkaModel
 
 /// The find bar floating at the top right of a pane, laid out like the system find bars:
 /// search field, case and regex toggles, "3 of 17", previous / next, Done. It only reports
@@ -55,8 +56,9 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
 
         let stack = NSStackView(views: [field, caseButton, regexButton, count, navigation, done])
         stack.orientation = .horizontal
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        stack.spacing = FindBarLayout.spacing
+        let inset = FindBarLayout.inset
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: inset, bottom: 6, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -64,11 +66,25 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            count.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
         ])
+        // Fixed widths: `FindBarLayout` decides which controls fit from them.
+        for (view, control) in controls {
+            view.widthAnchor.constraint(equalToConstant: FindBarLayout.width(of: control)).isActive = true
+        }
+        let fieldMin = field.widthAnchor.constraint(greaterThanOrEqualToConstant: FindBarLayout.fieldMin)
+        fieldMin.priority = .defaultHigh
+        fieldMin.isActive = true
         setAccessibilityRole(.group)
         setAccessibilityLabel("Find")
+    }
+
+    var controls: [(NSView, FindBarLayout.Control)] {
+        [(caseButton, .matchCase), (regexButton, .regex), (count, .count), (navigation, .navigation), (done, .close)]
+    }
+
+    /// Hides the controls that do not fit a bar of the width that `FindBarLayout` gave.
+    func show(controls shown: Set<FindBarLayout.Control>) {
+        for (view, control) in controls { view.isHidden = !shown.contains(control) }
     }
 
     @available(*, unavailable)

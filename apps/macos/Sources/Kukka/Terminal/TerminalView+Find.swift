@@ -1,4 +1,6 @@
 import AppKit
+import KukkaCore
+import KukkaModel
 
 // The find bar of a pane. The core searches the screen and scrollback, highlights every
 // match in the frames, and moves the selected match (find_next / find_previous).
@@ -19,6 +21,8 @@ extension TerminalView {
     func closeFindBar() {
         guard let bar = findBar, !bar.isHidden else { return }
         bar.isHidden = true
+        bar.alphaValue = 1
+        kukka_app_set_search_cover(core.handle, pane.raw, 0, 0, false)
         _ = core.search(pane, pattern: "", regex: false, caseSensitive: nil)
         window?.makeFirstResponder(self)
     }
@@ -39,13 +43,26 @@ extension TerminalView {
     func findStatusChanged(total: Int, selected: Int?) {
         guard let bar = findBar, !bar.isHidden, !bar.hasError else { return }
         bar.show(status: SearchStatus(total: total, selected: selected))
+        updateFindTranslucency()
     }
 
     /// New output while the bar is open: the core searched it as it came; refresh the count.
     func refreshFindStatus() {
         guard let bar = findBar, !bar.isHidden, !bar.pattern.isEmpty, !bar.hasError else { return }
         bar.show(status: core.searchStatus(pane))
+        updateFindTranslucency()
     }
+
+    /// The bar is translucent while the selected match shows under it, where the scrollback
+    /// did not permit to scroll the match clear (ADR 0003). Called after a search update, a
+    /// new query, a placement and a scroll by the user.
+    func updateFindTranslucency() {
+        guard let bar = findBar, !bar.isHidden else { return }
+        let covered = kukka_app_search_match_covered(core.handle, pane.raw)
+        bar.alphaValue = covered ? Self.coveredFindAlpha : 1
+    }
+
+    private static let coveredFindAlpha: CGFloat = 0.35
 
     private func makeFindBar() -> FindBar {
         let bar = FindBar()
@@ -63,11 +80,17 @@ extension TerminalView {
         return bar
     }
 
-    private func positionFindBar() {
-        guard let bar = findBar else { return }
-        let size = bar.fittingSize
-        let width = min(max(size.width, 360), bounds.width - 16)
-        bar.frame = NSRect(x: bounds.maxX - width - 8, y: 8, width: width, height: size.height)
+    /// Sizes the bar for the pane (at each resize), hides the controls that do not fit and
+    /// gives the core the area that the bar covers.
+    func positionFindBar() {
+        guard let bar = findBar, !bar.isHidden else { return }
+        let (width, shown) = FindBarLayout.compute(paneWidth: bounds.width)
+        let margin = FindBarLayout.margin
+        bar.show(controls: shown)
+        bar.frame = NSRect(x: bounds.maxX - width - margin, y: margin, width: width, height: FindBarLayout.height)
+        let cover = FindBarLayout.cover(bar: bar.frame, scale: scale)
+        kukka_app_set_search_cover(core.handle, pane.raw, cover.left, cover.bottom, true)
+        updateFindTranslucency()
     }
 
     private func runSearch() {
@@ -76,5 +99,6 @@ extension TerminalView {
         case .success(let status): bar.show(status: status)
         case .failure(let error): bar.show(status: nil, error: error.message)
         }
+        updateFindTranslucency()
     }
 }

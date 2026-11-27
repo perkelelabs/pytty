@@ -94,6 +94,7 @@ extension TerminalView {
         guard dy != 0 else { return }
         let lines = event.hasPreciseScrollingDeltas ? dy / (Double(metrics?.cell_height ?? 34) / scale) : dy
         kukka_app_scroll(core.handle, pane.raw, -lines)
+        updateFindTranslucency()
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
