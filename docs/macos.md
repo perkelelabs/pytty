@@ -199,6 +199,16 @@ config. The Swift side mirrors it and does platform work only:
   (wraparound, scroll into view, `SEARCH_UPDATED`); Escape and Done close it and clear the
   highlights. New output refreshes the count (`kukka_app_search_status`). cmd+e (Use
   Selection for Find) searches the selection and puts it on the system find pasteboard.
+  The bar is an overlay of its pane (ADR 0003): it never changes the grid size. At each
+  resize of the pane `FindBarLayout` (`KukkaModel`, the rule of
+  `apps/windows/src/find_layout.rs` in points, with tests) sets its width, never more than
+  the pane less 8 pt on each side, and hides controls while the field would get less than
+  100 pt: Match Case, Regular Expression, the count, previous / next, Done. The bar gives the
+  core the area that it covers, in device pixels (`kukka_app_set_search_cover`; cleared when
+  the bar closes), so Find Next / Previous scroll a match clear of it where the scrollback
+  permits. While `kukka_app_search_match_covered` is true (a first screen, the alternate
+  screen) the bar has `alphaValue` 0.35; it is checked after a search update, a new query,
+  each placement and a scroll by the user.
 - **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
   config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
   Notifications, Clipboard; `colors`, `dark_colors` and `light_colors` have no tab: the rule is
@@ -496,7 +506,7 @@ tabs next to the native tab order), `notifications:<txt>` (what would have been 
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
-`find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
+`find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the

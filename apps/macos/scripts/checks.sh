@@ -600,6 +600,60 @@ grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctr
 grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
 echo "checks: shortcut recorder ok"
 
+# The find bar is an overlay that the core knows about (ADR 0003). On a first screen without
+# scrollback a match under the bar cannot scroll clear: the bar turns translucent (0.35).
+# The match sits in the right half, under the bar; `need%s le` keeps the typed command
+# line from matching.
+"$here/smoke.sh" - <<STEPS
+wait:1
+type:printf "%*sneed%s\\n" \$((COLUMNS-8)) '' le
+enter
+wait:0.5
+find:needle
+wait:0.8
+core:find_next
+wait:0.8
+findbar:$tmp/find-first.txt
+quit
+STEPS
+grep -qx 'alpha 0.35' "$tmp/find-first.txt" && grep -qx 'covered true' "$tmp/find-first.txt" \
+  || fail "a match under the bar on the first screen did not make it translucent: $(cat "$tmp/find-first.txt")"
+echo "checks: find bar translucent over a match on the first screen ok"
+
+# With scrollback the core scrolls a match under the bar clear of it: the bar stays opaque.
+"$here/smoke.sh" - <<STEPS
+wait:1
+type:for i in \$(seq 300); do printf "%*sneed%s\\n" \$((COLUMNS-8)) '' le; done
+enter
+wait:2
+find:needle
+wait:0.5
+core:find_next
+wait:0.5
+core:find_next
+wait:0.5
+core:find_next
+wait:0.8
+findbar:$tmp/find-scroll.txt
+quit
+STEPS
+grep -qx 'alpha 1.0' "$tmp/find-scroll.txt" && grep -qx 'covered false' "$tmp/find-scroll.txt" \
+  || fail "a match under the bar with scrollback was not scrolled clear: $(cat "$tmp/find-scroll.txt")"
+echo "checks: find bar match scrolls clear ok"
+
+# A narrow pane gets a narrower bar that hides Match Case and Regular Expression first.
+"$here/smoke.sh" - <<STEPS
+wait:1
+find:x
+resize:360x300
+wait:1
+findbar:$tmp/find-narrow.txt
+quit
+STEPS
+grep -q '^controls count,navigation,close$' "$tmp/find-narrow.txt" \
+  || fail "a narrow pane did not drop Match Case and Regular Expression: $(cat "$tmp/find-narrow.txt")"
+echo "checks: find bar narrow layout ok"
+
 # The checks of the settings round 2 (issue 8).
 source "$here/checks-round2.sh"
 

@@ -276,6 +276,20 @@ enum DebugAutomation {
             view.showFindBar()
             view.findBar?.setOptions(regex: verb == "findregex", caseSensitive: false)
             view.findBar?.pattern = arg
+        case "findbar":
+            // The focused pane's find bar: its frame in the pane (points), its opacity, the
+            // controls that show and whether the core says the match is under it.
+            guard let view = focusedView else { break }
+            var out = "pane \(view.bounds.width)x\(view.bounds.height)\n"
+            if let bar = view.findBar, !bar.isHidden {
+                let shown = bar.controls.filter { !$0.0.isHidden }.map { "\($0.1)" }.joined(separator: ",")
+                out += "bar \(bar.frame.minX),\(bar.frame.minY) \(bar.frame.width)x\(bar.frame.height)\n"
+                out += "alpha \(bar.alphaValue)\ncontrols \(shown)\n"
+                out += "covered \(kukka_app_search_match_covered(windows.core.handle, view.pane.raw))\n"
+            } else {
+                out += "closed\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "settings":
             let settings = AppDelegate.shared.settingsWindow
             if arg == "close" {
