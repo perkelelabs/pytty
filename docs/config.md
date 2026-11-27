@@ -424,7 +424,7 @@ before its defaults. To give an action more than one shortcut, add more entries.
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
 replaces only the shortcut that the action shows: it writes `"<shortcut>" = "<action>"`
 at the end of the table, and `"unbind"` when the old shortcut is a default. The other
-shortcuts of the action stay. "Add another shortcut" writes the entry at the end of the table
+shortcuts of the action stay. Adding another shortcut writes the entry at the end of the table
 and keeps all shortcuts of the action, so the added one is the one that menus show; removing
 one shortcut removes its entries, and writes `"unbind"` when it is a default. A shortcut that
 another action has moves to the action. Revert removes the entries of the action, so all its
