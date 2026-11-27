@@ -200,8 +200,9 @@ config. The Swift side mirrors it and does platform work only:
   highlights. New output refreshes the count (`kukka_app_search_status`). cmd+e (Use
   Selection for Find) searches the selection and puts it on the system find pasteboard.
 - **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
-  config section (General, Font, Window, Terminal, Profiles, Theme, Colors, Hotkey Window,
-  Notifications, Clipboard), each a grouped SwiftUI form generated from the core's schema
+  config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
+  Notifications, Clipboard; `colors`, `dark_colors` and `light_colors` have no tab: the rule is
+  `ConfigOption.isColorOverride`, from `kukka_config_is_color_override_section`), each a grouped SwiftUI form generated from the core's schema
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value, note,
   missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
   (choices, colour schemes filtered by light/dark, monospaced font families, profiles),
@@ -223,6 +224,12 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_profile_delete_text`). Then the fields of the selected profile
   (`kukka_app_profile_options`) by group, each with the row of its kind (`OptionRow`) and
   "Reset" when the profile sets it; an empty text field shows "Not set: <general value>".
+  The colours of the three override sections are no rows. The Theme tab, and the Profiles tab
+  for the `colors` of the profile, end with a "Colors Set in config.toml" section
+  (`ColorOverridesSection`, from `SettingsModel.colorOverrides` and `profileColorOverrides`):
+  the colours that the file sets (value not the default), each with a "Remove" button that
+  writes the empty literal through `kukka_app_set_config`. The section is absent when the file
+  sets none.
   The command of a profile has the list rows; its environment and its `when` rules are
   edited in the config file on macOS. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected

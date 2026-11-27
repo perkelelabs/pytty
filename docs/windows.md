@@ -299,6 +299,14 @@ the profiles (also in the file) builds the page again; the rebuild is posted
 Not on Windows yet: Duplicate, the automatic switching rules (`when`) and the environment
 variables of a profile (both "Edit in config file" or the file only).
 
+The sections `colors`, `dark_colors` and `light_colors` are no pages (`settings_model::sections`
+drops the options of `config::is_color_override_section`; the Profiles page drops the `colors` of
+the profile). When the config sets colours there, the Theme page (and the Profiles page, for the
+colours of the profile) ends with one card for each, titled with the colour and its section, with
+a "Remove" button (`settings_model::color_rows`, key `#color:<option key>`) that calls
+`set_config(key, Unset)` and builds the page again. The list is built when the page is shown, so
+a change of the file is seen at the next visit of the page.
+
 The Problems page (`settings_model::problem_cards`, unit-tested) is first in the navigation
 list, as "Problems (N)", only while the config has problems (`Workspace::config_problems`);
 the window opens on the first other page, and "Show Problems" of the banner opens it. A card

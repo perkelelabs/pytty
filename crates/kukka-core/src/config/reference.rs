@@ -281,6 +281,14 @@ file stay.
 
 ## Colour schemes and appearance
 
+A user changes colours through colour schemes, so no settings window has a page for
+`[colors]`, `[dark_colors]` and `[light_colors]` (nor for the `colors` of a profile). The
+rule is in the core: `config::is_color_override_section(section)` (C ABI
+`kukka_config_is_color_override_section`); the three sections stay in the file. A colour
+that the file sets wins over the scheme, so each settings window lists the colours that the
+file sets (an option of these sections whose value is not its default) with a Remove button,
+which calls `set_config(key, Unset)`.
+
 Colours are layered: the scheme for the current appearance (`theme.dark` or
 `theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
 profile's `colors`. With `theme.appearance = \"system\"` the terminal follows the OS

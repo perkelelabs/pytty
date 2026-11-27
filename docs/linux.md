@@ -248,7 +248,8 @@ page scrolls to its header, so its items can be below the visible part.
   (`Config::appearance_theme`, so the colours of `config.toml` are included) is at the top,
   then `[theme]`, `[font]`, `[window]`. Colours are chosen through schemes: duplicate a
   scheme or add a new one on the Color Schemes page, then edit it. The window has no rows
-  for `[colors]`, `[dark_colors]` and `[light_colors]`, also not on "Other" or in search.
+  for `[colors]`, `[dark_colors]` and `[light_colors]` (the rule is `config::is_color_override_section`
+of the core), also not on "Other" or in search.
   If the config sets options of these sections (for example a config that an earlier
   window wrote), one row below the sample names them (for example `colors.foreground`) and
   tells that they replace the colours of the schemes in use. The row starts with a warning

@@ -241,7 +241,9 @@ colours of a profile (`colors = { ... }`), a row of the page names them and remo
 switches live; `"dark"` or `"light"` forces one. `theme.dark` and `theme.light` name the
 colour schemes: one of the built-in ones (listed in config.md), a `.toml` file in
 `themes/` next to the config, or an iTerm2 `.itermcolors` file dropped there. `[colors]`,
-`[dark_colors]` and `[light_colors]` adjust single colours on top.
+`[dark_colors]` and `[light_colors]` adjust single colours on top. The settings window has
+no page for them: it lists the colours that the file sets, with a Remove button each, because
+such a colour wins over the colour scheme that you choose.
 
 ## Shell integration
 

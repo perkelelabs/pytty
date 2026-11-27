@@ -1141,6 +1141,10 @@ messages for a person who does not know TOML (``unknown setting `size` in [hotke
 ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
 to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
 value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
+`config::is_color_override_section(section)` tells whether an option's `section` is
+`colors`, `dark_colors` or `light_colors` (also for the `colors` of a profile); a settings
+window shows no page of them and lists only the options that the file sets (C ABI
+`kukka_config_is_color_override_section`).
 `ConfigFile::set` and the other writes work while the file has skipped entries and keep them
 as written; a new value or a reset of an option replaces the skipped entries in it. The
 importers refuse a result with a skipped entry that the file did not have before.
