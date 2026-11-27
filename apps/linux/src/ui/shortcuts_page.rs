@@ -1,7 +1,9 @@
 //! Keyboard Shortcuts page of the preferences window: every core action with its shortcuts,
 //! the GNOME shortcuts that take them first, and a Revert button when the config changes
-//! them. A click on a row records a new shortcut (`capture`). The rules for the file are
-//! the core's (`Workspace::set_shortcut`, `revert_shortcut`, `shortcut_owner`); GNOME's
+//! them. A click on a row records a new shortcut for the one that the row shows first; the
+//! plus button of a row records another one, and the cross at a shortcut removes it
+//! (`capture`). The rules for the file are the core's (`Workspace::set_shortcut`,
+//! `add_shortcut`, `remove_shortcut`, `revert_shortcut`, `shortcut_owner`); GNOME's
 //! shortcuts come from `gnome_keys`. The Hotkey Window page records `hotkey.shortcut` with
 //! the same row and dialog ([`ShortcutsPage::hotkey_row`]).
 
@@ -73,6 +75,10 @@ struct Row {
     /// One box of keycaps per shortcut; they wrap when the window is narrow.
     keys: adw::WrapBox,
     conflicts: gtk::MenuButton,
+    /// Records one more shortcut; only the rows of actions have it.
+    add: gtk::Button,
+    /// The buttons that remove a shortcut, one for each shortcut shown.
+    drops: RefCell<Vec<gtk::Button>>,
     revert: gtk::Button,
 }
 
@@ -194,6 +200,16 @@ impl ShortcutsPage {
         }
     }
 
+    /// Gives the action one more shortcut; problems show as a toast.
+    fn add(&self, action: Action, chord: KeyChord) {
+        self.write(|ws| ws.add_shortcut(action, chord));
+    }
+
+    /// Takes one shortcut away from the action.
+    fn remove(&self, action: Action, chord: KeyChord) {
+        self.write(|ws| ws.remove_shortcut(action, chord));
+    }
+
     fn revert(&self, target: Target) {
         match target {
             Target::Action(action) => self.write(|ws| ws.revert_shortcut(action)),
@@ -307,15 +323,17 @@ impl ShortcutsPage {
         toast
     }
 
-    /// Records a new shortcut for `target` in a [`Capture`] dialog.
-    fn capture(self: &Rc<Self>, target: Target) {
+    /// Records a new shortcut for `target` in a [`Capture`] dialog: the one that the row shows
+    /// first is replaced, or with `add` the shortcut is one more.
+    fn capture(self: &Rc<Self>, target: Target, add: bool) {
         if let (Some(prefs), Some(info)) = (self.prefs.upgrade(), self.info(target)) {
-            Capture::present(Rc::downgrade(self), target, info, &prefs.window);
+            Capture::present(Rc::downgrade(self), target, info, add, &prefs.window);
         }
     }
 
     /// For scripted checks (`ui/debug.rs`) on the row of action `id`: `revert` clicks its
-    /// Revert button, `conflicts` opens its conflict popover, `remove` clicks the first
+    /// Revert button, `add` its Add button, `drop:<n>` the button that removes its shortcut
+    /// `n` (from 0), `conflicts` opens its conflict popover, `remove` clicks the first
     /// "Remove from GNOME" button in that popover.
     pub fn debug_click(&self, id: &str, what: &str) -> bool {
         let Some(row) = self
@@ -327,6 +345,11 @@ impl ShortcutsPage {
         };
         let button = match what {
             "revert" => Some(row.revert.clone()),
+            "add" => Some(row.add.clone()),
+            what if what.starts_with("drop:") => what
+                .strip_prefix("drop:")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| row.drops.borrow().get(n).cloned()),
             "remove" => row
                 .conflicts
                 .popover()
@@ -353,6 +376,8 @@ struct Capture {
     page: Weak<ShortcutsPage>,
     target: Target,
     info: ShortcutInfo,
+    /// The shortcut is one more, not a replacement of the first.
+    add: bool,
     /// Weak: the dialog's handlers own the `Capture`.
     dialog: glib::WeakRef<adw::AlertDialog>,
     shortcut: gtk::Label,
@@ -367,16 +392,24 @@ impl Capture {
         page: Weak<ShortcutsPage>,
         target: Target,
         info: ShortcutInfo,
+        add: bool,
         parent: &adw::Window,
     ) {
-        // The dialog replaces only the shown (first) shortcut.
-        let (current, body) = match info.chords.first() {
+        // The dialog replaces only the shown (first) shortcut, or adds one.
+        let (current, body) = match info.chords.first().filter(|_| !add) {
             Some(shown) => (
                 label(shown),
                 format!(
                     "Press the new key combination to replace {}. Press Escape to cancel, or Backspace to remove {}.",
                     label(shown),
                     label(shown)
+                ),
+            ),
+            None if add => (
+                "New shortcut".to_owned(),
+                format!(
+                    "Press the key combination to add to {}. Press Escape to cancel.",
+                    info.title
                 ),
             ),
             None => (
@@ -399,7 +432,11 @@ impl Capture {
         content.append(&problem);
         content.append(&gnome_box);
         let dialog = adw::AlertDialog::builder()
-            .heading(format!("Set Shortcut for {}", info.title))
+            .heading(format!(
+                "{} Shortcut for {}",
+                if add { "Add" } else { "Set" },
+                info.title
+            ))
             .body(body)
             .extra_child(&content)
             .close_response("cancel")
@@ -411,6 +448,7 @@ impl Capture {
             page,
             target,
             info,
+            add,
             dialog: dialog.downgrade(),
             shortcut,
             problem,
@@ -460,7 +498,7 @@ impl Capture {
         if plain && keyval == gdk::Key::Escape {
             self.close();
         } else if plain && keyval == gdk::Key::BackSpace {
-            if !self.info.chords.is_empty() {
+            if !self.add && !self.info.chords.is_empty() {
                 self.save(None);
             }
             self.close();
@@ -498,7 +536,12 @@ impl Capture {
         if owner.is_none() && conflicts.is_empty() {
             // The hotkey is written also when it is the default: without the portal, GNOME
             // gets only a shortcut that the file sets.
-            if self.target == Target::Hotkey || self.info.chords.first() != Some(&chord) {
+            let known = if self.add {
+                self.info.chords.contains(&chord)
+            } else {
+                self.info.chords.first() == Some(&chord)
+            };
+            if self.target == Target::Hotkey || !known {
                 self.save(Some(chord));
             }
             self.close();
@@ -562,8 +605,12 @@ impl Capture {
     }
 
     fn save(&self, chord: Option<KeyChord>) {
-        if let Some(page) = self.page.upgrade() {
-            page.set(self.target, chord);
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
+        match (self.target, chord) {
+            (Target::Action(action), Some(chord)) if self.add => page.add(action, chord),
+            _ => page.set(self.target, chord),
         }
     }
 
@@ -595,6 +642,14 @@ impl Row {
             .align(1.0)
             .valign(gtk::Align::Center)
             .build();
+        let add = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("Add Another Shortcut")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .visible(matches!(target, Target::Action(_)))
+            .build();
+        add.update_property(&[gtk::accessible::Property::Label("Add Another Shortcut")]);
         let revert = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
             .tooltip_text("Revert to Default")
@@ -604,13 +659,23 @@ impl Row {
             .build();
         row.add_suffix(&conflicts);
         row.add_suffix(&keys);
+        row.add_suffix(&add);
         row.add_suffix(&revert);
         row.connect_activated(glib::clone!(
             #[strong]
             page,
             move |_| {
                 if let Some(page) = page.upgrade() {
-                    page.capture(target);
+                    page.capture(target, false);
+                }
+            }
+        ));
+        add.connect_clicked(glib::clone!(
+            #[strong]
+            page,
+            move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.capture(target, true);
                 }
             }
         ));
@@ -629,6 +694,8 @@ impl Row {
             row,
             keys,
             conflicts,
+            add,
+            drops: RefCell::default(),
             revert,
         }
     }
@@ -643,6 +710,7 @@ impl Row {
                     .build(),
             );
         }
+        let mut drops = Vec::new();
         for chord in &info.chords {
             let keycaps = gtk::Box::builder()
                 .spacing(4)
@@ -656,8 +724,34 @@ impl Row {
                         .build(),
                 );
             }
-            self.keys.append(&keycaps);
+            let Target::Action(action) = self.target else {
+                self.keys.append(&keycaps);
+                continue;
+            };
+            // A shortcut and the button that removes it stay together when the row wraps.
+            let drop = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text(format!("Remove {}", label(chord)))
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular"])
+                .build();
+            drop.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Remove {}",
+                label(chord)
+            ))]);
+            let (page, chord) = (self.page.clone(), *chord);
+            drop.connect_clicked(move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.remove(action, chord);
+                }
+            });
+            let together = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+            together.append(&keycaps);
+            together.append(&drop);
+            self.keys.append(&together);
+            drops.push(drop);
         }
+        self.drops.replace(drops);
         self.revert.set_visible(info.is_overridden());
 
         let conflicts: Vec<(KeyChord, &GnomeBinding)> = info
@@ -712,17 +806,10 @@ impl Row {
     }
 }
 
-/// How the page works, and the config file with its copy and open buttons: more than one
-/// shortcut for an action is written there.
+/// How the page works, and the config file with its copy and open buttons.
 fn intro_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .description("Click a row to change its first shortcut. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
-        .build();
-    let note = gtk::Label::builder()
-        .label("To give an action more than one shortcut, add it under [keybindings] in this file:")
-        .wrap(true)
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
+        .description("Click a row to change its first shortcut. Use the plus button to add another shortcut to an action, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
         .build();
     let config_file = super::preferences::config_file_path();
     let path = gtk::Label::builder()
@@ -741,7 +828,6 @@ fn intro_group() -> adw::PreferencesGroup {
     }
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.set_margin_top(6);
-    content.append(&note);
     content.append(&file);
     group.add(&content);
     group

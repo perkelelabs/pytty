@@ -75,4 +75,24 @@ shot gnome-conflict
 prefs-row Remove from GNOME
 exec sleep 1.5
 exec v=$(/usr/bin/gsettings get org.gnome.desktop.wm.keybindings show-desktop); m=$(/usr/bin/gsettings get org.gnome.desktop.wm.keybindings minimize); grep -q '^"super+h" = "split:up"' ~/.config/kukka/config.toml && [ "$v" = "@as []" ] && [ "$m" = "@as []" ] && echo "shortcuts-check dialog-remove: ok" || { echo "shortcuts-check dialog-remove: FAIL ($v)"; cat ~/.config/kukka/config.toml; }
+# More than one shortcut: the plus button adds one, the cross removes one, the defaults stay.
+prefs-focus Copy
+shortcut-add copy
+exec sleep 0.3
+shot add
+exec xdotool key ctrl+alt+k && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^"ctrl+alt+k" = "copy"' $c && ! grep -q '"ctrl+shift+c"' $c && echo "shortcuts-check add: ok" || { echo "shortcuts-check add: FAIL"; cat $c; }
+shortcut-add copy
+exec sleep 0.3
+exec xdotool key ctrl+alt+l && sleep 0.5
+prefs-focus Copy
+shot added
+exec c=~/.config/kukka/config.toml; grep -q '^"ctrl+alt+k" = "copy"' $c && grep -q '^"ctrl+alt+l" = "copy"' $c && echo "shortcuts-check add-third: ok" || { echo "shortcuts-check add-third: FAIL"; cat $c; }
+shortcut-drop copy 0
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; ! grep -q 'ctrl+alt+l' $c && grep -q '^"ctrl+alt+k" = "copy"' $c && echo "shortcuts-check drop-added: ok" || { echo "shortcuts-check drop-added: FAIL"; cat $c; }
+shortcut-drop copy 1
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^"ctrl+shift+c" = "unbind"' $c && grep -q '^"ctrl+alt+k" = "copy"' $c && echo "shortcuts-check drop-default: ok" || { echo "shortcuts-check drop-default: FAIL"; cat $c; }
+shot dropped
 exec echo "final config:"; cat ~/.config/kukka/config.toml

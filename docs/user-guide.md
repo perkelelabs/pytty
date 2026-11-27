@@ -67,7 +67,8 @@ Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switc
 Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboard-and-menus)
 tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
 a shortcut with a key press, shows the GNOME shortcuts that use the same keys and can
-remove them from GNOME. Or change any shortcut in `[keybindings]`:
+remove them from GNOME. The plus button of a row adds another shortcut to the action, and
+the cross at a shortcut removes it. Or change any shortcut in `[keybindings]`:
 
 ```toml
 [keybindings]
@@ -292,8 +293,10 @@ path with spaces gets quotes. A command whose program kukka cannot find or run i
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
-Add your own patterns with `[[links.rules]]`, for example ticket numbers that open in a
-browser:
+Add your own patterns, for example ticket numbers that open in a browser: on Linux in
+Preferences > Link Rules (Add Link Rule: a name, a regular expression and the address
+to open, where `$0` is the match), or in the file with `[[links.rules]]`. The first rule that
+matches wins, so move a rule up to put it before another:
 
 ```toml
 [[links.rules]]
@@ -391,9 +394,12 @@ On Linux a change in Settings applies at once, also to a hotkey window that is o
 
 ## Triggers
 
-`[[triggers]]` match a regular expression against the output and act on it: highlight the
+Triggers match a regular expression against the output and act on it: highlight the
 match, post a notification, send text, set a user variable or mark the line, optionally only
-in one profile.
+in one profile. On Linux, Preferences > Triggers adds, changes, reorders and removes them (a
+form with the regular expression, the action and the fields of the action; Save writes the
+file with your comments kept, and a mistake in the regular expression shows at once). In the
+file they are `[[triggers]]`:
 
 ```toml
 [[triggers]]

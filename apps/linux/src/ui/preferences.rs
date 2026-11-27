@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{glib, pango};
+use kukka_core::config::EntryKind;
 use kukka_core::config::{
     ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, is_color_override_section,
     load_color_schemes,
@@ -23,6 +24,7 @@ use kukka_core::{Appearance, Config, ConfigError, Theme, Workspace};
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
+use super::entry_editor::{EntryEditor, LINK_RULES_PAGE, TRIGGERS_PAGE};
 use super::env_editor::EnvEditor;
 use super::extent_row::ExtentRow;
 use super::list_editor::ListEditor;
@@ -248,6 +250,8 @@ pub struct Prefs {
     profile_pickers: Vec<ProfilePicker>,
     extents: Vec<Rc<ExtentRow>>,
     editor: Option<Rc<EditorChooser>>,
+    triggers: Rc<EntryEditor>,
+    link_rules: Rc<EntryEditor>,
     schemes_page: SchemesPage,
     profiles_page: ProfilesPage,
     shortcuts: Rc<ShortcutsPage>,
@@ -277,6 +281,8 @@ impl Prefs {
             let shortcuts = ShortcutsPage::new(weak.clone());
             let problems = ProblemsPage::new(weak.clone());
             problems.attach(&stack);
+            let triggers = EntryEditor::new(EntryKind::Trigger, weak.clone());
+            let link_rules = EntryEditor::new(EntryKind::LinkRule, weak.clone());
             let (preview, pickers, lists, envs, profile_pickers, extents, editor, search) =
                 add_pages(
                     app,
@@ -286,6 +292,7 @@ impl Prefs {
                     &profiles_page,
                     &shortcuts,
                     &overrides,
+                    [&triggers, &link_rules],
                 );
             // Also while the Problems page, first in the sidebar, shows.
             stack.set_visible_child_name("appearance");
@@ -501,6 +508,8 @@ impl Prefs {
                 profile_pickers,
                 extents,
                 editor,
+                triggers,
+                link_rules,
                 schemes_page,
                 profiles_page,
                 shortcuts,
@@ -621,6 +630,8 @@ impl Prefs {
             editor.update();
         }
         self.shortcuts.update();
+        self.triggers.update();
+        self.link_rules.update();
         self.profiles_page.update(&list, rebuild);
         self.update_problems();
     }
@@ -745,6 +756,7 @@ fn add_pages(
     profiles_page: &ProfilesPage,
     shortcuts: &Rc<ShortcutsPage>,
     overrides: &ColorOverrides,
+    [triggers, link_rules]: [&Rc<EntryEditor>; 2],
 ) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
@@ -811,6 +823,10 @@ fn add_pages(
                     group
                 }
             };
+            // The link rules have their own editor, below the groups of the page.
+            if option.kind == OptionKind::Table {
+                continue;
+            }
             let row = match option.kind {
                 OptionKind::ColorScheme => {
                     let picker = SchemePicker::new(option, committer(option, weak.clone()));
@@ -909,6 +925,32 @@ fn add_pages(
                     key: None,
                 });
             }
+            stack.add_titled_with_icon(
+                &triggers.page(),
+                Some(TRIGGERS_PAGE),
+                "Triggers",
+                "system-run-symbolic",
+            );
+            search.push(SearchItem {
+                title: "Triggers".to_owned(),
+                subtitle: "Triggers".to_owned(),
+                page: TRIGGERS_PAGE,
+                row: triggers.add.clone().upcast(),
+                key: None,
+            });
+            stack.add_titled_with_icon(
+                &link_rules.page(),
+                Some(LINK_RULES_PAGE),
+                "Link Rules",
+                "insert-link-symbolic",
+            );
+            search.push(SearchItem {
+                title: "Link Rules".to_owned(),
+                subtitle: "Link Rules".to_owned(),
+                page: LINK_RULES_PAGE,
+                row: link_rules.add.clone().upcast(),
+                key: Some("links.rules".to_owned()),
+            });
         }
         if name == "hotkey" {
             stack.add_titled_with_icon(
@@ -1386,9 +1428,11 @@ pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static)
                 "scheme pickers, list editors, profile pickers, extent rows and shortcut rows are built separately"
             )
         }
+        // No row of the schema has these kinds in a page: the colours come from schemes
+        // and the link rules have their own editor.
         OptionKind::ColorList | OptionKind::Table => adw::ActionRow::builder()
             .title(option.title)
-            .subtitle(format!("{} Edit in the configuration file.", option.help))
+            .subtitle(&option.help)
             .build()
             .upcast(),
     }
@@ -1414,7 +1458,7 @@ pub fn config_file_path() -> PathBuf {
 fn config_file_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Configuration File")
-        .description("Everything here is saved to one TOML file, with your comments kept. Triggers, link rules and colour lists are edited there.")
+        .description("Everything here is saved to one TOML file, with your comments kept.")
         .build();
     let path = config_file_path();
     let [copy, open] = config_file_buttons(&path);

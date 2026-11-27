@@ -5,6 +5,7 @@ mod color_schemes;
 mod config_banner;
 mod debug;
 mod editor_chooser;
+mod entry_editor;
 mod env_editor;
 mod extent_row;
 mod find_panel;

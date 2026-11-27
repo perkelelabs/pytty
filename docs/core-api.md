@@ -167,6 +167,8 @@ Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspa
 ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
 ws.set_shortcut(action, Some(chord))?   // replace the shown chord; None: remove it
 ws.revert_shortcut(action)?             // the defaults again
+ws.add_shortcut(action, chord)?         // one more chord; it is the one that menus show
+ws.remove_shortcut(action, chord)?      // take one chord away, the others stay
 ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
 KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
 chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
@@ -178,12 +180,20 @@ defaults, a later entry before an earlier one. `set_shortcut` replaces only the 
 chord: it removes the entries for it, writes `"unbind"` when it is a default chord, and
 writes `"<chord>" = "<action>"` at the end of the table (also for a default chord of the
 action), so the new chord is shown. The other chords of the action stay; an action that
-had the chord loses only that chord (a move). `revert_shortcut` removes the entries whose
+had the chord loses only that chord (a move). `add_shortcut` gives the action one more
+chord: it removes the entries for the chord (so another action loses it) and writes
+`"<chord>" = "<action>"` at the end of the table, so the new chord is the shown one and the
+other chords of the action, defaults too, stay; nothing happens when the action has the chord.
+`remove_shortcut` removes the entries for the chord and writes `"unbind"` when it is a default
+chord; nothing happens when the action does not have the chord. `revert_shortcut` removes the entries whose
 value is the action and the entries of its default chords, so all defaults come back. Entries are found in any spelling (`Control+T` is
 `ctrl+t`). Both write like `set_config` (comments kept, applied at once,
 `ConfigReloaded`); `ConfigFile::set_keybindings(&[KeybindingEdit])` does the same without
-a workspace, and `shortcuts::set_shortcut_edits` / `revert_shortcut_edits` compute the
-edits. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+a workspace, and `shortcuts::set_shortcut_edits` / `add_shortcut_edits` / `remove_shortcut_edits` /
+`revert_shortcut_edits` compute the edits. The C ABI (`crates/kukka-ffi/src/shortcuts.rs`):
+`kukka_app_shortcuts` (a `KukkaShortcutInfo` for each action: id, title, the chords in effect
+and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_shortcut_owner`,
+`kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
 and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
 letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
@@ -1126,6 +1136,64 @@ The C ABI gives the same to Swift (`crates/kukka-ffi/src/profiles.rs`):
 set). `KUKKA_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `KukkaOptionKind`, so the
 others keep their numbers; its `min` and `max` are the limits of the number and `unit` (the
 last field of `KukkaConfigOption`) names what it counts.
+
+### Triggers and link rules as entries
+
+A settings window lists and edits `[[triggers]]` and `[[links.rules]]` as entries, with one
+code path for both lists (`config/entries.rs`). An `EntryKind` (`Trigger`, `LinkRule`)
+describes the list; an entry is `EntryValues = Vec<Option<String>>`, one text value for each
+field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend builds its form
+from the fields and needs no code for each kind.
+
+```rust
+kind.title() / description() / add_label() / noun() / empty_text()   // the texts of the list
+kind.fields() -> &[EntryField { key, title, help, kind, choices, default, only_when }]
+config.entries(kind) -> Vec<EntryValues>            // the list, in file order
+config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"
+config.check_entry(kind, &values) -> Vec<FieldProblem { field, message }>
+config::check_regex("(") -> Some("Invalid regex: unclosed group")   // also "The regex is empty"
+ws.add_entry(kind, &values)?        // at the end of the list
+ws.set_entry(kind, index, &values)? // change an entry
+ws.delete_entry(kind, index)?
+ws.move_entry(kind, from, to)?      // the entries between move by one
+```
+
+- `EntryFieldKind` says what the user edits: `Text`, `Regex` (check it while typing with
+  `check_regex`), `Color` (`#rrggbb` or a name), `Choice` (one of `choices`; `default` applies
+  when the value is `None`, so a form that has the default selected passes `None`), `Bool`,
+  `Profile` (a profile name or `None` for all). `only_when: Some((field, values))` says that
+  a field matters only while another field has one of the values (the colour of a trigger
+  only for `highlight`): the form hides it, and the core ignores its value when it is hidden.
+- Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
+  `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
+  `url` and `action` (select, url, email, file).
+- `check_entry` is what the config would say about the entry, with the profiles of the
+  config: a regex that is empty or does not compile, a colour that is no colour, `send_text`
+  without `text`, `set_user_var` without `var`, a profile that does not exist, a link rule
+  with `url` and `action`. The edits refuse an entry with a problem: `ConfigError::Invalid`
+  with the key `triggers.<index>.<field>` (`links.rules.<index>.<field>`); nothing is written.
+- An `index` is the place in `config.entries(kind)`. The items that kukka skips (ADR 0004)
+  are not in that list and stay in the file as written; the writer finds the right item of the
+  file. The order of the file is the order of the list: triggers all run in that order, and
+  the first link rule that matches wins.
+- The writes are `ConfigFile::add_entry`, `set_entry`, `delete_entry` and `move_entry`, which
+  the workspace methods call and then apply the config (`ConfigReloaded`), like
+  `set_profile_rules`. They keep the comments of the file: a changed field keeps the comment
+  after its value, a moved entry takes the comments above it with it, a removed entry leaves
+  its comments in the file (above the next table), a new entry goes after the last entry
+  of the list (below the comments that end the file) and a missing list is made. A list
+  that the file writes as `triggers = [{ ... }]` is edited as such.
+
+The C ABI gives the same to Swift (`crates/kukka-ffi/src/entries.rs`; `kind` is
+`KUKKA_ENTRY_TRIGGER` or `KUKKA_ENTRY_LINK_RULE`; an entry is an array of `count` strings
+with NULL for a value that is not set): `kukka_entry_text(kind, which)` (0 title, 1
+description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
+`KukkaEntryField` for each field), `kukka_app_entries` (a `KukkaEntry` for each entry: the
+values, the title and subtitle, and its first problem or NULL), `kukka_app_entry_summary`
+(title and subtitle of a draft), `kukka_app_check_entry` (calls back for each problem of a
+draft, returns true when there is none), `kukka_check_regex` (NULL or why not; owned),
+`kukka_app_add_entry`, `kukka_app_set_entry`, `kukka_app_delete_entry` and
+`kukka_app_move_entry` (false and an owned message on failure).
 
 ### Problems
 

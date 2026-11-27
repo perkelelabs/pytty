@@ -41,6 +41,7 @@ config; GTK mirrors it:
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
 | `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
+| `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
 | `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
 | `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
@@ -119,8 +120,8 @@ page scrolls to its header, so its items can be below the visible part.
   `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
   row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
   hotkey"), `TextList` to a list editor, `Environment` to an environment editor and
-  `Profile` to a profile picker (see below); colour lists and tables are edited in the
-  file. Every edit is `ws.set_config(key,
+  `Profile` to a profile picker (see below); a table has the Triggers or Link Rules editor and the colour
+  lists have no row (colours come from schemes). Every edit is `ws.set_config(key,
   value)`: validated, written with the user's comments kept, applied at once
   (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
   `ConfigFailed` the window updates the scheme pickers, the scheme cards, the open scheme
@@ -170,6 +171,25 @@ page scrolls to its header, so its items can be below the visible part.
   (rules without a field are left out). A pattern that the core refuses shows on its row
   in the error style. Search finds the page, "New Profile" and the field titles
   ("Profiles › Appearance"); the search result shows the Profiles page.
+- **Triggers and Link Rules pages** (`entry_editor.rs`). `EntryEditor` serves both lists
+  of tables, because the core describes the fields (`EntryKind::fields`, see
+  [core-api.md](core-api.md#triggers-and-link-rules-as-entries)). The Triggers page is
+  after Profiles in the sidebar; Link Rules is the page after it (the
+  `links.rules` option of the schema has no row on Other). The page
+  shows the description of the list and an `AdwExpanderRow` per entry, titled with the
+  summary of its values (`Config::entry_summary`: the regular expression, "Highlight"),
+  with up, down and remove buttons as suffixes and a row per field: an `AdwEntryRow` for
+  text, a regular expression and a colour, an `AdwComboRow` for a choice and for the
+  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A field that
+  `only_when` hides is not shown (the colours of a trigger only for Highlight). "Add
+  Trigger" and "Add Link Rule" open an empty entry (a draft) that is written when saved.
+  Each change asks the core (`Config::check_entry`): a field with a problem has the
+  error style, the problem shows in a row with the message (after the first change of
+  the entry), and "Save" is off while there is a problem or nothing changed. Save writes
+  `ws.set_entry` or, for a draft, `ws.add_entry`; the refresh builds the rows again when
+  the list of the config changed (the expanded entry stays open), and a draft stays.
+  Remove asks first (`AdwAlertDialog`; a draft goes at once), then `ws.delete_entry`;
+  up and down call `ws.move_entry`. Search finds "Triggers" and "Link Rules".
 - **Environment editor** (`env_editor.rs`): an `Environment` option is an
   `AdwExpanderRow` with a row "NAME=value" per variable, a Remove button and "Add
   Variable". A row is written when it is applied (all variables as one table) and when it
@@ -450,9 +470,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   The first one is the shown shortcut (the one that menus show). Preferences search finds
   the rows by action title. At the top, a small selectable label gives the config file
   path (`ws.config_path()`, inside Flatpak the host's file) with the buttons of the config
-  file row ("Copy Path", "Open in Text Editor"), and tells that more than one shortcut for
-  an action goes in
-  `[keybindings]` there.
+  file row ("Copy Path", "Open in Text Editor"). A row has a plus button ("Add Another
+  Shortcut"), and each shortcut has a cross button ("Remove <shortcut>"), so no task of
+  the page needs the file.
   - **Record.** A click on a row opens an `AdwAlertDialog` that records the next key
     press and replaces only the shown shortcut; the other shortcuts of the action stay.
     Escape cancels, Backspace removes the shown shortcut (`set_shortcut(action, None)`),
@@ -463,6 +483,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
     takes Super+D before kukka sees it; GNOME can ask the user first. A shortcut that
     `KeyChord::blocks_typing` (a letter without Ctrl, Alt or Super, a plain Enter or
     arrow) is refused. Without a conflict the dialog calls `ws.set_shortcut` and closes.
+    The plus button opens the same dialog in add mode ("Add Shortcut for ...", Backspace
+    does nothing) and calls `ws.add_shortcut`; the cross calls `ws.remove_shortcut`. The
+    added shortcut is the one that menus show (the last entry, see
+    [config.md](config.md#keybindings)). A chord that the action has needs no write.
     When another action has the chord (`ws.shortcut_owner`), the dialog names it and
     offers "Move Here", which moves only that chord. When GNOME uses the chord, it names the GNOME shortcuts and offers
     "Remove from GNOME" (all of them) and "Set Anyway".

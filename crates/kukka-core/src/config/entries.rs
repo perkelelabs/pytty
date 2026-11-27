@@ -163,7 +163,7 @@ const TRIGGER_FIELDS: &[EntryField] = &[
     field(
         "profile",
         "Only in profile",
-        "Run the trigger only in terminals that use this profile. None: all terminals.",
+        "Run the trigger only in terminals that use this profile. All profiles: every terminal.",
         EntryFieldKind::Profile,
     ),
 ];
@@ -1015,6 +1015,27 @@ text = "$0"
         let config = file.move_entry(kind, 1, 0).unwrap();
         assert_eq!(config.triggers[0].regex, "c2");
         assert!(text_of(&file).contains("bogus = 1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn moves_an_entry_that_was_just_added() {
+        let (dir, file) = temp_file(
+            "after-add",
+            "# errors\n[[triggers]]\nregex = 'a'\naction = \"mark\"\n\n[[triggers]]\nregex = 'b'\naction = \"mark\"\ninstant = true\n\n[[links.rules]]\nname = \"j\"\nregex = \"x\"\n",
+        );
+        let kind = EntryKind::Trigger;
+        let c = entry(kind, &[("regex", "c"), ("action", "mark")]);
+        file.add_entry(kind, &c).unwrap();
+        for (from, to) in [(2, 1), (1, 0)] {
+            let config = file.move_entry(kind, from, to).unwrap();
+            let order: Vec<&str> = config.triggers.iter().map(|t| t.regex.as_str()).collect();
+            assert_eq!(order.len(), 3, "{order:?}\n{}", text_of(&file));
+        }
+        let config = file.load().unwrap();
+        let order: Vec<&str> = config.triggers.iter().map(|t| t.regex.as_str()).collect();
+        assert_eq!(order, ["c", "a", "b"], "{}", text_of(&file));
+        assert_eq!(config.links.rules.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

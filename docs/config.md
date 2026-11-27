@@ -359,7 +359,9 @@ profile = "prod"            # only in panes using this profile (automatic switch
 ```
 
 Invalid regexes, colours and missing fields are warnings with the line and column; the
-trigger is skipped. Fields the action does not use are reported too.
+trigger is skipped. Fields the action does not use are reported too. A settings window adds,
+changes, removes and reorders the triggers (the Triggers page of the Linux preferences) and
+writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-link-rules-as-entries)).
 
 ## Importing from iTerm2
 
@@ -422,9 +424,11 @@ before its defaults. To give an action more than one shortcut, add more entries.
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
 replaces only the shortcut that the action shows: it writes `"<shortcut>" = "<action>"`
 at the end of the table, and `"unbind"` when the old shortcut is a default. The other
-shortcuts of the action stay. A shortcut that another action has moves to the new action.
-Revert removes the entries of the action, so all its defaults apply again. Comments in the
-file stay.
+shortcuts of the action stay. "Add another shortcut" writes the entry at the end of the table
+and keeps all shortcuts of the action, so the added one is the one that menus show; removing
+one shortcut removes its entries, and writes `"unbind"` when it is a default. A shortcut that
+another action has moves to the action. Revert removes the entries of the action, so all its
+defaults apply again. Comments in the file stay.
 
 ```toml
 [keybindings]
