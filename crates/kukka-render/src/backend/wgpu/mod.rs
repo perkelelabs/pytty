@@ -14,7 +14,6 @@ mod pipelines;
 mod resources;
 mod staging;
 
-use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -103,9 +102,6 @@ const ATLAS_FORMATS: [wgpu::TextureFormat; 2] = [
 ];
 /// Images and the badge: sRGB, alpha premultiplied in linear light.
 const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Frames the GPU may lag behind before `draw` waits for the oldest: presentation paces
-/// window targets, nothing paces offscreen ones.
-const MAX_FRAMES_IN_FLIGHT: usize = 3;
 
 pub(crate) struct WgpuBackend {
     gpu: Arc<Gpu>,
@@ -139,7 +135,6 @@ pub(crate) struct WgpuBackend {
     staging: Staging,
     /// Commands of the frame being built: uploads, then the draw.
     encoder: Option<wgpu::CommandEncoder>,
-    in_flight: VecDeque<wgpu::SubmissionIndex>,
     /// GPU buffers and textures created, besides staging buffers.
     allocations: u64,
     image_rects_scratch: Vec<[f32; 8]>,
@@ -210,7 +205,6 @@ impl WgpuBackend {
             max_texture_size,
             staging: Staging::new(),
             encoder: None,
-            in_flight: VecDeque::new(),
             // Uniforms, backgrounds, two atlases, rows and two growing buffers.
             allocations: 7,
             image_rects_scratch: Vec::new(),
@@ -222,7 +216,7 @@ impl WgpuBackend {
     }
 
     /// Submits the frame's commands (uploads, and the draw with `present` if there is one),
-    /// then recycles the staging memory and keeps the GPU at most a few frames behind.
+    /// then recycles the staging memory, which keeps the GPU at most a frame behind.
     fn submit(
         &mut self,
         encoder: wgpu::CommandEncoder,
@@ -238,19 +232,9 @@ impl WgpuBackend {
         if let Output::Dmabuf(exporter) = &mut self.output {
             exporter.finish(&self.device, submission.clone());
         }
-        self.staging.recall();
-        self.in_flight.push_back(submission);
-        if self.in_flight.len() > MAX_FRAMES_IN_FLIGHT
-            && let Some(oldest) = self.in_flight.pop_front()
-        {
-            self.device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: Some(oldest),
-                    timeout: None,
-                })
-                .map_err(|e| RenderError::Device(e.to_string()))?;
-        }
-        Ok(())
+        self.staging
+            .submitted(&self.device, submission)
+            .map_err(|e| RenderError::Device(e.to_string()))
     }
 
     fn rebind(&mut self) {
