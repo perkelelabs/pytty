@@ -41,6 +41,8 @@ final class HotkeyWindowController {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// The core window of the panel (0 before it opened); debug steps aim at it.
+    var coreWindowID: UInt64 { coreWindow }
     private var core: Core { windows.core }
 
     /// `hotkey.screen`: the screen with the pointer, with the focused window, or the primary.

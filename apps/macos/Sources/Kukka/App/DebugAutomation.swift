@@ -172,11 +172,15 @@ enum DebugAutomation {
     /// window), so steps work even when the app was not activated.
     private static var focusedView: TerminalView? {
         let groups = windows.groups.values
-        let group = groups.first(where: \.hasKeyWindow)
+        let group = (aimAtHotkeyWindow ? windows.groups[AppDelegate.shared.hotkeyCoreWindow] : nil)
+            ?? groups.first(where: \.hasKeyWindow)
             ?? NSApp.orderedWindows.lazy.compactMap { w in groups.first { $0.tabWindows.contains(w) } }.first
             ?? groups.first
         return group?.focusedPane.flatMap(windows.view(for:))
     }
+
+    /// `target:hotkey` aims the steps that type at the hotkey panel, `target:default` back.
+    private static var aimAtHotkeyWindow = false
 
     private static var targetWindow: NSWindow? {
         focusedView?.window ?? NSApp.keyWindow ?? NSApp.orderedWindows.first(where: \.isVisible)
@@ -529,6 +533,8 @@ enum DebugAutomation {
             button.performClick(nil)
         case "hotkey":
             AppDelegate.shared.toggleHotkeyWindow(nil)
+        case "target":
+            aimAtHotkeyWindow = arg == "hotkey"
         case "quit":
             // AppKit refuses to terminate while a sheet is open.
             for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }

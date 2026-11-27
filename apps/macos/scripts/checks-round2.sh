@@ -178,7 +178,7 @@ printf '[profiles.home]\n\n[profiles.work]\n' > "$KUKKA_CONFIG"
 drive ui press 0                       # General > Default profile: Manage Profiles…
 settings_run general
 grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
-drive ui press 5                       # Hotkey Window > Profile: Manage Profiles…
+drive ui press 3                       # Hotkey Window > Profile: Manage Profiles… (after the recorder and the stepper)
 settings_run hotkey
 grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of Hotkey Window did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
 "$here/smoke.sh" - <<STEPS
@@ -216,7 +216,7 @@ echo "checks: colour overrides are no page, the file's colours have Remove ok (i
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 0 0; settle                      # Animation (ms) = 0
+  ui type 2 0; settle                      # Animation (ms) = 0 (after the height and width fields)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 : > "$KUKKA_CONFIG"
@@ -225,6 +225,18 @@ settings_run hotkey
 grep -qF 'Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.' "$tmp/h-texts.txt" \
   || fail "A12: the help of the animation: $(grep -i animation "$tmp/h-texts.txt")"
 [[ $(cat "$tmp/h-animation.txt") == 'animation_ms = 0' ]] || fail "A12: animation_ms: $(cat "$tmp/h-animation.txt")"
+# ADR 0001: the number fields of height and width write a percentage as a string when the
+# row shows a share (the default at the top: 40 % high, 100 % wide).
+bh() {
+  ui type 0 30; settle; cfg height > "$tmp/h-height.txt"
+  ui type 1 80; settle; cfg width > "$tmp/h-width.txt"
+}
+: > "$KUKKA_CONFIG"
+drive bh
+settings_run hotkey
+[[ $(cat "$tmp/h-height.txt") == 'height = "30%"' ]] || fail "hotkey height row: $(cat "$tmp/h-height.txt")"
+[[ $(cat "$tmp/h-width.txt") == 'width = "80%"' ]] || fail "hotkey width row: $(cat "$tmp/h-width.txt")"
+echo "checks: hotkey height and width rows write a percentage (ADR 0001)"
 b7() { ui toggle 3; settle; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
 : > "$KUKKA_CONFIG"
 drive b7
@@ -421,6 +433,41 @@ widths() { grep -o 'NSWindow frame ([^)]*)' "$1" | sed -E 's/.*, ([0-9.]+), ([0-
 [[ $(widths "$tmp/size-frames-toggle.txt") == "$(widths "$tmp/size-frames-plain.txt")" ]] \
   || fail "A5: a window opened from a pane with times has another size: $(widths "$tmp/size-frames-plain.txt") / $(widths "$tmp/size-frames-toggle.txt")"
 echo "checks: the size of a new window, with and without timestamps ok (A5)"
+
+# --- ADR 0001: height and width of the hotkey window (rows, columns, shares) ---------------
+export KUKKA_STATE_DIR=$tmp/state-hotkey-size
+printf '[hotkey]\nanimation_ms = 0\nheight = 20\nwidth = 100\n' > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+hotkey
+wait:1
+target:hotkey
+$(size_steps "$tmp/hs-count.txt")
+windowinfo:$tmp/hs-count-frames.txt
+core:increase_font_size
+wait:1
+windowinfo:$tmp/hs-zoom-frames.txt
+setconfig:hotkey.height="50%"
+setconfig:hotkey.width="50%"
+wait:1
+windowinfo:$tmp/hs-percent-frames.txt
+setconfig:terminal.timestamps=true
+setconfig:hotkey.width=100
+setconfig:hotkey.height=20
+wait:1
+$(size_steps "$tmp/hs-times.txt")
+quit
+STEPS
+[[ $(dims "$tmp/hs-count.txt") == '100 20 ' ]] || fail "hotkey size: 20 rows, 100 columns: tput says $(dims "$tmp/hs-count.txt")"
+[[ $(dims "$tmp/hs-times.txt") == '90 20 ' ]] || fail "hotkey size: timestamps take 10 columns: tput says $(dims "$tmp/hs-times.txt")"
+read -r cx cy cw ch _ < <(frames "$tmp/hs-count-frames.txt")
+read -r zx zy zw zh _ < <(frames "$tmp/hs-zoom-frames.txt")
+read -r px py pw ph pvx pvy pvw pvh < <(frames "$tmp/hs-percent-frames.txt")
+{ awk -v a="$zw" -v b="$cw" 'BEGIN { exit !(a > b) }' && awk -v a="$zh" -v b="$ch" 'BEGIN { exit !(a > b) }'; } \
+  || fail "hotkey size: a zoom did not make the panel larger: $cw x $ch, then $zw x $zh"
+{ awk -v a="$pw" -v b="$pvw" 'BEGIN { exit !(a - b / 2 < 1 && b / 2 - a < 1) }' && awk -v a="$ph" -v b="$pvh" 'BEGIN { exit !(a - b / 2 < 1 && b / 2 - a < 1) }'; } \
+  || fail "hotkey size: 50 % of the visible frame: panel ${pw}x$ph, visible ${pvw}x$pvh"
+echo "checks: hotkey size 20 rows x 100 columns: tput $(dims "$tmp/hs-count.txt")(panel ${cw}x$ch), zoom ${zw}x$zh, 50 %: ${pw}x$ph of ${pvw}x$pvh, timestamps: tput $(dims "$tmp/hs-times.txt")"
 
 # --- A11: the command palette opens a profile ----------------------------------------------
 printf '[profiles.work]\nbadge = "WORK"\n' > "$KUKKA_CONFIG"

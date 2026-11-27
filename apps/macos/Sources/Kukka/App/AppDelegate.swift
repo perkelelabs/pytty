@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let core: Core
     let windows: TerminalWindows
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
+    /// The core window of the hotkey panel (0 before it opened).
+    var hotkeyCoreWindow: UInt64 { hotkeyWindow.coreWindowID }
     private lazy var settings: SettingsWindowController = {
         let model = SettingsModel(core: self.core)
         model.hotkeyProblem = self.hotKeyProblem
