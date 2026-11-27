@@ -458,7 +458,7 @@ match count),
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the

@@ -349,6 +349,23 @@ enum DebugAutomation {
             try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
+        case "windowinfo":
+            // Each visible window with its frame, its full screen state and the visible frame
+            // of its screen (AppKit coordinates, points).
+            let out = NSApp.windows.filter(\.isVisible).map { w in
+                "\(Swift.type(of: w)) frame \(w.frame) fullscreen \(w.styleMask.contains(.fullScreen))"
+                    + " visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n"
+            }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "fullscreen":
+            targetWindow?.toggleFullScreen(nil)
+        case "openprofile":
+            // "new_tab:work": the profile item of the Shell menu for the focused pane, which a
+            // smoke run has no key window for.
+            let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
+            if parts.count == 2, !windows.core.open(parts[0], pane: focusedView?.pane, profile: parts[1]) {
+                NSLog("kukka debug: no profile \(parts[1])")
+            }
         case "menuitem":
             // "Shell>New Tab with Profile>work": a click on that item, the submenus updated first.
             var menu = NSApp.mainMenu
