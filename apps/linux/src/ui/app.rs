@@ -1089,27 +1089,33 @@ impl KukkaApplication {
         self.paste_text_confirmed(pane, text, false);
     }
 
-    /// Like `paste_text`; with `confirm` always asks first (dropped paths the core flags).
-    pub fn paste_text_confirmed(&self, pane: PaneId, text: &str, confirm: bool) {
-        let outcome = if confirm {
+    /// Like `paste_text`; with `dropped` always asks first, saying why (dropped paths the
+    /// core flags).
+    pub fn paste_text_confirmed(&self, pane: PaneId, text: &str, dropped: bool) {
+        let outcome = if dropped {
             Ok(PasteOutcome::NeedsConfirmation)
         } else {
             with_ws(|ws| ws.paste(pane, text))
         };
         match outcome {
             Ok(PasteOutcome::Pasted) => {}
-            Ok(PasteOutcome::NeedsConfirmation) => self.confirm_paste(pane, text.to_owned()),
+            Ok(PasteOutcome::NeedsConfirmation) => {
+                self.confirm_paste(pane, text.to_owned(), dropped)
+            }
             Err(err) => glib::g_warning!("kukka", "paste: {err}"),
         }
     }
 
-    fn confirm_paste(&self, pane: PaneId, text: String) {
-        let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+    fn confirm_paste(&self, pane: PaneId, text: String, dropped: bool) {
+        let why = if dropped {
+            kukka_core::shell_quote::WARNING
+        } else {
+            "The pasted text contains line breaks or control characters:"
+        };
+        let preview = kukka_core::shell_quote::preview(&text);
         let dialog = adw::AlertDialog::builder()
             .heading("Paste Text That Can Run Commands?")
-            .body(format!(
-                "The pasted text contains line breaks or control characters:\n\n{preview}"
-            ))
+            .body(format!("{why}\n\n{preview}"))
             .close_response("cancel")
             .default_response("cancel")
             .build();

@@ -1630,6 +1630,22 @@ char *kukka_app_dropped_paths(KukkaApp *app,
                               bool *confirm);
 
 /**
+ * `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
+ * visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
+ * `text` is NULL or not UTF-8.
+ *
+ * # Safety
+ * `text` is NULL or a valid NUL-terminated string.
+ */
+char *kukka_text_preview(const char *text);
+
+/**
+ * What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
+ * `kukka_string_free`).
+ */
+char *kukka_dropped_paths_warning(void);
+
+/**
  * Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
  * empty lists everything). Disabled actions come after every enabled item. Cheap: call it
  * on every keystroke.

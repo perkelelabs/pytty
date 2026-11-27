@@ -1319,16 +1319,20 @@ impl Workspace {
     ) -> crate::shell_quote::DroppedPaths {
         use crate::shell_quote::Shell;
         let shell = if cfg!(windows) {
-            // ConPTY consoles have no foreground group: the newest descendant of the shell.
-            self.session(pane)
-                .and_then(|s| s.foreground_process())
-                .map_or(Shell::Unknown, |p| {
-                    Shell::from_program(&p.name, Shell::Unknown)
-                })
+            // ConPTY consoles have no foreground group, so this is a guess that only picks
+            // the quoting; the confirmation does not depend on it.
+            self.session(pane).map_or(Shell::Unknown, |s| {
+                let foreground = s.foreground_process();
+                let all = s.descendants();
+                Shell::detect(
+                    foreground.as_ref().map(|p| p.name.as_str()),
+                    all.iter().map(|p| p.name.as_str()),
+                )
+            })
         } else {
             Shell::Posix
         };
-        crate::shell_quote::quote_dropped(shell, paths)
+        crate::shell_quote::quote_dropped(shell, cfg!(windows), paths)
     }
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {

@@ -612,6 +612,7 @@ pub unsafe extern "C" fn kukka_app_dropped_paths(
     count: usize,
     confirm: *mut bool,
 ) -> *mut c_char {
+    unsafe { *confirm = false };
     let app = unsafe { self::app(app) };
     let paths: Vec<&str> = (0..count)
         .filter_map(|i| unsafe { read_str(*paths.add(i)) })
@@ -622,6 +623,26 @@ pub unsafe extern "C" fn kukka_app_dropped_paths(
     let dropped = app.ws.dropped_paths(self::pane(pane), paths);
     unsafe { *confirm = dropped.confirm };
     crate::owned_string(&dropped.text)
+}
+
+/// `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
+/// visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
+/// `text` is NULL or not UTF-8.
+///
+/// # Safety
+/// `text` is NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_text_preview(text: *const c_char) -> *mut c_char {
+    unsafe { read_str(text) }.map_or(std::ptr::null_mut(), |t| {
+        crate::owned_string(&kukka_core::shell_quote::preview(t))
+    })
+}
+
+/// What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
+/// `kukka_string_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kukka_dropped_paths_warning() -> *mut c_char {
+    crate::owned_string(kukka_core::shell_quote::WARNING)
 }
 
 // ---- command palette ----------------------------------------------------------------

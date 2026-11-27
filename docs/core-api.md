@@ -433,22 +433,27 @@ What a frontend types for files dropped on a pane (all frontends call it; the C 
 `kukka_app_dropped_paths(app, pane, paths, count, &confirm)`, free the text with
 `kukka_string_free`). A path that is not valid Unicode is skipped by the frontend: another
 name would reach the shell. `text` has each path quoted for the shell that reads it, joined
-with spaces; a trailing space is the frontend's choice. When `confirm` is set, show `text`
-and ask, then `paste_unchecked`; otherwise `paste`. It is set when a path has a control
-character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit a shell line), and on
-Windows for an unknown program when a path has `$`, a backtick, `%` or a curly double
-quote.
+with spaces; a trailing space is the frontend's choice. When `confirm` is set, ask before
+typing: the dialog says `shell_quote::WARNING` (C ABI `kukka_dropped_paths_warning`) and
+shows `shell_quote::preview(text)` (`kukka_text_preview`: control characters as `^A`, `\r`,
+`\n`, a long text cut in the middle); on yes call `paste_unchecked`, otherwise `paste`. The
+same `preview` belongs in the dialog of every other `NeedsConfirmation`. `confirm` is set
+when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit
+a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'` and
+U+2018 to U+201F in a path, whatever shell was detected: the detection can be wrong.
 
 - macOS and Linux: POSIX (sh, bash, zsh, fish). Safe words stay as they are, anything else
   goes in single quotes. Nothing that fish reads as an escape stays inside the quotes: `'`
   is `'\''` and `\` is `'\\'`. A word that starts with `=` is quoted (zsh expands it).
-- Windows: the foreground program of the pane (`foreground_process`, which follows the
-  children of the shell through the ConPTY) decides. `cmd.exe`: double quotes around a path
-  with white space or a special character (`%` needs confirmation). `powershell.exe`,
+- Windows: `Shell::detect` guesses the shell and only picks the quoting. ConPTY has no
+  foreground group, so `foreground_process` follows the newest child of each process, and
+  `descendants` lists the whole tree: `wsl` or `ssh` anywhere in it means POSIX, else the
+  foreground program decides. `cmd.exe`: double quotes around a path
+  with white space or a special character. `powershell.exe`,
   `pwsh.exe`: single quotes, where nothing expands; `'` and the curly quotes U+2018 to
   U+201B are doubled. `wsl.exe`, `ssh.exe`, `bash.exe` and other POSIX shells: the POSIX
   rule (the path is not translated: `C:\x` stays a Windows path inside WSL). Any other
-  program: double quotes, with confirmation for what PowerShell would expand.
+  program: double quotes.
 - Without bracketed paste a control character other than tab needs confirmation in
   `paste` too (`paste_is_safe`).
 

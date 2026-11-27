@@ -350,6 +350,15 @@ impl PtyMaster {
     pub fn foreground_process(&self, shell: &Child) -> Option<ProcessInfo> {
         self.0.foreground_process(shell.pid())
     }
+
+    /// Every process started under `shell` (Windows: the whole tree, including the pseudo
+    /// console's host); elsewhere the foreground process only.
+    pub fn descendants(&self, shell: &Child) -> Vec<ProcessInfo> {
+        #[cfg(windows)]
+        return self.0.descendants(shell.pid());
+        #[cfg(not(windows))]
+        self.foreground_process(shell).into_iter().collect()
+    }
 }
 
 /// A process running in a terminal.

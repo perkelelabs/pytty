@@ -236,6 +236,20 @@ final class Core {
         return (String(cString: raw), confirm)
     }
 
+    /// `text` for a confirmation dialog: control characters visible, a long text cut in the middle.
+    func textPreview(_ text: String) -> String {
+        guard let raw = kukka_text_preview(text) else { return text }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// What the dialog says about dropped paths that the core flags.
+    var droppedPathsWarning: String {
+        guard let raw = kukka_dropped_paths_warning() else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
     func pasteUnchecked(_ text: String, pane: PaneID) {
         var text = text
         text.withUTF8 { kukka_app_paste_unchecked(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }

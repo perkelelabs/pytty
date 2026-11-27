@@ -886,9 +886,10 @@ impl App {
         self.paste_confirmed(pane, text, false);
     }
 
-    /// Like `paste`; with `confirm` always asks first (dropped paths the core flags).
-    pub fn paste_confirmed(&self, pane: PaneId, text: &str, confirm: bool) {
-        let outcome = if confirm {
+    /// Like `paste`; with `confirm` always asks first, saying why (dropped paths the core
+    /// flags).
+    pub fn paste_confirmed(&self, pane: PaneId, text: &str, dropped: bool) {
+        let outcome = if dropped {
             Ok(PasteOutcome::NeedsConfirmation)
         } else {
             self.ws().paste(pane, text)
@@ -897,9 +898,13 @@ impl App {
             Ok(PasteOutcome::Pasted) => {}
             Ok(PasteOutcome::NeedsConfirmation) => {
                 let owner = self.window_of_pane(pane).map(|w| w.hwnd());
-                let message = wide(
-                    "The text you are pasting contains line breaks or control sequences and could run commands.\n\nPaste anyway?",
-                );
+                let why = if dropped {
+                    kukka_core::shell_quote::WARNING
+                } else {
+                    "The text you are pasting contains line breaks or control characters and could run commands."
+                };
+                let preview = kukka_core::shell_quote::preview(text);
+                let message = wide(&format!("{why}\n\n{preview}\n\nPaste anyway?"));
                 // SAFETY: modal message box; no borrows are held.
                 let answer = unsafe {
                     MessageBoxW(

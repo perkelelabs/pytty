@@ -455,6 +455,31 @@ impl Master {
         self.0.resize(size)
     }
 
+    /// Every process started under the shell, children before grandchildren; not the shell.
+    pub(crate) fn descendants(&self, shell: u32) -> Vec<ProcessInfo> {
+        let Some(processes) = processes() else {
+            return Vec::new();
+        };
+        let mut found: Vec<ProcessInfo> = Vec::new();
+        let mut parents = vec![shell];
+        let mut next = 0;
+        // Bounded: recycled pids can make the parent links loop.
+        while next < parents.len() && parents.len() < 256 {
+            let parent = parents[next];
+            next += 1;
+            for (pid, ppid, name) in &processes {
+                if *ppid == parent && *pid != parent && !parents.contains(pid) {
+                    parents.push(*pid);
+                    found.push(ProcessInfo {
+                        pid: *pid,
+                        name: name.clone(),
+                    });
+                }
+            }
+        }
+        found
+    }
+
     /// Consoles have no foreground process group: follow the processes started under the
     /// shell, newest first, to the end of the chain.
     pub(crate) fn foreground_process(&self, shell: u32) -> Option<ProcessInfo> {

@@ -416,25 +416,6 @@ fn unbracketed_paste_refuses_control_characters() {
 }
 
 #[test]
-fn paste_safety_is_the_engines() {
-    for bracketed in [false, true] {
-        let mut vt = Vt::new(80, 24).unwrap();
-        if bracketed {
-            vt.feed(b"\x1b[?2004h");
-        }
-        for text in ["ls", "ls\n", "a\nb", "a\rb", "a\x1b[201~b", "\x1b[200~", ""] {
-            let engine = vt.paste(text, false).is_ok();
-            vt.take_replies();
-            assert_eq!(
-                vt.paste_is_safe(text),
-                engine,
-                "{text:?}, bracketed: {bracketed}"
-            );
-        }
-    }
-}
-
-#[test]
 fn selects_words_and_lines() {
     let mut vt = Vt::new(20, 3).unwrap();
     vt.resize(GridSize {

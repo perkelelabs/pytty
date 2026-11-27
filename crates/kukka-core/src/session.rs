@@ -1913,6 +1913,14 @@ impl Session {
         }
     }
 
+    /// Every program started under the pane's shell (Windows), or only the foreground one.
+    pub fn descendants(&self) -> Vec<ProcessInfo> {
+        match &self.program {
+            Program::Pty { master, child } => master.descendants(child),
+            Program::Tmux => Vec::new(),
+        }
+    }
+
     /// A program other than the shell runs in the pane (ask before closing it): one in the
     /// terminal's foreground, or a command the shell reported started (OSC 133 `C`) and
     /// not finished.

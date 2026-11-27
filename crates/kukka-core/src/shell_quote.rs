@@ -15,15 +15,27 @@ pub enum Shell {
 }
 
 impl Shell {
-    /// The shell for the name of a pane's foreground program (`cmd.exe`, `pwsh`), or
-    /// `fallback` for any other program.
-    pub fn from_program(name: &str, fallback: Self) -> Self {
-        let name = name.to_ascii_lowercase();
-        match name.strip_suffix(".exe").unwrap_or(&name) {
-            "cmd" => Self::Cmd,
-            "powershell" | "pwsh" => Self::PowerShell,
-            "wsl" | "ssh" | "bash" | "sh" | "zsh" | "fish" | "dash" => Self::Posix,
-            _ => fallback,
+    /// The best guess of the shell that reads the pane's input, from the name of its
+    /// foreground program and the names of every program started under its shell: wsl or
+    /// ssh anywhere in the tree means POSIX (what they run reads the text), else the
+    /// foreground program decides (`cmd.exe`, `pwsh`, a POSIX shell), else `Unknown`.
+    /// It only picks the quoting; whether to confirm does not depend on it.
+    pub fn detect<'a>(foreground: Option<&str>, all: impl IntoIterator<Item = &'a str>) -> Self {
+        let stem = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+        };
+        if all
+            .into_iter()
+            .any(|n| matches!(stem(n).as_str(), "wsl" | "ssh"))
+        {
+            return Self::Posix;
+        }
+        match foreground.map(stem).as_deref() {
+            Some("cmd") => Self::Cmd,
+            Some("powershell" | "pwsh") => Self::PowerShell,
+            Some("bash" | "sh" | "zsh" | "fish" | "dash") => Self::Posix,
+            _ => Self::Unknown,
         }
     }
 }
@@ -33,17 +45,33 @@ impl Shell {
 pub struct DroppedPaths {
     /// Each path quoted, joined with single spaces (no trailing space).
     pub text: String,
-    /// Show `text` to the user and ask before typing it: a path has a control character, or
-    /// a character that the shell would expand even inside the quotes.
+    /// Show [`WARNING`] and a [`preview`] of `text` and ask before typing it: a path has a
+    /// control character, or (on Windows, whatever the detected shell) a character that
+    /// cmd, PowerShell or a POSIX shell may expand even inside the quotes.
     pub confirm: bool,
 }
 
-/// Each path quoted for `shell`, joined with spaces.
-pub fn quote_dropped<'a>(shell: Shell, paths: impl IntoIterator<Item = &'a str>) -> DroppedPaths {
+/// What a dialog says when [`DroppedPaths::confirm`] is set.
+pub const WARNING: &str = "This file name contains characters that a shell may run as a command.";
+
+/// Each path quoted for `shell`, joined with spaces. `windows`: the host is Windows, where
+/// the detection of the shell can be wrong (a lingering child process), so a path with any
+/// character that some shell expands in quotes is always confirmed.
+pub fn quote_dropped<'a>(
+    shell: Shell,
+    windows: bool,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> DroppedPaths {
+    let risky = |c: char| {
+        matches!(
+            c,
+            '$' | '`' | '%' | '!' | '&' | '^' | '\'' | '\u{2018}'..='\u{201f}'
+        )
+    };
     let mut text = Vec::new();
     let mut confirm = false;
     for path in paths {
-        confirm |= path.chars().any(char::is_control) || expands_when_quoted(shell, path);
+        confirm |= path.chars().any(char::is_control) || (windows && path.chars().any(risky));
         text.push(match shell {
             Shell::Posix => quote_posix(path),
             Shell::PowerShell => quote_powershell(path),
@@ -56,16 +84,33 @@ pub fn quote_dropped<'a>(shell: Shell, paths: impl IntoIterator<Item = &'a str>)
     }
 }
 
-/// Whether quoting for `shell` leaves something that the shell still expands or reads as a
-/// quote: cmd expands `%`; an unknown shell may be PowerShell (`$(...)`, backtick, curly
-/// double quotes) or something behind wsl or ssh.
-fn expands_when_quoted(shell: Shell, path: &str) -> bool {
-    match shell {
-        Shell::Cmd => path.contains('%'),
-        Shell::Unknown => path
-            .chars()
-            .any(|c| matches!(c, '$' | '`' | '%' | '\u{201c}'..='\u{201f}')),
-        Shell::Posix | Shell::PowerShell => false,
+/// `text` for a confirmation dialog: control characters visible (`^A`, `\r`, `\n`) and a
+/// long text cut in the middle, so that the end of a long name stays visible.
+pub fn preview(text: &str) -> String {
+    const KEEP: usize = 150;
+    let show = |chars: &[char]| -> String {
+        chars
+            .iter()
+            .map(|&c| match c {
+                '\n' => "\\n".to_owned(),
+                '\r' => "\\r".to_owned(),
+                '\t' => "\\t".to_owned(),
+                '\x7f' => "^?".to_owned(),
+                c if c.is_ascii_control() => format!("^{}", char::from(c as u8 + 64)),
+                c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+                c => c.to_string(),
+            })
+            .collect()
+    };
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 2 * KEEP {
+        show(&chars)
+    } else {
+        format!(
+            "{} \u{2026} {}",
+            show(&chars[..KEEP]),
+            show(&chars[chars.len() - KEEP..])
+        )
     }
 }
 
@@ -131,7 +176,7 @@ mod tests {
     use super::*;
 
     fn dropped(shell: Shell, path: &str) -> (String, bool) {
-        let d = quote_dropped(shell, [path]);
+        let d = quote_dropped(shell, true, [path]);
         (d.text, d.confirm)
     }
 
@@ -155,10 +200,11 @@ mod tests {
         // zsh expands =ls to the path of ls.
         assert_eq!(quote_posix("=ls"), "'=ls'");
         assert_eq!(
-            quote_dropped(Shell::Posix, ["/a b", "/c"]).text,
+            quote_dropped(Shell::Posix, false, ["/a b", "/c"]).text,
             "'/a b' /c"
         );
-        assert_eq!(quote_dropped(Shell::Posix, []).text, "");
+        assert_eq!(quote_dropped(Shell::Posix, false, []).text, "");
+        assert!(!quote_dropped(Shell::Posix, false, ["/it's $x"]).confirm);
     }
 
     #[test]
@@ -172,17 +218,25 @@ mod tests {
             (r#""C:\My Files\a.txt""#.into(), false)
         );
         assert_eq!(dropped(Shell::Cmd, r"C:\a&b").0, r#""C:\a&b""#);
-        assert!(dropped(Shell::Cmd, r"C:\%PATH%").1);
-        assert!(!dropped(Shell::Cmd, r"C:\$(calc).txt").1);
-        // Unknown: could be PowerShell, so what it expands in double quotes is confirmed.
-        for path in [
-            r"C:\dl\$(calc).txt",
-            r"C:\a`b",
-            "a\u{201d};calc;\u{201c}.txt",
-        ] {
-            assert!(dropped(Shell::Unknown, path).1, "{path}");
+    }
+
+    #[test]
+    fn windows_confirms_whatever_the_detected_shell() {
+        for shell in [Shell::Posix, Shell::Cmd, Shell::PowerShell, Shell::Unknown] {
+            for path in [
+                r"C:\dl\$(calc).txt",
+                r"C:\a`b",
+                r"C:\%PATH%",
+                r"C:\a!b",
+                r"C:\a&calc&.txt",
+                r"C:\a^b",
+                r"C:\it's",
+                "a\u{201d};calc;\u{201c}.txt",
+            ] {
+                assert!(dropped(shell, path).1, "{shell:?} {path}");
+            }
+            assert!(!dropped(shell, r"C:\My Files\a.txt").1, "{shell:?}");
         }
-        assert!(!dropped(Shell::Unknown, r"C:\My Files\a.txt").1);
     }
 
     #[test]
@@ -192,8 +246,8 @@ mod tests {
             (r"C:\a.txt".into(), false)
         );
         assert_eq!(
-            dropped(Shell::PowerShell, r"C:\dl\$(calc).txt"),
-            (r"'C:\dl\$(calc).txt'".into(), false)
+            dropped(Shell::PowerShell, r"C:\dl\$(calc).txt").0,
+            r"'C:\dl\$(calc).txt'"
         );
         assert_eq!(dropped(Shell::PowerShell, "it's").0, "'it''s'");
         assert_eq!(
@@ -205,20 +259,39 @@ mod tests {
     #[test]
     fn control_characters_need_confirmation() {
         for shell in [Shell::Posix, Shell::Cmd, Shell::PowerShell, Shell::Unknown] {
-            assert!(dropped(shell, "a\x01\x0bb\rc").1, "{shell:?}");
-            assert!(dropped(shell, "a\nb").1, "{shell:?}");
+            for windows in [false, true] {
+                assert!(quote_dropped(shell, windows, ["a\x01\x0bb\rc"]).confirm);
+                assert!(quote_dropped(shell, windows, ["a\nb"]).confirm);
+            }
         }
-        assert!(!dropped(Shell::Posix, "/a b").1);
+        assert!(!quote_dropped(Shell::Posix, false, ["/a b"]).confirm);
     }
 
     #[test]
-    fn shell_of_a_program() {
+    fn shell_detection() {
         use Shell::*;
-        assert_eq!(Shell::from_program("CMD.EXE", Unknown), Cmd);
-        assert_eq!(Shell::from_program("pwsh.exe", Unknown), PowerShell);
-        assert_eq!(Shell::from_program("powershell", Unknown), PowerShell);
-        assert_eq!(Shell::from_program("wsl.exe", Unknown), Posix);
-        assert_eq!(Shell::from_program("ssh.exe", Unknown), Posix);
-        assert_eq!(Shell::from_program("vim.exe", Unknown), Unknown);
+        assert_eq!(Shell::detect(Some("CMD.EXE"), ["cmd.exe"]), Cmd);
+        assert_eq!(Shell::detect(Some("pwsh.exe"), ["pwsh.exe"]), PowerShell);
+        assert_eq!(Shell::detect(Some("vim.exe"), ["vim.exe"]), Unknown);
+        assert_eq!(Shell::detect(None, []), Unknown);
+        // wsl or ssh anywhere in the tree wins, whatever runs last (wslhost, a lingering cmd).
+        assert_eq!(
+            Shell::detect(Some("wslhost.exe"), ["wsl.exe", "wslhost.exe"]),
+            Posix
+        );
+        assert_eq!(
+            Shell::detect(Some("cmd.exe"), ["ssh.exe", "cmd.exe"]),
+            Posix
+        );
+    }
+
+    #[test]
+    fn preview_shows_controls_and_cuts_the_middle() {
+        assert_eq!(preview("a\x01\x0bb\r\nc\x7f"), r"a^A^Kb\r\nc^?");
+        assert_eq!(preview("short"), "short");
+        let long = format!("{}MIDDLE{}", "a".repeat(200), "z".repeat(200));
+        let p = preview(&long);
+        assert!(p.starts_with("aaa") && p.ends_with("zzz") && !p.contains("MIDDLE"));
+        assert!(p.contains('\u{2026}'));
     }
 }

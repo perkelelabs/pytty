@@ -30,14 +30,15 @@ extension TerminalView {
 
     /// Pastes untrusted text (clipboard, drop, Services), asking first when the core says
     /// it could run commands.
-    /// `confirm` asks even when the core would paste (dropped paths it flags).
-    func paste(text: String, confirm: Bool = false) {
+    /// `dropped` asks even when the core would paste, saying why (dropped paths it flags).
+    func paste(text: String, dropped: Bool = false) {
         guard !text.isEmpty,
-              confirm || core.paste(text, pane: pane) == KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
+              dropped || core.paste(text, pane: pane) == KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
         let alert = NSAlert()
         let lines = text.split(whereSeparator: \.isNewline).count
         alert.messageText = lines > 1 ? "Paste \(lines) lines?" : "Paste text that runs a command?"
-        alert.informativeText = String(text.prefix(400))
+        alert.informativeText = core.textPreview(text)
+        if dropped { alert.informativeText = core.droppedPathsWarning + "\n\n" + alert.informativeText }
         alert.addButton(withTitle: "Paste")
         alert.addButton(withTitle: "Cancel")
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
@@ -52,7 +53,7 @@ extension TerminalView {
     func insert(_ pb: NSPasteboard, trailingSpace: Bool = false) -> Bool {
         if let paths = pb.filePaths {
             guard let dropped = core.droppedPaths(paths, pane: pane) else { return false }
-            paste(text: dropped.text + (trailingSpace ? " " : ""), confirm: dropped.confirm)
+            paste(text: dropped.text + (trailingSpace ? " " : ""), dropped: dropped.confirm)
             return true
         }
         guard let text = pb.terminalText(), !text.isEmpty else { return false }
