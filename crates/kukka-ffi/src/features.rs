@@ -594,6 +594,21 @@ pub unsafe extern "C" fn kukka_app_reveal_match(
     .is_some()
 }
 
+// ---- quoting of dropped paths -------------------------------------------------------
+
+/// `path` as one word for a POSIX shell (`kukka_core::shell_quote::quote_posix`), owned
+/// (free with `kukka_string_free`); NULL when `path` is NULL or not UTF-8. The caller joins
+/// several paths with spaces.
+///
+/// # Safety
+/// `path` is NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_quote_path_posix(path: *const c_char) -> *mut c_char {
+    unsafe { read_str(path) }.map_or(std::ptr::null_mut(), |p| {
+        crate::owned_string(&kukka_core::shell_quote::quote_posix(p))
+    })
+}
+
 // ---- command palette ----------------------------------------------------------------
 
 #[repr(C)]

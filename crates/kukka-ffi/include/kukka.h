@@ -1614,6 +1614,16 @@ void kukka_app_search_results(KukkaApp *app, KukkaPaneMatchesCallback callback, 
 bool kukka_app_reveal_match(KukkaApp *app, uint64_t pane, size_t index);
 
 /**
+ * `path` as one word for a POSIX shell (`kukka_core::shell_quote::quote_posix`), owned
+ * (free with `kukka_string_free`); NULL when `path` is NULL or not UTF-8. The caller joins
+ * several paths with spaces.
+ *
+ * # Safety
+ * `path` is NULL or a valid NUL-terminated string.
+ */
+char *kukka_quote_path_posix(const char *path);
+
+/**
  * Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
  * empty lists everything). Disabled actions come after every enabled item. Cheap: call it
  * on every keystroke.

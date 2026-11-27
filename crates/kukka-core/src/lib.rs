@@ -17,6 +17,7 @@ pub mod links;
 pub mod palette;
 pub mod session;
 pub mod shell_integration;
+pub mod shell_quote;
 pub mod shortcuts;
 pub mod status;
 pub mod theme;

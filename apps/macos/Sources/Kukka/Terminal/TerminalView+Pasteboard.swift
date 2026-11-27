@@ -9,7 +9,12 @@ extension NSPasteboard {
     var quotedFilePaths: String? {
         guard let urls = readObjects(forClasses: [NSURL.self], options: Self.fileURLsOnly) as? [URL],
               !urls.isEmpty else { return nil }
-        return ShellEscape.quotePaths(urls.map(\.path))
+        // The core's POSIX rule, the same text as on Linux; the shell is not known here.
+        return urls.map { url in
+            guard let quoted = kukka_quote_path_posix(url.path) else { return url.path }
+            defer { kukka_string_free(quoted) }
+            return String(cString: quoted)
+        }.joined(separator: " ")
     }
 
     /// What pasting or dropping this pasteboard into a terminal inserts: files become

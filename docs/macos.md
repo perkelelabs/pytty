@@ -11,7 +11,7 @@ Build commands are in [building.md](building.md#macos-app).
 apps/macos/
   Package.swift
   Sources/KukkaModel/     pure Swift, unit tested: the core's layout snapshot as Swift types
-                          (PaneNode tree decoded from the flat pre-order array), ShellEscape
+                          (PaneNode tree decoded from the flat pre-order array)
   Sources/Kukka/
     Core/                 Core: Swift wrapper over kukka.h (notify, events, snapshots, actions)
     App/                  AppDelegate, MainMenu, SecureInput, DebugAutomation
@@ -153,8 +153,8 @@ config. The Swift side mirrors it and does platform work only:
 - **Clipboard.** Copy and paste are core actions; the core answers with
   `COPY_TO_CLIPBOARD` / `PASTE_REQUESTED`. Pasted, dropped and Services text goes through
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
-  files become backslash-escaped paths plus a trailing space (`ShellEscape`, like
-  Terminal.app).
+  files become single-quoted POSIX paths plus a trailing space (the core's
+  `kukka_quote_path_posix`, the same text as on Linux).
 - **Inline images** (imgcat / OSC 1337, kitty graphics, sixel) arrive in the core's frames
   and the renderer draws them; nothing in the frontend. **Downloads** (OSC 1337 File with
   `inline=0`, `it2dl`) arrive as `DOWNLOAD` with the name and bytes: a save panel opens as a

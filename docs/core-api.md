@@ -419,6 +419,21 @@ rename or a delete) and for other actions. A menu lists `ws.config().profiles` a
 each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
 
+## Quoting of dropped paths
+
+```rust
+shell_quote::quote_paths_posix(paths) / quote_paths_windows(paths) -> String   // joined with " "
+shell_quote::quote_posix(path) / quote_windows(path) -> String                 // one word
+```
+
+What a frontend types for files dropped on a pane. POSIX (sh, bash, zsh, fish): safe words
+stay as they are, anything else goes in single quotes, `'` as `'\''`. Windows (cmd,
+PowerShell): double quotes around a path with white space or a character that either shell
+treats specially. Any trailing space is the frontend's choice. The C ABI has
+`kukka_quote_path_posix(path)` (free with `kukka_string_free`); Swift joins with spaces. A
+frontend cannot tell whether a Windows pane runs cmd, WSL or ssh, so Windows uses the
+Windows rule always.
+
 ## Search
 
 The find bar searches one pane's screen and its whole scrollback:

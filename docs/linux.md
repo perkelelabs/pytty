@@ -25,7 +25,6 @@ config; GTK mirrors it:
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
 | `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
-| `src/shell.rs` | POSIX quoting for dropped file paths |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |

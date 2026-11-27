@@ -180,18 +180,10 @@ impl IDropTarget_Impl for DropTarget_Impl {
     }
 }
 
-/// Paths as shell arguments, quoted when they contain spaces (Windows Terminal behaviour).
+/// Paths as shell arguments for cmd and PowerShell, by the core's Windows rule.
+/// ponytail: a pane running WSL or ssh gets Windows quoting too: the frontend cannot tell
+/// what runs inside the pane (see issue #16); the core's POSIX rule is for those.
 pub fn paths_as_text(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|p| {
-            let s = p.display().to_string();
-            if s.contains(' ') {
-                format!("\"{s}\"")
-            } else {
-                s
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    kukka_core::shell_quote::quote_paths_windows(paths.iter().map(String::as_str))
 }

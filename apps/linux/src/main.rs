@@ -7,7 +7,6 @@
 
 mod a11y_text;
 mod logger;
-mod shell;
 #[cfg(target_os = "linux")]
 mod ui;
 

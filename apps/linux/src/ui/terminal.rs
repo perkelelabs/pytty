@@ -24,7 +24,6 @@ use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
-use crate::shell;
 
 /// Screen readers hear at most this often about new output (each update is a diff).
 const A11Y_THROTTLE_MS: u64 = 250;
@@ -1124,7 +1123,12 @@ impl TerminalWidget {
                             )
                         })
                         .collect();
-                    shell::quote_paths(paths.iter().map(String::as_str))
+                    // Trailing space so typing can continue.
+                    let mut text = kukka_core::shell_quote::quote_paths_posix(
+                        paths.iter().map(String::as_str),
+                    );
+                    text.push(' ');
+                    text
                 } else if let Ok(text) = value.get::<String>() {
                     text
                 } else {
