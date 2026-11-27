@@ -34,6 +34,16 @@ use crate::{
 };
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+    spawn_via(command, size, None)
+}
+
+/// [`spawn`] through `launcher`, a program that takes `--scope-exec PROGRAM ARGV0 ARG...`
+/// and starts the program (Linux; macOS always uses its own helper).
+pub(crate) fn spawn_via(
+    command: &Command,
+    size: PtySize,
+    launcher: Option<&Path>,
+) -> io::Result<Pty> {
     // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
     // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
     let master = open_master()?;
@@ -55,7 +65,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     termios::tcsetattr(&slave, OptionalActions::Now, &attrs)?;
     termios::tcsetwinsize(&master, winsize(size))?;
 
-    let pid = spawn_child(command, &slave_path)?;
+    let pid = spawn_child(command, &slave_path, launcher)?;
     // Without the parent's copy, reads see end of file once the child side is gone.
     drop(slave);
 
@@ -138,7 +148,8 @@ const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short =
 const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0;
 
 /// Start the child with `tty` as its stdin, stdout, stderr and controlling terminal.
-fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
+fn spawn_child(command: &Command, tty: &CStr, launcher: Option<&Path>) -> io::Result<Pid> {
     let (program, argv0) = match command.program() {
         Some(program) => (program.to_owned(), program.to_owned()),
         None => {
@@ -194,13 +205,21 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         }
     };
     #[cfg(not(target_os = "macos"))]
-    let spawned = posix_spawn_child(
-        &c_string(found.as_os_str())?,
-        &argv,
-        &envp,
-        tty,
-        cwd.as_deref(),
-    );
+    let spawned = {
+        let program = c_string(found.as_os_str())?;
+        match launcher {
+            None => posix_spawn_child(&program, &argv, &envp, tty, cwd.as_deref()),
+            Some(launcher) => {
+                let launcher = c_string(launcher.as_os_str())?;
+                let argv: Vec<CString> =
+                    [launcher.clone(), CString::from(c"--scope-exec"), program]
+                        .into_iter()
+                        .chain(argv)
+                        .collect();
+                posix_spawn_child(&launcher, &argv, &envp, tty, cwd.as_deref())
+            }
+        }
+    };
     spawned
 }
 
@@ -747,5 +766,20 @@ mod tests {
             "a file without execute permission is not a program in PATH"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `echo` as the launcher prints the arguments that the launcher gets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_gets_the_scope_exec_argument_form() {
+        use std::io::Read;
+
+        let command = Command::new("/bin/echo").args(["a b"]);
+        let mut pty =
+            spawn_via(&command, PtySize::new(80, 24), Some(Path::new("/bin/echo"))).unwrap();
+        let mut output = String::new();
+        // The read ends with an error once the child is gone, after it wrote everything.
+        let _ = pty.reader.read_to_string(&mut output);
+        assert_eq!(output.trim(), "--scope-exec /bin/echo /bin/echo a b");
     }
 }

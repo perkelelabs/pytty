@@ -917,8 +917,9 @@ fn agent_path() -> io::Result<PathBuf> {
 // ---- agent (on the host) -----------------------------------------------------------------
 
 /// Serves one sandboxed kukka over `socket` until it goes away; then hangs up every
-/// terminal it started. Run by `kukka-host-agent --socket-fd N`.
-pub fn serve(socket: UnixStream) -> io::Result<()> {
+/// terminal it started. Run by `kukka-host-agent --socket-fd N`. With a `launcher` (the
+/// agent binary), each program starts through `--scope-exec` (see [`crate::scope`]).
+pub fn serve(socket: UnixStream, launcher: Option<&Path>) -> io::Result<()> {
     struct Entry {
         pty_master: crate::PtyMaster,
         child: Arc<crate::Child>,
@@ -937,7 +938,7 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
             Err(_) => continue,
         };
         match request {
-            Request::Spawn { id, spec } => match spawn_on_host(&spec) {
+            Request::Spawn { id, spec } => match spawn_on_host(&spec, launcher) {
                 Ok(pty) => {
                     let pid = pty.child.pid();
                     reply(
@@ -1014,9 +1015,9 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn_on_host(spec: &SpawnSpec) -> io::Result<Pty> {
+fn spawn_on_host(spec: &SpawnSpec, launcher: Option<&Path>) -> io::Result<Pty> {
     let [cols, rows, cell_width, cell_height] = spec.size;
-    unix::spawn(
+    unix::spawn_via(
         &host_command(spec),
         PtySize {
             cols,
@@ -1024,6 +1025,7 @@ fn spawn_on_host(spec: &SpawnSpec) -> io::Result<Pty> {
             cell_width,
             cell_height,
         },
+        launcher,
     )
 }
 
@@ -1169,7 +1171,7 @@ mod tests {
     #[test]
     fn agent_round_trip() {
         let (client_side, agent_side) = UnixStream::pair().unwrap();
-        std::thread::spawn(move || serve(agent_side));
+        std::thread::spawn(move || serve(agent_side, None));
         let client = Client::connect(client_side, None).unwrap();
         let command = Command::new("/bin/sh").args(["-c", "echo from-the-host"]);
         let mut pty = client.spawn(&command, PtySize::new(80, 24)).unwrap();

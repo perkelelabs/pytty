@@ -2,11 +2,24 @@
 //! `flatpak-spawn --host --forward-fd=N`, it opens PTYs and runs shells on the host and
 //! answers over the socket until kukka goes away. The protocol lives in
 //! `kukka_pty::flatpak`, next to the client that speaks it.
+//!
+//! `kukka-host-agent --scope-exec PROGRAM ARGV0 [ARG...]` is the launcher that the agent
+//! starts for each pane (see `kukka_pty::scope`).
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    let served = kukka_pty::flatpak::socket_from_args(std::env::args_os().skip(1))
-        .and_then(kukka_pty::flatpak::serve);
+    use std::path::Path;
+
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == kukka_pty::scope::FLAG).is_some() {
+        return kukka_pty::scope::run(args);
+    }
+    // Hosts without systemd have no user manager to ask for scopes.
+    let launcher = Path::new("/run/systemd/system")
+        .exists()
+        .then_some(Path::new("/proc/self/exe"));
+    let served = kukka_pty::flatpak::socket_from_args(args)
+        .and_then(|socket| kukka_pty::flatpak::serve(socket, launcher));
     match served {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {

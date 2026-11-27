@@ -26,6 +26,8 @@ use conpty as sys;
 #[cfg(target_os = "linux")]
 pub mod flatpak;
 #[cfg(target_os = "linux")]
+pub mod scope;
+#[cfg(target_os = "linux")]
 use flatpak::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
 #[cfg(not(target_os = "linux"))]
 use sys::{Child as ChildImpl, Master as MasterImpl};
