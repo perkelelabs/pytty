@@ -141,7 +141,7 @@ const TRIGGER_FIELDS: &[EntryField] = &[
         ..field(
             "text",
             "Text",
-            "Notification: the text of the notification (empty: the match). Send text: what is typed into the terminal. Set variable: the value. $0 is the match and $1, $2 its groups.",
+            "Notification: the text of the notification (empty: the match). Send text: what is typed into the terminal. Set variable: the value. $0 is the match and $1, $2 its groups. Write \\n for a new line (as Return), \\t for a Tab and \\\\ for a backslash, so hunter2\\n types hunter2 and presses Return.",
             EntryFieldKind::Text,
         )
     },
@@ -311,11 +311,83 @@ impl EntryKind {
             let Some(value) = value else { continue };
             let value = match field.kind {
                 EntryFieldKind::Bool => toml::Value::Boolean(value == "true"),
-                _ => toml::Value::String(value),
+                _ => toml::Value::String(self.decode(field, value)),
             };
             table.insert(field.key.to_owned(), value);
         }
         table
+    }
+
+    /// Whether a form shows and takes `field` with backslash escapes: the text of a trigger
+    /// can hold a line break, which a form field cannot type.
+    fn escapes(self, field: &EntryField) -> bool {
+        self == Self::Trigger && field.key == "text"
+    }
+
+    /// The value of `field` in the file as a form shows it: a line break is `\n`, a carriage
+    /// return `\r`, a tab `\t` and a backslash `\\`.
+    fn encode(self, field: &EntryField, text: &str) -> String {
+        if !self.escapes(field) {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The value that a form gives back as the file has it: the escapes of `encode` turn
+    /// into the characters; another backslash stays as typed.
+    fn decode(self, field: &EntryField, text: String) -> String {
+        if !self.escapes(field) || !text.contains('\\') {
+            return text;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let escaped = match (c, chars.peek()) {
+                ('\\', Some('n')) => '\n',
+                ('\\', Some('r')) => '\r',
+                ('\\', Some('t')) => '\t',
+                ('\\', Some('\\')) => '\\',
+                _ => {
+                    out.push(c);
+                    continue;
+                }
+            };
+            chars.next();
+            out.push(escaped);
+        }
+        out
+    }
+
+    /// `text` as a TOML value: a text with a line break, a carriage return or a tab is one
+    /// line with escapes (`"hunter2\\n"`), not a multi-line string.
+    fn value(self, field: &EntryField, text: String) -> Value {
+        if !self.escapes(field) || !text.contains(['\n', '\r', '\t']) {
+            return Value::from(text);
+        }
+        let mut out = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out.parse().unwrap_or_else(|_| Value::from(text))
     }
 
     /// The values of an entry of the file.
@@ -323,7 +395,7 @@ impl EntryKind {
         self.fields()
             .iter()
             .map(|field| match table.get(field.key)? {
-                toml::Value::String(text) => Some(text.clone()),
+                toml::Value::String(text) => Some(self.encode(field, text)),
                 toml::Value::Boolean(true) => Some("true".to_owned()),
                 _ => None,
             })
@@ -345,7 +417,7 @@ impl EntryKind {
                     (EntryFieldKind::Bool, Some(value)) => {
                         (value == "true").then(|| Value::from(true))
                     }
-                    (_, Some(value)) => Some(Value::from(value)),
+                    (_, Some(value)) => Some(self.value(field, self.decode(field, value))),
                 };
                 (field.key, value)
             })
@@ -1036,6 +1108,44 @@ text = "$0"
         let order: Vec<&str> = config.triggers.iter().map(|t| t.regex.as_str()).collect();
         assert_eq!(order, ["c", "a", "b"], "{}", text_of(&file));
         assert_eq!(config.links.rules.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_text_of_a_trigger_has_backslash_escapes() {
+        let (dir, file) = temp_file("escapes", "");
+        let kind = EntryKind::Trigger;
+        for (shown, in_file) in [
+            (r"hunter2\n", r#"text = "hunter2\n""#),
+            (r"C:\\dir \t$1", r#"text = "C:\\dir \t$1""#),
+            (r"a\\x", "text = 'a\\x'"),
+            ("$1", r#"text = "$1""#),
+        ] {
+            let values = entry(
+                kind,
+                &[("regex", "x"), ("action", "send_text"), ("text", shown)],
+            );
+            let config = file.add_entry(kind, &values).unwrap();
+            let text = text_of(&file);
+            assert!(text.contains(in_file), "{shown}: {text}");
+            let last = config.entries(kind).pop().unwrap();
+            assert_eq!(last[4].as_deref(), Some(shown), "{text}");
+            file.delete_entry(kind, config.triggers.len() - 1).unwrap();
+        }
+        let values = entry(
+            kind,
+            &[
+                ("regex", "x"),
+                ("action", "send_text"),
+                ("text", r"hunter2\n"),
+            ],
+        );
+        let config = file.add_entry(kind, &values).unwrap();
+        assert_eq!(
+            config.triggers[0].text.as_deref(),
+            Some("hunter2\n"),
+            "the trigger gets a real newline"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

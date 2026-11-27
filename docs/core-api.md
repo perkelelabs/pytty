@@ -1164,6 +1164,10 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   `Profile` (a profile name or `None` for all). `only_when: Some((field, values))` says that
   a field matters only while another field has one of the values (the colour of a trigger
   only for `highlight`): the form hides it, and the core ignores its value when it is hidden.
+- The `text` of a trigger is shown and taken with backslash escapes: the form shows a line
+  break as `\n`, a carriage return as `\r`, a tab as `\t` and a backslash as `\\`, and the
+  core turns them back before it writes (`hunter2\n` becomes `text = "hunter2\n"`), so a
+  basic user can type a Return. Another backslash stays as typed. The help of the field says so.
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
   `url` and `action` (select, url, email, file).
