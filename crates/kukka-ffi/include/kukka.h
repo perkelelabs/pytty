@@ -13,6 +13,16 @@
 #define KUKKA_ABI_VERSION 10
 
 /**
+ * `kind` of the entry functions: `[[triggers]]`.
+ */
+#define KUKKA_ENTRY_TRIGGER 0
+
+/**
+ * `kind` of the entry functions: `[[links.rules]]`.
+ */
+#define KUKKA_ENTRY_LINK_RULE 1
+
+/**
  * A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
  */
 #define KUKKA_WINDOW_NORMAL 0
@@ -118,6 +128,34 @@ typedef enum {
    */
   KUKKA_OPTION_KIND_PERCENT_OR_COUNT,
 } KukkaOptionKind;
+
+/**
+ * What the user types into a field.
+ */
+typedef enum {
+  KUKKA_ENTRY_FIELD_KIND_TEXT,
+  /**
+   * A regular expression: check it while typing with `kukka_check_regex`.
+   */
+  KUKKA_ENTRY_FIELD_KIND_REGEX,
+  /**
+   * A colour such as `#5c1f1f` or `red`.
+   */
+  KUKKA_ENTRY_FIELD_KIND_COLOR,
+  /**
+   * One of `choices`; `default_value` applies when the field is NULL. A form that has the
+   * default selected passes NULL.
+   */
+  KUKKA_ENTRY_FIELD_KIND_CHOICE,
+  /**
+   * A switch: "true", or NULL for off.
+   */
+  KUKKA_ENTRY_FIELD_KIND_BOOL,
+  /**
+   * The name of a profile (`kukka_app_profiles`), or NULL for all.
+   */
+  KUKKA_ENTRY_FIELD_KIND_PROFILE,
+} KukkaEntryFieldKind;
 
 typedef enum {
   /**
@@ -587,6 +625,62 @@ typedef struct {
 typedef void (*KukkaEditorCallback)(void *userdata, const KukkaEditor *editor);
 
 /**
+ * One field of an entry. Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * The key in the file; the `field` of a problem.
+   */
+  const char *key;
+  const char *title;
+  const char *help;
+  KukkaEntryFieldKind kind;
+  const KukkaChoice *choices;
+  size_t choice_count;
+  const char *default_value;
+  /**
+   * NULL, or the key of another field: show this field only while that field has one of
+   * `only_when_values` (its `default_value` when it is NULL), and pass NULL for it
+   * otherwise.
+   */
+  const char *only_when_field;
+  const char *const *only_when_values;
+  size_t only_when_count;
+} KukkaEntryField;
+
+typedef void (*KukkaEntryFieldCallback)(void *userdata, const KukkaEntryField *field);
+
+/**
+ * One entry. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * One value for each field of `kukka_entry_fields`; NULL for a field that is not set.
+   */
+  const char *const *values;
+  size_t value_count;
+  /**
+   * What a list shows for the entry.
+   */
+  const char *title;
+  const char *subtitle;
+  /**
+   * NULL when the entry is fine; else the first problem and the key of its field.
+   */
+  const char *problem;
+  const char *problem_field;
+} KukkaEntry;
+
+typedef void (*KukkaEntryCallback)(void *userdata, const KukkaEntry *entry);
+
+typedef void (*KukkaTextPairCallback)(void *userdata, const char *first, const char *second);
+
+/**
+ * A problem of a field of a draft: the key of the field and the message.
+ */
+typedef void (*KukkaFieldProblemCallback)(void *userdata, const char *field, const char *message);
+
+/**
  * One event. Strings are valid only during the callback.
  */
 typedef struct {
@@ -933,6 +1027,33 @@ typedef struct {
    */
   bool truncated;
 } KukkaSearchStatus;
+
+/**
+ * One action. Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * The action as the config file writes it, such as `split:right`.
+   */
+  const char *action;
+  const char *title;
+  /**
+   * The shortcuts in effect, the one that menus show first.
+   */
+  const char *const *chords;
+  size_t chord_count;
+  /**
+   * The platform's default shortcuts.
+   */
+  const char *const *defaults;
+  size_t default_count;
+  /**
+   * The config changes the shortcuts of the action: offer `kukka_app_revert_shortcut`.
+   */
+  bool overridden;
+} KukkaShortcutInfo;
+
+typedef void (*KukkaShortcutInfoCallback)(void *userdata, const KukkaShortcutInfo *info);
 
 /**
  * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
@@ -1393,6 +1514,114 @@ char *kukka_editor_problem(const char *command);
  * `program` is NULL or a valid string; `callback` is valid.
  */
 void kukka_editor_for_program(const char *program, KukkaEditorCallback callback, void *userdata);
+
+/**
+ * A fixed text of a list: its title ("Triggers"), `description` for the top of its page,
+ * the label of the button that adds an entry, what an entry is called in a sentence
+ * ("trigger"), and what the list says when it is empty. `which`: 0 title, 1 description, 2
+ * add label, 3 noun, 4 empty text. Owned (`kukka_string_free`); NULL for an unknown `kind` or
+ * `which`.
+ */
+char *kukka_entry_text(uint32_t kind, uint32_t which);
+
+/**
+ * Calls `callback` for each field of an entry of `kind`, in the order to show them.
+ *
+ * # Safety
+ * `callback` is valid.
+ */
+void kukka_entry_fields(uint32_t kind, KukkaEntryFieldCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each entry of the list in the config, in file order.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_entries(KukkaApp *app, uint32_t kind, KukkaEntryCallback callback, void *userdata);
+
+/**
+ * Calls `callback` once with the title and the subtitle that a list shows for a draft of an
+ * entry that has `count` `values`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `values` points to `count` NULL or valid
+ * strings; `callback` is valid.
+ */
+void kukka_app_entry_summary(KukkaApp *app,
+                             uint32_t kind,
+                             const char *const *values,
+                             size_t count,
+                             KukkaTextPairCallback callback,
+                             void *userdata);
+
+/**
+ * Calls `callback` for each problem of a draft of an entry (key of the field, message): what
+ * the write would refuse. Returns true when there is none.
+ *
+ * # Safety
+ * As `kukka_app_entry_summary`; `callback` can be NULL.
+ */
+bool kukka_app_check_entry(KukkaApp *app,
+                           uint32_t kind,
+                           const char *const *values,
+                           size_t count,
+                           KukkaFieldProblemCallback callback,
+                           void *userdata);
+
+/**
+ * What is wrong with regular expression `text` ("Invalid regex: unclosed group", "The regex
+ * is empty"), owned (`kukka_string_free`); NULL when it is fine.
+ *
+ * # Safety
+ * `text` is NULL or a valid string.
+ */
+char *kukka_check_regex(const char *text);
+
+/**
+ * Adds an entry at the end of the list and applies the config. On failure returns false and,
+ * if `error` is not NULL, stores an owned message there (`kukka_string_free`): the key of
+ * the field and why, such as "triggers.0.regex: Invalid regex: unclosed group".
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `values` points to `count` NULL or valid
+ * strings; `error` is NULL or writable.
+ */
+bool kukka_app_add_entry(KukkaApp *app,
+                         uint32_t kind,
+                         const char *const *values,
+                         size_t count,
+                         char **error);
+
+/**
+ * Replaces entry `index`, like `kukka_app_add_entry`.
+ *
+ * # Safety
+ * As `kukka_app_add_entry`.
+ */
+bool kukka_app_set_entry(KukkaApp *app,
+                         uint32_t kind,
+                         size_t index,
+                         const char *const *values,
+                         size_t count,
+                         char **error);
+
+/**
+ * Removes entry `index`, like `kukka_app_add_entry`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_delete_entry(KukkaApp *app, uint32_t kind, size_t index, char **error);
+
+/**
+ * Moves entry `from` to the index `to`; the entries between move by one. Like
+ * `kukka_app_add_entry`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_move_entry(KukkaApp *app, uint32_t kind, size_t from, size_t to, char **error);
 
 /**
  * Drains everything that happened (layout, session events, clipboard, config reloads) and
@@ -2059,6 +2288,52 @@ void kukka_app_set_search_cover(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread).
  */
 bool kukka_app_search_match_covered(KukkaApp *app, uint64_t pane);
+
+/**
+ * Calls `callback` for each action that can have a shortcut, in the order of the menus.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_shortcuts(KukkaApp *app, KukkaShortcutInfoCallback callback, void *userdata);
+
+/**
+ * The action that has `chord` now, as `KukkaShortcutInfo::action` writes it (owned,
+ * `kukka_string_free`); NULL when no action has it, or `chord` is no shortcut. A shortcut
+ * editor shows it as a conflict: adding `chord` to another action takes it from this one.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+ */
+char *kukka_app_shortcut_owner(KukkaApp *app, const char *chord);
+
+/**
+ * Gives `action` one more shortcut and applies the config. Another action that has `chord`
+ * loses only that chord. The new shortcut is the one that menus show. On failure returns
+ * false and, if `error` is not NULL, stores an owned message there (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `action` and `chord` are valid strings; `error`
+ * is NULL or writable.
+ */
+bool kukka_app_add_shortcut(KukkaApp *app, const char *action, const char *chord, char **error);
+
+/**
+ * Takes `chord` away from `action` and keeps its other shortcuts, like
+ * `kukka_app_add_shortcut`. True, with no change, when the action has no such shortcut.
+ *
+ * # Safety
+ * As `kukka_app_add_shortcut`.
+ */
+bool kukka_app_remove_shortcut(KukkaApp *app, const char *action, const char *chord, char **error);
+
+/**
+ * Gives `action` its default shortcuts again, like `kukka_app_add_shortcut`.
+ *
+ * # Safety
+ * As `kukka_app_add_shortcut`, without `chord`.
+ */
+bool kukka_app_revert_shortcut(KukkaApp *app, const char *action, char **error);
 
 /**
  * The window's tabs and split trees, or NULL for an unknown window. Free with

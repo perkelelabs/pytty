@@ -107,6 +107,73 @@ pub fn set_shortcut_edits(
     edits
 }
 
+/// The entries of `[keybindings]` that bind `chord` in any spelling (`Control+T` is `ctrl+t`).
+fn entries_of(config: &Config, chord: KeyChord) -> impl Iterator<Item = KeybindingEdit> + '_ {
+    config
+        .keybindings
+        .keys()
+        .filter(move |key| key.parse::<KeyChord>().ok() == Some(chord))
+        .map(|key| KeybindingEdit {
+            chord: key.clone(),
+            action: None,
+        })
+}
+
+/// The changes of `[keybindings]` that give `action` one more shortcut, `chord`. Nothing
+/// when the action has it. Another action that has `chord` loses only that chord. The new
+/// entry goes to the end of the table, also when `chord` is a default (a default that an
+/// `"unbind"` entry removed is bound again): menus show the shortcut of the last entry of
+/// an action, so the added shortcut is the one that the action shows. The other shortcuts
+/// of the action stay.
+pub fn add_shortcut_edits(
+    config: &Config,
+    platform: Platform,
+    action: Action,
+    chord: KeyChord,
+) -> Vec<KeybindingEdit> {
+    if config
+        .keybindings(platform)
+        .0
+        .chords_for(action)
+        .contains(&chord)
+    {
+        return Vec::new();
+    }
+    let mut edits: Vec<KeybindingEdit> = entries_of(config, chord).collect();
+    edits.push(KeybindingEdit {
+        chord: chord.to_string(),
+        action: Some(action.id()),
+    });
+    edits
+}
+
+/// The changes of `[keybindings]` that take shortcut `chord` away from `action` and leave
+/// its other shortcuts: the entries for `chord` go, and a default `chord` gets an
+/// `"unbind"` entry at the end. Nothing when the action does not have `chord`.
+pub fn remove_shortcut_edits(
+    config: &Config,
+    platform: Platform,
+    action: Action,
+    chord: KeyChord,
+) -> Vec<KeybindingEdit> {
+    if !config
+        .keybindings(platform)
+        .0
+        .chords_for(action)
+        .contains(&chord)
+    {
+        return Vec::new();
+    }
+    let mut edits: Vec<KeybindingEdit> = entries_of(config, chord).collect();
+    if KeyBindings::defaults(platform).action_for(&chord).is_some() {
+        edits.push(KeybindingEdit {
+            chord: chord.to_string(),
+            action: Some(Action::Unbind.id()),
+        });
+    }
+    edits
+}
+
 /// The changes of the config's `[keybindings]` that give `action` its default shortcuts
 /// again: the entries that bind a chord to it, and the entries for its default chords (an
 /// `"unbind"`, or a default chord moved to another action), go.
@@ -319,6 +386,66 @@ mod tests {
             e,
             entries(&[("ctrl+shift+v", "unbind"), ("ctrl+alt+n", "paste")])
         );
+    }
+
+    fn add(entries: &mut Entries, action: Action, chord: &str) {
+        let edits = add_shortcut_edits(&config(entries), LINUX, action, chord.parse().unwrap());
+        apply(entries, &edits);
+    }
+
+    fn remove(entries: &mut Entries, action: Action, chord: &str) {
+        let edits = remove_shortcut_edits(&config(entries), LINUX, action, chord.parse().unwrap());
+        apply(entries, &edits);
+    }
+
+    #[test]
+    fn add_gives_a_second_and_third_shortcut_and_remove_takes_one_away() {
+        let mut e = Entries::new();
+        let before = info(&e, Action::NewTab).chords;
+        add(&mut e, Action::NewTab, "ctrl+alt+q");
+        add(&mut e, Action::NewTab, "ctrl+alt+w");
+        let now = info(&e, Action::NewTab).chords;
+        // The last entry is shown first; the defaults stay.
+        assert_eq!(now[..2], chords(&["ctrl+alt+w", "ctrl+alt+q"]));
+        assert_eq!(now[2..], before);
+        // The same chord again changes nothing.
+        let n = e.len();
+        add(&mut e, Action::NewTab, "ctrl+alt+q");
+        assert_eq!(e.len(), n);
+        remove(&mut e, Action::NewTab, "ctrl+alt+w");
+        assert_eq!(
+            info(&e, Action::NewTab).chords[0],
+            "ctrl+alt+q".parse().unwrap()
+        );
+        // A default is removed with an "unbind" entry; the rest stays.
+        let default = before[0];
+        remove(&mut e, Action::NewTab, &default.to_string());
+        let now = info(&e, Action::NewTab).chords;
+        assert!(!now.contains(&default) && now.contains(&"ctrl+alt+q".parse().unwrap()));
+        assert_eq!(now.len(), before.len());
+        // A chord that the action does not have: nothing.
+        let n = e.len();
+        remove(&mut e, Action::NewTab, "ctrl+alt+z");
+        assert_eq!(e.len(), n);
+    }
+
+    #[test]
+    fn add_moves_a_chord_from_another_action_and_binds_an_unbound_default_again() {
+        let mut e = entries(&[("ctrl+alt+n", "copy")]);
+        add(&mut e, Action::Paste, "Ctrl+Alt+N");
+        assert_eq!(e, entries(&[("ctrl+alt+n", "paste")]));
+        assert!(
+            !info(&e, Action::Copy)
+                .chords
+                .contains(&"ctrl+alt+n".parse().unwrap())
+        );
+        let default = info(&Entries::new(), Action::Paste).defaults[0];
+        let mut e = Entries::new();
+        remove(&mut e, Action::Paste, &default.to_string());
+        assert!(!info(&e, Action::Paste).chords.contains(&default));
+        add(&mut e, Action::Paste, &default.to_string());
+        assert!(info(&e, Action::Paste).chords.contains(&default));
+        assert!(!info(&e, Action::Paste).is_overridden());
     }
 
     #[test]

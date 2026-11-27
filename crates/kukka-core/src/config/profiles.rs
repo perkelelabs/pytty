@@ -665,7 +665,7 @@ fn subtables(table: &Table) -> Vec<&Table> {
 }
 
 /// The position of the last table in `table` that the file shows (with a header).
-fn last_position(table: &Table) -> Option<isize> {
+pub(super) fn last_position(table: &Table) -> Option<isize> {
     subtables(table)
         .into_iter()
         .filter(|t| !t.is_implicit())
@@ -686,7 +686,7 @@ fn clear_positions(table: &mut Table) {
 }
 
 /// The comment lines of `decor`, ending with one line break; `None` without a comment.
-fn comment_lines(decor: &toml_edit::Decor) -> Option<String> {
+pub(super) fn comment_lines(decor: &toml_edit::Decor) -> Option<String> {
     let prefix = decor.prefix()?.as_str()?;
     prefix
         .contains('#')
@@ -694,7 +694,7 @@ fn comment_lines(decor: &toml_edit::Decor) -> Option<String> {
 }
 
 /// Put `comments` above the first table after `position`, or at the end of the file.
-fn keep_comments(doc: &mut DocumentMut, position: isize, comments: &str) {
+pub(super) fn keep_comments(doc: &mut DocumentMut, position: isize, comments: &str) {
     let next = next_position(doc.as_table(), position);
     if let Some(table) = next.and_then(|next| table_at(doc.as_table_mut(), next)) {
         let prefix = table

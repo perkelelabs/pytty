@@ -51,17 +51,32 @@ pub(crate) struct CompiledLinks {
     pub(crate) problems: Vec<(usize, &'static str, String)>,
 }
 
+/// What is wrong with `rule`: `(field, message)`. A rule with a problem of `regex` is
+/// not used.
+pub(crate) fn check_rule(rule: &LinkRuleConfig) -> Vec<(&'static str, String)> {
+    let mut problems = Vec::new();
+    if rule.url.is_some() && rule.action.is_some() {
+        problems.push((
+            "action",
+            "set `url` or `action`, not both; using `url`".to_owned(),
+        ));
+    }
+    if let Some(message) = super::triggers::regex_problem(&rule.regex) {
+        problems.push(("regex", message));
+    }
+    problems
+}
+
 impl CompiledLinks {
     pub(crate) fn compile(config: &Config) -> Self {
         let mut extra = Vec::new();
         let mut problems = Vec::new();
         for (index, rule) in config.links.rules.iter().enumerate() {
-            if rule.url.is_some() && rule.action.is_some() {
-                problems.push((
-                    index,
-                    "action",
-                    "set `url` or `action`, not both; using `url`".to_owned(),
-                ));
+            let found = check_rule(rule);
+            let bad_regex = found.iter().any(|(field, _)| *field == "regex");
+            problems.extend(found.into_iter().map(|(field, m)| (index, field, m)));
+            if bad_regex {
+                continue;
             }
             let action = match (&rule.url, rule.action.unwrap_or_default()) {
                 (Some(url), _) => LinkAction::Template(url.clone()),
@@ -70,9 +85,8 @@ impl CompiledLinks {
                 (None, LinkActionName::Email) => LinkAction::Email,
                 (None, LinkActionName::File) => LinkAction::File,
             };
-            match LinkRule::new(rule.name.clone(), &rule.regex, action) {
-                Ok(compiled) => extra.push(compiled),
-                Err(err) => problems.push((index, "regex", format!("invalid regex: {err}"))),
+            if let Ok(compiled) = LinkRule::new(rule.name.clone(), &rule.regex, action) {
+                extra.push(compiled);
             }
         }
         Self {

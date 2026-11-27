@@ -19,6 +19,7 @@
 mod app;
 mod config;
 mod editors;
+mod entries;
 mod event;
 mod features;
 mod import;
@@ -28,6 +29,7 @@ mod lists;
 mod problems;
 mod profiles;
 mod search;
+mod shortcuts;
 mod snapshot;
 mod surface;
 
@@ -36,6 +38,7 @@ use std::ffi::{CStr, CString, c_char};
 pub use app::*;
 pub use config::*;
 pub use editors::*;
+pub use entries::*;
 pub use event::*;
 pub use features::*;
 pub use import::*;
@@ -43,6 +46,7 @@ pub use input::*;
 pub use latency::*;
 pub use problems::*;
 pub use search::*;
+pub use shortcuts::*;
 pub use snapshot::*;
 pub use surface::*;
 

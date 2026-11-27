@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
-    ConfigValue, ConfigWatcher, PaneContext, ProblemFix, ProfileRule,
+    ConfigValue, ConfigWatcher, EntryKind, PaneContext, ProblemFix, ProfileRule,
 };
 use crate::layout::{
     LayoutRects, PaneId, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
@@ -619,6 +619,46 @@ impl Workspace {
         self.edit_profiles(|file| file.set_profile_rules(name, rules), None, None)
     }
 
+    /// Add a trigger or a link rule at the end of its list in the config file and apply it
+    /// ([`ConfigFile::add_entry`]); the values must have no problem
+    /// ([`Config::check_entry`]).
+    pub fn add_entry(
+        &mut self,
+        kind: EntryKind,
+        values: &[Option<String>],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.add_entry(kind, values), None, None)
+    }
+
+    /// Replace entry `index` of [`Config::entries`] ([`ConfigFile::set_entry`]).
+    pub fn set_entry(
+        &mut self,
+        kind: EntryKind,
+        index: usize,
+        values: &[Option<String>],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.set_entry(kind, index, values), None, None)
+    }
+
+    /// Remove entry `index` ([`ConfigFile::delete_entry`]).
+    pub fn delete_entry(
+        &mut self,
+        kind: EntryKind,
+        index: usize,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.delete_entry(kind, index), None, None)
+    }
+
+    /// Move entry `from` to the index `to` ([`ConfigFile::move_entry`]).
+    pub fn move_entry(
+        &mut self,
+        kind: EntryKind,
+        from: usize,
+        to: usize,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.move_entry(kind, from, to), None, None)
+    }
+
     /// Edit the profiles of the config file, give the open panes of profile `old` the
     /// profile `new` (`None`: the default profile), then apply the new config.
     fn edit_profiles(
@@ -661,6 +701,29 @@ impl Workspace {
         chord: Option<KeyChord>,
     ) -> std::result::Result<(), ConfigError> {
         let edits = shortcuts::set_shortcut_edits(&self.config, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Give `action` one more shortcut, `chord`, and apply it like
+    /// [`Workspace::set_config`]. See [`shortcuts::add_shortcut_edits`]: the added shortcut
+    /// is the one that menus show.
+    pub fn add_shortcut(
+        &mut self,
+        action: Action,
+        chord: KeyChord,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::add_shortcut_edits(&self.config, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Take shortcut `chord` away from `action`, and keep its other shortcuts. See
+    /// [`shortcuts::remove_shortcut_edits`].
+    pub fn remove_shortcut(
+        &mut self,
+        action: Action,
+        chord: KeyChord,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::remove_shortcut_edits(&self.config, self.platform, action, chord);
         self.write_keybindings(&edits)
     }
 

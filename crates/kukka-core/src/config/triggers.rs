@@ -75,107 +75,132 @@ impl CompiledTriggers {
     pub(crate) fn compile(config: &Config) -> Self {
         let mut triggers = Vec::new();
         let mut problems = Vec::new();
+        let has_profile = |name: &str| config.profiles.contains_key(name);
         for (index, t) in config.triggers.iter().enumerate() {
-            let mut problem = |field, message: String| problems.push((index, field, message));
-            let regex = match Regex::new(&t.regex) {
-                Ok(_) if t.regex.is_empty() => {
-                    problem("regex", "empty regex: the trigger never runs".into());
-                    continue;
-                }
-                Ok(regex) => regex,
-                Err(err) => {
-                    problem("regex", format!("invalid regex: {err}"));
-                    continue;
-                }
-            };
-            // Fields the action does not use are probably mistakes.
-            let uses = |field: &str| match t.action {
-                TriggerActionName::Highlight => field == "color" || field == "text_color",
-                TriggerActionName::Notify | TriggerActionName::SendText => field == "text",
-                TriggerActionName::SetUserVar => field == "text" || field == "var",
-                TriggerActionName::Mark => false,
-            };
-            for (field, set) in [
-                ("color", t.color.is_some()),
-                ("text_color", t.text_color.is_some()),
-                ("text", t.text.is_some()),
-                ("var", t.var.is_some()),
-            ] {
-                if set && !uses(field) {
-                    problem(
-                        field,
-                        format!("`{field}` is not used by action `{}`", t.action.as_str()),
-                    );
-                }
-            }
-            let text = || t.text.clone().unwrap_or_else(|| "$0".to_owned());
-            let action = match t.action {
-                TriggerActionName::Highlight => {
-                    let color = match t.color.as_deref() {
-                        None => Some(Theme::default().search_match),
-                        Some(value) => kukka_vt::parse_color(value),
-                    };
-                    let Some(color) = color else {
-                        problem(
-                            "color",
-                            format!(
-                                "invalid colour `{}`",
-                                t.color.as_deref().unwrap_or_default()
-                            ),
-                        );
-                        continue;
-                    };
-                    let text_color = match t.text_color.as_deref() {
-                        None => None,
-                        Some(value) => match kukka_vt::parse_color(value) {
-                            Some(c) => Some(c),
-                            None => {
-                                problem("text_color", format!("invalid colour `{value}`"));
-                                continue;
-                            }
-                        },
-                    };
-                    TriggerAction::Highlight { color, text_color }
-                }
-                TriggerActionName::Notify => TriggerAction::Notify { body: text() },
-                TriggerActionName::SendText => match &t.text {
-                    Some(text) => TriggerAction::SendText(text.clone()),
-                    None => {
-                        problem("action", "`send_text` needs `text`".into());
-                        continue;
-                    }
-                },
-                TriggerActionName::SetUserVar => match &t.var {
-                    Some(name) if !name.is_empty() => TriggerAction::SetUserVar {
-                        name: name.clone(),
-                        value: text(),
-                    },
-                    _ => {
-                        problem("action", "`set_user_var` needs `var`".into());
-                        continue;
-                    }
-                },
-                TriggerActionName::Mark => TriggerAction::Mark,
-            };
-            if let Some(profile) = t
-                .profile
-                .as_deref()
-                .filter(|p| !config.profiles.contains_key(*p))
-            {
-                problem("profile", format!("no profile named `{profile}`"));
-            }
-            triggers.push(Trigger {
-                regex,
-                action,
-                instant: t.instant,
-                profile: t.profile.clone(),
-            });
+            let mut found = Vec::new();
+            triggers.extend(compile_one(t, &has_profile, &mut found));
+            problems.extend(
+                found
+                    .into_iter()
+                    .map(|(field, message)| (index, field, message)),
+            );
         }
         Self {
             triggers: triggers.into(),
             problems,
         }
     }
+}
+
+/// What is wrong with regex `text`, in the words of a settings window; `None` when it is a
+/// good regex. Shared with the link rules.
+pub(crate) fn regex_problem(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some("The regex is empty".to_owned());
+    }
+    Regex::new(text).err().map(|err| {
+        // The text of a syntax error shows the pattern; its last line is the reason.
+        let text = err.to_string();
+        let reason = text
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("error: "))
+            .unwrap_or(&text);
+        format!("Invalid regex: {reason}")
+    })
+}
+
+/// Checks and compiles trigger `t`; the problems are `(field, message)`. `None` when the
+/// trigger cannot run.
+pub(crate) fn compile_one(
+    t: &TriggerConfig,
+    has_profile: &dyn Fn(&str) -> bool,
+    problems: &mut Vec<(&'static str, String)>,
+) -> Option<Trigger> {
+    let mut problem = |field, message: String| problems.push((field, message));
+    if let Some(message) = regex_problem(&t.regex) {
+        problem("regex", message);
+        return None;
+    }
+    let regex = Regex::new(&t.regex).ok()?;
+    // Fields the action does not use are probably mistakes.
+    let uses = |field: &str| match t.action {
+        TriggerActionName::Highlight => field == "color" || field == "text_color",
+        TriggerActionName::Notify | TriggerActionName::SendText => field == "text",
+        TriggerActionName::SetUserVar => field == "text" || field == "var",
+        TriggerActionName::Mark => false,
+    };
+    for (field, set) in [
+        ("color", t.color.is_some()),
+        ("text_color", t.text_color.is_some()),
+        ("text", t.text.is_some()),
+        ("var", t.var.is_some()),
+    ] {
+        if set && !uses(field) {
+            problem(
+                field,
+                format!("`{field}` is not used by action `{}`", t.action.as_str()),
+            );
+        }
+    }
+    let text = || t.text.clone().unwrap_or_else(|| "$0".to_owned());
+    let action = match t.action {
+        TriggerActionName::Highlight => {
+            let color = match t.color.as_deref() {
+                None => Some(Theme::default().search_match),
+                Some(value) => kukka_vt::parse_color(value),
+            };
+            let Some(color) = color else {
+                problem(
+                    "color",
+                    format!(
+                        "invalid colour `{}`",
+                        t.color.as_deref().unwrap_or_default()
+                    ),
+                );
+                return None;
+            };
+            let text_color = match t.text_color.as_deref() {
+                None => None,
+                Some(value) => match kukka_vt::parse_color(value) {
+                    Some(c) => Some(c),
+                    None => {
+                        problem("text_color", format!("invalid colour `{value}`"));
+                        return None;
+                    }
+                },
+            };
+            TriggerAction::Highlight { color, text_color }
+        }
+        TriggerActionName::Notify => TriggerAction::Notify { body: text() },
+        TriggerActionName::SendText => match &t.text {
+            Some(text) => TriggerAction::SendText(text.clone()),
+            None => {
+                problem("action", "`send_text` needs `text`".into());
+                return None;
+            }
+        },
+        TriggerActionName::SetUserVar => match &t.var {
+            Some(name) if !name.is_empty() => TriggerAction::SetUserVar {
+                name: name.clone(),
+                value: text(),
+            },
+            _ => {
+                problem("action", "`set_user_var` needs `var`".into());
+                return None;
+            }
+        },
+        TriggerActionName::Mark => TriggerAction::Mark,
+    };
+    if let Some(profile) = t.profile.as_deref().filter(|p| !has_profile(p)) {
+        problem("profile", format!("no profile named `{profile}`"));
+    }
+    Some(Trigger {
+        regex,
+        action,
+        instant: t.instant,
+        profile: t.profile.clone(),
+    })
 }
 
 impl Config {
