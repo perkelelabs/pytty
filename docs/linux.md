@@ -1188,6 +1188,30 @@ the portal refuses the file and the toast says "The application launch failed". 
 `XDG_CONFIG_HOME=/root/dots` on the host, the page shows and opens
 `/root/dots/kukka/config.toml`.
 
+**Pane scopes in the Flatpak.** The session helper runs `kukka-host-agent` in
+`flatpak-session-helper.service`, which has `PartOf=graphical-session.target`. At logout
+systemd stops that unit and kills each process in its control group, also a detached daemon
+such as a tmux or herdr server. `systemd-oomd` also kills a whole control group, thus it
+killed all panes together. Therefore the agent starts each pane program through
+`kukka-host-agent --scope-exec PROGRAM ARGV0 [ARG...]`. This mode asks the systemd user
+manager (`busctl --user ... StartTransientUnit`) for a transient scope
+`kukka-spawn-<uuid>.scope` in the slice `app-dev.kukka.Kukka.slice`. It waits at most 500 ms
+for its own control group to change, then replaces itself with the program (`exec`). The PID
+stays the same, so the protocol does not change. A scope has no `PartOf`, like the
+`vte-spawn-*.scope` of the VTE terminals, so the logout does not stop it. One drop-in file
+for the slice can limit all Kukka panes.
+
+- No `/run/systemd/system` on the host: the agent gives no launcher and starts the program
+  directly.
+- The `busctl` call fails, or 500 ms pass without a scope: the program starts in the control
+  group of the session helper, as before. A pane never fails because of the scope.
+- Without `loginctl enable-linger`, the user manager stops after the last session ends, and
+  the scopes stop with it.
+- Native packages (deb, rpm) do not use the launcher.
+
+The tests are in `crates/kukka-host-agent/tests/`: one without a user manager (the
+fallback), and one with a user manager (the scope), which skips itself in Docker.
+
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
 bump it with the extension) as the agent's sysroot; the app itself builds with the plain

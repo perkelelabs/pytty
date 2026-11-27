@@ -413,6 +413,11 @@ Run `tmux -CC` (also over ssh: `ssh host -t tmux -CC new -A -s main`) and tmux's
 open as native tabs and its panes as splits, each with its history. Press Esc in the pane
 that started it to detach.
 
+With the Flatpak on a systemd host, a program that leaves its pane keeps running after you
+close the pane, for example a tmux server, a herdr server or a `nohup` daemon. It also keeps
+running after you log out, but only when linger is on: run `loginctl enable-linger` once.
+The shell of the pane always ends at logout, as in every terminal.
+
 ## Copy mode
 
 Select and copy with the keyboard: Copy Mode (`⇧⌘C`, elsewhere `Ctrl+Shift+Space`) puts a
