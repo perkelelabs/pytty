@@ -5,7 +5,7 @@
 //! change. Decided here: the grouping of sections into pages, the colour scheme preview
 //! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`, the
 //! Profiles page in `profiles_page`. Colours are chosen through schemes, so the window has no
-//! rows for `OVERRIDE_SECTIONS`.
+//! rows for the colour override sections (`is_color_override_section` of the core).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -14,7 +14,8 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use kukka_core::config::{
-    ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, load_color_schemes,
+    ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, is_color_override_section,
+    load_color_schemes,
 };
 use kukka_core::frame_types::Rgb;
 use kukka_core::{Appearance, Config, ConfigError, Theme, Workspace};
@@ -32,7 +33,7 @@ use super::scheme_preview::{SchemePreview, swatch_factory};
 use super::shortcuts_page::ShortcutsPage;
 
 /// Pages (stack name, title, icon) and the config sections they show, in order; sections
-/// not listed, except `OVERRIDE_SECTIONS`, go to "Other". Color Schemes is inserted after
+/// not listed, except the colour override sections, go to "Other". Color Schemes is inserted after
 /// Appearance.
 const PAGES: &[(&str, &str, &str, &[&str])] = &[
     (
@@ -60,10 +61,6 @@ const SHORTCUTS_PAGE: &str = "shortcuts";
 
 /// The stack name of the Profiles page, which comes after the Terminal page.
 pub const PROFILES_PAGE: &str = "profiles";
-
-/// Sections whose colours replace the colours of the schemes in use. They are not on any
-/// page: only `ColorOverrides` shows the options that the config sets, to remove them.
-const OVERRIDE_SECTIONS: &[&str] = &["colors", "dark_colors", "light_colors"];
 
 thread_local! {
     /// The open preferences window; there is at most one.
@@ -759,7 +756,7 @@ fn add_pages(
     let mut search = Vec::new();
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
-        .filter(|o| !OVERRIDE_SECTIONS.contains(&o.section))
+        .filter(|o| !is_color_override_section(o.section))
         .collect();
     let known: Vec<&str> = PAGES
         .iter()
@@ -1144,7 +1141,7 @@ impl SchemePicker {
     }
 }
 
-/// One row, below the preview, for a config that sets options of `OVERRIDE_SECTIONS` (or
+/// One row, below the preview, for a config that sets colour override options (or
 /// on the page of a profile, colours of the profile): it names them, and "Remove" removes
 /// them from the file. Hidden when the config sets none.
 pub struct ColorOverrides {
@@ -1202,12 +1199,12 @@ impl ColorOverrides {
     }
 }
 
-/// The keys of the `OVERRIDE_SECTIONS` options that the config sets.
+/// The keys of the colour override options that the config sets.
 fn overridden_colors() -> Vec<String> {
     with_ws(|ws| ws.config().options())
         .into_iter()
         // Not `Unset`: an absent `palette` or `palette_overrides` is an empty list or table.
-        .filter(|o| OVERRIDE_SECTIONS.contains(&o.section) && o.value != o.default)
+        .filter(|o| is_color_override_section(o.section) && o.value != o.default)
         .map(|o| o.key)
         .collect()
 }

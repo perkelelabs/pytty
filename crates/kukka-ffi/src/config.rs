@@ -222,6 +222,17 @@ pub unsafe extern "C" fn kukka_app_config_get(
     owned_string(&value.to_string())
 }
 
+/// Whether `section` (`KukkaConfigOption::section`) holds colour overrides (`colors`,
+/// `dark_colors`, `light_colors`, also in a profile). A settings window shows no page of
+/// these; it lists only the options the file sets, each with a remove button.
+///
+/// # Safety
+/// `section` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_config_is_color_override_section(section: *const c_char) -> bool {
+    unsafe { read_str(section) }.is_some_and(config::is_color_override_section)
+}
+
 /// Whether the config file sets option `key` (a dotted key, as `KukkaConfigOption::key`),
 /// also to its default or to a value that kukka skips (a config problem). The value of
 /// such an option is empty, so a settings row shows a reset button when this is true;

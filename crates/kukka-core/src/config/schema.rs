@@ -337,6 +337,14 @@ pub struct ConfigOption {
     pub value: ConfigValue,
 }
 
+/// Whether `section` holds colour overrides: `colors`, `dark_colors`, `light_colors`, and
+/// the `colors` of a profile. A user changes colours through colour schemes, so a settings
+/// window shows no page of these options; it lists only the ones the config sets (the
+/// options with `value != default`), each with a way to remove it (`ConfigFile::unset`).
+pub fn is_color_override_section(section: &str) -> bool {
+    matches!(section, "colors" | "dark_colors" | "light_colors")
+}
+
 /// A `[section]` of the file.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SectionInfo {
@@ -718,6 +726,16 @@ fn check_color(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_three_colour_sections_override() {
+        for section in ["colors", "dark_colors", "light_colors"] {
+            assert!(is_color_override_section(section));
+        }
+        for section in ["", "theme", "font", "profiles"] {
+            assert!(!is_color_override_section(section));
+        }
+    }
 
     #[test]
     fn a_command_lists_the_path_then_the_arguments() {

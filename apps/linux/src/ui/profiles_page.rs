@@ -14,7 +14,9 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use kukka_core::Config;
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, Profile};
+use kukka_core::config::{
+    ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, Profile, is_color_override_section,
+};
 
 use super::app::with_ws;
 use super::color_schemes::name_dialog;
@@ -97,7 +99,7 @@ impl ProfilesPage {
         ];
         let fields = field_options()
             .into_iter()
-            .filter(|option| option.section != "colors")
+            .filter(|option| !is_color_override_section(option.section))
             .map(|option| {
                 let subtitle = format!("Profiles › {}", option.section_title);
                 (option.title.to_owned(), subtitle, group.clone())
@@ -267,7 +269,10 @@ impl Detail {
         let (mut fields, mut pickers, mut lists, mut envs) = (vec![], vec![], vec![], vec![]);
         // Colours are chosen through schemes, as on the main pages: `colors` below only
         // removes the colours that the file sets.
-        for option in options.iter().filter(|o| o.section != "colors") {
+        for option in options
+            .iter()
+            .filter(|o| !is_color_override_section(o.section))
+        {
             let group = match groups.iter().find(|(s, _)| *s == option.section) {
                 Some((_, group)) => group.clone(),
                 None => {
@@ -505,7 +510,7 @@ fn set_help(row: &gtk::Widget, help: &str) {
 fn set_colors(name: &str) -> Vec<String> {
     with_ws(|ws| ws.config().profile_options(name))
         .into_iter()
-        .filter(|o| o.section == "colors" && o.value != ConfigValue::Unset)
+        .filter(|o| is_color_override_section(o.section) && o.value != ConfigValue::Unset)
         .map(|o| o.key)
         .collect()
 }
