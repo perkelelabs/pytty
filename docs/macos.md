@@ -454,11 +454,11 @@ opened; smoke runs never post, nor open a URL or file in its default app), `ax:<
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
+`palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `controls:<file>` (the buttons and text fields of the Settings window or its sheet), `click:<label>[#n]` (click that button), `fieldof:<label>[#n]=<text>` (type into that text field and press Return), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
@@ -490,6 +490,19 @@ interrupting `sleep`. It also checks session restore (the hotkey panel and a clo
 not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
 (`options:`), the
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
+
+`scripts/checks-round2.sh` (the end of `checks.sh`; `vm.sh checks round2` runs only it) checks
+the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
+Profiles…", the profile menus and items, the window size with timestamps, a command that
+ends at once, `close_on_exit`, quit and restore, the palette's profile items and the frame of
+the hotkey window. The Settings controls are SwiftUI views that no debug step reaches (their
+buttons have no names in the accessibility tree), so `scripts/ui.applescript` presses and types in
+them through System Events (`press`, `type`, `set`, `toggle`, `items`, counted by place among the
+controls of one role); AXPress and AXConfirm do not take the keyboard focus. The app waits for
+the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
+in full screen (the transition activates the app), the slide of the hotkey panel (the VM
+does not animate it), and a move or resize by the user (the delegate calls are only
+simulated with `setframe:`).
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.

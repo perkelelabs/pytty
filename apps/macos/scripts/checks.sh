@@ -498,3 +498,6 @@ STEPS
 grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctrl+alt+k: $(cat "$tmp/recorder-k.toml")"
 grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
 echo "checks: shortcut recorder ok"
+
+# The checks of the settings round 2 (issue 8).
+source "$here/checks-round2.sh"

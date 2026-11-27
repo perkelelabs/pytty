@@ -64,7 +64,6 @@ b3() {
   ui press 1; settle                       # Add Argument
   ui type 1 -l; settle
   cfg command > "$tmp/b3-arg.txt"
-  axs | sed -n 1,3p > "$tmp/b3-buttons.txt"
   ui type 0 ""; settle                     # no program, arguments left: nothing is written
   cfg command > "$tmp/b4-empty-program.txt"
   ui type 0 "/bin/zsh"; settle
@@ -81,7 +80,6 @@ drive b3
 settings_run terminal
 [[ $(cat "$tmp/b3-path.txt") == 'command = ["/bin/zsh"]' ]] || fail "B3: Add Path to Command: $(cat "$tmp/b3-path.txt")"
 [[ $(cat "$tmp/b3-arg.txt") == 'command = ["/bin/zsh", "-l"]' ]] || fail "B3: Add Argument: $(cat "$tmp/b3-arg.txt")"
-[[ $(sed -n 2p "$tmp/b3-buttons.txt") == *"/bin/zsh"* ]] || true
 [[ $(cat "$tmp/b4-empty-program.txt") == 'command = ["/bin/zsh", "-l"]' ]] || fail "B4: a command without a program was written: $(cat "$tmp/b4-empty-program.txt")"
 [[ $(cat "$tmp/b4-removed-arg.txt") == 'command = ["/bin/zsh"]' ]] || fail "B4: Remove of the argument: $(cat "$tmp/b4-removed-arg.txt")"
 [[ $(cat "$tmp/b4-removed-all.txt") == '(none)' ]] || fail "B4: Remove of the last item left the key: $(cat "$tmp/b4-removed-all.txt")"
@@ -194,3 +192,227 @@ quit
 STEPS
 grep -q '^profiles: home, work' "$tmp/m-menu.txt" || fail "B15: the Shell menu's Manage Profiles… did not open the Profiles tab: $(head -3 "$tmp/m-menu.txt")"
 echo "checks: Manage Profiles… ok (B11, B15)"
+
+# --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
+b12() {
+  texts > "$tmp/h-texts.txt"
+  ui type 0 0; settle                      # Animation (ms) = 0
+  cfg animation_ms > "$tmp/h-animation.txt"
+}
+: > "$KUKKA_CONFIG"
+drive b12
+settings_run hotkey
+grep -qF 'Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.' "$tmp/h-texts.txt" \
+  || fail "A12: the help of the animation: $(grep -i animation "$tmp/h-texts.txt")"
+[[ $(cat "$tmp/h-animation.txt") == 'animation_ms = 0' ]] || fail "A12: animation_ms: $(cat "$tmp/h-animation.txt")"
+b7() { ui toggle 3; settle; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
+: > "$KUKKA_CONFIG"
+drive b7
+settings_run terminal
+[[ $(cat "$tmp/mark.txt") == 'timestamp_repeat_mark = false' ]] || fail "A7: the repeat mark switch: $(cat "$tmp/mark.txt")"
+echo "checks: animation help and repeat mark switch ok (A7, A12)"
+
+# --- B14: the profile items open a tab after the focused pane, or a window ---------------
+printf '[profiles.work]\nbadge = "WORK"\n' > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-profile-items
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+openprofile:new_tab:work
+wait:1.5
+layout:$tmp/pi-tab.txt
+openprofile:new_window:work
+wait:1.5
+layout:$tmp/pi-window.txt
+quit
+STEPS
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/pi-tab.txt" && [[ $(layout_windows "$tmp/pi-tab.txt") == 1 ]] \
+  || fail "B14: the profile item did not open a tab in the window of the pane: $(cat "$tmp/pi-tab.txt")"
+[[ $(layout_windows "$tmp/pi-window.txt") == 2 ]] || fail "B14: the profile item did not open a window: $(cat "$tmp/pi-window.txt")"
+echo "checks: profile items open a tab and a window ok (B14)"
+
+# --- B16: the frame of the hotkey window is a share of the visible frame ------------------
+export KUKKA_STATE_DIR=$tmp/state-hotkey-frame
+printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+hotkey
+wait:0.5
+windowinfo:$tmp/hf-top.txt
+setconfig:hotkey.position="bottom"
+hotkey
+wait:0.5
+windowinfo:$tmp/hf-bottom.txt
+setconfig:hotkey.position="center"
+hotkey
+wait:0.5
+windowinfo:$tmp/hf-center.txt
+quit
+STEPS
+# "HotkeyPanel frame (x, y, w, h) fullscreen false visible (x, y, w, h) screen (...)": the numbers.
+frames() { grep '^HotkeyPanel' "$1" | sed -E 's/fullscreen (true|false)//; s/screen.*//; s/[^0-9. -]+/ /g' | xargs; }
+read -r fx fy fw fh vx vy vw vh < <(frames "$tmp/hf-top.txt")
+want_h=$(awk -v v="$vh" 'BEGIN { printf "%d", int(v * 0.4 + 0.5) }')
+num_eq() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 == b + 0) }'; }
+{ num_eq "$fh" "$want_h" && num_eq "$fw" "$vw" && num_eq "$fx" "$vx"; } || fail "B16: top frame $fx,$fy ${fw}x$fh, visible $vx,$vy ${vw}x$vh"
+num_eq "$(awk -v y="$fy" -v h="$fh" 'BEGIN { print y + h }')" "$(awk -v y="$vy" -v h="$vh" 'BEGIN { print y + h }')" \
+  || fail "B16: the top edge is not the top of the visible frame: $fx,$fy ${fw}x$fh, visible $vx,$vy ${vw}x$vh"
+echo "checks: B16 hotkey frame at the top, size 40 %: panel $fx,$fy ${fw}x$fh in the visible frame $vx,$vy ${vw}x$vh"
+echo "checks: B16 bottom: $(frames "$tmp/hf-bottom.txt"); center: $(frames "$tmp/hf-center.txt")"
+
+# --- A1, A2: a command that ends at once: the notice, the login shell, in a new tab too ----
+printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-quick
+"$here/smoke.sh" - <<STEPS
+wait:2
+ax:$tmp/qe-1.txt
+core:new_tab
+wait:2
+type:echo "sum:\$((40+2))"
+enter
+wait:0.5
+ax:$tmp/qe-2.txt
+layout:$tmp/qe-layout.txt
+quit
+STEPS
+for n in 1 2; do
+  sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | grep -qF '[kukka] /bin/sh "echo toinen" ended right after it started (exit status 127).' \
+    || fail "A$n: no notice in the pane: $(sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | head -8 | tr '\n' '|')"
+  sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | grep -qF 'This pane runs your login shell instead.' || fail "A$n: no login shell line"
+done
+sed -n '/^value:/,$p' "$tmp/qe-2.txt" | grep -q 'sum:42' || fail "A2: the new tab's shell did not take the keys: $(sed -n '/^value:/,$p' "$tmp/qe-2.txt" | tr '\n' '|')"
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/qe-layout.txt" || fail "A2: no second tab: $(cat "$tmp/qe-layout.txt")"
+echo "checks: command that ends at once, in a window and in a new tab ok (A1, A2)"
+
+# --- A3: a program that ends later closes its pane; with close_on_exit = false it stays ---
+: > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-later
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+core:new_tab
+wait:1
+type:sleep 4; exit
+enter
+wait:6.5
+layout:$tmp/later-closed.txt
+quit
+STEPS
+grep -q 'core tabs \[[0-9]*\]' "$tmp/later-closed.txt" || fail "A3: the pane of a program that ended after 4 s did not close: $(cat "$tmp/later-closed.txt")"
+printf '[terminal]\nclose_on_exit = false\n' > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-later2
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+core:new_tab
+wait:1
+type:sleep 4; exit
+enter
+wait:6.5
+layout:$tmp/later-stays.txt
+ax:$tmp/later-ax.txt
+enter
+wait:2
+type:echo "again:\$((1+1))"
+enter
+wait:0.8
+ax:$tmp/later-restarted.txt
+type:sleep 4; exit
+enter
+wait:6.5
+ctrl:d
+wait:1
+layout:$tmp/later-ctrld.txt
+quit
+STEPS
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/later-stays.txt" || fail "A3: the pane closed with close_on_exit = false: $(cat "$tmp/later-stays.txt")"
+echo "A3 notice: $(sed -n '/^value:/,$p' "$tmp/later-ax.txt" | grep -v '^$' | tail -3 | tr '\n' '|')"
+sed -n '/^value:/,$p' "$tmp/later-restarted.txt" | grep -q 'again:2' || fail "A3: Enter did not start the program again: $(sed -n '/^value:/,$p' "$tmp/later-restarted.txt" | tr '\n' '|')"
+grep -q 'core tabs \[[0-9]*\]' "$tmp/later-ctrld.txt" || fail "A3: Ctrl+D did not close the pane: $(cat "$tmp/later-ctrld.txt")"
+echo "checks: close_on_exit: a later end closes, false keeps; Enter restarts, Ctrl+D closes ok (A3)"
+
+# --- A4: quit asks once and names sleep; the windows come back with their tabs -----------
+: > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-restore
+"$here/smoke.sh" - <<STEPS 2> "$tmp/restore-err.txt"
+wait:1.5
+type:sleep 600
+enter
+core:new_tab
+wait:1
+core:new_window
+wait:1.5
+windowinfo:$tmp/restore-before.txt
+layout:$tmp/restore-layout-before.txt
+quit
+STEPS
+"$here/smoke.sh" - <<STEPS
+wait:2
+windowinfo:$tmp/restore-after.txt
+layout:$tmp/restore-layout-after.txt
+quit
+STEPS
+grep -q 'Quit Kukka?.*sleep' "$tmp/restore-err.txt" || fail "A4: Quit did not ask with sleep: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+[[ $(grep -c 'Quit Kukka?' "$tmp/restore-err.txt") == 1 ]] || fail "A4: Quit asked more than once: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+[[ $(layout_windows "$tmp/restore-layout-after.txt") == 2 ]] || fail "A4: the windows did not come back: $(cat "$tmp/restore-layout-after.txt")"
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/restore-layout-after.txt" || fail "A4: the tabs did not come back: $(cat "$tmp/restore-layout-after.txt")"
+[[ $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-before.txt" | sort) == $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-after.txt" | sort) ]] \
+  || fail "A4: the windows did not come back at their frames: $(cat "$tmp/restore-before.txt" "$tmp/restore-after.txt")"
+echo "checks: quit question and restore of two windows with tabs ok (A4)"
+
+# --- A5: the size of a new window, with and without the timestamp column -----------------
+size_steps() { cat <<STEPS
+type:clear; tput cols; tput lines
+enter
+wait:0.5
+ax:$1
+STEPS
+}
+: > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-size
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+$(size_steps "$tmp/size-plain.txt")
+core:new_window
+wait:1.5
+$(size_steps "$tmp/size-new.txt")
+windowinfo:$tmp/size-frames-plain.txt
+setconfig:terminal.timestamps=true
+wait:1
+core:new_window
+wait:1.5
+$(size_steps "$tmp/size-times.txt")
+windowinfo:$tmp/size-frames-times.txt
+setconfig:terminal.timestamps=false
+wait:0.5
+core:toggle_timestamps
+wait:0.5
+core:new_window
+wait:1.5
+$(size_steps "$tmp/size-after-toggle.txt")
+windowinfo:$tmp/size-frames-toggle.txt
+quit
+STEPS
+dims() { sed -n '/^value:/,$p' "$1" | grep -E '^[0-9]+$' | tr '\n' ' '; }
+[[ $(dims "$tmp/size-plain.txt") == '100 30 ' ]] || fail "A5: a window: $(dims "$tmp/size-plain.txt")"
+[[ $(dims "$tmp/size-new.txt") == '100 30 ' ]] || fail "A5: Cmd+N: $(dims "$tmp/size-new.txt")"
+[[ $(dims "$tmp/size-times.txt") == '90 30 ' ]] || fail "A5: a window with timestamps: $(dims "$tmp/size-times.txt")"
+widths() { grep -o 'NSWindow frame ([^)]*)' "$1" | sed -E 's/.*, ([0-9.]+), ([0-9.]+)\)/\1x\2/' | sort -u | tr '\n' ' '; }
+[[ $(widths "$tmp/size-frames-times.txt") == "$(widths "$tmp/size-frames-plain.txt")" ]] \
+  || fail "A5: the window with timestamps differs in size: $(widths "$tmp/size-frames-plain.txt") / $(widths "$tmp/size-frames-times.txt")"
+[[ $(dims "$tmp/size-after-toggle.txt") == '100 30 ' ]] || fail "A5: a window opened from a pane with times: $(dims "$tmp/size-after-toggle.txt")"
+[[ $(widths "$tmp/size-frames-toggle.txt") == "$(widths "$tmp/size-frames-plain.txt")" ]] \
+  || fail "A5: a window opened from a pane with times has another size: $(widths "$tmp/size-frames-plain.txt") / $(widths "$tmp/size-frames-toggle.txt")"
+echo "checks: the size of a new window, with and without timestamps ok (A5)"
+
+# --- A11: the command palette opens a profile ----------------------------------------------
+printf '[profiles.work]\nbadge = "WORK"\n' > "$KUKKA_CONFIG"
+export KUKKA_STATE_DIR=$tmp/state-palette
+"$here/smoke.sh" - <<STEPS
+wait:1.5
+palette:work
+wait:0.5
+paletterun
+wait:1.5
+layout:$tmp/palette-layout.txt
+quit
+STEPS
+grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/palette-layout.txt" || fail "A11: the palette did not open a tab with the profile: $(cat "$tmp/palette-layout.txt")"
+echo "checks: the palette opens a tab with a profile ok (A11)"

@@ -251,6 +251,9 @@ enum DebugAutomation {
             palette.model.query = arg
             palette.model.items = AppDelegate.shared.core.paletteItems(arg)
             snapshotOverride = palette.window
+        case "paletterun":
+            // Return in the palette: runs the selected row (the key goes to the pane in a smoke run).
+            AppDelegate.shared.palette.run(nil)
         case "findall":
             let find = windows.globalFind
             find.show()
@@ -469,33 +472,6 @@ enum DebugAutomation {
             editor.selectAll(nil)
             editor.insertText(arg, replacementRange: editor.selectedRange())
             editor.insertNewline(nil)
-        case "controls":
-            // The accessibility elements of the key Settings window or of its sheet that
-            // `click:` and `fieldof:` can name: buttons, text fields, switches, pop-ups.
-            guard let window = settingsTarget else { break }
-            let out = axControls(in: window).map { c in
-                "\(c.role) \(c.label.debugDescription) value \(c.value.debugDescription) enabled \(c.enabled)\n"
-            }.joined()
-            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
-        case "click":
-            // The nth ("Remove#2") enabled button of the Settings window or its sheet with that label.
-            guard let window = settingsTarget else { break }
-            let (name, nth) = indexed(arg)
-            let matches = axControls(in: window).filter { $0.role == "AXButton" && $0.label == name }
-            if nth < matches.count, matches[nth].enabled { _ = matches[nth].element.accessibilityPerformPress() } else {
-                NSLog("kukka debug: no button \(arg)")
-            }
-        case "fieldof":
-            // "Argument 1=-l": types into the text field with that label and presses Return.
-            guard let window = settingsTarget, let eq = arg.firstIndex(of: "=") else { break }
-            let (name, nth) = indexed(String(arg[..<eq]))
-            let matches = axControls(in: window).filter { $0.role == "AXTextField" && $0.label == name }
-            guard nth < matches.count else { NSLog("kukka debug: no field \(arg)"); break }
-            matches[nth].element.setAccessibilityFocused(true)
-            guard let editor = window.firstResponder as? NSTextView else { NSLog("kukka debug: field \(arg) took no focus"); break }
-            editor.selectAll(nil)
-            editor.insertText(String(arg[arg.index(after: eq)...]), replacementRange: editor.selectedRange())
-            editor.insertNewline(nil)
         case "choose":
             chosenFile = URL(filePath: arg)
             // "Choose…" is the button right of the field (SwiftUI buttons have no title here).
@@ -519,45 +495,6 @@ enum DebugAutomation {
             NSLog("kukka debug: unknown step \(step)")
         }
         return 0.3
-    }
-
-    /// The sheet of the Settings window when one is open, else the window.
-    private static var settingsTarget: NSWindow? {
-        let window = AppDelegate.shared.settingsWindow.window
-        return window?.attachedSheet ?? window
-    }
-
-    /// "Remove#2" is the third control called "Remove"; no number is the first.
-    private static func indexed(_ name: String) -> (String, Int) {
-        guard let hash = name.lastIndex(of: "#"), let n = Int(name[name.index(after: hash)...]) else { return (name, 0) }
-        return (String(name[..<hash]), n)
-    }
-
-    private struct AXControl {
-        let element: any NSAccessibilityProtocol
-        let role: String
-        let label: String
-        let value: String
-        let enabled: Bool
-    }
-
-    /// The buttons, text fields, switches and pop-ups below `window` in the accessibility tree
-    /// (SwiftUI controls are not NSControls), in tree order.
-    private static func axControls(in window: NSWindow) -> [AXControl] {
-        let roles: Set<String> = ["AXButton", "AXTextField", "AXCheckBox", "AXPopUpButton", "AXSwitch"]
-        var found: [AXControl] = []
-        func walk(_ element: Any, depth: Int) {
-            guard depth < 40, let object = element as? any NSAccessibilityProtocol else { return }
-            if let role = object.accessibilityRole()?.rawValue, roles.contains(role) {
-                let label = object.accessibilityLabel() ?? object.accessibilityTitle() ?? ""
-                found.append(AXControl(
-                    element: object, role: role, label: label,
-                    value: object.accessibilityValue().map { "\($0)" } ?? "", enabled: object.isAccessibilityEnabled()))
-            }
-            for child in object.accessibilityChildren() ?? [] { walk(child, depth: depth + 1) }
-        }
-        walk(window.contentView as Any, depth: 0)
-        return found
     }
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`).
