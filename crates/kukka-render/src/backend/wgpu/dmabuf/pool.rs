@@ -16,8 +16,10 @@ use std::time::Instant;
 const MAX_BUFFERS: usize = 4;
 
 /// A free buffer not rendered into for this many frames goes. That is two seconds of steady
-/// 60 Hz output, or 12 s of a 10 Hz spinner. A buffer that a slow compositor needs more often
-/// stays. (A full-screen buffer took 0.0 to 0.1 ms to create on Linux, measured 2026-11-23.)
+/// 60 Hz output (one at 120 Hz), or 12 s of a 10 Hz spinner. A buffer that a slow compositor
+/// needs more often stays, so the pool does not grow and shrink at each burst. The value is
+/// not critical: a full-screen buffer took 0.0 to 0.1 ms to create on Linux (measured
+/// 2026-11-23), and `trim` frees the extra buffers 1 s after the last render anyway.
 const IDLE_FRAMES: u64 = 120;
 
 pub(super) struct Slot<B> {

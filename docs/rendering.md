@@ -235,9 +235,10 @@ if let Some(d) = renderer.dmabuf() {
   oldest one it holds is replaced (a warning in the log). Each frame uses the first free
   buffer, so the last ones are used only under pressure. A free buffer not rendered into for
   120 frames goes (2 s at 60 Hz), `trim()` keeps one free buffer only, and `drop_spare()`
-  keeps no free buffer. A buffer that stays in rotation is never freed and made again: a
-  full-screen buffer took 0.0 to 0.1 ms to create on Linux (measured 2026-11-23). Debug logs show each growth (with the
-  time to create the buffer) and each shrink with the count.
+  keeps no free buffer. A buffer that stays in rotation is never freed and made again, so
+  the pool does not grow and shrink at each burst. The 120 frames are not critical: a
+  full-screen buffer took 0.0 to 0.1 ms to create on Linux (measured 2026-11-23). Debug logs
+  show each growth (with the time to create the buffer) and each shrink with the count.
 - `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
   implicit-sync fence is exported yet).
 - `Renderer::new` fails when the driver cannot export dmabufs (for example lavapipe in a
