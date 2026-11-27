@@ -269,7 +269,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
 `ChildExited` event, unless the program ended at once: less than 3 s after its start
 (`Session::lifetime`) and before any input went to it (`Session::had_input`: typing, a
-paste, `Session::write`). Such a pane stays, with the output and a bold notice line
+paste, a mouse report, `Session::write`). Such a pane stays, with the output and a bold notice line
 (`workspace/ended.rs`). A command of the config gives its place to the login shell: a new
 pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), below the
 contents of the old one, and a config warning names the command (see [Problems](#problems)).

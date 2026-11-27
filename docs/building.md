@@ -156,7 +156,7 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 |---|---|
 | Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows-setup` |
 | Release build (`target/windows/x86_64-pc-windows-msvc/release/kukka.exe`) | `just windows` |
-| Type check + lints | `just windows-clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
+| Type check + lints | `just windows-clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
 | Build `kukka.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |

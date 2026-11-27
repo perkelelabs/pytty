@@ -32,7 +32,7 @@ const A11Y_THROTTLE_MS: u64 = 250;
 const BLINK_INTERVAL_MS: u64 = 600;
 
 /// A pane that has not rendered for this long trims its renderer (`PaneRenderer::trim`).
-/// GTK releases the frames it no longer shows within about 0.4 s, so by then only the shown
+/// GTK releases the frames it no longer shows soon (the time is not measured), so by then only the shown
 /// frame is held; a pause in typing shorter than this trims nothing.
 const TRIM_DELAY_MS: u64 = 1000;
 

@@ -565,7 +565,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Trim.** Each render restarts a one-shot timer (`TRIM_DELAY_MS`, 1 s). When a pane has
   not rendered for that long, the timer returns the released dmabufs to the renderer and
   calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
-  old frames within about 0.4 s, so after 1 s only the shown frame is held. The spare
+  old frames soon (not measured), so after 1 s only the shown frame is held. The spare
   prevents a new buffer after each pause in typing. Then the timer starts a second one-shot
   timer: when the pane has not rendered for `DROP_SPARE_DELAY_MS` (30 s), it calls
   `Renderer::drop_spare`, and the pane keeps only the frame GTK shows. The next frame
@@ -768,7 +768,7 @@ and placement, with different support on each desktop.
    |---|---|---|---|
    | `position` | anchors: its edge, and the two edges across when the window is as wide (or high) as the screen; a smaller window is anchored to its edge only and the compositor centres it; all four edges for `fullscreen` | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
    | `height`, `width` | a share of the screen, or rows and columns | a share of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`), or rows and columns | a share of the screen, or rows and columns; Mutter keeps the window in the work area |
-   | `screen` | `primary` is the first screen; `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
+   | `screen` | `primary` is the first monitor of GDK (on layer-shell its order can change between runs; on X11 it is the primary monitor); `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
    | `animation_ms` | slide: the margin of the anchored edge | slide: the window moves in from its edge | no effect: the compositor animates the window |
    | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
    | `hide_on_focus_loss` | yes | yes | yes |
@@ -1570,4 +1570,4 @@ tab, and a window resize with reflow.
   protocol, and it ignores `wp_viewporter` on cursor surfaces. GTK 4.16 and later load the
   cursor image at the monitor scale and make it smaller only with the viewport. This
   occurs in all GTK 4.16+ Flatpak apps; Mutter 47.4 and later are correct (mutter!3859).
-  kukka has no workaround, because it needs GTK 4.22.
+  kukka has no workaround: the workaround makes the pointer image soft.

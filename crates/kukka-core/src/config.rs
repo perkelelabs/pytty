@@ -344,7 +344,7 @@ section! {
         animation_ms: u32 = 150, "Animation (ms)", int(0, 1000);
         /// Hide it when another window gets focus.
         hide_on_focus_loss: bool = true, "Hide on focus loss";
-        /// Show it on every workspace / Space and over full-screen apps.
+        /// Show it on every workspace / Space and over full-screen apps. Not on Windows yet.
         all_workspaces: bool = true, "On all workspaces";
         /// Profile that the hotkey window uses. None: the default profile.
         profile: Option<String> = None, "Profile", OptionKind::Profile;
@@ -782,8 +782,9 @@ impl Config {
     }
 
     /// Every option with its default and current value, in file order. Settings UIs render
-    /// from this; tables (`terminal.env`, `palette_overrides`) are listed for completeness
-    /// but edited in the file. Profiles and keybindings are not options.
+    /// from this; tables are listed too: `terminal.env` is an
+    /// [`OptionKind::Environment`] with an editor, `palette_overrides` is edited in the file.
+    /// Profiles and keybindings are not options.
     pub fn options(&self) -> Vec<ConfigOption> {
         let defaults = Self::default();
         let mut out = Vec::new();

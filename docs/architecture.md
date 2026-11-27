@@ -33,6 +33,9 @@ crates/
   kukka-text     Fonts: discovery/fallback, shaping (harfrust), rasterizer trait
                  (CoreText / DirectWrite / swash), procedural sprites (box drawing etc.)
   kukka-render   wgpu renderer: cell grid -> instanced quads + glyph atlas; surface abstraction
+  kukka-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
+  kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
+  kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
   kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
   kukka-host-agent  Flatpak only: runs terminals on the host (static musl, Ptyxis-style; see docs/linux.md)
 third_party/
@@ -41,6 +44,7 @@ apps/
   macos          Swift 6 + AppKit, links KukkaCore.xcframework built from kukka-ffi
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
+  windows-installer  `kukka-setup`: the Windows installer and uninstaller, one exe, per user
 docs/            this documentation
 ```
 
@@ -69,7 +73,12 @@ Per terminal session:
 
 - **Reader thread** (blocking `read()` on the PTY): parses bytes into the VT state under a
   short `parking_lot::Mutex`. The lock is never held across `read()`.
-- **Writer thread**: drains an mpsc channel to the PTY so the UI never blocks on a full PTY buffer.
+- **Parser thread**: starts with the first output flood (a read of 1 KiB or more). The reader
+  then only reads and hands the bytes over, and the parser parses them in slices, so frames
+  and input get the lock in between. It ends after 10 s without a flood.
+- **Writer thread**: drains an mpsc channel to the PTY so the UI never blocks on a full PTY
+  buffer. On Unix, input is first written at once with a non-blocking `try_write` when
+  nothing is queued; only what does not fit goes to the writer thread.
 - After parsing, the reader sets a coalesced dirty flag and fires the frontend's `wakeup`
   callback (at most once until the frontend acknowledges).
 - **Rendering** happens on the frontend's vsync (CVDisplayLink / CADisplayLink, DComp,
