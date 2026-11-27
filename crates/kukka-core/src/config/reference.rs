@@ -30,8 +30,7 @@ of the whole window with its padding: with timestamps on, the times take 10 of t
 and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; \
 the window keeps its size. The tab strip of Windows, which always shows, comes on top of \
 the rows. kukka counts the rows and columns in the font of the hotkey window (its profile \
-and zoom) at the scale of the screen where it opens. macOS does not read `height` and \
-`width` yet: there the window has the default size of its position.\n\n\
+and zoom) at the scale of the screen where it opens.\n\n\
 On Linux the desktop limits some options; the settings window says so on each row. On \
 GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
 only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \

@@ -16,6 +16,9 @@ final class TerminalWindows: CoreDelegate {
     var pendingPanel: NSWindow?
     /// `kukka toggle-hotkey-window`, the `toggle_hotkey_window` action.
     var onToggleHotkeyWindow: (() -> Void)?
+    /// What the frame of the hotkey window depends on changed in a core window (0: all
+    /// windows: the config).
+    var onHotkeyFrameInputsChanged: ((UInt64) -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
     private var globalFindNeedsRefresh = false
@@ -162,6 +165,7 @@ final class TerminalWindows: CoreDelegate {
             _ = paneViews[event.pane]?.insert(NSPasteboard.general)
         case KUKKA_EVENT_KIND_FONT_SIZE_CHANGED:
             for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
+            onHotkeyFrameInputsChanged?(event.window)
         case KUKKA_EVENT_KIND_TOGGLE_FULLSCREEN:
             groups[event.window]?.activeWindow?.toggleFullScreen(nil)
         case KUKKA_EVENT_KIND_OPEN_CONFIG:
@@ -171,7 +175,10 @@ final class TerminalWindows: CoreDelegate {
             // The core has the problems; the banner asks for them after the batch. A failed
             // load keeps the previous config in effect.
             configEvents = true
-            if event.kind == KUKKA_EVENT_KIND_CONFIG_RELOADED { configReloaded = true }
+            if event.kind == KUKKA_EVENT_KIND_CONFIG_RELOADED {
+                configReloaded = true
+                onHotkeyFrameInputsChanged?(0)
+            }
         case KUKKA_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
@@ -179,6 +186,7 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = true
         case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
+            onHotkeyFrameInputsChanged?(0)
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
         case KUKKA_EVENT_KIND_STATUS_CHANGED:

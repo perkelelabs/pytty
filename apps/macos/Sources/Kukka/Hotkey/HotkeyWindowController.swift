@@ -13,6 +13,7 @@ final class HotkeyWindowController {
     private var previousApp: NSRunningApplication?
     private var animating = false
     private var resignObserver: NSObjectProtocol?
+    private var screensObserver: NSObjectProtocol?
     /// Where it slides back to when hidden.
     private var hiddenFrame = NSRect.zero
 
@@ -26,10 +27,17 @@ final class HotkeyWindowController {
                 self.hide()
             }
         }
+        // Another screen layout, resolution or Dock: the frame changes with the work area.
+        screensObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshFrame() }
+        }
     }
 
     isolated deinit {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        if let screensObserver { NotificationCenter.default.removeObserver(screensObserver) }
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -60,10 +68,7 @@ final class HotkeyWindowController {
 
         panel.collectionBehavior = core.configBool("hotkey.all_workspaces") != false
             ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.moveToActiveSpace, .ignoresCycle]
-        let (target, hidden) = HotkeyGeometry.frames(
-            position: core.configString("hotkey.position") ?? "top",
-            percent: core.configNumber("hotkey.size") ?? 40,
-            visible: screen.visibleFrame, full: screen.frame)
+        let (target, hidden) = placement(on: screen)
         hiddenFrame = hidden
         if !panel.isVisible {
             panel.setFrame(hidden, display: false)
@@ -71,10 +76,41 @@ final class HotkeyWindowController {
         FocusPolicy.show(panel)
         FocusPolicy.activate()
         animate(to: target) { [weak self] in
-            guard let self, let group = self.windows.groups[self.coreWindow],
+            guard let self else { return }
+            // The zoom or the config may have changed while it slid.
+            self.refreshFrame()
+            guard let group = self.windows.groups[self.coreWindow],
                   let pane = group.focusedPane, let view = self.windows.view(for: pane) else { return }
             self.panel.makeFirstResponder(view)
         }
+    }
+
+    /// The frame when shown on `screen` by the core's rule (ADR 0001), and the frame it
+    /// slides from. The core wants the rectangles with the origin at the top left of the
+    /// primary screen; AppKit has them at the bottom left.
+    private func placement(on screen: NSScreen) -> (shown: NSRect, hidden: NSRect) {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        func flip(_ r: NSRect) -> NSRect { HotkeyGeometry.flip(r, primaryHeight: primaryHeight) }
+        let shown = flip(core.hotkeyFrame(
+            window: coreWindow, work: flip(screen.visibleFrame), screen: flip(screen.frame),
+            scale: screen.backingScaleFactor))
+        let hidden = HotkeyGeometry.hidden(of: shown, position: core.configString("hotkey.position") ?? "top")
+        return (shown, hidden)
+    }
+
+    /// Places the panel again while it shows: after a config reload, a zoom of the panel
+    /// or another screen layout. A panel that is hidden gets its frame at the next show.
+    func refreshFrame() {
+        guard panel.isVisible, !animating, windows.groups[coreWindow] != nil,
+              let screen = panel.screen ?? targetScreen else { return }
+        let (target, hidden) = placement(on: screen)
+        hiddenFrame = hidden
+        if panel.frame != target { panel.setFrame(target, display: true) }
+    }
+
+    /// The core window `window` (0: any) changed what the frame depends on.
+    func frameInputsChanged(window: UInt64) {
+        if window == 0 || window == coreWindow { refreshFrame() }
     }
 
     func hide() {

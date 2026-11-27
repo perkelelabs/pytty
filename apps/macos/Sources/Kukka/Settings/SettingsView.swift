@@ -141,6 +141,8 @@ struct OptionRow: View {
                 ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, TOML.quote($0)) }
                     .frame(width: 180, height: 24)
             } label: { label }
+        case KUKKA_OPTION_KIND_PERCENT_OR_COUNT:
+            ExtentRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_TEXT where option.key == editorKey:
             EditorRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_TEXT:
@@ -205,6 +207,41 @@ private struct NumberRow<Label: View>: View {
                 Stepper("", value: value, in: option.min...option.max, step: integer ? 1 : 0.5).labelsHidden()
             } label: { label() }
         }
+    }
+}
+
+/// `PERCENT_OR_COUNT` (`hotkey.height`, `hotkey.width`): a number and a unit, "%" or the
+/// option's unit ("rows", "columns"). A percentage is written as a TOML string (`"40%"`,
+/// 10 to 100), a count as a bare integer (1 to 1000). A row that is not set shows the
+/// default, which follows Position; Reset writes the empty value.
+private struct ExtentRow<Label: View>: View {
+    let model: SettingsModel
+    let option: ConfigOption
+    @ViewBuilder let label: () -> Label
+
+    /// What the row shows: the value, or the default when it is not set.
+    private var shown: Extent {
+        Extent(literal: option.effective) ?? Extent(number: 40, isPercent: true)
+    }
+
+    var body: some View {
+        let number = Binding<Int>(
+            get: { shown.number },
+            set: { model.set(option.key, Extent(number: $0, isPercent: shown.isPercent).literal) })
+        let percent = Binding<Bool>(
+            get: { shown.isPercent },
+            set: { model.set(option.key, Extent(number: shown.number, isPercent: $0).literal) })
+        LabeledContent {
+            if !option.value.isEmpty {
+                Button("Reset") { model.set(option.key, "") }.controlSize(.small)
+            }
+            TextField("", value: number, format: .number.grouping(.never))
+                .frame(width: 60).multilineTextAlignment(.trailing)
+            Picker("", selection: percent) {
+                Text("%").tag(true)
+                Text(option.unit).tag(false)
+            }.labelsHidden().frame(width: 90)
+        } label: { label() }
     }
 }
 

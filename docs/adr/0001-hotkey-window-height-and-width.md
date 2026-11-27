@@ -52,4 +52,3 @@ different sizes wants the same line length on each screen.
   selects Update and logs in again; until then GNOME places it and kukka sets its size.
 - The size follows the font and the scale of the screen: a change of the zoom or of the
   profile of the hotkey window, or another screen, changes its size in pixels.
-- macOS does not read `height` and `width` yet. Its hotkey window is 40 % of the screen.

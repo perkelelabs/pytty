@@ -313,11 +313,18 @@ config. The Swift side mirrors it and does platform work only:
   not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder
   (`SettingsModel.hotkeyProblem`). The window is a
   borderless floating `NSPanel` holding its own core window (active tab only): `position`
-  (top, bottom, left, right, center, fullscreen) and `screen` (pointer, focused, primary)
-  give its frame (`HotkeyGeometry`): 40 % of the screen, the height at the top and bottom,
-  the width at the left and right, both in the centre. It does not read `height` and
-  `width` yet; `kukka_app_hotkey_frame` gives the frame of the core's rule for them (see
-  [core-api.md](core-api.md#hotkey-window)). `animation_ms` the
+  (top, bottom, left, right, center, fullscreen), `screen` (pointer, focused, primary),
+  `height` and `width` give its frame ([ADR 0001](adr/0001-hotkey-window-size.md)). The
+  frame is `kukka_app_hotkey_frame` (see [core-api.md](core-api.md#hotkey-window)) with
+  `work` = `screen.visibleFrame`, `screen` = `screen.frame` and the screen's
+  `backingScaleFactor`, flipped to the core's top-left origin with the height of the
+  primary screen, and the result flipped back (`HotkeyGeometry.flip`). The frame it slides
+  from is the shown frame moved out of its edge (`HotkeyGeometry.hidden`). The controller
+  computes both at each show and again while the panel shows: after a config reload, a
+  change of the profile, a zoom of the panel (`FONT_SIZE_CHANGED`) and a change of the
+  screens (`didChangeScreenParametersNotification`). Settings shows `height` and `width` as a number and a unit (%, or rows
+  or columns): a percentage is written as `"40%"`, a count as an integer; a row that is
+  not set shows the default of the position. `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
   `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
   the previous app.

@@ -334,6 +334,8 @@ struct ConfigOption: Identifiable {
     var note: String
     /// `PROFILE`: `value` names a profile that does not exist.
     var missing: Bool
+    /// `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; else empty.
+    var unit: String
 
     var id: String { key }
     /// The value in effect.
@@ -357,7 +359,7 @@ extension ConfigOption {
             sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
             help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
             defaultValue: String(cString: o.default_value), value: String(cString: o.value),
-            note: String(cString: o.note), missing: o.missing)
+            note: String(cString: o.note), missing: o.missing, unit: String(cString: o.unit))
     }
 
     /// The option sits in `colors`, `dark_colors` or `light_colors` (also in a profile): the core
@@ -764,6 +766,17 @@ extension Core {
     func saveOnQuit() { kukka_app_save_on_quit(handle) }
     /// The hotkey window is not saved with the session.
     func setHotkeyWindow(_ window: UInt64) { kukka_app_set_hotkey_window(handle, window) }
+
+    /// The frame of the hotkey window on a screen by the core's rule (ADR 0001). All
+    /// rectangles are in points with the origin at the top left (y grows down), as the
+    /// core wants them; `window` is 0 before the window exists.
+    func hotkeyFrame(window: UInt64, work: NSRect, screen: NSRect, scale: CGFloat) -> NSRect {
+        func frame(_ r: NSRect) -> KukkaWindowFrame {
+            KukkaWindowFrame(valid: true, x: r.minX, y: r.minY, width: r.width, height: r.height)
+        }
+        let f = kukka_app_hotkey_frame(handle, window, frame(work), frame(screen), Float(scale))
+        return NSRect(x: f.x, y: f.y, width: f.width, height: f.height)
+    }
 
     /// Starts (or with an empty pattern ends) Find in All Panes.
     func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {

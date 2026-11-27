@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows = TerminalWindows(core: core)
         super.init()
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
+        windows.onHotkeyFrameInputsChanged = { [weak self] window in self?.hotkeyWindow.frameInputsChanged(window: window) }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
         // The colour scheme follows the system appearance from the first frame.
