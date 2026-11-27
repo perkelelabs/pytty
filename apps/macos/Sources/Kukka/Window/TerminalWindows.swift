@@ -19,6 +19,8 @@ final class TerminalWindows: CoreDelegate {
     /// What the frame of the hotkey window depends on changed in a core window (0: all
     /// windows: the config).
     var onHotkeyFrameInputsChanged: ((UInt64) -> Void)?
+    /// A notification of a pane in the hotkey window was clicked: slide the panel in.
+    var onShowHotkeyWindow: (() -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
     private var globalFindNeedsRefresh = false
@@ -88,6 +90,12 @@ final class TerminalWindows: CoreDelegate {
         core.focus(pane)
         guard let group = groups.values.first(where: { $0.layout?.panes.contains(pane) == true }) else { return }
         core.poll()
+        if case .panel = group.presentation {
+            // The panel hides to a frame off the screen: only the controller slides it in.
+            smokeLog("show hotkey window")
+            onShowHotkeyWindow?()
+            return
+        }
         if let window = group.activeWindow { FocusPolicy.show(window) }
         FocusPolicy.activate()
     }

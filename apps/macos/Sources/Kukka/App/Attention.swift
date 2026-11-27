@@ -104,15 +104,32 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// The core withdraws a pane's notification: the pane came into view or closed, or the
     /// app ends. An identifier that the user cleared already is harmless.
     func withdraw(_ id: UInt64) {
-        let identifier = Self.identifier(id)
+        withdraw([id])
+    }
+
+    /// Removes the notifications of these ids. With `wait` it returns after the removal is
+    /// done: macOS removes through another process, and a process that ends first may leave
+    /// them in Notification Center.
+    func withdraw(_ ids: [UInt64], wait: Bool = false) {
+        let identifiers = ids.map(Self.identifier)
         if FocusPolicy.isSmokeTest {
-            smokeLog.append("withdraw \(identifier)")
+            for identifier in identifiers {
+                smokeLog.append("withdraw \(identifier)")
+                NSLog("kukka smoke: withdraw \(identifier)")
+            }
             return
         }
-        waiting.remove(identifier)
+        guard !identifiers.isEmpty else { return }
+        waiting.subtract(identifiers)
         let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: [identifier])
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        guard wait else { return }
+        // The requests to the notification service are handled in order: when this answer
+        // comes, the removals before it are done. Its handler runs off the main thread.
+        let done = DispatchSemaphore(value: 0)
+        center.getDeliveredNotifications { _ in done.signal() }
+        _ = done.wait(timeout: .now() + 2)
     }
 
     private static func identifier(_ id: UInt64) -> String { "pane-notification-\(id)" }
@@ -123,8 +140,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             if authorized { post() }
             return
         }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            DispatchQueue.main.async { [weak self] in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
                 self?.authorized = granted
                 if granted { post() }
             }

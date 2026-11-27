@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         windows = TerminalWindows(core: core)
         super.init()
+        windows.onShowHotkeyWindow = { [weak self] in self?.hotkeyWindow.show() }
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         windows.onHotkeyFrameInputsChanged = { [weak self] window in self?.hotkeyWindow.frameInputsChanged(window: window) }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
@@ -96,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         core.saveOnQuit()
         // No notification stays in Notification Center for a pane that is gone (ADR 0002).
-        for id in core.takeNotifications() { windows.attention.withdraw(id) }
+        windows.attention.withdraw(core.takeNotifications(), wait: true)
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()

@@ -254,9 +254,8 @@ not changed. With it:
 - Previous and next prompt jump between commands; prompts are marked in the scrollback,
   with each command's exit status.
 - Long-running commands notify you when they finish (`notifications.long_command_seconds`,
-  only while the pane is in the background by default). On Linux and Windows the
-  notification goes away from the desktop when you look at its pane, and a click on it
-  shows the pane.
+  only while the pane is in the background by default). The notification goes away from
+  the desktop when you look at its pane, and a click on it shows the pane.
 - New tabs and splits open in the current directory, and profile switching rules see where
   you are.
 
