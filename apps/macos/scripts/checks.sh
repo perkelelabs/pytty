@@ -294,6 +294,41 @@ grep -qx 'font_size = 16.0' "$tmp/profiles-page.toml" || fail "the field was not
 if grep -q 'font_size' "$KUKKA_CONFIG"; then fail "an empty field was not removed: $(cat "$KUKKA_CONFIG")"; fi
 echo "checks: profiles page ok"
 
+# The profile submenus of the Shell menu list the profiles of the config each time they open,
+# cut a long name, and open a window with the profile.
+long=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+cat > "$KUKKA_CONFIG" <<TOML
+[profiles.home]
+
+[profiles.'R&D']
+badge = "RD"
+
+[profiles.my_work]
+
+[profiles.$long]
+TOML
+"$here/smoke.sh" - <<STEPS
+wait:1
+menu:$tmp/profile-menu.txt
+menuitem:Shell>New Tab with Profile>R&D
+wait:1
+layout:$tmp/profile-tab.txt
+menuitem:Shell>New Window with Profile>home
+wait:1
+layout:$tmp/profile-window.txt
+quit
+STEPS
+for name in home 'R&D' my_work 'Manage Profiles'; do
+  [[ $(grep -c "^ *$name" "$tmp/profile-menu.txt") -ge 2 || $name == 'Manage Profiles' ]] || fail "profile menu lacks $name: $(cat "$tmp/profile-menu.txt")"
+done
+[[ $(grep -c '^ *Manage Profiles' "$tmp/profile-menu.txt") -eq 2 ]] || fail "profile menus: $(cat "$tmp/profile-menu.txt")"
+grep -q "^ *${long:0:39}…$" "$tmp/profile-menu.txt" || fail "long name not cut: $(cat "$tmp/profile-menu.txt")"
+grep -q "$long\$" "$tmp/profile-menu.txt" && fail "long name not cut"
+# No window is key in a smoke run, so the tab item opens a window, as it does with no window.
+[[ $(grep -c '^window' "$tmp/profile-tab.txt") -eq 2 && $(grep -c '^window' "$tmp/profile-window.txt") -eq 3 ]] \
+  || fail "profile items did not open windows: $(cat "$tmp/profile-tab.txt" "$tmp/profile-window.txt")"
+echo "checks: profile menus ok"
+
 # A profile that does not exist: the banner shows, the chooser has it as "(Missing)", and
 # None removes the key and the banner. A hotkey that has no key on a US layout: Settings
 # says why it does not work.

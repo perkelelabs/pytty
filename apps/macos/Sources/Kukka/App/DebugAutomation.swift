@@ -349,6 +349,14 @@ enum DebugAutomation {
             try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
+        case "menuitem":
+            // "Shell>New Tab with Profile>work": a click on that item, the submenus updated first.
+            var menu = NSApp.mainMenu
+            for title in arg.components(separatedBy: ">") {
+                menu?.update()
+                guard let index = menu?.items.firstIndex(where: { $0.title == title }) else { menu = nil; break }
+                if let sub = menu?.items[index].submenu { menu = sub } else { menu?.performActionForItem(at: index); break }
+            }
         case "import":
             let controller = AppDelegate.shared.iTerm2Import
             switch arg {
