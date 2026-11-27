@@ -277,14 +277,27 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_config_is_set` (`SettingsModel.isSet`) to show and to remove it.
 - **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
   notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
-  default only for panes not being looked at (`only_when_unfocused`; looked at = app
-  active, window key, pane focused). The bell follows `bell`: the frontend plays the sound
-  for `sound` and `both`; the flash for `visual` and `both` is in the core's frames
-  (`Frame::flash`, drawn by the renderer). A bell also bounces the Dock icon of a
-  background app with `bell_attention`. Permission is requested on the first post, not at launch. While the app
-  is inactive each notification bumps the Dock badge (cleared on activation) and bounces
-  the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
-  the window front. Long-command notifications come from the core as ordinary notifications.
+  default only for panes not in view (`only_when_unfocused`). "In view" is the core's
+  `kukka_app_pane_in_view` (its window has the keyboard focus, its tab is selected, it is
+  the focused pane; ADR 0002); the find field of a pane does not change it. The bell
+  follows `bell`: the frontend plays the sound for `sound` and `both`; the flash for
+  `visual` and `both` is in the core's frames (`Frame::flash`, drawn by the renderer). A
+  bell also bounces the Dock icon of a background app with `bell_attention`. Permission is
+  requested on the first post, not at launch. While the app is inactive each notification
+  bumps the Dock badge (cleared on activation) and bounces the Dock icon once. Clicking a
+  notification focuses its pane, selects its tab and brings the window front (for a pane
+  of the hotkey window, the hotkey controller slides the panel in). Long-command
+  notifications come from the core as ordinary notifications.
+  A notification about a pane has the identifier `pane-notification-<id>`, with the id
+  from `kukka_app_register_notification`. The `WITHDRAW_NOTIFICATION` event (the pane got
+  the keyboard focus or closed) removes the delivered notification and the pending request
+  of that id. A notification that the core withdraws while macOS asks for the permission is
+  not posted. `applicationWillTerminate` removes the ids of `kukka_app_take_notifications`
+  and waits (at most 2 s) for the answer of a following `getDeliveredNotifications`:
+  the removal goes through another process, which one that ends first would not reach. A
+  notification of `kukka notify` has a random identifier and stays: it is about no pane.
+  A crash leaves its notifications in Notification Center (the ids count from 1 again in
+  the next process: a new one with the same id replaces the old one).
 - **Progress** (OSC 9;4): each native tab shows its pane's progress as the tab's
   `accessoryView` (a small pie when determinate, a spinner when indeterminate, a red warning
   symbol on error); the Dock tile draws the app icon with a progress bar (average of the
@@ -479,8 +492,8 @@ terminal window), `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextI
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed; in a busy VM the capture can show
 a frame older than the pane's last), `layout:<txt>` (core windows and
-tabs next to the native tab order), `notifications:<txt>` (what would have been posted or
-opened; smoke runs never post, nor open a URL or file in its default app), `ax:<txt>` (the
+tabs next to the native tab order), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
+opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
