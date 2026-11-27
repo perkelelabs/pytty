@@ -1,5 +1,6 @@
 #if DEBUG || KUKKA_AUTOMATION
 import AppKit
+import KukkaModel
 import KukkaCore
 
 /// Scripted smoke test for debug builds, driven by the KUKKA_DEBUG_SCRIPT environment
@@ -330,6 +331,13 @@ enum DebugAutomation {
             // The core's searches, which the panes highlight (a snapshot can lag in a VM).
             let out = windows.core.searchResults().map { "pane \($0.pane.raw) matches \($0.count)\n" }.joined()
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "reveal":
+            // A click on the notification of pane <n> (the `pane<n>` of the notifications
+            // file), or of the focused pane of the hotkey window.
+            let hotkeyPane = windows.groups.values.first { group in
+                if case .panel = group.presentation { return true } else { return false }
+            }?.focusedPane
+            if let pane = arg == "hotkey" ? hotkeyPane : UInt64(arg).map(PaneID.init) { windows.reveal(pane) }
         case "notifications":
             try? windows.attention.smokeLog.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "ax":
@@ -532,7 +540,8 @@ enum DebugAutomation {
             }
             button.performClick(nil)
         case "hotkey":
-            AppDelegate.shared.toggleHotkeyWindow(nil)
+            // `hotkey:hide` slides the panel out (a toggle only hides a key panel).
+            if arg == "hide" { AppDelegate.shared.hideHotkeyWindow() } else { AppDelegate.shared.toggleHotkeyWindow(nil) }
         case "target":
             aimAtHotkeyWindow = arg == "hotkey"
         case "quit":

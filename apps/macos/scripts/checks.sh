@@ -71,10 +71,89 @@ wait:0.5
 notifications:$tmp/notify.txt
 quit
 STEPS
-[[ $(grep -c ': one$\|: two$' "$tmp/notify.txt") == 2 ]] || fail "two notifications were not posted: $(cat "$tmp/notify.txt")"
+[[ $(grep -Ec ': (one|two)$' "$tmp/notify.txt") == 2 ]] || fail "two notifications were not posted: $(cat "$tmp/notify.txt")"
 [[ $(grep -c '^withdraw pane-notification-' "$tmp/notify.txt") == 2 ]] \
   || fail "the notifications of the pane did not go: $(cat "$tmp/notify.txt")"
 echo "checks: notifications go ok"
+
+export KUKKA_STATE_DIR=$tmp/state-notify-close
+# The pane closes: its notifications go too, with no focus on the pane at all.
+"$here/smoke.sh" - <<STEPS
+wait:1
+type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'; sleep 1; exit
+enter
+core:new_tab
+wait:4
+notifications:$tmp/notify-close.txt
+quit
+STEPS
+[[ $(grep -c '^withdraw pane-notification-' "$tmp/notify-close.txt") == 2 ]] \
+  || fail "the notifications of a closed pane did not go: $(cat "$tmp/notify-close.txt")"
+echo "checks: notifications go with the pane ok"
+
+export KUKKA_STATE_DIR=$tmp/state-notify-quit
+# The app ends: the ids that the core still has go, none before.
+"$here/smoke.sh" - 2> "$tmp/notify-quit.err" <<STEPS
+wait:1
+type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
+enter
+core:new_tab
+wait:2.5
+notifications:$tmp/notify-quit.txt
+quit
+STEPS
+grep -q '^pane1: .*: two$' "$tmp/notify-quit.txt" || fail "no notification before quit: $(cat "$tmp/notify-quit.txt")"
+! grep -q '^withdraw' "$tmp/notify-quit.txt" || fail "a notification went before quit: $(cat "$tmp/notify-quit.txt")"
+[[ $(grep -c 'kukka smoke: withdraw pane-notification-' "$tmp/notify-quit.err") == 2 ]] \
+  || fail "the notifications did not go at quit: $(cat "$tmp/notify-quit.err")"
+echo "checks: notifications go at quit ok"
+
+export KUKKA_STATE_DIR=$tmp/state-notify-find
+# A pane in view posts nothing, also while the find field has the focus (the pane stays the
+# focused pane of the core).
+"$here/smoke.sh" - <<STEPS
+wait:1
+corefocus
+find:zzz
+type:sleep 1; printf '\033]9;seen\007'
+enter
+wait:2.5
+notifications:$tmp/notify-find.txt
+quit
+STEPS
+! grep -q 'seen$' "$tmp/notify-find.txt" || fail "a pane in view posted: $(cat "$tmp/notify-find.txt")"
+echo "checks: no notification for a pane in view ok"
+
+export KUKKA_STATE_DIR=$tmp/state-notify-hotkeyclick
+# A click on the notification of a pane in the hidden hotkey window shows that window.
+cp "$KUKKA_CONFIG" "$tmp/config-before-hotkey.toml"
+printf '[hotkey]\nshortcut = "ctrl+grave"\n' > "$KUKKA_CONFIG"
+"$here/smoke.sh" - <<STEPS
+wait:1
+hotkey
+wait:1.2
+type:sleep 2; printf '\033]9;from panel\007'
+enter
+wait:0.3
+hotkey:hide
+wait:1.5
+windows:$tmp/hotkey-hidden.txt
+wait:2
+notifications:$tmp/notify-hotkey.txt
+reveal:hotkey
+wait:1.5
+windows:$tmp/hotkey-shown.txt
+quit
+STEPS
+cp "$tmp/config-before-hotkey.toml" "$KUKKA_CONFIG"
+grep -q '^pane[0-9]*: .*: from panel$' "$tmp/notify-hotkey.txt" \
+  || fail "the hotkey window pane did not post: $(cat "$tmp/notify-hotkey.txt")"
+grep 'HotkeyPanel' "$tmp/hotkey-hidden.txt" | grep -q 'visible false' \
+  || fail "the hotkey window was not hidden: $(cat "$tmp/hotkey-hidden.txt")"
+grep 'HotkeyPanel' "$tmp/hotkey-shown.txt" | grep -q 'visible true' \
+  || fail "the click did not show the hotkey window: $(cat "$tmp/hotkey-shown.txt")"
+echo "checks: click on a hotkey window notification ok"
+export KUKKA_STATE_DIR=$tmp/state
 
 # The `windows:` line of a panel, by its window controller's class.
 panel() { grep "controller $1 " "$tmp/windows.txt" || true; }

@@ -234,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
+    func hideHotkeyWindow() { hotkeyWindow.hide() }
 
     // MARK: Command line tool
 
