@@ -14,10 +14,10 @@ prefs hotkey
 exec sleep 1
 # No shortcut line in the file: kukka writes nothing to GNOME, and the status asks for a
 # recorded shortcut.
-prefs-subtitle status-default Status: Not active yet
+prefs-subtitle status-default Status: Off
 exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; l=$(gsettings get $S custom-keybindings); [ "$l" = "['$D/custom0/']" ] && echo "hotkey-check default-no-write: ok" || echo "hotkey-check default-no-write: FAIL ($l)"
 shot page
-# Record Ctrl+` (the default): the file gets the line, and GNOME gets kukka's custom
+# Record Ctrl+`: the file gets the line, and GNOME gets kukka's custom
 # shortcut after the user's one.
 prefs-row Shortcut
 exec sleep 0.3
@@ -80,7 +80,7 @@ prefs-row Shortcut
 exec xdotool key ctrl+alt+k
 prefs-subtitle status-again Status: Active: Ctrl+Alt+K through a GNOME custom shortcut
 prefs-row Revert to Default
-prefs-subtitle status-revert Status: Not active yet
+prefs-subtitle status-revert Status: Off
 exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/kukka-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); ! grep -q '^shortcut' ~/.config/kukka/config.toml && [ "$l" = "['$D/custom0/']" ] && [ "$b" = "''" ] && echo "hotkey-check revert: ok" || { echo "hotkey-check revert: FAIL ($l $b)"; cat ~/.config/kukka/config.toml; }
 shot reverted
 # Without the GNOME schemas, the status names the problem.

@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn shortcut_recorder_texts() {
         let mut hotkey = option("hotkey.shortcut");
-        assert_eq!(shortcut_label(&hotkey), "Ctrl+`");
+        assert_eq!(shortcut_label(&hotkey), "Off", "off by default");
         hotkey.value = ConfigValue::Text("alt+super+f12".into());
         assert_eq!(shortcut_label(&hotkey), "Alt+Super+F12");
         hotkey.value = ConfigValue::Text(String::new());

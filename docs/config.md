@@ -174,7 +174,7 @@ offers Open Configuration.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `shortcut` | shortcut | `"ctrl+grave"` | Global shortcut that shows and hides the hotkey window; empty turns it off. |
+| `shortcut` | shortcut | `""` | Global shortcut that shows and hides the hotkey window; empty (the default) keeps the hotkey window off until you set one. |
 | `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
 | `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
 | `height` | percentage, `"10%"` to `"100%"`, or rows, 1 to 1000 | by `position`: `"40%"` at the top, bottom and center, `"100%"` at the left and right | A share of the screen in %, or a number of rows. Never more than the screen. |

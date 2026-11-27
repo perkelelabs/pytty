@@ -20,14 +20,13 @@ use super::{gnome_keys, keys};
 use crate::APP_ID;
 
 const QUICK_TERMINAL: &str = "quick-terminal";
-/// Registers `hotkey.shortcut` (core syntax, e.g. `ctrl+grave`; empty turns it off) and
-/// toggles the quick terminal when it fires. `chosen`: the config file sets the shortcut;
-/// only then kukka changes GNOME's settings. The status of the preferences says which way
-/// it is active, or why not. Aborting the returned handle drops the portal session.
-pub fn spawn(app: &KukkaApplication, shortcut: &str, chosen: bool) -> glib::JoinHandle<()> {
+/// Registers `hotkey.shortcut` (core syntax, e.g. `ctrl+grave`; empty, the default, turns
+/// it off) and toggles the quick terminal when it fires. The status of the preferences says
+/// which way it is active, or why not. Aborting the returned handle drops the portal session.
+pub fn spawn(app: &KukkaApplication, shortcut: &str) -> glib::JoinHandle<()> {
     let off = shortcut.trim().is_empty();
     app.set_hotkey_status(if off {
-        "Off (hotkey.shortcut is empty)"
+        "Off: record a shortcut below to turn the hotkey window on"
     } else {
         "Connecting to the desktop portal"
     });
@@ -50,7 +49,7 @@ pub fn spawn(app: &KukkaApplication, shortcut: &str, chosen: bool) -> glib::Join
                         Err(err) => format!("Unavailable: {err}"),
                     }
                 }
-                Err(err) => without_portal(chord, chosen, err).await,
+                Err(err) => without_portal(chord, err).await,
             }
         };
         if let Some(app) = app.upgrade() {
@@ -118,18 +117,12 @@ async fn listen(
 }
 
 /// Without the portal (`err` tells why): on GNOME, a custom shortcut of GNOME Settings runs
-/// the toggle command, but only for a shortcut that the user has `chosen` (the file sets
-/// it). For the default alone, kukka removes its own custom shortcut, if there is one, and
-/// writes nothing. The text is the status.
-async fn without_portal(chord: Option<KeyChord>, chosen: bool, err: ashpd::Error) -> String {
+/// the toggle command. The text is the status.
+async fn without_portal(chord: Option<KeyChord>, err: ashpd::Error) -> String {
     if !on_gnome() {
         return format!(
             "Unavailable: {err}. Bind the toggle command below as a custom shortcut in the desktop's keyboard settings."
         );
-    }
-    if !chosen {
-        let _ = remove_gnome_hotkey().await;
-        return "Not active yet: GNOME has no GlobalShortcuts portal here. Record a shortcut below, and kukka adds it to GNOME Settings.".to_owned();
     }
     let Some((label, accel)) =
         chord.and_then(|c| Some((c.label(Platform::Linux), keys::accel(&c)?)))

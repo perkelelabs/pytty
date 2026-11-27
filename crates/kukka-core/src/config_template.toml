@@ -93,7 +93,7 @@
 # fit = "cover"               # cover, contain, stretch, tile
 
 [hotkey]
-# shortcut = "ctrl+grave"     # global shortcut for the dropdown window; "" turns it off
+# shortcut = "ctrl+grave"     # global shortcut for the dropdown window; empty (default): off
 # position = "top"            # top, bottom, left, right, center, fullscreen
 # screen = "pointer"          # pointer, focused, primary
 # height = "40%"              # a share of the screen ("40%") or rows (30); unset: by position

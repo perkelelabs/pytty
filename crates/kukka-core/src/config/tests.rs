@@ -450,6 +450,12 @@ fn keybindings_apply_in_file_order() {
     );
 }
 
+/// The hotkey window is off until the user sets a shortcut.
+#[test]
+fn the_hotkey_window_is_off_by_default() {
+    assert_eq!(Config::default().hotkey.shortcut, "");
+}
+
 /// A settings window tells a value that the file sets from the default, also when the file
 /// sets the default value.
 #[test]

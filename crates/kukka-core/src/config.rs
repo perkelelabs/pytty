@@ -331,8 +331,9 @@ choice! {
 section! {
     /// `[hotkey]`: the dropdown ("quake") window toggled by a global shortcut.
     pub struct HotkeyConfig {
-        /// Global shortcut that shows and hides the hotkey window; empty turns it off.
-        shortcut: String = "ctrl+grave".to_owned(), "Shortcut", OptionKind::Shortcut;
+        /// Global shortcut that shows and hides the hotkey window; empty (the default) keeps the
+        /// hotkey window off until you set one.
+        shortcut: String = String::new(), "Shortcut", OptionKind::Shortcut;
         /// Screen edge it slides in from, or centred or full screen.
         position: HotkeyPosition = HotkeyPosition::Top, "Position";
         /// Screen it appears on.

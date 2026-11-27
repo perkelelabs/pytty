@@ -128,7 +128,7 @@ fi
 
 if [[ "${COMPOSITOR:-}" == x11 ]]; then
     # The window manager, with the hotkey fallback users set up on X11: a key binding that
-    # runs `kukka --toggle-quick-terminal` (Ctrl+grave, kukka's default hotkey).
+    # runs `kukka --toggle-quick-terminal` (Ctrl+grave, the key that a user records in kukka).
     cat > "$XDG_RUNTIME_DIR/openbox.xml" <<XML
 <?xml version="1.0"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">

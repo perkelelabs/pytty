@@ -150,7 +150,7 @@ tab.
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
 | Drag and drop | OLE `IDropTarget` (files via `CF_HDROP`, text via `CF_UNICODETEXT`) with the shell's `IDropTargetHelper` drag image; paths are quoted when they contain spaces |
-| Global hotkey | `hotkey.shortcut` (core chord syntax, default `ctrl+grave`) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). When another app owns the chord or the layout has no such key, the log and the status line of Settings say so |
+| Global hotkey | `hotkey.shortcut` (core chord syntax; empty by default: no hotkey) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). When another app owns the chord or the layout has no such key, the log and the status line of Settings say so |
 
 ### IME decision: IMM32, not TSF
 

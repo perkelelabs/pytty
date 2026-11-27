@@ -40,8 +40,8 @@ mod imp {
         #[property(get, set)]
         pub hotkey_status: RefCell<String>,
         pub hotkey_task: RefCell<Option<glib::JoinHandle<()>>>,
-        /// `hotkey.shortcut` the hotkey task was started with, and whether the file sets it.
-        pub hotkey_shortcut: RefCell<(String, bool)>,
+        /// `hotkey.shortcut` the hotkey task was started with.
+        pub hotkey_shortcut: RefCell<String>,
         /// Current config problems (`path:line:column: message`), shown as a banner.
         pub diagnostics: RefCell<Vec<String>>,
         /// OSC 9;4 progress per pane, for tab indicators and the launcher entry.
@@ -332,10 +332,7 @@ impl KukkaApplication {
         let (mode, registered) = with_ws(|ws| {
             (
                 ws.config().theme.appearance,
-                (
-                    ws.config().hotkey.shortcut.clone(),
-                    ws.config().is_set("hotkey.shortcut"),
-                ),
+                ws.config().hotkey.shortcut.clone(),
             )
         });
         adw::StyleManager::default().set_color_scheme(match mode {
@@ -354,9 +351,8 @@ impl KukkaApplication {
             task.abort();
         }
         imp.hotkey_shortcut.replace(registered.clone());
-        let (shortcut, chosen) = registered;
         imp.hotkey_task
-            .replace(Some(hotkey::spawn(self, &shortcut, chosen)));
+            .replace(Some(hotkey::spawn(self, &registered)));
     }
 
     /// The quick terminal's window, if it exists (for scripted checks, `ui/debug.rs`).

@@ -697,13 +697,14 @@ and placement, with different support on each desktop.
 1. **Triggering from anywhere**: the xdg-desktop-portal **GlobalShortcuts** portal (v2).
    Supported by GNOME 48+, KDE Plasma 5.27+, Hyprland (with xdg-desktop-portal-hyprland).
    Not supported by wlroots compositors (Sway, river: xdg-desktop-portal-wlr has no
-   implementation). The app proposes a trigger (we suggest F12); the desktop shows an approval
+   implementation). The app proposes `hotkey.shortcut` as the trigger; the desktop shows an approval
    dialog and owns the final binding, which the user changes in desktop settings (or through
    `ConfigureShortcuts`, portal v2). `Activated` carries an `activation_token` we pass to
    `gtk_window_set_startup_id` so Wayland focus-stealing prevention lets the window take focus.
-   The trigger is `hotkey.shortcut` (default `ctrl+grave`, converted to the XDG format,
-   e.g. `CTRL+grave`); the session is re-created when it changes, and an empty shortcut
-   turns it off. Preferences > Hotkey Window shows the status: which way the hotkey is
+   The trigger is `hotkey.shortcut` (core syntax, converted to the XDG format, e.g.
+   `ctrl+grave` to `CTRL+grave`); it is empty by default, so no session is made and no
+   desktop asks anything until the user records a shortcut. The session is re-created when
+   it changes, and an empty shortcut turns it off. Preferences > Hotkey Window shows the status: which way the hotkey is
    active, or why it is not.
 2. **GNOME without the portal** (GNOME 46 and older; for example Ubuntu 24.04 has
    xdg-desktop-portal-gnome 46.2, whose `gnome.portal` lists no
@@ -711,7 +712,7 @@ and placement, with different support on each desktop.
    `org.freedesktop.portal.GlobalShortcuts` interface and ashpd returns
    `PortalNotFound`). When the portal or its session cannot be made,
    `XDG_CURRENT_DESKTOP` names GNOME and the config file sets `hotkey.shortcut`
-   (`Config::is_set`; the recorder writes the line, also for the default key), kukka keeps
+   (the recorder writes the line), kukka keeps
    one custom shortcut of GNOME Settings (`gnome_keys::set_hotkey`), which
    gnome-settings-daemon runs: path
    `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/`,
@@ -721,17 +722,15 @@ and placement, with different support on each desktop.
    starts kukka when it does not run, and no sandbox starts per press), else this program
    with `--toggle-quick-terminal`. kukka writes the binding, the command and the name first,
    then adds its path to the end of `custom-keybindings`; the other custom shortcuts and
-   their order stay. A change of `hotkey.shortcut` writes it again; an empty shortcut, no
-   `shortcut` line (the default alone), or an active portal removes the path from the list
-   and resets the three keys. kukka never adds a GNOME shortcut for the default key alone:
-   that is a lasting change of another program's settings, on a key that other apps use
-   (Ctrl+` in VS Code), which stays after an uninstall; the portal asks the user first, and
-   "Remove from GNOME" changes GNOME only after a click. Writes go through the same host
+   their order stay. A change of `hotkey.shortcut` writes it again; an empty shortcut (also no
+   `shortcut` line: the default) or an active portal removes the path from the list and
+   resets the three keys. kukka adds a GNOME shortcut only for a shortcut that the user
+   recorded or wrote: that is a lasting change of another program's settings, which stays
+   after an uninstall. Writes go through the same host
    `gsettings` as the Keyboard Shortcuts page (`env PATH=<system directories>`, see "GNOME
    shortcuts from the Flatpak"), on a worker thread, one change at a time. The status says
    "Active: Ctrl+` through a GNOME custom shortcut", the `gsettings` error, or without a
-   `shortcut` line "Not active yet: GNOME has no GlobalShortcuts portal here. Record a
-   shortcut below, and kukka adds it to GNOME Settings." The shortcut stays when kukka
+   `shortcut` line "Off: record a shortcut below to turn the hotkey window on". The shortcut stays when kukka
    quits, so the hotkey also starts kukka; remove it with an empty shortcut (Backspace in
    the recorder), with Revert, or in Settings > Keyboard. gnome-settings-daemon 46 starts the command without a startup notification
    ID (`G_APP_INFO_CREATE_NONE`), so the press brings no activation token. In the Mutter 46
@@ -751,11 +750,9 @@ and placement, with different support on each desktop.
 4. **Recording the shortcut**: the Shortcut row of the Hotkey Window page is the row of the
    Keyboard Shortcuts page (`ShortcutsPage::hotkey_row`, a `Target::Hotkey`): a click opens
    the same dialog, Escape cancels, Backspace writes `shortcut = ""` (off), a recorded key
-   is always written (also `ctrl+grave`, the default). Revert removes the line: the
-   default `ctrl+grave` applies again through the portal (and on Windows and macOS), but
-   on GNOME without the portal kukka removes its custom shortcut and the status asks for a
-   recorded shortcut. The row then shows the default key; the Status row says that it is
-   not active. The dialog names GNOME's shortcuts that use the chord,
+   is always written. Revert removes the line: the hotkey window is off again (the default
+   is empty), kukka drops the portal session or removes its GNOME custom shortcut, and the
+   Status row says that it is off. The dialog names GNOME's shortcuts that use the chord,
    but not kukka's own custom shortcut, and a kukka action that has the chord ("The
    hotkey takes it first"; Set Anyway).
 5. **Drop-down placement** (`src/ui/quick.rs`). Wayland gives clients no window position;

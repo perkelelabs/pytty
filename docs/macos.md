@@ -307,7 +307,7 @@ config. The Swift side mirrors it and does platform work only:
   still the API to use on macOS 26 because it needs no Accessibility / Input Monitoring
   permission (CGEventTap and NSEvent global monitors do; Ghostty uses an event tap and must
   prompt). Since macOS 15 a hotkey needs a modifier besides Shift/Option. `shortcut`
-  (default `ctrl+grave`, empty turns it off) is parsed by `kukka_parse_shortcut` into the
+  (empty by default, which turns the hotkey window off) is parsed by `kukka_parse_shortcut` into the
   key's US-layout position and re-registered on every config change. When the shortcut
   has no US-layout key or `RegisterEventHotKey` fails (another app has it, or macOS does
   not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder

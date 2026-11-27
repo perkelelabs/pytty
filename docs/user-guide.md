@@ -324,7 +324,8 @@ on its pane when you click another pane; **Find** in the other pane searches tha
 
 ## Hotkey window
 
-Press the hotkey (`ctrl+grave` by default, the key left of 1) from any app to slide a
+The hotkey window is off until you record a shortcut (for example `ctrl+grave`, the key
+left of 1; set `shortcut` under `[hotkey]`). Press the hotkey from any app to slide a
 terminal in from the top of the screen; press it again, or click elsewhere, to hide it.
 Change it in Settings > Hotkey Window: shortcut, screen edge, height and width, animation,
 whether it hides when it loses focus, and the profile its sessions use. To change the
