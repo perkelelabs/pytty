@@ -360,6 +360,13 @@ extension ConfigOption {
             note: String(cString: o.note), missing: o.missing)
     }
 
+    /// The option sits in `colors`, `dark_colors` or `light_colors` (also in a profile): the core
+    /// says that no window shows a page of them, only the ones the file sets.
+    var isColorOverride: Bool { kukka_config_is_color_override_section(section) }
+
+    /// The file sets this option to something else than the default.
+    var isSetAwayFromDefault: Bool { !value.isEmpty && value != defaultValue }
+
     /// A field of a profile (`profiles.<name>.<field>`): unset means the general setting.
     var isProfileField: Bool { key.hasPrefix("profiles.") }
 }

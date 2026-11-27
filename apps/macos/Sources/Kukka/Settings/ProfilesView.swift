@@ -63,6 +63,7 @@ struct ProfilesView: View {
                     }
                 }
             }
+            ColorOverridesSection(model: model, options: model.profileColorOverrides)
             if model.selectedProfile != nil {
                 Section {
                     HStack {

@@ -14,7 +14,7 @@ final class SettingsWindowController: NSWindowController {
 
     private static let icons: [String: String] = [
         "font": "textformat", "window": "macwindow", "terminal": "terminal", "theme": "circle.lefthalf.filled",
-        "colors": "paintpalette", "hotkey": "keyboard", "notifications": "bell", "clipboard": "doc.on.clipboard",
+        "hotkey": "keyboard", "notifications": "bell", "clipboard": "doc.on.clipboard",
         SettingsWindowController.profilesTab: "person.2",
         SettingsWindowController.problemsTab: "exclamationmark.triangle",
     ]

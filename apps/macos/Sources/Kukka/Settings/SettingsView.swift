@@ -29,6 +29,10 @@ struct SettingsSectionView: View {
                     }
                 }
             }
+            // The colours of the file win over the schemes of this page.
+            if sectionID == "theme" {
+                ColorOverridesSection(model: model, options: model.colorOverrides)
+            }
             Section {
                 HStack {
                     Text(model.configPath.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No config file")
@@ -46,6 +50,35 @@ struct SettingsSectionView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
+    }
+}
+
+/// The colours that the config file sets (`colors`, `dark_colors`, `light_colors`, or those of
+/// a profile), each with a Remove button. They win over the colour schemes, so this tells the
+/// user why a scheme does not change a colour. Nothing when the file sets none.
+struct ColorOverridesSection: View {
+    let model: SettingsModel
+    let options: [ConfigOption]
+
+    var body: some View {
+        if !options.isEmpty {
+            Section {
+                ForEach(options) { option in
+                    LabeledContent {
+                        Text(TOML.unquote(option.value)).foregroundStyle(.secondary).textSelection(.enabled)
+                        Button("Remove") { model.set(option.key, "") }
+                            .accessibilityLabel("Remove \(option.key)")
+                    } label: {
+                        Text(option.isProfileField ? option.title : "\(option.sectionTitle): \(option.title)")
+                    }
+                }
+            } header: {
+                Text("Colors Set in config.toml")
+            } footer: {
+                Text("These colors replace the colors of the color schemes. Remove one to use the color of the scheme.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

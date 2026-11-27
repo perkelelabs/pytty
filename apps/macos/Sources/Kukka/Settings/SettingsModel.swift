@@ -29,6 +29,10 @@ final class SettingsModel {
     /// The profile that the Profiles page edits, and its fields.
     private(set) var selectedProfile: String?
     private(set) var profileOptions: [ConfigOption] = []
+    /// The colours that the file sets in `colors`, `dark_colors` and `light_colors`, and in the
+    /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
+    private(set) var colorOverrides: [ConfigOption] = []
+    private(set) var profileColorOverrides: [ConfigOption] = []
     /// Shows the Profiles page; the window sets it. The rows that name a profile send the
     /// user there.
     @ObservationIgnored var showProfiles: () -> Void = {}
@@ -39,10 +43,11 @@ final class SettingsModel {
 
     @ObservationIgnored private let core: Core
 
-    /// Sections edited in the file only (per-appearance colour layers, key bindings); the
-    /// Profiles page edits profiles. The top-level section ("", "General") is shown:
+    /// Sections edited in the file only (key bindings); the colour override sections are
+    /// hidden by the core's rule (`ConfigOption.isColorOverride`), and the Profiles page edits
+    /// profiles. The top-level section ("", "General") is shown:
     /// `default_profile` picks a profile.
-    static let fileOnlySections: Set<String> = ["dark_colors", "light_colors", "profiles", "keybindings"]
+    static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
 
     init(core: Core) {
         self.core = core
@@ -53,7 +58,9 @@ final class SettingsModel {
     func reload() {
         var order: [String] = []
         var bySection: [String: Section] = [:]
-        for option in core.configOptions() where !Self.fileOnlySections.contains(option.section) {
+        let all = core.configOptions()
+        colorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
+        for option in all where !Self.fileOnlySections.contains(option.section) && !option.isColorOverride {
             if bySection[option.section] == nil {
                 order.append(option.section)
                 bySection[option.section] = Section(id: option.section, title: option.sectionTitle, options: [])
@@ -66,7 +73,7 @@ final class SettingsModel {
         if !profiles.contains(where: { $0.name == selectedProfile }) {
             selectedProfile = profiles.first?.name
         }
-        profileOptions = selectedProfile.map { core.profileOptions($0) } ?? []
+        loadProfileOptions()
         problems = core.configProblems()
         onReload()
     }
@@ -102,6 +109,12 @@ final class SettingsModel {
         return true
     }
 
+    private func loadProfileOptions() {
+        let all = selectedProfile.map { core.profileOptions($0) } ?? []
+        profileOptions = all.filter { !$0.isColorOverride }
+        profileColorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
+    }
+
     func option(_ key: String) -> ConfigOption? {
         sections.lazy.flatMap(\.options).first { $0.key == key } ?? profileOptions.first { $0.key == key }
     }
@@ -110,7 +123,7 @@ final class SettingsModel {
 
     func selectProfile(_ name: String) {
         selectedProfile = name
-        profileOptions = core.profileOptions(name)
+        loadProfileOptions()
     }
 
     /// Why a new profile, or profile `renaming` after a rename, cannot be called `name`.
