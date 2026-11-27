@@ -193,6 +193,26 @@ STEPS
 grep -q '^profiles: home, work' "$tmp/m-menu.txt" || fail "B15: the Shell menu's Manage Profiles… did not open the Profiles tab: $(head -3 "$tmp/m-menu.txt")"
 echo "checks: Manage Profiles… ok (B11, B15)"
 
+# --- Issue 12: the colour override sections are no page; the file's colours have Remove -------
+printf '[colors]\nbackground = "#101820"\n\n[dark_colors]\nforeground = "#ffeedd"\n\n[profiles.work]\n\n[profiles.work.colors]\ncursor = "#ff0000"\n' > "$KUKKA_CONFIG"
+c12() {
+  texts > "$tmp/c-texts.txt"
+  ui press 0; settle                       # Remove the first colour that the file sets
+  cp "$KUKKA_CONFIG" "$tmp/c-removed.toml"
+}
+drive c12
+settings_run theme
+grep -q '^tabs:.*\(Colors\|Dark Colors\|Light Colors\)' "$tmp/last-options.txt" && fail "I12: a colour override section is a tab: $(head -2 "$tmp/last-options.txt")"
+grep -qF 'Colors: Background' "$tmp/c-texts.txt" || fail "I12: no list of the colours that the file sets: $(cat "$tmp/c-texts.txt")"
+grep -qF 'Dark Colors: Foreground' "$tmp/c-texts.txt" || fail "I12: the dark colour is not listed: $(cat "$tmp/c-texts.txt")"
+grep -q '^background' "$tmp/c-removed.toml" && fail "I12: Remove left colors.background: $(cat "$tmp/c-removed.toml")"
+grep -q '^foreground = "#ffeedd"' "$tmp/c-removed.toml" || fail "I12: Remove took another colour: $(cat "$tmp/c-removed.toml")"
+c12p() { texts > "$tmp/cp-texts.txt"; }
+drive c12p
+settings_run profiles
+grep -qF 'These colors replace the colors of the color schemes' "$tmp/cp-texts.txt" || fail "I12: the Profiles tab does not list the colour of the profile: $(cat "$tmp/cp-texts.txt")"
+echo "checks: colour overrides are no page, the file's colours have Remove ok (issue 12)"
+
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
