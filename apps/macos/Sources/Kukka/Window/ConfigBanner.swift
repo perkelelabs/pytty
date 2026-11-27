@@ -69,6 +69,9 @@ final class ConfigBanner: NSVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    func pressFix() { fix.performClick(nil) }
+    func pressMore() { more.performClick(nil) }
+
     @objc private func applyFix() {
         if let info { ConfigProblemFix.run(info.first, in: window) }
     }

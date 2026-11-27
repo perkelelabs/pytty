@@ -13,6 +13,8 @@ export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
 fail() { echo "checks: FAIL, $1" >&2; exit 1; }
 # `vm.sh checks round2` runs only the checks of the settings round 2.
 [[ ${1:-} != round2 ]] || { source "$here/checks-round2.sh"; exit 0; }
+# `vm.sh checks problems` runs only the checks of the config problems.
+[[ ${1:-} != problems ]] || { source "$here/checks-problems.sh"; exit 0; }
 
 # The pane's screen as the accessibility value (one line per row).
 screen() { sed -n '/^value:/,$p' "$tmp/ax.txt"; }
@@ -501,3 +503,6 @@ echo "checks: shortcut recorder ok"
 
 # The checks of the settings round 2 (issue 8).
 source "$here/checks-round2.sh"
+
+# The config problems: banner, fixes, the Problems page (issue 10).
+source "$here/checks-problems.sh"

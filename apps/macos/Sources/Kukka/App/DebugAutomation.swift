@@ -77,6 +77,13 @@ import KukkaCore
 ///                       choices, note); `settings:` with no section selects General. On the
 ///                       Profiles tab (`settings:profiles`): the profiles, the selected one
 ///                       and its fields
+///   problem:<path>      the config banner: its text, whether each terminal window and the
+///                       hotkey panel has it, the labels of its two buttons
+///   bannerfix / bannermore  press the fix / second button of a terminal window's banner
+///   alert:<path>        the sheet that asks before a fix: its texts and buttons
+///   alertpress:<title>  press that button of the sheet
+///   problems:<path>     the rows of the Problems page (title | fix label)
+///   problemfix:<n>      press the fix button of row n of the Problems page
 ///   record:<shortcut>   click the shortcut recorder of the Settings tab shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
@@ -349,7 +356,42 @@ enum DebugAutomation {
             PaneRenderer.wakeDraw.withLock { $0 = arg == "1" }
         case "problem":
             let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
-            try? "problem: \(windows.configBanner?.text ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
+            let panel = windows.groups.values.compactMap(\.panelController).map { controller in
+                controller.window?.contentView?.subviews.contains { $0 is ConfigBanner } ?? false
+            }
+            let info = windows.configBanner
+            try? ("problem: \(info?.text ?? "nil")\nbanners: \(banners)\npanel banners: \(panel)\n"
+                + "fix: \(info?.first.fixLabel ?? "nil")\nmore: \(info?.moreLabel ?? "nil")\n")
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "bannerfix", "bannermore":
+            // Press a button of the config banner of the first terminal window that has one.
+            let banner = windows.tabs.values.lazy.compactMap { $0.window?.contentView?.subviews.first { $0 is ConfigBanner } }
+                .compactMap { $0 as? ConfigBanner }.first
+            if verb == "bannerfix" { banner?.pressFix() } else { banner?.pressMore() }
+        case "alert":
+            // The sheet of a window (the confirmation of a fix): its texts and buttons.
+            let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first
+            let text = sheet.map { subviews(of: NSTextField.self, in: $0).map(\.stringValue) } ?? []
+            let buttons = sheet.map { subviews(of: NSButton.self, in: $0).map(\.title) } ?? []
+            try? "alert: \(sheet == nil ? "none" : "shown")\ntexts: \(text.joined(separator: " | "))\nbuttons: \(buttons.joined(separator: " | "))\n"
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "alertpress":
+            // Press the button with this title on the sheet of a window.
+            if let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first,
+               let button = subviews(of: NSButton.self, in: sheet).first(where: { $0.title == arg }) {
+                button.performClick(nil)
+            }
+        case "problems":
+            // The rows of the Problems page of the Settings: title | fix label.
+            let model = AppDelegate.shared.settingsWindow.model
+            try? model.problems.map { "\($0.title) | \($0.fixLabel)\n" }.joined()
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "problemfix":
+            // The fix button of row <n> of the Problems page.
+            let model = AppDelegate.shared.settingsWindow.model
+            if let n = Int(arg), model.problems.indices.contains(n) {
+                ConfigProblemFix.run(model.problems[n], in: AppDelegate.shared.settingsWindow.window)
+            }
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
         case "windowinfo":
