@@ -696,11 +696,16 @@ impl Settings {
                 .map(|(i, card)| settings_model::problem_row(i, card))
                 .collect()
         } else {
-            self.sections
-                .borrow()
-                .get(self.current.get())
-                .map(|s| s.options.clone())
-                .unwrap_or_default()
+            let sections = self.sections.borrow();
+            let section = sections.get(self.current.get());
+            let mut rows = section.map(|s| s.options.clone()).unwrap_or_default();
+            // The colours that the config sets are on the page of the colour schemes.
+            if let (Some(s), Some(app)) = (section, self.app.upgrade())
+                && s.key == "theme"
+            {
+                rows.extend(settings_model::color_rows(&app.ws().config().options()));
+            }
+            rows
         };
         let hinstance = self
             .app
@@ -933,7 +938,7 @@ impl Settings {
                 row.option.key.as_str(),
                 settings_model::PROFILE_SELECT | settings_model::PROFILE_NAME
             );
-            let problem_row = row.option.key.starts_with(settings_model::PROBLEM_ROW);
+            let problem_row = settings_model::is_button_row(&row.option.key);
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
                 OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
@@ -1287,6 +1292,12 @@ impl Settings {
                 row.option.key.clone(),
             )
         };
+        if let Some(color) = key.strip_prefix(settings_model::COLOR_ROW) {
+            if code == BN_CLICKED {
+                self.remove_color(color);
+            }
+            return;
+        }
         if key.starts_with(settings_model::PROBLEM_ROW) {
             if code == BN_CLICKED {
                 self.problem_clicked(index, is_extra);
@@ -1370,6 +1381,20 @@ impl Settings {
 
     /// A button of card `index` of the Problems page: its fix, the row of its option, or the
     /// config file; `show`: its second button, "Show setting".
+    /// "Remove" of a colour that the config sets: the core's writer removes it from the file.
+    fn remove_color(&self, key: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let result = app.ws().set_config(key, ConfigValue::Unset);
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
     fn problem_clicked(&self, index: usize, show: bool) {
         let Some(card) = settings_model::problem_cards(&self.problems.borrow())
             .into_iter()
@@ -2179,7 +2204,7 @@ fn make_row(
         let (control, extra, schemes) = match option.kind {
             // A card of the Problems page: the button of the problem (`set_control_value` gives
             // it its label), and "Show setting" when the card has it.
-            _ if option.key.starts_with(settings_model::PROBLEM_ROW) => {
+            _ if settings_model::is_button_row(&option.key) => {
                 let button = create(
                     w!("BUTTON"),
                     "",

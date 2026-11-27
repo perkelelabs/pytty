@@ -7,6 +7,7 @@ use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
     COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, OptionKind, PROFILES_DESCRIPTION,
     PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
+    is_color_override_section,
 };
 use kukka_core::editors::{self, EditorChoice};
 use kukka_core::{KeyChord, Platform};
@@ -28,6 +29,36 @@ pub const PROBLEMS: &str = "problems";
 /// The keys of the rows of the Problems page: `#problem:` and the number of the problem.
 pub const PROBLEM_ROW: &str = "#problem:";
 
+/// The keys of the rows that list a colour which the config sets: `#color:` and the option key.
+/// They are on the Theme page and the Profiles page; the button of the row removes the colour.
+pub const COLOR_ROW: &str = "#color:";
+
+/// Whether a row is a single button (a card of the Problems page or a set colour).
+pub fn is_button_row(key: &str) -> bool {
+    key.starts_with(PROBLEM_ROW) || key.starts_with(COLOR_ROW)
+}
+
+/// One row for each colour of `options` that the config sets in a colour override section
+/// (core: `is_color_override_section`). The value is the label of the button.
+pub fn color_rows(options: &[ConfigOption]) -> Vec<ConfigOption> {
+    options
+        .iter()
+        // Not `Unset`: an absent `palette` or `palette_overrides` is an empty list or table.
+        .filter(|o| is_color_override_section(o.section) && o.value != o.default)
+        .map(|o| ConfigOption {
+            key: format!("{COLOR_ROW}{}", o.key),
+            help: format!(
+                "Set in config.toml ({}). It replaces the colour of the colour schemes.",
+                o.key
+            ),
+            kind: OptionKind::Text,
+            default: ConfigValue::Unset,
+            value: ConfigValue::Text("Remove".to_owned()),
+            ..o.clone()
+        })
+        .collect()
+}
+
 pub struct Section {
     pub key: &'static str,
     pub title: &'static str,
@@ -38,7 +69,10 @@ pub struct Section {
 /// The Profiles page comes after Terminal.
 pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
-    for option in options {
+    for option in options
+        .into_iter()
+        .filter(|o| !is_color_override_section(o.section))
+    {
         match out.iter_mut().find(|s| s.key == option.section) {
             Some(section) => section.options.push(option),
             None => out.push(Section {
@@ -185,7 +219,14 @@ pub fn profile_page(config: &Config, profile: Option<&str>) -> Vec<ConfigOption>
             Some(name),
         ),
     ];
-    rows.extend(config.profile_options(name));
+    let options = config.profile_options(name);
+    rows.extend(
+        options
+            .iter()
+            .filter(|o| !is_color_override_section(o.section))
+            .cloned(),
+    );
+    rows.extend(color_rows(&options));
     rows
 }
 
@@ -579,6 +620,33 @@ mod tests {
         let mut dedup = keys.clone();
         dedup.dedup();
         assert_eq!(keys, dedup);
+    }
+
+    #[test]
+    fn color_overrides_are_no_page_but_rows_when_set() {
+        let keys = |s: &[Section]| s.iter().map(|s| s.key).collect::<Vec<_>>();
+        let hidden = ["colors", "dark_colors", "light_colors"];
+        let all = sections(kukka_core::Config::schema());
+        assert!(keys(&all).iter().all(|k| !hidden.contains(k)));
+        assert!(color_rows(&kukka_core::Config::schema()).is_empty());
+        let config = kukka_core::Config::parse(
+            "[colors]\nbackground = \"#101820\"\n[profiles.work.colors]\nforeground = \"#fff\"\n",
+            None,
+        )
+        .unwrap();
+        let rows = color_rows(&config.options());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "#color:colors.background");
+        assert!(is_button_row(&rows[0].key));
+        let page = profile_page(&config, Some("work"));
+        assert!(
+            page.iter()
+                .all(|o| o.section != "colors" || is_button_row(&o.key))
+        );
+        assert!(
+            page.iter()
+                .any(|o| o.key == "#color:profiles.work.colors.foreground")
+        );
     }
 
     #[test]
