@@ -160,8 +160,15 @@ final class WindowGroup {
                 FocusPolicy.show(window)
             } else if !window.isVisible, let next = layout.tabs.dropFirst().lazy
                         .compactMap({ self.windows.tabs[$0.id]?.window }).first(where: \.isVisible) {
-                // A new first tab (`new_tab_at_start`): in front of the tabs already shown.
-                next.addTabbedWindow(window, ordered: .below)
+                // A new first tab (`new_tab_at_start`): in front of the tabs already shown. A
+                // hidden tab that is already right before `next` stays: AppKit throws when a
+                // window is added to the tab bar that has it (seen once after a tab closed).
+                let native = nativeTabs(next) ?? [next]
+                let before = native.firstIndex(of: next).flatMap { $0 > 0 ? native[$0 - 1] : nil }
+                if before !== window {
+                    if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
+                    next.addTabbedWindow(window, ordered: .below)
+                }
             } else if !window.isVisible {
                 placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
             }
