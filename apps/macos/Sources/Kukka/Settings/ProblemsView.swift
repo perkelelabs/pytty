@@ -54,7 +54,7 @@ private struct ProblemRow: View {
                 }
                 .help(problem.fixDescription)
             }
-            if !problem.option.isEmpty {
+            if !problem.option.isEmpty, model.canReveal(problem.option) {
                 Button { model.reveal(problem.option) } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(.borderless)
                     .help("Show the setting")

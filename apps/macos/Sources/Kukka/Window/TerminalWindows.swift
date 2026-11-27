@@ -30,6 +30,8 @@ final class TerminalWindows: CoreDelegate {
     private(set) var configBanner: ConfigBannerInfo?
     /// The config was reloaded or failed to load in this batch of events.
     private var configEvents = false
+    /// ... and it was `CONFIG_RELOADED`: fonts and window options are read again.
+    private var configReloaded = false
 
     private(set) lazy var attention = Attention(windows: self)
     /// OSC 9;4 progress and program status per pane, for tab indicators.
@@ -169,6 +171,7 @@ final class TerminalWindows: CoreDelegate {
             // The core has the problems; the banner asks for them after the batch. A failed
             // load keeps the previous config in effect.
             configEvents = true
+            if event.kind == KUKKA_EVENT_KIND_CONFIG_RELOADED { configReloaded = true }
         case KUKKA_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
@@ -241,8 +244,11 @@ final class TerminalWindows: CoreDelegate {
         }
         if configEvents {
             configEvents = false
-            paneViews.values.forEach { $0.reloadFont() }
-            tabs.values.forEach { $0.applyWindowConfig(core) }
+            if configReloaded {
+                configReloaded = false
+                paneViews.values.forEach { $0.reloadFont() }
+                tabs.values.forEach { $0.applyWindowConfig(core) }
+            }
             setConfigBanner(core.configBanner())
         }
         collectGarbage()

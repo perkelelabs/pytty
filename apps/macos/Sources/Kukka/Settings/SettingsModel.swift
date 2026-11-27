@@ -75,6 +75,15 @@ final class SettingsModel {
     /// then): Reset shows and removes the entry.
     func isSet(_ option: ConfigOption) -> Bool { !option.value.isEmpty || core.configIsSet(option.key) }
 
+    /// Whether `reveal(key)` can lead to a row.
+    func canReveal(_ key: String) -> Bool {
+        if key.hasPrefix("profiles.") {
+            let rest = key.dropFirst("profiles.".count)
+            return rest.lastIndex(of: ".").map { dot in profiles.contains { $0.name == rest[..<dot] } } ?? false
+        }
+        return sections.contains { $0.options.contains { $0.key == key } }
+    }
+
     /// Leads to the row of option `key` (`profiles.<name>.<field>` to the page of the
     /// profile); false when no page has it.
     @discardableResult
