@@ -1043,7 +1043,7 @@ impl Settings {
             let problem_row = settings_model::is_button_row(&row.option.key);
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
-                OptionKind::Profile => self.px(CONTROL_W + 6.0 + OPEN_W),
+                OptionKind::Profile if row.extra.is_some() => self.px(CONTROL_W + 6.0 + OPEN_W),
                 _ if profile_row => self.px(CONTROL_W + 6.0 + OPEN_W),
                 _ if problem_row && row.extra.is_some() => self.px(PROBLEM_W + 6.0 + OPEN_W),
                 _ if problem_row => self.px(PROBLEM_W),
@@ -2947,20 +2947,25 @@ fn make_row(
                     WINDOW_EX_STYLE(0),
                     id + 2,
                 )?;
-                let open = create(
-                    w!("BUTTON"),
-                    "Manage profiles",
-                    tab | BS_PUSHBUTTON as u32,
-                    WINDOW_EX_STYLE(0),
-                    id + 3,
-                )?;
-                SendMessageW(
-                    open,
-                    WM_SETFONT,
-                    Some(WPARAM(body.0 as usize)),
-                    Some(LPARAM(0)),
-                );
-                (combo, Some(open), Vec::new())
+                // A field of a trigger only chooses; the Profiles page is a click away.
+                if settings_model::entry_empty_label(&option).is_some() {
+                    (combo, None, Vec::new())
+                } else {
+                    let open = create(
+                        w!("BUTTON"),
+                        "Manage profiles",
+                        tab | BS_PUSHBUTTON as u32,
+                        WINDOW_EX_STYLE(0),
+                        id + 3,
+                    )?;
+                    SendMessageW(
+                        open,
+                        WM_SETFONT,
+                        Some(WPARAM(body.0 as usize)),
+                        Some(LPARAM(0)),
+                    );
+                    (combo, Some(open), Vec::new())
+                }
             }
             OptionKind::FontFamily => {
                 let combo = create(
@@ -3194,7 +3199,14 @@ fn set_control_value(row: &Row) {
                 let _ = SetWindowTextW(row.help, pcwstr(&help));
                 SendMessageW(control, CB_RESETCONTENT, None, None);
                 if let Some(profiles) = &row.profiles {
-                    for label in profiles.labels() {
+                    let mut labels = profiles.labels();
+                    if let (Some(empty), Some(first)) = (
+                        settings_model::entry_empty_label(&row.option),
+                        labels.first_mut(),
+                    ) {
+                        *first = empty.to_owned();
+                    }
+                    for label in labels {
                         add_combo_item(control, &label);
                     }
                     let index = WPARAM(profiles.selected);

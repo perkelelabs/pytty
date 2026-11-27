@@ -473,9 +473,21 @@ pub fn choice_index(option: &ConfigOption) -> Option<usize> {
 /// profiles or names a missing one (`ProfileChoices::note`).
 pub fn help_text(option: &ConfigOption, profiles: Option<&ProfileChoices>) -> String {
     match profiles.and_then(ProfileChoices::note) {
-        Some(note) => format!("{}\n{note}", option.help),
+        Some(note) => {
+            let note = match entry_empty_label(option) {
+                Some(label) => note.replace("None", label),
+                None => note,
+            };
+            format!("{}\n{note}", option.help)
+        }
         None => option.help.clone(),
     }
+}
+
+/// What the profile drop-down of a field of an entry calls "no profile" instead of "None".
+pub fn entry_empty_label(option: &ConfigOption) -> Option<&str> {
+    let label = option.default.as_str().filter(|l| !l.is_empty())?;
+    (option.kind == OptionKind::Profile && option.key.starts_with(ENTRY_FIELD)).then_some(label)
 }
 
 /// A switch's state: the value, else the default.
@@ -685,7 +697,12 @@ fn field_option(section: &'static str, field: &EntryField, value: Option<&str>) 
             (OptionKind::Text, ConfigValue::Unset, text(value))
         }
         EntryFieldKind::Color => (OptionKind::Color, ConfigValue::Unset, text(value)),
-        EntryFieldKind::Profile => (OptionKind::Profile, ConfigValue::Unset, text(value)),
+        // The default is what "no profile" is called here ("All profiles").
+        EntryFieldKind::Profile => (
+            OptionKind::Profile,
+            ConfigValue::from(field.empty_label),
+            text(value),
+        ),
         EntryFieldKind::Bool => (
             OptionKind::Bool,
             ConfigValue::Bool(false),
@@ -1306,7 +1323,7 @@ mod tests {
         );
         assert!(parse_env("=x").is_err());
         assert_eq!(
-            parse_text(OptionKind::Environment, "A=1").unwrap(),
+            parse_text(OptionKind::Environment, "A=1", &ConfigValue::Unset).unwrap(),
             ConfigValue::Table(vec![("A".into(), "1".into())])
         );
     }

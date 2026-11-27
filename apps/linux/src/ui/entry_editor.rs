@@ -537,7 +537,7 @@ fn field_widget(field: &EntryField, value: Option<&str>, profiles: &[String]) ->
             }
             let labels: Vec<&str> = options
                 .iter()
-                .map(|o| o.as_deref().unwrap_or("All profiles"))
+                .map(|o| o.as_deref().unwrap_or(field.empty_label))
                 .collect();
             let row = combo(field, &labels);
             let wanted = value.map(str::to_owned);

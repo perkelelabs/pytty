@@ -61,6 +61,8 @@ pub struct EntryField {
     /// For `Choice`: the value that applies when the field is `None`. A form that has the
     /// default selected stores `None`.
     pub default: &'static str,
+    /// For `Profile`: what the unset field is called in a list ("All profiles").
+    pub empty_label: &'static str,
     /// The field matters only when field `.0` has one of the values `.1`: a form hides it
     /// otherwise, and stores `None` for it.
     pub only_when: Option<(&'static str, &'static [&'static str])>,
@@ -97,6 +99,7 @@ const fn field(
         kind,
         choices: &[],
         default: "",
+        empty_label: "",
         only_when: None,
     }
 }
@@ -160,12 +163,15 @@ const TRIGGER_FIELDS: &[EntryField] = &[
         "Match the line before its end, such as a password prompt that waits for input.",
         EntryFieldKind::Bool,
     ),
-    field(
-        "profile",
-        "Only in profile",
-        "Run the trigger only in terminals that use this profile. All profiles: every terminal.",
-        EntryFieldKind::Profile,
-    ),
+    EntryField {
+        empty_label: "All profiles",
+        ..field(
+            "profile",
+            "Only in profile",
+            "Run the trigger only in terminals that use this profile. All profiles: every terminal.",
+            EntryFieldKind::Profile,
+        )
+    },
 ];
 
 const LINK_RULE_FIELDS: &[EntryField] = &[
@@ -1147,5 +1153,12 @@ text = "$0"
             "the trigger gets a real newline"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_profile_field_names_no_profile() {
+        let fields = EntryKind::Trigger.fields();
+        let profile = fields.iter().find(|f| f.kind == EntryFieldKind::Profile);
+        assert_eq!(profile.map(|f| f.empty_label), Some("All profiles"));
     }
 }
