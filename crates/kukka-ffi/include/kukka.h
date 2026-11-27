@@ -2083,6 +2083,19 @@ char *kukka_list_add_label(const char *key, size_t count);
 void kukka_list_items(const char *literal, KukkaListItemCallback callback, void *userdata);
 
 /**
+ * The value to write for the `count` items of a list option whose default is the TOML
+ * literal `default_value` (`config::schema::list_value`): the items trimmed, without empty
+ * ones. A TOML literal (`["/bin/zsh", "-l"]`, or `[]` when the default has items and no
+ * item is left), or an empty string for no items: the key goes. Pass it to
+ * `kukka_app_set_config`; owned, `kukka_string_free`. NULL items are skipped.
+ *
+ * # Safety
+ * `items` points to `count` strings (each NULL or NUL-terminated); `default_value` is NULL
+ * or a valid string.
+ */
+char *kukka_list_value(const char *const *items, size_t count, const char *default_value);
+
+/**
  * Calls `callback` for each config problem, in the order of the banner, for the problem
  * list of the Settings window (`Workspace::config_problems`). While the file has a syntax
  * error there is only that problem. Call it again after `CONFIG_RELOADED` and

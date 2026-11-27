@@ -58,3 +58,27 @@ pub unsafe extern "C" fn kukka_list_items(
         unsafe { callback(userdata, item.as_ptr()) };
     }
 }
+
+/// The value to write for the `count` items of a list option whose default is the TOML
+/// literal `default_value` (`config::schema::list_value`): the items trimmed, without empty
+/// ones. A TOML literal (`["/bin/zsh", "-l"]`, or `[]` when the default has items and no
+/// item is left), or an empty string for no items: the key goes. Pass it to
+/// `kukka_app_set_config`; owned, `kukka_string_free`. NULL items are skipped.
+///
+/// # Safety
+/// `items` points to `count` strings (each NULL or NUL-terminated); `default_value` is NULL
+/// or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_list_value(
+    items: *const *const c_char,
+    count: usize,
+    default_value: *const c_char,
+) -> *mut c_char {
+    let items: Vec<String> = (0..count)
+        .filter_map(|i| unsafe { read_str(*items.add(i)) }.map(str::to_owned))
+        .collect();
+    let default = unsafe { read_str(default_value) }
+        .and_then(|d| ConfigValue::parse(d).ok())
+        .unwrap_or(ConfigValue::Unset);
+    owned_string(&kukka_core::config::schema::list_value(&items, &default).to_string())
+}

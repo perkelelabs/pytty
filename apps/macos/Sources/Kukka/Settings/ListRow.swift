@@ -18,6 +18,16 @@ extension Core {
         return String(cString: raw)
     }
 
+    /// The value to write for `items`, a TOML literal or "" for the key to go: trimmed, no
+    /// empty items, and `[]` for no items when the default has items. The core decides.
+    static func listValue(_ items: [String], default defaultValue: String) -> String {
+        var cItems: [UnsafePointer<CChar>?] = items.map { UnsafePointer(strdup($0)) }
+        defer { cItems.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        guard let raw = kukka_list_value(&cItems, cItems.count, defaultValue) else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
     /// The items of a list value, a TOML literal such as `["/bin/zsh", "-l"]`.
     static func listItems(_ literal: String) -> [String] {
         var result: [String] = []
@@ -84,9 +94,7 @@ struct ListRow<Label: View>: View {
             set: { if index < items.count { items[index] = $0 } })
     }
 
-    /// Writes the items, trimmed and without empty ones. No items removes the key, unless
-    /// the default has items: then `[]`, because without the key the default items apply.
-    /// A command without its program is not written: its first argument would become the
+    /// Writes the items as the core says (`kukka_list_value`). A command without its program is not written: its first argument would become the
     /// program.
     private func write() {
         let trimmed = items.map { $0.trimmingCharacters(in: .whitespaces) }
@@ -94,10 +102,6 @@ struct ListRow<Label: View>: View {
         if hasProgram, trimmed.first?.isEmpty == true, !kept.isEmpty {
             return
         }
-        if kept.isEmpty {
-            model.set(option.key, Core.listItems(option.defaultValue).isEmpty ? "" : "[]")
-        } else {
-            model.set(option.key, "[" + kept.map(TOML.quote).joined(separator: ", ") + "]")
-        }
+        model.set(option.key, Core.listValue(items, default: option.defaultValue))
     }
 }

@@ -1293,7 +1293,11 @@ with the next config change that gives another one. `ws.config_warnings_shown()`
 the warnings of the last `ConfigReloaded`, for a settings window that shows the problem of
 an option at its row (`ConfigDiagnostic::key`).
 
-Settings UIs title the items of a list option with
+Settings UIs write a list option with `config::schema::list_value(items, &option.default)`
+(C ABI `kukka_list_value(items, count, default_literal)`, a TOML literal or empty): items
+trimmed, empty items left out, no items remove the key (`Unset`), unless the default has
+items, then `[]`, because without the key the default items apply again. A UI must not
+decide this itself. They title the items of a list option with
 `config::schema::ListLabels::of(key)`: `title(index)` ("Path to command", "Argument 1" for
 `terminal.command` and `profiles.<name>.command`; "Family 1", "Feature 1" for the font and
 feature lists; "Item 1" for others) and `add(count)` for the button that adds one ("Add Path

@@ -342,8 +342,17 @@ pub fn program_problem(
 
 /// Parse an edit field for `kind`. Empty restores the default (`Unset`). Range and format
 /// checks beyond the type are the core's (`set_config` validates against the schema).
-pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
+pub fn parse_text(
+    kind: OptionKind,
+    text: &str,
+    default: &ConfigValue,
+) -> Result<ConfigValue, String> {
     let text = text.trim();
+    if kind == OptionKind::TextList {
+        // The core decides what an empty list writes (`[]` when the default has items).
+        let items: Vec<String> = text.split(',').map(str::to_owned).collect();
+        return Ok(kukka_core::config::schema::list_value(&items, default));
+    }
     if text.is_empty() {
         return Ok(ConfigValue::Unset);
     }
@@ -356,7 +365,7 @@ pub fn parse_text(kind: OptionKind, text: &str) -> Result<ConfigValue, String> {
             text.parse()
                 .map_err(|_| format!("`{text}` is not a number"))?,
         ),
-        OptionKind::TextList | OptionKind::ColorList => ConfigValue::List(
+        OptionKind::ColorList => ConfigValue::List(
             text.split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -532,6 +541,8 @@ fn format_float(f: f64) -> String {
 mod tests {
     use super::*;
 
+    const NONE: ConfigValue = ConfigValue::Unset;
+
     fn option(key: &str) -> ConfigOption {
         kukka_core::Config::schema()
             .into_iter()
@@ -652,17 +663,30 @@ mod tests {
     #[test]
     fn text_round_trip() {
         assert_eq!(
-            parse_text(OptionKind::Integer { min: 0, max: 9 }, " 7 "),
+            parse_text(OptionKind::Integer { min: 0, max: 9 }, " 7 ", &NONE),
             Ok(ConfigValue::Integer(7))
         );
-        assert!(parse_text(OptionKind::Integer { min: 0, max: 9 }, "x").is_err());
+        assert!(parse_text(OptionKind::Integer { min: 0, max: 9 }, "x", &NONE).is_err());
         assert_eq!(
-            parse_text(OptionKind::Float { min: 0.0, max: 1.0 }, ""),
+            parse_text(OptionKind::Float { min: 0.0, max: 1.0 }, "", &NONE),
             Ok(ConfigValue::Unset)
         );
         assert_eq!(
-            parse_text(OptionKind::TextList, "a, b,,c"),
+            parse_text(OptionKind::TextList, "a, b,,c", &NONE),
             Ok(ConfigValue::List(vec!["a".into(), "b".into(), "c".into()]))
+        );
+        // An empty list field: the key goes, unless the default has items (`[]`).
+        assert_eq!(
+            parse_text(OptionKind::TextList, " ", &NONE),
+            Ok(ConfigValue::Unset)
+        );
+        assert_eq!(
+            parse_text(
+                OptionKind::TextList,
+                "",
+                &ConfigValue::List(vec!["marks".into()])
+            ),
+            Ok(ConfigValue::List(Vec::new()))
         );
         assert_eq!(
             value_text(&ConfigValue::List(vec!["a".into(), "b".into()])),
@@ -693,7 +717,7 @@ mod tests {
         assert_eq!(default_hint(&option(ConfigValue::Unset)), "Default: 40%");
         assert_eq!(extent_units(&option(ConfigValue::Unset)), ["%", "rows"]);
         let kind = OptionKind::PercentOrCount { unit: "rows" };
-        let parse = |number, unit| parse_text(kind, &extent_text(number, unit));
+        let parse = |number, unit| parse_text(kind, &extent_text(number, unit), &NONE);
         assert_eq!(parse("30", 1), Ok(ConfigValue::Integer(30)));
         assert_eq!(parse(" 55 ", 0), Ok("55%".into()));
         assert_eq!(parse("", 1), Ok(ConfigValue::Unset));

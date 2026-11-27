@@ -261,7 +261,7 @@ combo of the system's monospaced families (DirectWrite `IsMonospacedFont`), `Col
 of the hotkey window) a number edit + a drop-down of its unit ("%", "rows" or "columns"; the
 empty field shows the default of the selected position, and another unit with a number in the
 field writes that number in the new unit), `ColorList`/`Table`/`Environment`
-"Edit in config file". Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field without default items shows
+"Edit in config file". Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
 selection, click, Enter or leaving the field through `Workspace::set_config` (validated,

@@ -716,6 +716,24 @@ fn check_environment(pairs: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
+/// The value a settings UI writes for the items of a list option: each item trimmed, empty
+/// items left out. No items removes the key from the file (`Unset`), unless the `default` of
+/// the option has items: then `[]`, because without the key the default items apply again.
+/// Every settings UI calls this, so they cannot differ.
+pub fn list_value(items: &[String], default: &ConfigValue) -> ConfigValue {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let default_has_items = matches!(default, ConfigValue::List(d) if !d.is_empty());
+    if items.is_empty() && !default_has_items {
+        ConfigValue::Unset
+    } else {
+        ConfigValue::List(items)
+    }
+}
+
 fn check_color(s: &str) -> Result<(), String> {
     match kukka_vt::parse_color(s) {
         Some(_) => Ok(()),
@@ -726,6 +744,42 @@ fn check_color(s: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn items(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_list_keeps_its_items_in_order_trimmed_without_empty_ones() {
+        let none = ConfigValue::List(Vec::new());
+        assert_eq!(
+            list_value(&items(&["  /bin/zsh ", "", "   ", "-l"]), &none),
+            ConfigValue::List(items(&["/bin/zsh", "-l"]))
+        );
+        // A comma or a space does not divide an item.
+        assert_eq!(
+            list_value(&items(&["a, b", "My Font"]), &none),
+            ConfigValue::List(items(&["a, b", "My Font"]))
+        );
+    }
+
+    #[test]
+    fn an_empty_list_is_unset_when_the_default_has_no_items() {
+        for default in [ConfigValue::List(Vec::new()), ConfigValue::Unset] {
+            assert_eq!(list_value(&[], &default), ConfigValue::Unset);
+            assert_eq!(list_value(&items(&["", " "]), &default), ConfigValue::Unset);
+        }
+    }
+
+    #[test]
+    fn an_empty_list_is_written_when_the_default_has_items() {
+        let default = ConfigValue::List(items(&["marks", "cwd"]));
+        assert_eq!(list_value(&[], &default), ConfigValue::List(Vec::new()));
+        assert_eq!(
+            list_value(&items(&[" "]), &default),
+            ConfigValue::List(Vec::new())
+        );
+    }
 
     #[test]
     fn only_the_three_colour_sections_override() {

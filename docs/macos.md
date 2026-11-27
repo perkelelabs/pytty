@@ -222,8 +222,8 @@ config. The Swift side mirrors it and does platform work only:
   the command of a profile, `font.fallback`) gets a field per item (`ListRow.swift`), titled
   by the core (`kukka_list_item_title`: "Path to command", "Argument 1"), with a Remove
   button each and an add button that says what it adds (`kukka_list_add_label`); the items
-  come from `kukka_list_items`, and the list is written as a TOML array when a field is
-  submitted or an item is removed. Colour lists and tables get "Edit in Config File". A
+  come from `kukka_list_items`, and the list is written when a field is submitted or an item is
+  removed, as `kukka_list_value` says (trimmed, `[]` when the default has items). Colour lists and tables get "Edit in Config File". A
   profile option (`default_profile` on General, `hotkey.profile`) is a picker of the core's
   choices: "None", the profiles of the file, and a name that no profile has as
   "(Missing)", which writes nothing. Below it the core's note (when there is no profile or

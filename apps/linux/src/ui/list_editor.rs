@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::config::schema::ListLabels;
+use kukka_core::config::schema::{ListLabels, list_value};
 use kukka_core::config::{
     COMMAND_OPTIONS, ConfigOption, ConfigValue, ProgramError, split_command_line, split_profile_key,
 };
@@ -460,22 +460,6 @@ fn list_items(value: &ConfigValue) -> Vec<String> {
     }
 }
 
-/// The value to write for `items`: each item trimmed, empty items left out. An empty list
-/// removes the option from the file, unless the `default` of the option has items: the
-/// file then gets `[]`, because without the key the default items apply again.
-fn list_value(items: &[String], default: &ConfigValue) -> ConfigValue {
-    let items: Vec<String> = items
-        .iter()
-        .map(|item| item.trim().to_owned())
-        .filter(|item| !item.is_empty())
-        .collect();
-    if items.is_empty() && list_items(default).is_empty() {
-        ConfigValue::Unset
-    } else {
-        ConfigValue::List(items)
-    }
-}
-
 /// The item count that the collapsed row shows; nothing for an empty list.
 fn count_label(count: usize) -> String {
     match count {
@@ -496,48 +480,6 @@ mod tests {
 
     fn items(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn keeps_the_items_in_order() {
-        assert_eq!(
-            list_value(&items(&["/bin/zsh", "-l"]), &NO_ITEMS),
-            ConfigValue::List(items(&["/bin/zsh", "-l"]))
-        );
-    }
-
-    #[test]
-    fn keeps_an_item_with_a_comma_or_a_space_as_one_item() {
-        assert_eq!(
-            list_value(&items(&["a, b", "My Font"]), &NO_ITEMS),
-            ConfigValue::List(items(&["a, b", "My Font"]))
-        );
-    }
-
-    #[test]
-    fn trims_items_and_drops_empty_items() {
-        assert_eq!(
-            list_value(&items(&["  /bin/zsh ", "", "   ", "-l"]), &NO_ITEMS),
-            ConfigValue::List(items(&["/bin/zsh", "-l"]))
-        );
-    }
-
-    #[test]
-    fn writes_unset_for_a_list_without_items_when_the_default_is_empty() {
-        assert_eq!(list_value(&[], &NO_ITEMS), ConfigValue::Unset);
-        assert_eq!(
-            list_value(&items(&["", " "]), &NO_ITEMS),
-            ConfigValue::Unset
-        );
-        assert_eq!(list_value(&[], &ConfigValue::Unset), ConfigValue::Unset);
-    }
-
-    #[test]
-    fn writes_an_empty_list_for_a_list_without_items_when_the_default_has_items() {
-        let default = ConfigValue::List(items(&["marks", "cwd"]));
-
-        assert_eq!(list_value(&[], &default), NO_ITEMS);
-        assert_eq!(list_value(&items(&[" "]), &default), NO_ITEMS);
     }
 
     #[test]

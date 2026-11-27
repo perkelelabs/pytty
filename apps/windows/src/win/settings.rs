@@ -1160,7 +1160,7 @@ impl Settings {
 
     /// An edit-like control lost focus (or Enter): commit its text if it changed.
     fn commit_text(&self, index: usize) {
-        let (kind, text, changed, editor) = {
+        let (kind, default, text, changed, editor) = {
             let rows = self.rows.borrow();
             let Some(row) = rows.get(index) else { return };
             let text = match (row.option.kind, row.extra) {
@@ -1172,6 +1172,7 @@ impl Settings {
             };
             (
                 row.option.kind,
+                row.option.default.clone(),
                 text.clone(),
                 text != *row.committed.borrow(),
                 row.option.key == settings_model::EDITOR,
@@ -1196,7 +1197,7 @@ impl Settings {
             self.set_status(&problem, true);
             return;
         }
-        match settings_model::parse_text(kind, &text) {
+        match settings_model::parse_text(kind, &text, &default) {
             Ok(value) => self.check_then_commit(index, value),
             Err(message) => self.set_status(&message, true),
         }
