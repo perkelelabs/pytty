@@ -11,6 +11,8 @@ export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
 : > "$KUKKA_CONFIG"
 
 fail() { echo "checks: FAIL, $1" >&2; exit 1; }
+# `vm.sh checks round2` runs only the checks of the settings round 2.
+[[ ${1:-} != round2 ]] || { source "$here/checks-round2.sh"; exit 0; }
 
 # The pane's screen as the accessibility value (one line per row).
 screen() { sed -n '/^value:/,$p' "$tmp/ax.txt"; }
