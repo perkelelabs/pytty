@@ -69,7 +69,7 @@ struct ListRow<Label: View>: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Remove")
-                    .accessibilityLabel("Remove")
+                    .accessibilityLabel("Remove \(Core.listItemTitle(option.key, index))")
                     // Else the first argument becomes the program.
                     .disabled(hasProgram && index == 0 && items.count > 1)
                 }

@@ -29,6 +29,8 @@ final class SettingsModel {
     /// The profile that the Profiles page edits, and its fields.
     private(set) var selectedProfile: String?
     private(set) var profileOptions: [ConfigOption] = []
+    /// The automatic switching rules of the selected profile.
+    private(set) var profileRules: [ProfileRuleInfo] = []
     /// The colours that the file sets in `colors`, `dark_colors` and `light_colors`, and in the
     /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
     private(set) var colorOverrides: [ConfigOption] = []
@@ -122,6 +124,7 @@ final class SettingsModel {
     private func loadProfileOptions() {
         let all = selectedProfile.map { core.profileOptions($0) } ?? []
         profileOptions = all.filter { !$0.isColorOverride }
+        profileRules = selectedProfile.map { core.profileRules($0) } ?? []
         profileColorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
     }
 
@@ -175,6 +178,12 @@ final class SettingsModel {
     func freeProfileName(_ base: String) -> String {
         let names = [base] + (2..<100).map { "\(base) \($0)" }
         return names.first { checkProfileName($0, renaming: nil) == nil } ?? base
+    }
+
+    /// Writes the rules of the selected profile; the error message on failure.
+    func setProfileRules(_ rules: [ProfileRuleInfo]) -> String? {
+        guard let name = selectedProfile else { return nil }
+        return entryEdit(core.setProfileRules(name, rules.filter { !$0.isBlank }))
     }
 
     func profileDeleteText(_ name: String) -> String { core.profileDeleteText(name) }

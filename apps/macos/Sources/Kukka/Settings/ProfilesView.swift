@@ -65,9 +65,10 @@ struct ProfilesView: View {
             }
             ColorOverridesSection(model: model, options: model.profileColorOverrides)
             if model.selectedProfile != nil {
+                ProfileRulesSection(model: model)
                 Section {
                     HStack {
-                        Text("A setting that this profile does not set uses the general setting. The automatic switching rules of a profile are edited in the config file.")
+                        Text("A setting that this profile does not set uses the general setting.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
@@ -214,5 +215,76 @@ private struct NameSheet: View {
         guard problem == nil else { return }
         done(naming.run(model, name: trimmed))
         dismiss()
+    }
+}
+
+/// The automatic switching rules of the selected profile (its `when` list): a rule has a host,
+/// a user, a directory and a program. All rules are written when a field is submitted or a
+/// rule is removed; a rule with no field is not written. The core checks the patterns.
+private struct ProfileRulesSection: View {
+    let model: SettingsModel
+    /// A rule has an identity of its own, so a removed rule does not give its text to the next.
+    private struct Row: Identifiable {
+        let id = UUID()
+        var rule: ProfileRuleInfo
+    }
+
+    @State private var rows: [Row] = []
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            Text("A terminal switches to this profile while one of these rules matches, and back when none matches. All fields of a rule must match; empty fields match everything; * matches any text.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach($rows) { $row in
+                let number = (rows.firstIndex { $0.id == row.id } ?? 0) + 1
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Rule \(number)").font(.headline)
+                        Spacer()
+                        Button {
+                            rows.removeAll { $0.id == row.id }
+                            write()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Remove Rule \(number)")
+                        .accessibilityLabel("Remove Rule \(number)")
+                    }
+                    field("Host", "The computer that the shell reports, such as *.prod.example.com; any case",
+                          $row.rule.host, number)
+                    field("User", "The user that the shell reports, such as root", $row.rule.user, number)
+                    field("Directory", "The working directory: ~ is your home, * stays in one directory, ** goes into subdirectories, such as ~/work/**",
+                          $row.rule.cwd, number)
+                    field("Program", "The program that runs in the terminal now, such as ssh or *vim",
+                          $row.rule.command, number)
+                }
+            }
+            Button("Add Rule") { rows.append(Row(rule: ProfileRuleInfo())) }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Automatic Switching")
+        }
+        .onChange(of: model.profileRules, initial: true) { _, rules in
+            // A rule that is still being typed stays when the file has the rules of the rows.
+            if rows.map(\.rule).filter({ !$0.isBlank }) != rules { rows = rules.map { Row(rule: $0) } }
+        }
+        .onChange(of: model.selectedProfile) { error = nil }
+    }
+
+    /// Its own title in each rule, for the accessibility tree.
+    private func field(_ title: String, _ help: String, _ text: Binding<String>, _ number: Int) -> some View {
+        TextField("Rule \(number) \(title.lowercased())", text: text, prompt: Text(title))
+            .textFieldStyle(.roundedBorder)
+            .help(help)
+            .onSubmit { write() }
+    }
+
+    private func write() {
+        error = model.setProfileRules(rows.map(\.rule))
     }
 }

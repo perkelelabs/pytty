@@ -47,6 +47,16 @@ struct EntryInfo {
     var problem: String?
 }
 
+/// A rule of the `when` list of a profile; an empty field is not set.
+struct ProfileRuleInfo: Equatable {
+    var host = ""
+    var user = ""
+    var cwd = ""
+    var command = ""
+
+    var isBlank: Bool { host.isEmpty && user.isEmpty && cwd.isEmpty && command.isEmpty }
+}
+
 struct EntryProblem {
     var field: String
     var message: String
@@ -204,6 +214,43 @@ extension Core {
 
     func revertShortcut(_ action: String) -> String? {
         write { kukka_app_revert_shortcut(handle, action, $0) }
+    }
+
+    // MARK: Automatic switching rules of a profile
+
+    func profileRules(_ name: String) -> [ProfileRuleInfo] {
+        var result: [ProfileRuleInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profile_rules(handle, name, { userdata, rule in
+                guard let userdata, let r = rule?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ProfileRuleInfo].self).pointee.append(
+                    ProfileRuleInfo(
+                        host: optional(r.host) ?? "", user: optional(r.user) ?? "", cwd: optional(r.cwd) ?? "",
+                        command: optional(r.command) ?? ""))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Replaces the rules; an empty field is not set. The error message on failure.
+    func setProfileRules(_ name: String, _ rules: [ProfileRuleInfo]) -> String? {
+        var fields: [UnsafeMutablePointer<CChar>?] = []
+        for rule in rules {
+            for text in [rule.host, rule.user, rule.cwd, rule.command] {
+                fields.append(text.isEmpty ? nil : strdup(text))
+            }
+        }
+        defer { for field in fields { free(field) } }
+        var c: [KukkaProfileRule] = []
+        for i in 0..<rules.count {
+            let at = i * 4
+            c.append(KukkaProfileRule(
+                host: fields[at].map { UnsafePointer($0) }, user: fields[at + 1].map { UnsafePointer($0) },
+                cwd: fields[at + 2].map { UnsafePointer($0) }, command: fields[at + 3].map { UnsafePointer($0) }))
+        }
+        return write { error in
+            c.withUnsafeBufferPointer { kukka_app_set_profile_rules(handle, name, $0.baseAddress, c.count, error) }
+        }
     }
 
     // MARK: Tables of strings

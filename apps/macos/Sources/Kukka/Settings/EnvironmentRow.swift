@@ -24,7 +24,7 @@ struct EnvironmentRow<Label: View>: View {
             ForEach($rows) { $row in
                 HStack {
                     // Its own title for each row, for the accessibility tree.
-                    TextField("Variable \((rows.firstIndex { $0.id == row.id } ?? 0) + 1)", text: $row.text,
+                    TextField(name(of: row), text: $row.text,
                               prompt: Text("NAME=value"))
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { write() }
@@ -36,7 +36,7 @@ struct EnvironmentRow<Label: View>: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Remove")
-                    .accessibilityLabel("Remove")
+                    .accessibilityLabel("Remove \(name(of: row))")
                 }
                 if !row.text.isEmpty, Self.parse(row.text) == nil {
                     Text("Write it as NAME=value").font(.caption).foregroundStyle(.red)
@@ -58,6 +58,8 @@ struct EnvironmentRow<Label: View>: View {
         let name = text[..<equals].trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? nil : (name, String(text[text.index(after: equals)...]))
     }
+
+    private func name(of row: Row) -> String { "Variable \((rows.firstIndex { $0.id == row.id } ?? 0) + 1)" }
 
     private func variables() -> [(name: String, value: String)] { rows.compactMap { Self.parse($0.text) } }
 
