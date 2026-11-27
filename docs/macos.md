@@ -250,11 +250,24 @@ config. The Swift side mirrors it and does platform work only:
   read. `KUKKA_ITERM2_DIR` replaces their location: `smoke.sh` points it at
   `crates/kukka-core/tests/fixtures/iterm2`, and a smoke run without it sees no iTerm2
   settings, so tests never read the user's. Smoke runs never offer it on their own.
-- **Config problems.** Startup diagnostics, `CONFIG_FAILED` and reload warnings (with
-  `path:line:column`) show as a non-modal banner at the top of every terminal window and in
-  Settings, with "Open Config File"; a clean reload removes it. Not on macOS yet: the fix
-  button of the banner and the Problems page of Linux and Windows. The C ABI has them
-  (`kukka_app_config_banner`, `kukka_app_config_problems`, `kukka_app_fix_config_problem`).
+- **Config problems** (ADR 0004). The core decides the words and the fix of each problem
+  (`kukka_app_config_banner`, `kukka_app_config_problems`, `kukka_app_fix_config_problem`);
+  Swift copies the strings inside the callbacks (`ConfigBannerInfo`, `ConfigProblemInfo`).
+  `TerminalWindows` asks for the banner at the start and after a batch with
+  `CONFIG_RELOADED`, `CONFIG_WARNING` or `CONFIG_FAILED` (none: no banner). It shows in every
+  terminal window and in the hotkey panel (`ConfigBanner`): the first problem with "(and N
+  more)", the fix button (`fix_label`, tooltip `fix_description`, hidden without a label) and
+  "Open Configuration" (the only problem) or "Show Problems" (opens the Settings on the
+  Problems page). A fix that removes settings that are not faulty (a section, a list item)
+  asks first with an `NSAlert` (`ConfigProblemFix`: Cancel is the default button, the accept
+  button is destructive). The core writes only when the file still has the same entry; else
+  the alert "Could not fix the problem" shows its message. A syntax error has no fix button.
+  The Settings window has the page "Problems (N)" first (`ProblemsView`), only while
+  problems exist: a row has the title, the line, the fix button and, for a problem about an
+  option, a button that leads to its row (the page of the section, scrolled to the row; for
+  `profiles.<name>.<field>` the Profiles page of that profile), and "Open Configuration".
+  A value that the core skips has an empty value in the schema, so Reset uses
+  `kukka_app_config_is_set` (`SettingsModel.isSet`) to show and to remove it.
 - **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
   notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
   default only for panes not being looked at (`only_when_unfocused`; looked at = app
@@ -458,7 +471,7 @@ match count),
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>`, `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `window:<title>` (snapshots capture that window), `menu:<txt>`, `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
@@ -490,6 +503,12 @@ interrupting `sleep`. It also checks session restore (the hotkey panel and a clo
 not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
 (`options:`), the
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
+
+`scripts/checks-problems.sh` (also the end of `checks.sh`; `vm.sh checks problems` runs only it)
+checks the config problems: three problems in the banner of the windows and the hotkey panel,
+the fix button and its confirmation, a syntax error, Reset of a skipped value and the
+Problems page. Its configs that open the hotkey panel set `[hotkey] shortcut` (the default
+is empty, issue 11).
 
 `scripts/checks-round2.sh` (the end of `checks.sh`; `vm.sh checks round2` runs only it) checks
 the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
