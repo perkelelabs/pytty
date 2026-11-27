@@ -284,7 +284,7 @@ enum DebugAutomation {
             if let bar = view.findBar, !bar.isHidden {
                 let shown = bar.controls.filter { !$0.0.isHidden }.map { "\($0.1)" }.joined(separator: ",")
                 out += "bar \(bar.frame.minX),\(bar.frame.minY) \(bar.frame.width)x\(bar.frame.height)\n"
-                out += "alpha \(bar.alphaValue)\ncontrols \(shown)\n"
+                out += "count \(bar.countText)\nalpha \(bar.alphaValue)\ncontrols \(shown)\n"
                 out += "covered \(kukka_app_search_match_covered(windows.core.handle, view.pane.raw))\n"
             } else {
                 out += "closed\n"

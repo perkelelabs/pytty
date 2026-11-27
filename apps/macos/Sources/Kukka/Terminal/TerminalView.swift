@@ -210,6 +210,7 @@ final class TerminalView: NSView {
         updateBlinkTimer()
         announceOutputChanged()
         refreshFindStatus()
+        updateFindTranslucency()
     }
 
     /// Runs a blink timer only while the cursor actually blinks.

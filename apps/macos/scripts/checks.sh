@@ -621,6 +621,8 @@ grep -qx 'alpha 0.35' "$tmp/find-first.txt" && grep -qx 'covered true' "$tmp/fin
 echo "checks: find bar translucent over a match on the first screen ok"
 
 # With scrollback the core scrolls a match under the bar clear of it: the bar stays opaque.
+# A scroll by a core action (not the wheel) then moves the match under the bar (translucent)
+# and on out of it (opaque): the pane's frames re-check it, whatever scrolled.
 "$here/smoke.sh" - <<STEPS
 wait:1
 type:for i in \$(seq 300); do printf "%*sneed%s\\n" \$((COLUMNS-8)) '' le; done
@@ -628,18 +630,25 @@ enter
 wait:2
 find:needle
 wait:0.5
-core:find_next
-wait:0.5
-core:find_next
-wait:0.5
-core:find_next
-wait:0.8
+$(for _ in $(seq 31); do printf 'core:find_next\nwait:0.1\n'; done)
 findbar:$tmp/find-scroll.txt
+core:scroll_line_down
+wait:0.5
+findbar:$tmp/find-scroll-under.txt
+core:scroll_line_down
+core:scroll_line_down
+core:scroll_line_down
+wait:0.5
+findbar:$tmp/find-scroll-past.txt
 quit
 STEPS
 grep -qx 'alpha 1.0' "$tmp/find-scroll.txt" && grep -qx 'covered false' "$tmp/find-scroll.txt" \
   || fail "a match under the bar with scrollback was not scrolled clear: $(cat "$tmp/find-scroll.txt")"
-echo "checks: find bar match scrolls clear ok"
+grep -qx 'alpha 0.35' "$tmp/find-scroll-under.txt" \
+  || fail "a scroll by a core action that put the match under the bar did not make it translucent: $(cat "$tmp/find-scroll-under.txt")"
+grep -qx 'alpha 1.0' "$tmp/find-scroll-past.txt" \
+  || fail "a scroll by a core action that moved the match clear did not make the bar opaque: $(cat "$tmp/find-scroll-past.txt")"
+echo "checks: find bar match scrolls clear, any scroll re-checks ok"
 
 # A narrow pane gets a narrower bar that hides Match Case and Regular Expression first.
 "$here/smoke.sh" - <<STEPS

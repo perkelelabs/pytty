@@ -208,7 +208,8 @@ config. The Swift side mirrors it and does platform work only:
   the bar closes), so Find Next / Previous scroll a match clear of it where the scrollback
   permits. While `kukka_app_search_match_covered` is true (a first screen, the alternate
   screen) the bar has `alphaValue` 0.35; it is checked after a search update, a new query,
-  each placement and a scroll by the user.
+  each placement and each frame of the pane (`outputDidChange`: every scroll, whatever its
+  source, marks the pane dirty).
 - **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
   config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
   Notifications, Clipboard; `colors`, `dark_colors` and `light_colors` have no tab: the rule is

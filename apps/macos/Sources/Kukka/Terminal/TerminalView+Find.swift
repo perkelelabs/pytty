@@ -50,12 +50,12 @@ extension TerminalView {
     func refreshFindStatus() {
         guard let bar = findBar, !bar.isHidden, !bar.pattern.isEmpty, !bar.hasError else { return }
         bar.show(status: core.searchStatus(pane))
-        updateFindTranslucency()
     }
 
     /// The bar is translucent while the selected match shows under it, where the scrollback
     /// did not permit to scroll the match clear (ADR 0003). Called after a search update, a
-    /// new query, a placement and a scroll by the user.
+    /// new query, a placement and each frame of the pane (`outputDidChange`: every source of
+    /// a scroll marks the pane dirty).
     func updateFindTranslucency() {
         guard let bar = findBar, !bar.isHidden else { return }
         let covered = kukka_app_search_match_covered(core.handle, pane.raw)

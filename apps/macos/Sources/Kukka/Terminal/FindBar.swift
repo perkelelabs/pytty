@@ -78,6 +78,9 @@ final class FindBar: NSVisualEffectView, NSSearchFieldDelegate {
         setAccessibilityLabel("Find")
     }
 
+    /// The text of the count, "3 of 17" (debug scripts).
+    var countText: String { count.stringValue }
+
     var controls: [(NSView, FindBarLayout.Control)] {
         [(caseButton, .matchCase), (regexButton, .regex), (count, .count), (navigation, .navigation), (done, .close)]
     }
