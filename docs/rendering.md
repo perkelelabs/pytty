@@ -80,8 +80,12 @@ created, every frame fails with `DeviceLost` and the next one tries again.
   and serialized.)
 - Give each pane its own render thread, as the frontends do: `render` may wait for that
   pane's drawable (rarely, as drawables are fetched ahead), and only that pane waits.
-- The GPU may lag at most three frames behind a renderer; a fourth waits for the oldest. Only
-  offscreen rendering, which nothing else paces, gets there.
+- The GPU may lag at most one frame behind a renderer: after it submits a frame, `render`
+  waits until the GPU is done with the frame before. Window targets present with a frame
+  latency of one already (two drawables on macOS, the swap chain on Windows; on Linux,
+  dmabufs wait for their own frame), so for them this wait returns at once. Only offscreen
+  rendering, which nothing else paces, waits there. The glyph atlas's uploads have the same
+  bound.
 
 Frame cost (`frame_png --scene busy --bench`, 200x60 cells at 2x) and startup: see
 [performance.md](performance.md#renderer). Steady-state frames make no heap allocation on the
@@ -91,11 +95,14 @@ glyphs (about 50 ms for a full screen).
 
 **Uploads.** Everything a frame writes (changed rows, cell backgrounds, new glyphs, uniforms,
 overlay quads) is copied into persistent, mapped staging buffers and from there to its target
-in the frame's command buffer; the staging buffers are mapped again once the GPU is done and
-reused. New ones hold what their frame uploads (256 KB at least, 4 MB at most), and a frame
-uploading less than 128 KB lets the larger ones go that a burst of full redraws made (about
-2 MB at 200x60). Consecutive row slots go up in one copy, the backgrounds of consecutive rows (and
-short gaps between them) in another: every copy costs microseconds of Metal blit encoding.
+in the frame's command buffer. A staging buffer is mapped again and reused when the renderer
+waits for the frame that used it (see above), not as soon as the GPU is done: the ring holds
+the buffers of two frames, the one in flight and the one being built, however fast the GPU
+is, so the buffers that frames create do not depend on GPU timing. New ones hold what their
+frame uploads (256 KB at least, 4 MB at most), and a frame uploading less than 128 KB lets
+the larger ones go that a burst of full redraws made (about 2 MB at 200x60). Consecutive row
+slots go up in one copy, the backgrounds of consecutive rows (and short gaps between them) in
+another: every copy costs microseconds of Metal blit encoding.
 wgpu's `Queue::write_buffer` and `write_texture` create a staging buffer per call: about 120
 per full redraw, which under sustained output kept hundreds of MB to gigabytes of graphics
 memory in flight until Metal reclaimed it seconds later. Steady-state frames create no GPU
