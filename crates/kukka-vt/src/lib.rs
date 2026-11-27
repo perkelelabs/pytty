@@ -1094,10 +1094,15 @@ impl Vt {
 
     /// Paste text, bracketed if the program enabled it, with unsafe control bytes removed.
     /// The encoded bytes are queued in [`Vt::take_replies`]. Text that could run commands
-    /// is refused with [`Error::UnsafePaste`] unless `allow_unsafe` is set.
+    /// is refused with [`Error::UnsafePaste`] unless `allow_unsafe` is set (see
+    /// [`Vt::paste_is_safe`]).
     pub fn paste(&mut self, text: &str, allow_unsafe: bool) -> Result<()> {
+        if !allow_unsafe && !self.paste_is_safe(text) {
+            return Err(Error::UnsafePaste);
+        }
         let mimes = [ClipboardMime::new("text/plain")];
-        let options = paste::Options::new().with_allow_unsafe(allow_unsafe);
+        // The check above is stricter than the engine's, which only knows newlines.
+        let options = paste::Options::new().with_allow_unsafe(true);
         match self
             .term
             .paste(options, &mimes, |_, out| out.write_all(text.as_bytes()))
@@ -1108,11 +1113,13 @@ impl Vt {
         }
     }
 
-    /// Whether [`Vt::paste`] takes `text` without `allow_unsafe`. Text is unsafe when a
-    /// newline in it could run a command (unless bracketed paste is on), or when it holds the
-    /// bracket terminator.
+    /// Whether [`Vt::paste`] takes `text` without `allow_unsafe`. Text is unsafe when it holds
+    /// the bracket terminator, or, without bracketed paste, any control character except
+    /// tab: a newline or CR runs the line, and Ctrl-A and Ctrl-K edit it first (a file name
+    /// `a^A^Kecho x^M` runs `echo x`). DEL counts as a control character.
     pub fn paste_is_safe(&self, text: &str) -> bool {
-        !text.contains("\x1b[201~") && (self.bracketed_paste() || !text.contains('\n'))
+        !text.contains("\x1b[201~")
+            && (self.bracketed_paste() || !text.chars().any(|c| c.is_ascii_control() && c != '\t'))
     }
 
     /// Start a selection gesture with the left button at `at`. `pos` is the pointer in

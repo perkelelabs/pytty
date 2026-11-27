@@ -399,6 +399,23 @@ fn pastes_bracketed_and_refuses_unsafe_text() {
 }
 
 #[test]
+fn unbracketed_paste_refuses_control_characters() {
+    let mut vt = Vt::new(80, 24).unwrap();
+    for text in ["a\x01\x0bb", "a\rb", "a\x7fb", "a\x1b[Ab", "a\nb"] {
+        assert!(!vt.paste_is_safe(text), "{text:?}");
+        assert!(matches!(
+            vt.paste(text, false),
+            Err(kukka_vt::Error::UnsafePaste)
+        ));
+    }
+    assert!(vt.take_replies().is_empty());
+    assert!(vt.paste_is_safe("a\tb é"));
+    // Bracketed, the program takes the text literally.
+    vt.feed(b"\x1b[?2004h");
+    assert!(vt.paste_is_safe("a\x01\x0bb\rc"));
+}
+
+#[test]
 fn paste_safety_is_the_engines() {
     for bracketed in [false, true] {
         let mut vt = Vt::new(80, 24).unwrap();
