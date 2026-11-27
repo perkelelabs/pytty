@@ -25,11 +25,11 @@ final class TerminalWindows: CoreDelegate {
     private(set) var quitting = false
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
     var onConfigChanged: (() -> Void)?
-    /// What the config banner shows: the file failed to load, or entries were skipped. Nil
-    /// after a clean reload.
-    private(set) var configProblem: String?
-    /// Warnings of a reload arrive as several events in one batch.
-    private var reloadWarnings: [String]?
+    /// What the config banner shows (the core decides): the file failed to load, or entries
+    /// were skipped. Nil without problems.
+    private(set) var configBanner: ConfigBannerInfo?
+    /// The config was reloaded or failed to load in this batch of events.
+    private var configEvents = false
 
     private(set) lazy var attention = Attention(windows: self)
     /// OSC 9;4 progress and program status per pane, for tab indicators.
@@ -48,6 +48,7 @@ final class TerminalWindows: CoreDelegate {
     /// and its first shells start before AppKit; their windows wait for this).
     func start() {
         core.delegate = self
+        configBanner = core.configBanner()
         core.poll()
     }
 
@@ -164,16 +165,10 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_OPEN_CONFIG:
             guard let path = event.text else { return }
             openInEditor(URL(filePath: path))
-        case KUKKA_EVENT_KIND_CONFIG_RELOADED:
-            var warnings = reloadWarnings ?? []
-            if let warning = event.text { warnings.append(warning) }
-            reloadWarnings = warnings
-        case KUKKA_EVENT_KIND_CONFIG_WARNING:
-            // Startup problems.
-            setConfigProblem([configProblem, event.text].compactMap(\.self).joined(separator: "\n"))
-        case KUKKA_EVENT_KIND_CONFIG_FAILED:
-            // The previous config stays in effect.
-            setConfigProblem(event.text ?? "The config file could not be loaded.")
+        case KUKKA_EVENT_KIND_CONFIG_RELOADED, KUKKA_EVENT_KIND_CONFIG_WARNING, KUKKA_EVENT_KIND_CONFIG_FAILED:
+            // The core has the problems; the banner asks for them after the batch. A failed
+            // load keeps the previous config in effect.
+            configEvents = true
         case KUKKA_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
@@ -244,12 +239,11 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = false
             globalFind.refresh()
         }
-        if let warnings = reloadWarnings {
-            reloadWarnings = nil
+        if configEvents {
+            configEvents = false
             paneViews.values.forEach { $0.reloadFont() }
             tabs.values.forEach { $0.applyWindowConfig(core) }
-            setConfigProblem(warnings.isEmpty ? nil : warnings.joined(separator: "\n"))
-            onConfigChanged?()
+            setConfigBanner(core.configBanner())
         }
         collectGarbage()
         updateDimming()
@@ -269,9 +263,11 @@ final class TerminalWindows: CoreDelegate {
         attention.showProgress(Array(progress.values))
     }
 
-    private func setConfigProblem(_ problem: String?) {
-        configProblem = problem
-        tabs.values.forEach { $0.showConfigBanner(problem) }
+    /// Every terminal window shows it, the hotkey panel too.
+    private func setConfigBanner(_ banner: ConfigBannerInfo?) {
+        configBanner = banner
+        tabs.values.forEach { $0.showConfigBanner(banner) }
+        groups.values.forEach { $0.panelController?.showConfigBanner(banner) }
         onConfigChanged?()
     }
 

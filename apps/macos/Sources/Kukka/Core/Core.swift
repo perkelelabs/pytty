@@ -422,6 +422,83 @@ extension Core {
     var windowBlur: Bool { kukka_app_window_blur(handle) }
 }
 
+// MARK: - Config problems
+
+/// A config problem with its fix (ADR 0004); the core decides the words and the action.
+struct ConfigProblemInfo: Identifiable, Equatable {
+    var text: String
+    var title: String
+    var subtitle: String
+    var fixLabel: String
+    var fixDescription: String
+    var confirmHeading: String
+    var confirmBody: String
+    var confirmAccept: String
+    /// The option the problem is about (`font.size`, `profiles.work.font_size`); empty: none.
+    var option: String
+
+    var id: String { text }
+
+    /// A copy of a problem of a callback (its strings are valid only during the callback).
+    init(_ p: KukkaConfigProblem) {
+        text = String(cString: p.text)
+        title = String(cString: p.title)
+        subtitle = String(cString: p.subtitle)
+        fixLabel = String(cString: p.fix_label)
+        fixDescription = String(cString: p.fix_description)
+        confirmHeading = String(cString: p.confirm_heading)
+        confirmBody = String(cString: p.confirm_body)
+        confirmAccept = String(cString: p.confirm_accept)
+        option = String(cString: p.option)
+    }
+}
+
+/// The banner of the terminal windows: the first problem and a second button.
+struct ConfigBannerInfo: Equatable {
+    var text: String
+    var first: ConfigProblemInfo
+    var showsProblems: Bool
+    var moreLabel: String
+}
+
+extension Core {
+    func configProblems() -> [ConfigProblemInfo] {
+        var result: [ConfigProblemInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_config_problems(handle, { userdata, problem in
+                guard let userdata, let p = problem?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ConfigProblemInfo].self).pointee.append(ConfigProblemInfo(p))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Nil when the config has no problems: hide the banner.
+    func configBanner() -> ConfigBannerInfo? {
+        var result: ConfigBannerInfo?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_config_banner(handle, { userdata, banner in
+                guard let userdata, let b = banner?.pointee else { return }
+                userdata.assumingMemoryBound(to: ConfigBannerInfo?.self).pointee = ConfigBannerInfo(
+                    text: String(cString: b.text), first: ConfigProblemInfo(b.first),
+                    showsProblems: b.more == KUKKA_BANNER_MORE_SHOW_PROBLEMS, moreLabel: String(cString: b.more_label))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Applies the fix of the problem with this `text`. Returns the error message on failure.
+    func fixConfigProblem(_ text: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        if kukka_app_fix_config_problem(handle, text, &error) { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "could not fix the problem"
+    }
+
+    /// Whether the file sets `key`, also to a value that kukka skips.
+    func configIsSet(_ key: String) -> Bool { kukka_app_config_is_set(handle, key) }
+}
+
 // MARK: - Profiles
 
 /// A profile of the config, for the Profiles page.

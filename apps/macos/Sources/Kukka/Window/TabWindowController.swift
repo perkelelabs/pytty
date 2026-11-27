@@ -74,15 +74,15 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The non-modal config problem banner at the top of the window; nil hides it.
-    func showConfigBanner(_ problem: String?) {
+    func showConfigBanner(_ info: ConfigBannerInfo?) {
         guard let root = window?.contentView else { return }
-        guard let problem else {
+        guard let info else {
             banner?.removeFromSuperview()
             banner = nil
             return
         }
         let view = banner ?? ConfigBanner()
-        view.message = problem
+        view.show(info)
         if banner == nil {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)

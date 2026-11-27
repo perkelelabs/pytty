@@ -18,7 +18,7 @@ final class WindowGroup {
     private unowned let windows: TerminalWindows
     private(set) var layout: WindowLayout?
     /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
-    private var panelController: TabWindowController?
+    private(set) var panelController: TabWindowController?
     /// In full screen, or on the way in or out of it (`setFullScreen`).
     private var fullScreen = false
 
@@ -133,7 +133,7 @@ final class WindowGroup {
             let controller = windows.tabs[tab.id] ?? {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
                 LaunchTrace.mark("window_created")
-                controller.showConfigBanner(windows.configProblem)
+                controller.showConfigBanner(windows.configBanner)
                 windows.tabs[tab.id] = controller
                 return controller
             }()
@@ -179,7 +179,11 @@ final class WindowGroup {
 
     private func syncPanel(_ layout: WindowLayout, _ panel: NSWindow, views: [PaneID: TerminalView]) {
         guard let active = activeTab else { return }
-        let controller = panelController ?? TabWindowController(tabID: active.id, window: panel)
+        let controller = panelController ?? {
+            let controller = TabWindowController(tabID: active.id, window: panel)
+            controller.showConfigBanner(windows.configBanner)
+            return controller
+        }()
         panelController = controller
         controller.group = self
         controller.show(active, views: views, tmux: tmuxLayout(active, views: views, window: panel))

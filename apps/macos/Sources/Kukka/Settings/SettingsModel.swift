@@ -16,8 +16,10 @@ final class SettingsModel {
 
     private(set) var sections: [Section] = []
     private(set) var schemes: [ColorSchemeInfo] = []
-    /// A config problem (file failed to load, skipped entries) for the banner.
-    var problem: String?
+    /// The config problems, for the Problems page (ADR 0004).
+    private(set) var problems: [ConfigProblemInfo] = []
+    /// The option that the Problems page led to: its page scrolls to its row.
+    private(set) var revealed: String?
     /// Why the hotkey window's shortcut is not registered, shown under its recorder.
     var hotkeyProblem: String?
     /// The last rejected edit, shown under the option.
@@ -30,6 +32,10 @@ final class SettingsModel {
     /// Shows the Profiles page; the window sets it. The rows that name a profile send the
     /// user there.
     @ObservationIgnored var showProfiles: () -> Void = {}
+    /// Selects the page of a section (the window sets it).
+    @ObservationIgnored var showSection: (String) -> Void = { _ in }
+    /// Called after each `reload` (the window adds and removes the Problems page).
+    @ObservationIgnored var onReload: () -> Void = {}
 
     @ObservationIgnored private let core: Core
 
@@ -61,6 +67,30 @@ final class SettingsModel {
             selectedProfile = profiles.first?.name
         }
         profileOptions = selectedProfile.map { core.profileOptions($0) } ?? []
+        problems = core.configProblems()
+        onReload()
+    }
+
+    /// Whether the file sets `option`, also to a value that kukka skips (its value is empty
+    /// then): Reset shows and removes the entry.
+    func isSet(_ option: ConfigOption) -> Bool { !option.value.isEmpty || core.configIsSet(option.key) }
+
+    /// Leads to the row of option `key` (`profiles.<name>.<field>` to the page of the
+    /// profile); false when no page has it.
+    @discardableResult
+    func reveal(_ key: String) -> Bool {
+        if key.hasPrefix("profiles.") {
+            let rest = key.dropFirst("profiles.".count)
+            guard let dot = rest.lastIndex(of: "."), profiles.contains(where: { $0.name == rest[..<dot] }) else { return false }
+            selectProfile(String(rest[..<dot]))
+            revealed = key
+            showProfiles()
+            return true
+        }
+        guard let section = sections.first(where: { $0.options.contains { $0.key == key } }) else { return false }
+        revealed = key
+        showSection(section.id)
+        return true
     }
 
     func option(_ key: String) -> ConfigOption? {
@@ -109,7 +139,8 @@ final class SettingsModel {
     /// is skipped: controls echo their value when they appear, and opening Settings must
     /// never touch the file.
     func set(_ key: String, _ literal: String) {
-        if let current = option(key), literal == current.value || (!literal.isEmpty && Self.same(literal, current.effective)) {
+        if let current = option(key),
+           literal.isEmpty ? !isSet(current) : (literal == current.value || Self.same(literal, current.effective)) {
             return
         }
         if let message = core.setConfig(key, literal) {

@@ -108,7 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let menu = NSApp.mainMenu { MainMenu.refresh(menu, core) }
         registerHotKey()
         applyAppearance()
-        settings.model.problem = windows.configProblem
         settings.model.hotkeyProblem = hotKeyProblem
         settings.model.reload()
     }
@@ -172,6 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let path = core.configPath {
             NSWorkspace.shared.open(URL(filePath: path))
         }
+    }
+
+    /// "Show Problems" of the config banner: the Settings on the Problems page.
+    func showProblems() {
+        settings.show()
+        settings.select(section: SettingsWindowController.problemsTab)
     }
 
     // MARK: Actions when no terminal is focused

@@ -3,28 +3,29 @@ import KukkaCore
 import KukkaModel
 import SwiftUI
 
-/// One Settings pane: the options of one config section as a grouped form, with the config
-/// problem banner on top and "Open Config File" at the bottom.
+/// One Settings pane: the options of one config section as a grouped form, with
+/// "Open Config File" at the bottom. The config problems are on the Problems page.
 struct SettingsSectionView: View {
     let model: SettingsModel
     let sectionID: String
 
     var body: some View {
-        Form {
-            if let problem = model.problem {
-                Section {
-                    Label {
-                        Text(problem).font(.callout).textSelection(.enabled)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                    }
-                    Button("Open Config File") { model.openConfigFile() }
+        ScrollViewReader { proxy in
+            form
+                // The Problems page led to a row of this page.
+                .onChange(of: model.revealed, initial: true) { _, key in
+                    guard let key, model.option(key)?.section == sectionID else { return }
+                    DispatchQueue.main.async { withAnimation { proxy.scrollTo(key, anchor: .center) } }
                 }
-            }
+        }
+    }
+
+    private var form: some View {
+        Form {
             if let section = model.sections.first(where: { $0.id == sectionID }) {
                 Section {
                     ForEach(section.options) { option in
-                        OptionRow(model: model, option: option)
+                        OptionRow(model: model, option: option).id(option.key)
                     }
                 }
             }
@@ -320,7 +321,7 @@ private struct ColorRow<Label: View>: View {
 
     var body: some View {
         LabeledContent {
-            if !option.value.isEmpty {
+            if model.isSet(option) {
                 Button("Reset") { model.set(option.key, "") }.controlSize(.small)
             }
             ColorPicker("", selection: Binding(

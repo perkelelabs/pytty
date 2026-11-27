@@ -349,7 +349,7 @@ enum DebugAutomation {
             PaneRenderer.wakeDraw.withLock { $0 = arg == "1" }
         case "problem":
             let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
-            try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
+            try? "problem: \(windows.configBanner?.text ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
         case "menu":
             try? describe(NSApp.mainMenu, depth: 0).write(toFile: arg, atomically: true, encoding: .utf8)
         case "windowinfo":

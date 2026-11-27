@@ -54,7 +54,7 @@ struct ProfilesView: View {
                         HStack {
                             OptionRow(model: model, option: option)
                             // A colour row has its own Reset.
-                            if !option.value.isEmpty, option.kind != KUKKA_OPTION_KIND_COLOR {
+                            if model.isSet(option), option.kind != KUKKA_OPTION_KIND_COLOR {
                                 Button("Reset") { model.set(option.key, "") }
                                     .controlSize(.small)
                                     .help("Reset to the general setting")
