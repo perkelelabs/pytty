@@ -78,27 +78,9 @@ impl Workspace {
             return items;
         }
         let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
-        let patterns = Pattern::parse_query(query);
-        let mut found = match_titles(&titles, patterns.iter().cloned());
-        // Typo-tolerant matches only when exact ones are scarce, and always below them.
-        // Disabled matches do not count, so the enabled results are the same as when the
-        // palette did not list disabled actions.
-        let enabled = found
-            .iter()
-            .filter(|(i, _)| items.get(*i).is_some_and(|item| item.enabled))
-            .count();
-        if enabled < MIN_EXACT_MATCHES {
-            let typo_tolerant = patterns.into_iter().map(|pattern| {
-                // One typo per four characters, so short queries stay exact.
-                let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
-                pattern.max_typos(Some(typos))
-            });
-            for (index, matched) in match_titles(&titles, typo_tolerant) {
-                if !found.iter().any(|(i, _)| *i == index) {
-                    found.push((index, matched));
-                }
-            }
-        }
+        // Disabled matches do not count towards the typo-tolerant fallback, so the enabled
+        // results are the same as when the palette did not list disabled actions.
+        let found = rank_titles(&titles, query, |i| items.get(i).is_some_and(|i| i.enabled));
         let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
         let mut ranked: Vec<PaletteItem> = found
             .into_iter()
@@ -296,6 +278,45 @@ fn match_titles(
         .collect()
 }
 
+/// Titles matching `query` with the matched character indices, best first. Space-separated
+/// words must all match (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Typo-tolerant
+/// matches follow the others, only when fewer than three titles with `counts(index)` match.
+fn rank_titles(
+    titles: &[&str],
+    query: &str,
+    counts: impl Fn(usize) -> bool,
+) -> Vec<(usize, Vec<u32>)> {
+    let patterns = Pattern::parse_query(query);
+    let mut found = match_titles(titles, patterns.iter().cloned());
+    if found.iter().filter(|(i, _)| counts(*i)).count() < MIN_EXACT_MATCHES {
+        let typo_tolerant = patterns.into_iter().map(|pattern| {
+            // One typo per four characters, so short queries stay exact.
+            let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
+            pattern.max_typos(Some(typos))
+        });
+        for (index, matched) in match_titles(titles, typo_tolerant) {
+            if !found.iter().any(|(i, _)| *i == index) {
+                found.push((index, matched));
+            }
+        }
+    }
+    found
+}
+
+/// Indices of `titles` that match `query`, best first, by the palette's ranking; an empty
+/// query gives every index in order. For lists that are not the palette, such as the
+/// shortcut list.
+pub fn filter_titles(titles: &[&str], query: &str) -> Vec<usize> {
+    let query = query.trim();
+    if query.is_empty() {
+        return (0..titles.len()).collect();
+    }
+    rank_titles(titles, query, |_| true)
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The palette category of an action, as its subtitle.
 fn action_category(id: &str) -> &'static str {
     let name = id.split(':').next().unwrap_or(id);
@@ -340,6 +361,17 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn filter_titles_ranks_like_the_palette() {
+        let titles = ["Copy Last Output", "Copy", "Clear Scrollback"];
+        let mut copy = filter_titles(&titles, "copy");
+        copy.sort();
+        assert_eq!(copy, vec![0, 1]);
+        assert_eq!(filter_titles(&titles, "cs")[0], 2);
+        assert_eq!(filter_titles(&titles, ""), vec![0, 1, 2]);
+        assert!(filter_titles(&titles, "zzzzqqq").is_empty());
+    }
 
     fn workspace(config: &str) -> Workspace {
         let mut config = Config::from_toml(config).unwrap();

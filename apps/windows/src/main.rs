@@ -15,7 +15,6 @@ mod import_model;
 mod keymap;
 mod labels;
 mod launch;
-mod palette_model;
 mod profile_menu;
 mod settings_model;
 #[cfg(windows)]

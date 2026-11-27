@@ -346,7 +346,7 @@ The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF00
 
 ## Command palette, shortcuts, Find in All Panes
 
-One popup (`src/win/palette.rs`, filtering in `src/palette_model.rs`, unit-tested): a search
+One popup (`src/win/palette.rs`): a search
 field over an owner-drawn list, centred under the tab strip, closed by Esc or by clicking
 elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it.
 
@@ -358,7 +358,7 @@ elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it
   before its shortcut; the selection can move onto it, and Enter or a double-click does
   nothing and keeps the popup open.
 - **Keyboard shortcuts** (`show_shortcuts`): every bound action with all its shortcuts, sorted,
-  filtered locally by a fuzzy subsequence match that prefers word starts (`palette_model.rs`).
+  filtered with the core's `palette::filter_titles` (the palette's ranking).
 - **Find in All Panes** (`find_globally`): each edit calls `search_all` (literal, smart case);
   rows are panes with matches (title, count, `+` while history is still searched, the
   newest match's preview line), refreshed on every `SearchUpdated` from `search_results()`;
@@ -606,7 +606,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |

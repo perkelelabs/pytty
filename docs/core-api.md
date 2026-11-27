@@ -410,6 +410,10 @@ character indices of `title` to embolden and is never empty for a non-empty quer
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.
 
+For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
+indices of the matching titles, best first, by the same ranking (all indices for an empty
+query).
+
 A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
 call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
 after the pane `target`, `Action::NewWindow` a window, both with

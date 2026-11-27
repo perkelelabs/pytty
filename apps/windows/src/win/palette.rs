@@ -331,7 +331,8 @@ impl Palette {
                 .iter()
                 .map(|e| format!("{} {}", e.title, e.detail))
                 .collect();
-            crate::palette_model::filter(texts.iter().map(String::as_str), &query)
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            kukka_core::palette::filter_titles(&texts, &query)
         };
         // SAFETY: refilling our own list box (owner-drawn, no strings).
         unsafe {
