@@ -618,6 +618,7 @@ apps/macos/scripts/vm.sh checks
 apps/macos/scripts/vm.sh bench               # BENCH_PHASES=N ..., any KUKKA_* env is passed on
 apps/macos/scripts/vm.sh latency [samples]
 apps/macos/scripts/vm.sh --no-build checks   # reuse the last bundle
+apps/macos/scripts/vm.sh paths steps.txt     # the files a smoke run copies back (no VM)
 KUKKA_APP=/path/Kukka.app apps/macos/scripts/vm.sh bench   # another build, for before/after
 ```
 
@@ -630,11 +631,13 @@ automatically: `sudo launchctl asuser 501 sudo -u admin env HOME=... <script>`, 
 gets that session's window server, pasteboard and System Events, as when started from the
 Dock, and its windows open on the VM's own display only. Output
 goes to `target/macos/vm/<time>-<mode>/` (`run.log`, `vm.txt`, the bench or latency result
-directory, and every file a smoke script names, such as `snapshot:` and `ax:` paths, under
-`files/`). Those smoke files are also copied to their own paths on the host, so a VM smoke
-run is a drop-in for a host one. A per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a
-wall-clock limit (`KUKKA_VM_TIMEOUT` seconds; 15 min for smoke and checks, 30 for latency,
-90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
+directory, and every file the steps of a smoke script write, such as `snapshot:` and `ax:`
+paths, under `files/`). Those smoke files are also copied to their own paths on the host, so a
+VM smoke run is a drop-in for a host one. Only the absolute paths of steps that write a file
+(or that `waitfile:` waits for) count, never text in `type:` and the like: stale copies of
+those are removed in the guest first. `vm.sh paths steps.txt` lists them without a VM. A
+per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a wall-clock limit (`KUKKA_VM_TIMEOUT`
+seconds; 15 min for smoke and checks, 30 for latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
 takes about 7 s, checks about 14 s once the VM is up), and notification banners
 (`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
 cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.

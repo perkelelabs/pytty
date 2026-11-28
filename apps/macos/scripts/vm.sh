@@ -5,6 +5,7 @@
 #   apps/macos/scripts/vm.sh checks
 #   apps/macos/scripts/vm.sh bench   [bench.sh args]      (BENCH_PHASES etc. are passed on)
 #   apps/macos/scripts/vm.sh latency [samples]
+#   apps/macos/scripts/vm.sh paths steps.txt   (the output files of a step script; no VM)
 # Builds Kukka.app on the host (bundle.sh debug for smoke/checks, bench for bench/latency;
 # --no-build first reuses the existing bundle, KUKKA_APP=<path> ships another build), boots
 # the VM if needed, syncs the bundle and the scripts to the same path in the guest, runs the
@@ -18,7 +19,34 @@ set -euo pipefail
 pkg=$(cd "$(dirname "$0")/.." && pwd -P) # physical: the guest mirrors this path
 repo=$(cd "$pkg/../.." && pwd)
 
-usage() { echo "usage: $0 [--no-build] smoke|checks|bench|latency [args]" >&2; exit 2; }
+usage() { echo "usage: $0 [--no-build] smoke|checks|bench|latency [args] | paths steps.txt" >&2; exit 2; }
+
+# The absolute paths of the files a step script's steps write (or, waitfile:, wait for), by
+# each step's syntax in DebugAutomation.swift; never the free text of type:, clip: ...
+output_paths() {
+  local line verb arg p
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line#"${line%%[![:space:]]*}"} # the app ignores leading indentation
+    [[ $line == *:* ]] || continue
+    verb=${line%%:*} arg=${line#*:}
+    case $verb in
+      snapshot | layout | windows | searches | notifications | ax | stats | problem | alert | problems \
+        | menu | windowinfo | options | pbdump | launch | mark | waitfile) p=$arg ;;
+      mem) p=${arg%% *} ;;              # mem:<path> <label>
+      latency) p=${arg#*:} ;;           # latency:<n>:<path>
+      scroll) p=${arg#*:*:} ;;          # scroll:<points>:<count>:<path>
+      newpane | switch) p=${arg##*:} ;; # newpane:<action, may have colons>:<path>
+      *) continue ;;
+    esac
+    [[ $p != /* ]] || printf '%s\n' "$p"
+  done | sort -u
+}
+if [[ ${1:-} == paths ]]; then
+  [[ $# == 2 ]] || usage
+  output_paths <"$2"
+  exit
+fi
+
 build=1
 if [[ ${1:-} == --no-build ]]; then build=0; shift; fi
 mode=${1:-}; shift || true
@@ -106,12 +134,12 @@ ssh_vm "$gui"' bash -c '"'"'defaults write com.apple.Terminal NSQuitAlwaysKeepsW
 # A fixed display mode, so runs are comparable (render cost scales with the pixels).
 display=$(ssh_vm "$gui $(printf %q "$display_tool") ${KUKKA_VM_DISPLAY:-1504x940}")
 
-# Absolute paths a smoke script names (snapshot:/tmp/a.png, latency:20:/x/y.txt ...): stale
+# The files the smoke script writes (snapshot:/tmp/a.png, latency:20:/x/y.txt ...): stale
 # copies are removed first and their directories made (the app writes into them, it does not
 # create them), the new ones come back afterwards.
 paths=()
 if [[ $mode == smoke ]]; then
-  while IFS= read -r p; do paths+=("$p"); done < <(tr ':' '\n' <"$out/steps.txt" | grep -E '^/[^ ;]+$' | sort -u)
+  while IFS= read -r p; do paths+=("$p"); done < <(output_paths <"$out/steps.txt")
   rsync_vm "$out/steps.txt" "admin@$IP:/tmp/kukka-vm-steps.txt"
   if ((${#paths[@]} > 0)); then
     dirs=()
