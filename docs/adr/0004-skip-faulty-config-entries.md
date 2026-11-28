@@ -1,6 +1,6 @@
 # Skip the faulty entries of the config file
 
-Status: accepted.
+Status: accepted. ADR 0008 says that a TOML syntax error still blocks the writer.
 
 An unknown key or a value of the wrong type made the whole config file fail: at start kukka
 used the defaults for all settings, so one stale key (such as `[hotkey] size`, which a new
