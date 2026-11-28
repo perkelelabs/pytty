@@ -63,8 +63,8 @@ through the C ABI.
 | Rasterization | CoreText (macOS), DirectWrite + Direct2D colour glyphs (Windows), `swash` 0.2 (Linux) | Behind `Rasterizer` trait. COLR v0/v1 on Linux via skrifa `ColorPainter` + `tiny-skia` 0.12 (swash has no COLRv1). Sprites (box drawing etc.) drawn with `tiny-skia`. Details: [rendering.md](rendering.md). |
 | Font discovery | `fontique` 0.12 + per-platform per-codepoint fallback | CTFontCreateForString, IDWriteFontFallback::MapCharacters, FcFontSort. |
 | Unicode | `unicode-segmentation`, `unicode-width`, mode 2027 | |
-| Swift bridge | hand-designed C ABI + `cbindgen` 0.29 -> XCFramework -> SwiftPM binaryTarget | Same as Ghostty. Not UniFFI (partial Swift 6 support). |
-| Windows UI | `windows` 0.62 (Win32, DWM, DirectComposition, DirectWrite) | Verifiable from macOS via `cargo xwin`. WinUI 3 is not buildable from Rust/macOS. |
+| Swift bridge | hand-designed C ABI + `cbindgen` 0.29 -> XCFramework -> SwiftPM binaryTarget | Same as Ghostty. Not UniFFI (partial Swift 6 support, ADR 0010). |
+| Windows UI | `windows` 0.62 (Win32, DWM, DirectComposition, DirectWrite) | Verifiable from macOS via `cargo xwin`. WinUI 3 is not buildable from Rust/macOS (ADR 0013). |
 | Linux UI | `gtk4` 0.11 + `libadwaita` 0.9 | Built and tested in Docker `fedora:44` (GTK 4.22, libadwaita 1.9). |
 
 ## Threading model
