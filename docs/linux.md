@@ -1571,9 +1571,8 @@ tab, and a window resize with reflow.
 - Scaling has been verified on headless sway, and the size of a new window on headless
   Mutter at 1, 1.25, 1.5, 1.75 and 2, with the software renderer only; real GPUs and a
   real GNOME session remain to be checked.
-- The shortcut editor changes only the shown (first) shortcut of an action. A second
-  shortcut for one action is written in the file. Keypad keys cannot be recorded (the
-  shortcut syntax has no names for them).
+- Keypad keys cannot be recorded in the shortcut editor (the shortcut syntax has no names
+  for them).
 - GNOME conflicts are read when the page opens or is shown, and after a removal; a change
   in GNOME Settings while the page is open shows after the next of these. Only GNOME
   schemas are read: KDE, Sway and others show kukka's own conflicts only.
@@ -1592,3 +1591,8 @@ tab, and a window resize with reflow.
   cursor image at the monitor scale and make it smaller only with the viewport. This
   occurs in all GTK 4.16+ Flatpak apps; Mutter 47.4 and later are correct (mutter!3859).
   kukka has no workaround: the workaround makes the pointer image soft.
+- In the Flatpak, the host agent is a static musl binary, and musl does not load NSS
+  modules. When the environment of the Flatpak session helper has no `SHELL`, the agent
+  reads the login shell from `/etc/passwd` only, so a user from LDAP, SSSD or
+  systemd-homed gets `/bin/sh` (ADR 0018). Set `terminal.command` to use another shell.
+  Not tested.
