@@ -17,7 +17,7 @@ frontend. Decisions below were researched on 2026-10-19 (versions pinned at that
   shared GPU renderer; glyph rasterization uses the platform rasterizer so text looks native.
 - **Config is a text file.** Versionable, hot-reloaded, diffable. Native settings UIs edit
   the same file. (Fixes iTerm2's plist/prefs-UI problem.)
-- **Fast by default.** No async runtime in the core, no work on the UI thread that can block
+- **Fast by default.** No async runtime in the core (ADR 0019), no work on the UI thread that can block
   on a PTY, render on vsync only when dirty.
 
 ## Repository layout
@@ -37,7 +37,7 @@ crates/
   kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
   kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
-  kukka-host-agent  Flatpak only: runs terminals on the host (static musl, Ptyxis-style; see docs/linux.md)
+  kukka-host-agent  Flatpak only: runs terminals on the host (static musl, ADR 0018; see docs/linux.md)
 third_party/
   libghostty-vt-sys  Vendored fork of the libghostty-rs -sys crate: Ghostty pin, MSVC cross-build patch
 apps/
