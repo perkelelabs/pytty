@@ -264,6 +264,9 @@ impl From<ProgramError> for io::Error {
 pub struct PtyReader(std::fs::File);
 
 impl Read for PtyReader {
+    // The loop waits again only on Unix, where the PTY is non-blocking; on Windows it is
+    // one read.
+    #[cfg_attr(windows, allow(clippy::never_loop))]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             match self.0.read(buf) {
@@ -316,6 +319,8 @@ impl PtyWriter {
 }
 
 impl Write for PtyWriter {
+    // As in `PtyReader::read`: the loop waits again only on Unix.
+    #[cfg_attr(windows, allow(clippy::never_loop))]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         loop {
             match self.0.write(buf) {
