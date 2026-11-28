@@ -1,6 +1,7 @@
 # Building
 
-Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xcode 26,
+Prerequisites (macOS dev machine): Rust 1.98+ (the `rust-version` in `Cargo.toml`), Zig 0.16
+(for libghostty-vt), Xcode 26 with its license accepted (see [macOS app](#macos-app)),
 `cargo-xwin` and `cbindgen` (`cargo install cargo-xwin cbindgen`), Docker (colima) for Linux.
 
 Prerequisites (Linux dev machine): see [Linux dev machine](#linux-dev-machine) below. It
@@ -177,10 +178,13 @@ crate builds as a stub binary so `cargo build --workspace` keeps working. Logs g
 
 ## macOS app
 
-Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project. When
-`xcode-select -p` shows the Command Line Tools, `just build` and `just test` fail: select
-Xcode once (`sudo xcode-select -s /Applications/Xcode.app`) or set
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command.
+Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project. Accept the
+Xcode license once (`sudo xcodebuild -license accept`): until then every Xcode tool exits
+with status 69. The Command Line Tools alone cannot build the app (`xcodebuild
+-create-xcframework` and the SwiftUI macro plugin need Xcode), so when `xcode-select -p`
+shows them, `just build` and `just test` fail: select Xcode once (`sudo xcode-select -s
+/Applications/Xcode.app`) or set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
+for the command.
 
 | Task | Command |
 |---|---|

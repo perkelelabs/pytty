@@ -661,7 +661,9 @@ all, are measured on real hardware, and only when the user agrees
 (`KUKKA_ALLOW_HOST_GUI=1`).
 
 One-time setup (about 32 GB, an APFS clone of the cached base image; the user's other VMs
-are not touched): Tart in `~/.local/bin/tart`, `brew install cirruslabs/cli/sshpass`, then
+are not touched): Tart in `~/.local/bin/tart` (github.com/cirruslabs/tart now redirects to
+github.com/openai/tart; release 2.42.0 was used, the app is still signed by Cirrus Labs),
+`brew install cirruslabs/cli/sshpass`, then
 `tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest kukka-vm && tart set kukka-vm --cpu 6
 --memory 12288 --display 1920x1200` (the guest picks its own mode; `vm-display.swift` sets
 it per run). The image (macOS 26, arm64, admin/admin, auto-login, passwordless sudo, SIP
