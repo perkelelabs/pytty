@@ -7,7 +7,7 @@
 - Frontends: macOS = Swift 6 + AppKit via `kukka-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
 - Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
-- On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init). Code that runs only on Linux can fork
+- On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS can kill a fork child before `exec` while another thread initialises a system library; ADR 0015). Code that runs only on Linux can fork
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config. State that is not a setting (a one-time "declined" flag, the state of a menu item) can be in the store of the platform or in the state directory
 - A basic user must be able to do each settings task in the settings window. To edit the config file is for power users: do not make the file the only way to do a task
 - No AI features
