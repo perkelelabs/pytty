@@ -91,7 +91,7 @@ Per terminal session:
 |---|---|
 | macOS | layer-backed NSView whose `makeBackingLayer` returns a `CAMetalLayer`; the renderer presents its drawables itself (wgpu renders into them); frontend sets `contentsScale`. |
 | Windows | HWND + DirectComposition visual (`CompositionVisual`), enables transparency + Mica; `desired_maximum_frame_latency = 1`. |
-| Linux | wgpu Vulkan renders to an exportable VkImage (`SurfaceTarget::Dmabuf`, our own ash code), handed to `GdkDmabufTextureBuilder` inside `GtkGraphicsOffload`. Fallback: `Offscreen` + `GdkMemoryTexture`. Never GtkGLArea. |
+| Linux | wgpu Vulkan renders to an exportable VkImage (`SurfaceTarget::Dmabuf`, our own ash code), handed to `GdkDmabufTextureBuilder` inside `GtkGraphicsOffload`. Fallback: `Offscreen` + `GdkMemoryTexture`. Not GtkGLArea (ADR 0017). |
 
 ## Verification
 
