@@ -583,7 +583,10 @@ ends at once, `close_on_exit`, quit and restore, the palette's profile items and
 the hotkey window. The Settings controls are SwiftUI views that no debug step reaches (their
 buttons have no names in the accessibility tree), so `scripts/ui.applescript` presses and types in
 them through System Events (`press`, `type`, `set`, `toggle`, `items`, counted by place among the
-controls of one role); AXPress and AXConfirm do not take the keyboard focus. The app waits for
+controls of one role); AXPress and AXConfirm do not take the keyboard focus. The places
+are indexes, so a control added to or removed from a Settings page moves the indexes of the
+controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh` and
+`checks-editors.sh` for that page in the same change. The app waits for
 the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
 in full screen (the transition activates the app), the slide of the hotkey panel (the VM
 does not animate it), and a move or resize by the user (the delegate calls are only

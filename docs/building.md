@@ -177,7 +177,10 @@ crate builds as a stub binary so `cargo build --workspace` keeps working. Logs g
 
 ## macOS app
 
-Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
+Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project. When
+`xcode-select -p` shows the Command Line Tools, `just build` and `just test` fail: select
+Xcode once (`sudo xcode-select -s /Applications/Xcode.app`) or set
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command.
 
 | Task | Command |
 |---|---|
