@@ -418,7 +418,7 @@ imported: a scheme or quake key you never set stays kukka's default.
 macOS, Ctrl+Shift elsewhere); `"unbind"` removes a default. Shortcut syntax and the action
 list are in [core-api.md](core-api.md#actions).
 
-Entries apply in file order. Menus show the shortcut from the last entry of an action,
+Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
 before its defaults. To give an action more than one shortcut, add more entries.
 
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
