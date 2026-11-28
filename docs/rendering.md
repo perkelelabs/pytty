@@ -444,7 +444,7 @@ regional letters, as everywhere on Windows.
 
 - Windows goldens come from CI (runs 4 and 8). `timestamps`, `timestamps_light`,
   `timestamps_no_mark` and `timestamps_light_no_mark` (the timestamp column) are missing
-  for Windows and macOS until a run there renders them. Under Wine (see
+  for Windows until a run there renders them (macOS has them). Under Wine (see
   [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen
   rendering work; variable-font instances and colour emoji depend on Windows itself.
 - Linux dmabufs use the LINEAR modifier only and `render()` waits for the GPU instead of exporting a sync
