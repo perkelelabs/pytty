@@ -317,8 +317,9 @@ echo "checks: multi input ok"
 # A held shortcut that acts once per press: cmd+2 held on tab 1 selects tab 2 once, and held
 # again on tab 2 does nothing. No repeat reaches the menu bar's key equivalents, which is
 # what ran the item again and flashed the Window menu's title. (A smoke run has no menu bar
-# to look at: it is an accessory app. The check is that the view swallows the repeats.) A
-# shortcut that steps (cmd+g, Find Next) still repeats through the menu.
+# to look at: it is an accessory app. The check is that the window swallows the repeats.) A
+# shortcut that steps (cmd+g, Find Next) still repeats through the menu. The same with the
+# keyboard focus in the find bar's field, where editing still repeats (cmd+z, Undo).
 rm -rf "$KUKKA_STATE_DIR"
 "$here/smoke.sh" - <<STEPS
 wait:1
@@ -336,6 +337,14 @@ layout:$tmp/held.txt
 hold:cmd+g
 wait:0.2
 notifications:$tmp/held-log.txt
+find:x
+wait:0.3
+layout:$tmp/held.txt
+hold:cmd+2
+hold:cmd+z
+wait:0.2
+layout:$tmp/held.txt
+notifications:$tmp/held-find-log.txt
 quit
 STEPS
 active() { block "$tmp/held.txt" "$1" | sed -n 's/^window .* active \([0-9]*\) .*/\1/p'; }
@@ -347,6 +356,16 @@ active() { block "$tmp/held.txt" "$1" | sed -n 's/^window .* active \([0-9]*\) .
 ! grep -q '^key cmd+2 repeat: menu' "$tmp/held-log.txt" || fail "held cmd+2 reached the menu bar: $(cat "$tmp/held-log.txt")"
 [[ $(grep -c '^key cmd+g repeat: menu Find Next$' "$tmp/held-log.txt") -eq 3 ]] \
   || fail "held cmd+g does not repeat through the menu: $(cat "$tmp/held-log.txt")"
+# In the find bar: the log from here on.
+tail -n +"$(($(wc -l < "$tmp/held-log.txt") + 1))" "$tmp/held-find-log.txt" > "$tmp/held-find.txt"
+block "$tmp/held.txt" 4 | grep -q 'focus pane2 responder -$' \
+  || fail "held cmd+2 in the find bar: the find field does not have the keyboard: $(block "$tmp/held.txt" 4)"
+[[ $(active 5) == 1 ]] || fail "held cmd+2 in the find bar: tab $(active 5) selected: $(block "$tmp/held.txt" 5)"
+[[ $(grep -c '^key cmd+2 press: menu Select Tab 2$' "$tmp/held-find.txt") -eq 1 \
+  && $(grep -c '^key cmd+2 repeat: held$' "$tmp/held-find.txt") -eq 3 ]] \
+  || fail "held cmd+2 in the find bar: the repeats were not swallowed before the menu: $(cat "$tmp/held-find.txt")"
+[[ $(grep -c '^key cmd+z repeat: menu Undo$' "$tmp/held-find.txt") -eq 3 ]] \
+  || fail "held cmd+z in the find bar does not repeat: $(cat "$tmp/held-find.txt")"
 echo "checks: held shortcuts ok"
 
 # Pane title bars (window.pane_title_bars, "split" by default): a bar on every pane while

@@ -696,8 +696,8 @@ enum DebugAutomation {
     /// equivalent: to the focused view (`performKeyEquivalent`), then to the menu bar's item
     /// with that shortcut, else to the view as a plain key. No window is key in a smoke run,
     /// so the menu's action is sent to the focused pane's view, where the responder chain of
-    /// a key window would take it. The log tells who took each event: `held` (a view took
-    /// it as a key equivalent: the core swallowed a repeat), `menu <title>` or `view`.
+    /// a key window would take it. The log tells who took each event: `held` (the window
+    /// took it as a key equivalent: the core swallowed a repeat), `menu <title>` or `view`.
     private static func shortcut(_ chord: String, repeats: Int) {
         let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
         let parts = chord.lowercased().split(separator: "+").map(String.init)

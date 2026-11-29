@@ -176,14 +176,19 @@ config. The Swift side mirrors it and does platform work only:
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
 - **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
   bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
-  highlighted each time, blinking for as long as the key was down. `performKeyEquivalent`
-  of the focused terminal view therefore offers each repeat (`isARepeat`) to the core first
-  (`kukka_app_key_held`) and swallows it when the core says the shortcut acts once per
-  press, so the menu never sees it: nothing runs again and nothing highlights. Which
-  shortcuts repeat is the core's list ([core-api.md](core-api.md#held-shortcuts));
-  scrolling, moving a divider and the like still repeat through the menu. With the
-  keyboard focus in the find bar or another text field the terminal view is not asked and
-  repeats behave as AppKit has them.
+  highlighted each time, blinking for as long as the key was down. The terminal windows
+  (`TerminalWindow`, and the hotkey panel) therefore override `performKeyEquivalent`,
+  which AppKit calls on the key window before the menu bar: each repeat (`isARepeat`) is
+  offered to the core for the window's focused pane (`kukka_app_key_held`) and swallowed
+  when the core says the shortcut acts once per press, so the menu never sees it: nothing
+  runs again and nothing highlights. Which shortcuts repeat is the core's list
+  ([core-api.md](core-api.md#held-shortcuts)); scrolling, moving a divider and the like
+  still repeat through the menu. It is done in the window, not in the terminal view, so
+  it holds whatever has the keyboard focus: the find bar's field too. Only repeats of
+  keys bound to a once-per-press core action are taken, so editing in a text field
+  repeats as before (arrow keys, delete, cmd+z); of the editing shortcuts only the
+  core's own `copy`, `paste` and `select_all` stop repeating there, as they do in the
+  terminal. Windows that show no terminal (Settings, the palette) are not touched.
 - **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
   and the renderer draws it over the grid in the terminal font; the candidate window is
   placed with `firstRect` from the cursor rectangle (`kukka_surface_metrics`).
@@ -486,7 +491,7 @@ smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes)
 a letter or digit; each event is offered as AppKit offers a key equivalent, to the focused
 view's `performKeyEquivalent`, then to the menu bar's item with that shortcut, else to the
 view's `keyDown`, and the log of `notifications:` gets `key <chord> press: menu <title>`,
-`... repeat: held` (a view swallowed it) or `... : view`; no window is key in a smoke run,
+`... repeat: held` (the window swallowed it) or `... : view`; no window is key in a smoke run,
 so the step finds the menu item itself and sends its action to the focused pane's view),
 `hold:<chord>` (the same held down: the press and three key repeats), `chooser:<txt>` (the
 broadcast chooser a held shortcut asked for, in the format of `menu:`; empty when none),

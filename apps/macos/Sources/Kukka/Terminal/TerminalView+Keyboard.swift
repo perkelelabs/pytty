@@ -102,14 +102,6 @@ extension TerminalView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, window?.firstResponder === self else { return false }
-        // A held shortcut that acts once per press (select a tab, a toggle) stops here: the
-        // menu bar would run it again on every repeat and flash its title each time. The
-        // core says which shortcuts those are, and does what holding one means (the
-        // broadcast shortcut asks for its chooser).
-        if event.isARepeat {
-            var e = coreEvent(event, action: KUKKA_KEY_ACTION_REPEAT)
-            if kukka_app_key_held(core.handle, pane.raw, &e) { return true }
-        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch event.charactersIgnoringModifiers {
         case "\r" where flags.contains(.control):
@@ -126,6 +118,16 @@ extension TerminalView {
             // binding (e.g. a second chord for the same action) or encodes the key.
             return false
         }
+    }
+
+    /// Whether `event` is a repeat of a held shortcut that acts once per press (select a
+    /// tab, a toggle). The core says which shortcuts those are, and does what holding one
+    /// means for this pane (the broadcast shortcut asks for its chooser). The pane's window
+    /// asks before the menu bar gets the key (`NSWindow.swallowsHeldShortcut`).
+    func isHeldShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.isARepeat else { return false }
+        var e = coreEvent(event, action: KUKKA_KEY_ACTION_REPEAT)
+        return kukka_app_key_held(core.handle, pane.raw, &e)
     }
 
     /// The key of `event` for the core, without the text it types.
