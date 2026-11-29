@@ -34,15 +34,25 @@ option() { grep -A2 "^option $2 " "$1"; }
 # The `windows:` line of a panel, by its window controller's class.
 panel() { grep "controller $1 " "$tmp/windows.txt" || true; }
 
-# The Settings controls are SwiftUI views that only the accessibility tree reaches:
-# ui.applescript presses and types in them while the app waits for the driver (`mark:` /
-# `waitfile:`).
-ui() { osascript "$here/ui.applescript" "$@"; }
+# The Settings controls are SwiftUI views that only the accessibility tree reaches: ui-ax
+# (scripts/ui-ax.swift, which vm.sh builds) presses and types in them while the app waits for
+# the driver (`mark:` / `waitfile:`). It waits for the window, and an action returns once the
+# window shows its effect, so no step sleeps. The page's dump is fetched once and kept until
+# the next action (`dumped`).
+ui_tool=$(cd "$here/../../.." && pwd)/target/macos/vm/ui-ax
+ui() {
+  rm -f "$tmp/ui-dump.txt"
+  "$ui_tool" "$@"
+}
+dumped() {
+  [[ -s $tmp/ui-dump.txt ]] || "$ui_tool" dump > "$tmp/ui-dump.txt"
+  cat "$tmp/ui-dump.txt"
+}
 
 # Runs "$@" as the driver of the next smoke run: it starts when the app wrote `ui-ready`, and the
 # app waits for `ui-done`. `finish_drive` fails the check when the driver did.
 drive() {
-  rm -f "$tmp/ui-ready" "$tmp/ui-done" "$tmp/ui-failed"
+  rm -f "$tmp/ui-ready" "$tmp/ui-done" "$tmp/ui-failed" "$tmp/ui-dump.txt"
   (
     until [[ -e $tmp/ui-ready ]]; do sleep 0.2; done
     "$@" || echo "$*" > "$tmp/ui-failed"
@@ -56,17 +66,14 @@ finish_drive() {
 }
 # One line of a command in the config, "(none)" when the key is not in the file.
 cfg() { grep -E "^$1 *=" "$KUKKA_CONFIG" || echo "(none)"; }
-# Settles: the Settings window writes the file and the app reloads it.
-settle() { sleep 1.2; }
 
-texts() { ui dump | grep '^text'; }
-axs() { ui dump | grep -v '^text'; }
-# One smoke run of a Settings tab while a driver works in it.
+texts() { dumped | grep '^text'; }
+axs() { dumped | grep -v '^text'; }
+# One smoke run of a Settings tab while a driver works in it (ui-ax waits for the window).
 settings_run() {
   "$here/smoke.sh" - <<STEPS
 until:prompt
 settings:$1
-wait:1
 mark:$tmp/ui-ready
 waitfile:$tmp/ui-done
 options:$tmp/last-options.txt
@@ -1467,6 +1474,11 @@ if [[ -n $__list_only ]]; then
   exit 0
 fi
 source "$here/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
+# vm.sh brings ui-ax to the guest; a host run (KUKKA_ALLOW_HOST_GUI) builds it here.
+if [[ ! -x $ui_tool || $here/ui-ax.swift -nt $ui_tool ]]; then
+  mkdir -p "$(dirname "$ui_tool")"
+  swiftc -O -target arm64-apple-macos14 "$here/ui-ax.swift" -o "$ui_tool"
+fi
 
 tmp=$(mktemp -d)
 __current=

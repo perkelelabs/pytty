@@ -2,7 +2,7 @@
 # profile menus, the hotkey window frame, the timestamp column and the session. Sourced by
 # checks.sh, which runs them after its own (group round2: `apps/macos/scripts/vm.sh checks
 # round2`). The Settings controls are SwiftUI views that only the accessibility tree reaches:
-# ui.applescript presses and types in them while the app waits for the driver (`mark:` /
+# ui-ax.swift presses and types in them while the app waits for the driver (`mark:` /
 # `waitfile:`; drive, settings_run and the other helpers are in checks.sh).
 # shellcheck shell=bash
 
@@ -21,21 +21,21 @@ dims() { sed -n '/^value:/,$p' "$1" | grep -E '^[0-9]+$' | tr '\n' ' '; }
 
 # --- Terminal > Command and the list rows (B3, B4) ---------------------------------------
 b3() {
-  ui press 0; settle                       # Add Path to Command
-  ui type 0 /bin/zsh; settle
+  ui press 0  # Add Path to Command
+  ui type 0 /bin/zsh
   cfg command > "$tmp/b3-path.txt"
-  ui press 1; settle                       # Add Argument
-  ui type 1 -l; settle
+  ui press 1  # Add Argument
+  ui type 1 -l
   cfg command > "$tmp/b3-arg.txt"
-  ui type 0 ""; settle                     # no program, arguments left: nothing is written
+  ui type 0 ""  # no program, arguments left: nothing is written
   cfg command > "$tmp/b4-empty-program.txt"
-  ui type 0 "/bin/zsh"; settle
-  ui press 1; settle                       # Remove the argument
+  ui type 0 "/bin/zsh"
+  ui press 1  # Remove the argument
   cfg command > "$tmp/b4-removed-arg.txt"
-  ui press 0; settle                       # Remove the program: the key goes
+  ui press 0  # Remove the program: the key goes
   cfg command > "$tmp/b4-removed-all.txt"
-  ui press 0; settle                       # Add Path to Command
-  ui type 0 "echo hi"; settle              # an item with a space stays one item
+  ui press 0  # Add Path to Command
+  ui type 0 "echo hi"  # an item with a space stays one item
   cfg command > "$tmp/b4-space.txt"
 }
 check round2 command-rows
@@ -65,9 +65,9 @@ check_program_row_remove_off() {
 
 # --- Font > Fallback families (B5) ------------------------------------------------------
 b5() {
-  ui press 0; settle; ui type 0 Menlo; settle        # Add Family
+  ui press 0; ui type 0 Menlo  # Add Family
   cfg fallback > "$tmp/b5-one.txt"
-  ui press 1; settle; ui type 1 Monaco; settle
+  ui press 1; ui type 1 Monaco
   cfg fallback > "$tmp/b5-two.txt"
 }
 check round2 fallback-families
@@ -84,24 +84,32 @@ check_fallback_families() {
 has_profile() { grep -qxF "[profiles.$1]" "$2" || grep -qxF "[profiles.\"$1\"]" "$2"; }
 b8() {
   texts > "$tmp/p-empty.txt"
-  ui press 0; sleep 1.2                            # New Profile...
-  ui set 0 ""; sleep 0.5; texts > "$tmp/p-new-empty.txt"
-  ui set 0 "work"; sleep 0.5; ui press 1; settle   # Create
+  ui press 0  # New Profile...
+  ui set 0 ""; texts > "$tmp/p-new-empty.txt"
+  ui set 0 "work"; ui press 1  # Create
   cp "$KUKKA_CONFIG" "$tmp/p-created.toml"
-  ui press 0; sleep 1.2                            # New Profile... with the name of another profile
-  ui set 0 "WORK"; sleep 0.5; texts > "$tmp/p-new-same.txt"
-  ui press 0; sleep 1                              # Cancel
-  ui press 1; sleep 1.2                            # Rename...
-  ui set 0 "office"; sleep 0.5; ui press 1; settle
+  ui press 0  # New Profile... with the name of another profile
+  ui set 0 "WORK"; texts > "$tmp/p-new-same.txt"
+  ui press 0  # Cancel
+  ui press 1  # Rename...
+  ui set 0 "office"; ui press 1
   cp "$KUKKA_CONFIG" "$tmp/p-renamed.toml"
-  ui press 2; sleep 1.2                            # Duplicate...
-  ui set 0 "home"; sleep 0.5; ui press 1; settle
+  ui press 2  # Duplicate...
+  ui set 0 "home"; ui press 1
   cp "$KUKKA_CONFIG" "$tmp/p-duplicated.toml"
   printf 'default_profile = "home"\n' | cat - "$KUKKA_CONFIG" > "$tmp/p-with-default.toml"
-  cp "$tmp/p-with-default.toml" "$KUKKA_CONFIG"; sleep 2
-  ui press 3; sleep 1.2                            # Delete... the selected profile
-  texts > "$tmp/p-delete.txt"
-  ui press 1; settle                               # Delete
+  cp "$tmp/p-with-default.toml" "$KUKKA_CONFIG"
+  # The app reloads a file it did not write, which nothing on the page shows: the question is
+  # asked again (Cancel) until it has the core's text of the new default, 10 s at most.
+  local try
+  for try in $(seq 20); do
+    ui press 3  # Delete... the selected profile
+    texts > "$tmp/p-delete.txt"
+    { grep -q 'It is the default profile' "$tmp/p-delete.txt" || ((try == 20)); } && break
+    ui press 0  # Cancel
+    sleep 0.5
+  done
+  ui press 1  # Delete
   cp "$KUKKA_CONFIG" "$tmp/p-deleted.toml"
 }
 check round2 profiles-tab
@@ -123,15 +131,15 @@ check_profiles_tab() {
 }
 
 b9() {
-  ui press 4; settle; ui type 0 /bin/zsh; settle         # Command: Add Path to Command
-  ui press 5; settle; ui type 1 -l; settle              # Add Argument
+  ui press 4; ui type 0 /bin/zsh  # Command: Add Path to Command
+  ui press 5; ui type 1 -l  # Add Argument
   cp "$KUKKA_CONFIG" "$tmp/q-command.toml"
-  ui type 3 16; settle                                  # Font size
+  ui type 3 16  # Font size
   cp "$KUKKA_CONFIG" "$tmp/q-size.toml"
-  ui items 2 > "$tmp/q-light.txt"; ui items 1 > "$tmp/q-dark.txt"; sleep 0.5
+  ui items 2 > "$tmp/q-light.txt"; ui items 1 > "$tmp/q-dark.txt"
   texts > "$tmp/q-texts.txt"
-  ui press 11; settle; cp "$KUKKA_CONFIG" "$tmp/q-reset-size.toml"       # Reset of the font size
-  ui press 7; settle; cp "$KUKKA_CONFIG" "$tmp/q-reset-command.toml"     # Reset of the command
+  ui press 11; cp "$KUKKA_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
+  ui press 7; cp "$KUKKA_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
 }
 check round2 profile-fields
 check_profile_fields() {
@@ -177,7 +185,7 @@ STEPS
 # --- Issue 12: the colour override sections are no page; the file's colours have Remove -------
 c12() {
   texts > "$tmp/c-texts.txt"
-  ui press 0; settle                       # Remove the first colour that the file sets
+  ui press 0  # Remove the first colour that the file sets
   cp "$KUKKA_CONFIG" "$tmp/c-removed.toml"
 }
 c12p() { texts > "$tmp/cp-texts.txt"; }
@@ -200,7 +208,7 @@ check_color_overrides() {
 # --- A12, A7: the hotkey animation help and the repeat mark switch -------------------------
 b12() {
   texts > "$tmp/h-texts.txt"
-  ui type 2 0; settle                      # Animation (ms) = 0 (after the height and width fields)
+  ui type 2 0  # Animation (ms) = 0 (after the height and width fields)
   cfg animation_ms > "$tmp/h-animation.txt"
 }
 check round2 hotkey-animation
@@ -216,8 +224,8 @@ check_hotkey_animation() {
 # ADR 0001: the number fields of height and width write a percentage as a string when the
 # row shows a share (the default at the top: 40 % high, 100 % wide).
 bh() {
-  ui type 0 30; settle; cfg height > "$tmp/h-height.txt"
-  ui type 1 80; settle; cfg width > "$tmp/h-width.txt"
+  ui type 0 30; cfg height > "$tmp/h-height.txt"
+  ui type 1 80; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {
@@ -228,7 +236,7 @@ check_hotkey_percent() {
   [[ $(cat "$tmp/h-width.txt") == 'width = "80%"' ]] || fail "hotkey width row: $(cat "$tmp/h-width.txt")"
   echo "checks: hotkey height and width rows write a percentage (ADR 0001)"
 }
-b7() { ui toggle 3; settle; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
+b7() { ui toggle 3; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
 check round2 repeat-mark
 check_repeat_mark() {
   : > "$KUKKA_CONFIG"

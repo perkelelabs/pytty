@@ -26,7 +26,8 @@ apps/macos/
   Resources/              Info.plist template, entitlements, AppIcon.icns (generated once)
   scripts/                build-core.sh, bundle.sh, make-icon.swift; GUI runs: vm.sh (the
                           Tart VM, with vm-display.swift, vm-clear-notifications.applescript,
-                          host-gui-guard.sh), smoke.sh, checks.sh, bench.sh, latency.sh
+                          host-gui-guard.sh), smoke.sh, checks.sh (Settings driver ui-ax.swift),
+                          bench.sh, latency.sh
 crates/kukka-ffi/         the C ABI (src/), cbindgen.toml, include/kukka.h + module.modulemap
 ```
 
@@ -740,9 +741,9 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (about 11 min, half of it the `editors` group, whose `ui dump` calls walk
-the whole accessibility tree); `vm.sh checks
-<name|group>...` runs only those, in the order of the full run and with the check they need
+the order of the full run. `vm.sh checks` runs all of them (the `editors` and `round2` groups
+took 2 min together on 2026-11-30, 7 min while System Events walked the accessibility tree);
+`vm.sh checks <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
 The groups are `main` (`checks.sh`), `round2`, `problems` and `editors` (the files below).
@@ -772,9 +773,17 @@ button; the buttons of an `NSAlert` are in screen order (Cancel first).
 Profiles…", the profile menus and items, the window size with timestamps, a command that
 ends at once, `close_on_exit`, quit and restore, the palette's profile items and the frame of
 the hotkey window. The Settings controls are SwiftUI views that no debug step reaches (their
-buttons have no names in the accessibility tree), so `scripts/ui.applescript` presses and types in
-them through System Events (`press`, `type`, `set`, `toggle`, `items`, counted by place among the
-controls of one role); AXPress and AXConfirm do not take the keyboard focus. The places
+buttons have no names in the accessibility tree), so `scripts/ui-ax.swift` (a command line
+tool that `vm.sh` builds on the host and copies to the guest, like `vm-display.swift`; a host
+run of `checks.sh` builds it itself) presses and types in them through the accessibility API
+(`dump`, `press`, `type`, `set`, `toggle`, `items`, `pick`, counted by place among the controls
+of one role); AXPress and AXConfirm do not take the keyboard focus. It fetches a page's tree in
+one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
+took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
+and returns from an action once the window shows its effect: the tree changed and held still
+again (an action that shows nothing is waited for 2 s and noted on stderr). The Settings write
+the config file while they handle the action, so a check reads it right after, with no fixed
+sleep. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
 are indexes, so a control added to or removed from a Settings page moves the indexes of the
 controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh` and
 `checks-editors.sh` for that page in the same change. The app waits for
