@@ -1,0 +1,15 @@
+# A command that ends right after it started, in two windows, then "Quit" in the GNOME
+# dock (close-all) and the next launch (ended-quit.steps2): both windows come back,
+# and each pane runs the login shell under the notice. Run with the default weston. Checks
+# print "ended-quit-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[restore]\ncontents = true\n[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+do new_tab
+do new_window
+expect-windows 2
+check-text-all notices This pane runs your login shell instead.
+type-all echo $((6*7))\n
+check-text-all shells 42
+windows
+close-all

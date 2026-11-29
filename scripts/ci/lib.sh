@@ -33,13 +33,14 @@ usage() {
 workspace_version() { sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1; }
 
 # Downloaded tools (outside the cached target dirs, which rust-cache prunes).
+KUKKA_UA='kukka-dev (https://github.com/matti/kukka)'
 CI_TOOLS=$ROOT/target/ci-tools
 
 # download <url> <sha256> <file>: fetched once, checked against the pinned hash.
 download() {
   [[ -f $3 ]] && return
   mkdir -p "$(dirname "$3")"
-  curl -fsSL --retry 3 -o "$3.part" "$1"
+  curl -fsSL --retry 3 -A "$KUKKA_UA" -o "$3.part" "$1"
   echo "$2  $3.part" | shasum -a 256 -c --status || { rm -f "$3.part"; die "$1: checksum mismatch"; }
   mv "$3.part" "$3"
 }

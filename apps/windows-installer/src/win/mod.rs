@@ -139,6 +139,7 @@ fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
         ));
     }
     wait_until_closed(&plan.dirs(), cli)?;
+    let _com = shell::Com::init()?;
     install::install(&payload, &plan, &Quiet)?;
     if cli.launch {
         shell::launch(&plan.app())?;

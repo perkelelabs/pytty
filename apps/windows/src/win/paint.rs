@@ -2,6 +2,7 @@
 //! background with split dividers and pane title bars, and pane overlays (dimming, the drop
 //! highlight of a pane drag). Physical pixels throughout.
 
+use kukka_core::config::ProblemBanner;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
@@ -37,6 +38,7 @@ mod glyph {
     pub const TERMINAL: &str = "\u{E756}";
     pub const PIN: &str = "\u{E718}";
     pub const PINNED: &str = "\u{E840}";
+    pub const WARNING: &str = "\u{E7BA}";
 }
 
 const TAB_RADIUS: f32 = 8.0;
@@ -50,6 +52,8 @@ pub struct Fonts {
     caption_icons: IDWriteTextFormat,
     small_icons: IDWriteTextFormat,
     tab_icon: IDWriteTextFormat,
+    /// The label of the button of the config problem banner.
+    button: IDWriteTextFormat,
 }
 
 impl Fonts {
@@ -82,6 +86,12 @@ impl Fonts {
             tab_icon: f(
                 icons,
                 14.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?,
+            button: f(
+                ui,
+                12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
@@ -233,6 +243,8 @@ pub struct ChromeView<'a> {
     pub palette: &'a Palette,
     /// Per tab: the status dot of its pane that needs the user most (OSC 7501 / 21337).
     pub indicators: &'a [Option<Color>],
+    /// The config problem banner.
+    pub banner: Option<&'a ProblemBanner>,
 }
 
 pub fn chrome(
@@ -351,6 +363,35 @@ pub fn chrome(
             CaptionButton::Close => glyph::CLOSE,
         };
         p.text(icon, &fonts.caption_icons, *rect, fg);
+    }
+
+    if let (Some(layout), Some(banner)) = (v.layout.banner, v.banner) {
+        p.fill(layout.rect, pal.banner);
+        p.text(
+            glyph::WARNING,
+            &fonts.tab_icon,
+            layout.icon,
+            pal.banner_icon,
+        );
+        p.text(&banner.text, &fonts.tab, layout.text, pal.text);
+        let radius = s.px(SMALL_BUTTON_RADIUS);
+        let fix = layout
+            .fix
+            .zip(banner.fix.as_ref())
+            .map(|(rect, fix)| (rect, fix.label, ChromeHit::BannerFix));
+        let more = (layout.button, banner.more.label(), ChromeHit::BannerButton);
+        for (rect, label, hit) in fix.into_iter().chain([more]) {
+            p.fill_rounded(rect, radius, pal.banner_button);
+            let state = if v.pressed == hit {
+                pal.button_pressed
+            } else if v.hover == hit {
+                pal.button_hover
+            } else {
+                Color::TRANSPARENT
+            };
+            p.fill_rounded(rect, radius, state);
+            p.text(label, &fonts.button, rect, pal.text);
+        }
     }
     Ok(())
 }

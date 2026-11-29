@@ -7,13 +7,32 @@
 //!
 //! Controls: switch -> checkbox, number -> edit (+ up-down for integers), choice and colour
 //! scheme -> drop-down list, font family -> editable combo of the system's monospaced fonts,
-//! colour -> edit + swatch opening the system colour picker, text / shortcut / list -> edit
-//! (lists comma-separated), the 16-colour palette and tables -> "Edit in file".
+//! colour -> edit + swatch opening the system colour picker, profile -> drop-down list of the
+//! config's profiles + "Manage profiles", which shows the Profiles page (the help tells what
+//! to do when there is no profile or it is missing), text / list -> edit (lists
+//! comma-separated), shortcut -> a button that records the next key press (Escape cancels,
+//! Backspace turns it off), environment variables -> a multi-line edit with one `NAME=value`
+//! on each line. The editor (`links.editor`) -> edit + a button with the installed editors and an
+//! Open dialog. A share of the screen or a number of rows or columns (the height and width of
+//! the hotkey window) -> a number edit + a drop-down of its unit ("%" or "rows"). The status
+//! line names a hotkey that does not work.
+//!
+//! The Profiles page (after Terminal) edits one profile: a drop-down of the profiles with
+//! "New profile", its name (an edit that renames it) with "Delete…", then its fields
+//! (`Config::profile_options`) with the controls above. An empty field, the third state of a
+//! checkbox and "Not set" of a scheme list mean that the profile does not set the field.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind};
+use kukka_core::config::schema::ListLabels;
+use kukka_core::config::{
+    ConfigOption, ConfigProblem, ConfigValue, OptionKind, ProfileChoices, ProgramError,
+    split_command_line,
+};
+use kukka_core::config::{EntryKind, EntryValues};
+use kukka_core::{Action, KeyChord, Platform, ShortcutInfo};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -26,20 +45,24 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX};
 use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, DRAWITEMSTRUCT, EM_SETCUEBANNER, ICC_LINK_CLASS, ICC_STANDARD_CLASSES,
+    DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, ICC_LINK_CLASS, ICC_STANDARD_CLASSES,
     ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, NM_CLICK,
     NM_RETURN, NMHDR, NMLINK, ODS_SELECTED, SetWindowTheme, UDM_SETBUDDY, UDM_SETPOS32,
     UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_HOTTRACK, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
     UPDOWN_CLASS, WC_LINK,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, SetFocus, VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::app::App;
+use super::input::{self, KeyDown};
 use super::util::{hiword, log, loword, pcwstr, wide};
-use crate::settings_model::{self, Section};
+use crate::settings_model::{self, ProblemAction, Section, ShortcutChoice};
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaSettings");
 const PAGE_CLASS: PCWSTR = w!("KukkaSettingsPage");
@@ -54,8 +77,19 @@ const TITLE_H: f32 = 56.0;
 const CARD_H: f32 = 64.0;
 const CARD_GAP: f32 = 4.0;
 const CONTROL_W: f32 = 260.0;
+/// The editor row: its command edit and the button with the choices.
+const EDITOR_W: f32 = 420.0;
+const EDITOR_BUTTON_W: f32 = 160.0;
 const CONTROL_H: f32 = 30.0;
+/// The "Open config file" button of a profile row, right of its drop-down list.
+const OPEN_W: f32 = 120.0;
+/// The unit drop-down ("%", "rows", "columns") right of the number of a percentage-or-count.
+const UNIT_W: f32 = 110.0;
+/// The button of a card of the Problems page: "Reset to the General Setting" fits.
+const PROBLEM_W: f32 = 220.0;
 const STATUS_H: f32 = 28.0;
+/// The edit of the environment variables: a few lines, more scroll.
+const ENV_H: f32 = 96.0;
 
 const ID_NAV: u16 = 10;
 const ID_LINK: u16 = 11;
@@ -63,6 +97,24 @@ const ID_STATUS: u16 = 12;
 const ID_TITLE: u16 = 13;
 /// Row controls: `ID_ROW + index * 4 + part`.
 const ID_ROW: u16 = 100;
+
+/// Posted by the worker thread of a program check (`check_then_commit`).
+const WM_PROGRAM_CHECKED: u32 = WM_APP + 1;
+/// Posted after a profile was made, renamed or deleted: the rows are built again when the
+/// control that started it has finished its notification.
+const WM_REBUILD_ROWS: u32 = WM_APP + 2;
+
+/// What a program check found, for the option it was made for.
+struct ProgramChecked {
+    check: u64,
+    index: usize,
+    key: String,
+    program: String,
+    value: ConfigValue,
+    found: Result<(), ProgramError>,
+    /// The program typed with its arguments, as items, when its first word is a program.
+    split: Option<Vec<String>>,
+}
 
 /// Win11 Settings colours.
 struct Palette {
@@ -116,13 +168,19 @@ struct Row {
     help: HWND,
     /// The main control (checkbox, edit, combo, button).
     control: HWND,
-    /// Up-down for integers, swatch for colours.
+    /// Up-down for integers, swatch for colours, "Manage profiles" for profiles, the choices
+    /// of the editor (`links.editor`), "New profile" and "Delete…" on the Profiles page.
     extra: Option<HWND>,
-    /// Scheme names behind a colour-scheme combo's entries.
+    /// The names behind the entries of a colour-scheme combo (empty: "Not set") or of the
+    /// profile combo of the Profiles page.
     schemes: Vec<String>,
+    /// The entries of a profile combo, from the loaded config.
+    profiles: Option<ProfileChoices>,
     /// Text last committed, so focus changes without edits write nothing. A cell so control
     /// updates (which send notifications back into `handle_page`) need only a shared borrow.
     committed: RefCell<String>,
+    /// The field of a list page has a problem: its help shows it, in the error colour.
+    problem: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -176,6 +234,35 @@ pub struct Settings {
     cards: RefCell<Vec<(i32, i32)>>,
     scroll: Cell<i32>,
     status_is_error: Cell<bool>,
+    /// Counts the program checks; only the newest one commits or reports.
+    checks: Cell<u64>,
+    /// The result of a program check, put here by its worker thread.
+    checked: Arc<Mutex<Option<ProgramChecked>>>,
+    /// The row whose shortcut button records the next key press.
+    recording: Cell<Option<usize>>,
+    /// The profile that the Profiles page edits.
+    profile: RefCell<Option<String>>,
+    /// The profile names that the Profiles page shows.
+    shown_profiles: RefCell<Vec<String>>,
+    /// After the next rebuild of the rows, focus the name of the profile (a new profile).
+    focus_name: Cell<bool>,
+    /// The config problems that the Problems page shows (`Workspace::config_problems`).
+    problems: RefCell<Vec<ConfigProblem>>,
+    /// After the next rebuild of the rows, scroll to the row of this option and focus it (a
+    /// problem leads there).
+    focus_option: RefCell<Option<String>>,
+    /// The entry that a Triggers or Link Rules page edits: its index in the list (`None`: a
+    /// new one that is not written yet) and the values of its form. They differ from the
+    /// config's while the form has a problem.
+    entry: RefCell<Option<(Option<usize>, EntryValues)>>,
+    /// The entries that the page shows (`Config::entries`), to see a change of the file.
+    shown_entries: RefCell<Vec<EntryValues>>,
+    /// The user changed the form: from then on it shows problems.
+    entry_touched: Cell<bool>,
+    /// The actions of the Keyboard Shortcuts page.
+    shortcut_infos: RefCell<Vec<ShortcutInfo>>,
+    /// What the shortcut button that records does with the next key press.
+    shortcut_op: RefCell<Option<ShortcutChoice>>,
 }
 
 impl Settings {
@@ -228,6 +315,19 @@ impl Settings {
             cards: RefCell::new(Vec::new()),
             scroll: Cell::new(0),
             status_is_error: Cell::new(false),
+            checks: Cell::new(0),
+            checked: Arc::default(),
+            recording: Cell::new(None),
+            profile: RefCell::default(),
+            shown_profiles: RefCell::default(),
+            focus_name: Cell::new(false),
+            problems: RefCell::new(app.ws().config_problems()),
+            focus_option: RefCell::new(None),
+            entry: RefCell::new(None),
+            shown_entries: RefCell::default(),
+            entry_touched: Cell::new(false),
+            shortcut_infos: RefCell::default(),
+            shortcut_op: RefCell::new(None),
         });
         let raw = Rc::into_raw(settings.clone());
         let title = wide("kukka Settings");
@@ -260,6 +360,7 @@ impl Settings {
             }
         };
         settings.build(app.hinstance())?;
+        settings.show_hotkey_problem();
         // SAFETY: sizing and showing our own window.
         unsafe {
             let s = settings.dpi.get() as f32 / 96.0;
@@ -380,7 +481,14 @@ impl Settings {
         }
         self.style();
         self.load_sections();
-        self.select(0);
+        // The Problems page opens with "Show Problems" of the banner, not by default.
+        let first = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key != settings_model::PROBLEMS)
+            .unwrap_or(0);
+        self.select(first);
         Ok(())
     }
 
@@ -544,6 +652,7 @@ impl Settings {
             return;
         };
         let sections = settings_model::sections(app.ws().config().options());
+        let sections = settings_model::with_problems(sections, !self.problems.borrow().is_empty());
         let nav = self.nav.get();
         // SAFETY: filling our own list box.
         unsafe {
@@ -562,14 +671,22 @@ impl Settings {
     }
 
     fn select(&self, index: usize) {
-        self.current.set(index);
+        self.show_section(index);
+        self.build_rows();
+    }
+
+    /// Selects section `index` in the navigation list and shows its title.
+    fn show_section(&self, index: usize) {
+        if self.current.replace(index) != index {
+            *self.entry.borrow_mut() = None;
+            self.entry_touched.set(false);
+        }
         // SAFETY: our own list box.
         unsafe { SendMessageW(self.nav.get(), LB_SETCURSEL, Some(WPARAM(index)), None) };
         let title = self.sections.borrow().get(index).map_or("", |s| s.title);
         let text = wide(title);
         // SAFETY: our own label.
         let _ = unsafe { SetWindowTextW(self.title.get(), pcwstr(&text)) };
-        self.build_rows();
     }
 
     /// Recreate the page's controls for the current section.
@@ -594,12 +711,34 @@ impl Settings {
             }
         }
         self.scroll.set(0);
-        let options: Vec<ConfigOption> = self
-            .sections
-            .borrow()
-            .get(self.current.get())
-            .map(|s| s.options.clone())
-            .unwrap_or_default();
+        let cards = settings_model::problem_cards(&self.problems.borrow());
+        let mut titles: Vec<String> = Vec::new();
+        let options: Vec<ConfigOption> = if self.on_profiles_page() {
+            self.profile_page()
+        } else if let Some(kind) = self.entry_kind() {
+            self.entry_rows(kind)
+        } else if self.on_shortcuts_page() {
+            let (rows, names) = self.shortcut_page();
+            titles = names;
+            rows
+        } else if self.on_problems_page() {
+            cards
+                .iter()
+                .enumerate()
+                .map(|(i, card)| settings_model::problem_row(i, card))
+                .collect()
+        } else {
+            let sections = self.sections.borrow();
+            let section = sections.get(self.current.get());
+            let mut rows = section.map(|s| s.options.clone()).unwrap_or_default();
+            // The colours that the config sets are on the page of the colour schemes.
+            if let (Some(s), Some(app)) = (section, self.app.upgrade())
+                && s.key == "theme"
+            {
+                rows.extend(settings_model::color_rows(&app.ws().config().options()));
+            }
+            rows
+        };
         let hinstance = self
             .app
             .upgrade()
@@ -611,16 +750,269 @@ impl Settings {
         };
         let dark = self.dark.get();
         let mut rows = Vec::new();
+        self.recording.set(None);
         for (i, option) in options.into_iter().enumerate() {
             let id = ID_ROW + (i as u16) * 4;
             match make_row(page, hinstance, id, option, body, small, dark) {
-                Ok(row) => rows.push(row),
+                Ok(mut row) => {
+                    if let Some(card) = cards
+                        .get(i)
+                        .filter(|_| row.option.key.starts_with(settings_model::PROBLEM_ROW))
+                    {
+                        let title = wide(&card.title);
+                        // SAFETY: our own label.
+                        let _ = unsafe { SetWindowTextW(row.title, pcwstr(&title)) };
+                    }
+                    if let Some(title) = titles.get(i) {
+                        let title = wide(title);
+                        // SAFETY: our own label.
+                        let _ = unsafe { SetWindowTextW(row.title, pcwstr(&title)) };
+                    }
+                    if matches!(
+                        row.option.key.as_str(),
+                        settings_model::PROFILE_SELECT | settings_model::ENTRY_SELECT
+                    ) {
+                        row.schemes = self.shown_profiles.borrow().clone();
+                        for name in &row.schemes {
+                            add_combo_item(row.control, name);
+                        }
+                    }
+                    if matches!(row.option.kind, OptionKind::Shortcut) {
+                        // SAFETY: the page's buttons live shorter than `self`, which owns the
+                        // window (the same borrowed pointer as the page's GWLP_USERDATA).
+                        unsafe {
+                            let settings = std::ptr::from_ref(self) as usize;
+                            let _ =
+                                SetWindowSubclass(row.control, Some(recorder_proc), 1, settings);
+                        }
+                    }
+                    rows.push(row);
+                }
                 Err(err) => log!("settings row failed: {err}"),
             }
         }
         *self.rows.borrow_mut() = rows;
         self.refresh_values();
+        self.update_entry_page();
         self.layout_rows();
+    }
+
+    fn on_problems_page(&self) -> bool {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .is_some_and(|s| s.key == settings_model::PROBLEMS)
+    }
+
+    fn on_profiles_page(&self) -> bool {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .is_some_and(|s| s.key == settings_model::PROFILES)
+    }
+
+    fn on_shortcuts_page(&self) -> bool {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .is_some_and(|s| s.key == settings_model::SHORTCUTS)
+    }
+
+    /// The list that the current page edits (Triggers, Link Rules).
+    fn entry_kind(&self) -> Option<EntryKind> {
+        self.sections
+            .borrow()
+            .get(self.current.get())
+            .and_then(|s| settings_model::entry_kind_of(s.key))
+    }
+
+    /// The rows of the Keyboard Shortcuts page and the titles of the actions.
+    fn shortcut_page(&self) -> (Vec<ConfigOption>, Vec<String>) {
+        let Some(app) = self.app.upgrade() else {
+            return (Vec::new(), Vec::new());
+        };
+        let infos = app.ws().shortcuts();
+        let page = (
+            settings_model::shortcut_rows(&infos),
+            settings_model::shortcut_titles(&infos),
+        );
+        *self.shortcut_infos.borrow_mut() = infos;
+        page
+    }
+
+    /// The rows of a Triggers or Link Rules page. The page edits the entry it edited before,
+    /// else the first one.
+    fn entry_rows(&self, kind: EntryKind) -> Vec<ConfigOption> {
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        let ws = app.ws();
+        let config = ws.config();
+        let entries = config.entries(kind);
+        let mut current = self.entry.borrow_mut();
+        let keep = match current.as_ref() {
+            Some((None, _)) => true,
+            Some((Some(index), _)) => *index < entries.len(),
+            None => false,
+        };
+        if !keep {
+            *current = entries.first().map(|values| (Some(0), values.clone()));
+        }
+        let draft = matches!(*current, Some((None, _)));
+        *self.shown_profiles.borrow_mut() = settings_model::entry_labels(config, kind, draft);
+        *self.shown_entries.borrow_mut() = entries;
+        settings_model::entry_page(config, kind, current.as_ref().map(|(i, v)| (*i, v)))
+    }
+
+    /// The rows of the Profiles page; the page edits the profile it edited before, else the
+    /// first one.
+    fn profile_page(&self) -> Vec<ConfigOption> {
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        let ws = app.ws();
+        let config = ws.config();
+        let names: Vec<String> = config.profiles.keys().cloned().collect();
+        let profile = self
+            .profile
+            .borrow()
+            .clone()
+            .filter(|name| names.contains(name))
+            .or_else(|| names.first().cloned());
+        let rows = settings_model::profile_page(config, profile.as_deref());
+        *self.profile.borrow_mut() = profile;
+        *self.shown_profiles.borrow_mut() = names;
+        rows
+    }
+
+    /// Shows the Profiles page (the "Manage profiles" button of a profile option). The rows
+    /// are built again after the button has handled its click.
+    pub fn show_profiles(&self) {
+        let index = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key == settings_model::PROFILES);
+        if let Some(index) = index {
+            self.show_section(index);
+            self.post_rebuild();
+        }
+    }
+
+    /// Makes a profile with a free name and edits it on the page, its name focused.
+    fn new_profile(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let name = settings_model::free_profile_name(app.ws().config(), "New Profile");
+        let result = app.ws().create_profile(&name);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = Some(name);
+                self.focus_name.set(true);
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    /// The name edit lost the focus (or Enter): rename the profile if the name changed. A
+    /// name that the core refuses is not written; the edit shows the name again.
+    fn rename_profile(&self, index: usize, name: &str) {
+        let (Some(app), Some(old)) = (self.app.upgrade(), self.profile.borrow().clone()) else {
+            return;
+        };
+        let new = name.trim();
+        if new == old {
+            return;
+        }
+        let result = app.ws().rename_profile(&old, new);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = Some(new.to_owned());
+                self.set_status("", false);
+                self.post_rebuild();
+            }
+            Err(err) => {
+                self.set_status(&err.to_string(), true);
+                if let Some(row) = self.rows.borrow().get(index) {
+                    set_control_value(row);
+                }
+            }
+        }
+        app.pump();
+    }
+
+    /// Asks, then deletes the profile that the page edits.
+    fn delete_profile(&self) {
+        let (Some(app), Some(name)) = (self.app.upgrade(), self.profile.borrow().clone()) else {
+            return;
+        };
+        let text = app.ws().config().profile_uses(&name).delete_text();
+        if !super::dialogs::confirm_delete_profile(Some(self.hwnd()), &name, &text) {
+            return;
+        }
+        let result = app.ws().delete_profile(&name);
+        match result {
+            Ok(()) => {
+                *self.profile.borrow_mut() = None;
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn post_rebuild(&self) {
+        // SAFETY: posting to our own window.
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_REBUILD_ROWS, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// `WM_REBUILD_ROWS`: build the rows again, then focus the name of a new profile.
+    fn rebuild_rows(&self) {
+        // A page of a list or of shortcuts stays where it was: each change builds it again.
+        let scroll = self.scroll.get();
+        self.build_rows();
+        if self.entry_kind().is_some() || self.on_shortcuts_page() {
+            self.scroll_to(scroll);
+        }
+        if let Some(key) = self.focus_option.take() {
+            self.focus_row(&key);
+        }
+        if !self.focus_name.replace(false) {
+            return;
+        }
+        let name = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|r| r.option.key == settings_model::PROFILE_NAME)
+            .map(|r| r.control);
+        if let Some(name) = name {
+            // SAFETY: our own edit.
+            unsafe {
+                let _ = SetFocus(Some(name));
+                SendMessageW(name, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+        }
+    }
+
+    /// Scrolls the card of the option at `key` into view and focuses its control.
+    fn focus_row(&self, key: &str) {
+        let index = self.rows.borrow().iter().position(|r| r.option.key == key);
+        let Some(index) = index else { return };
+        let top = self.cards.borrow().get(index).map(|&(top, _)| top);
+        if let Some(top) = top {
+            self.scroll_to(top);
+        }
+        let control = self.rows.borrow().get(index).map(|r| r.control);
+        if let Some(control) = control {
+            // SAFETY: our own control.
+            let _ = unsafe { SetFocus(Some(control)) };
+        }
     }
 
     fn layout_rows(&self) {
@@ -639,20 +1031,40 @@ impl Settings {
         let mut top = 0;
         for row in rows.iter() {
             let (x, inner) = (pad + self.px(16.0), self.px(16.0));
+            let editor = row.option.key == settings_model::EDITOR;
+            // The two rows on top of the Profiles page: a control and a button, as a profile.
+            let profile_row = matches!(
+                row.option.key.as_str(),
+                settings_model::PROFILE_SELECT
+                    | settings_model::PROFILE_NAME
+                    | settings_model::ENTRY_SELECT
+            );
+            let env = row.option.kind == OptionKind::Environment;
+            let problem_row = settings_model::is_button_row(&row.option.key);
             let control_w = match row.option.kind {
                 OptionKind::Bool => self.px(28.0),
+                OptionKind::Profile if row.extra.is_some() => self.px(CONTROL_W + 6.0 + OPEN_W),
+                _ if profile_row => self.px(CONTROL_W + 6.0 + OPEN_W),
+                _ if problem_row && row.extra.is_some() => self.px(PROBLEM_W + 6.0 + OPEN_W),
+                _ if problem_row => self.px(PROBLEM_W),
+                _ if editor || env => self.px(EDITOR_W),
                 _ => self.px(CONTROL_W),
             };
             let control_x = pad + card_w - inner - control_w;
             let text_w = control_x - x - self.px(12.0);
             // Help wraps (as in Windows Settings) instead of being cut off.
-            let help_h = text_height(row.help, small, &row.option.help, text_w).max(self.px(18.0));
-            let card_h = (self.px(34.0) + help_h + self.px(12.0)).max(self.px(CARD_H));
+            let help_h =
+                text_height(row.help, small, &window_text(row.help), text_w).max(self.px(18.0));
+            let mut card_h = (self.px(34.0) + help_h + self.px(12.0)).max(self.px(CARD_H));
+            if env {
+                card_h = card_h.max(self.px(ENV_H + 24.0));
+            }
             let y = top - scroll;
             cards.push((top, card_h));
             top += card_h + gap;
             let ch = self.px(CONTROL_H);
-            let cy = y + (card_h - ch) / 2;
+            let control_h = if env { self.px(ENV_H) } else { ch };
+            let cy = y + (card_h - control_h) / 2;
             // SAFETY: positioning our own controls.
             unsafe {
                 let flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -668,24 +1080,36 @@ impl Settings {
                 let _ = SetWindowPos(row.help, None, x, y + self.px(34.0), text_w, help_h, flags);
                 let (w, extra_w) = match (&row.option.kind, row.extra) {
                     (OptionKind::Color, Some(_)) => (control_w - ch - self.px(6.0), ch),
+                    (OptionKind::Profile, Some(_)) => (self.px(CONTROL_W), self.px(OPEN_W)),
+                    (_, Some(_)) if profile_row => (self.px(CONTROL_W), self.px(OPEN_W)),
+                    (_, Some(_)) if problem_row => (self.px(PROBLEM_W), self.px(OPEN_W)),
+                    (_, Some(_)) if editor => {
+                        let button = self.px(EDITOR_BUTTON_W);
+                        (control_w - button - self.px(6.0), button)
+                    }
+                    (OptionKind::PercentOrCount { .. }, Some(_)) => {
+                        let unit = self.px(UNIT_W);
+                        (control_w - unit - self.px(6.0), unit)
+                    }
                     _ => (control_w, 0),
                 };
                 // Combo boxes take their drop-down height as the window height.
                 let height = if is_combo(row.control) {
                     self.px(300.0)
                 } else {
-                    ch
+                    control_h
                 };
                 let _ = SetWindowPos(row.control, None, control_x, cy, w, height, flags);
                 if let Some(extra) = row.extra {
                     if extra_w > 0 {
+                        let extra_h = if is_combo(extra) { self.px(300.0) } else { ch };
                         let _ = SetWindowPos(
                             extra,
                             None,
                             control_x + w + self.px(6.0),
                             cy,
                             extra_w,
-                            ch,
+                            extra_h,
                             flags,
                         );
                     } else {
@@ -746,20 +1170,60 @@ impl Settings {
             if let Some(fresh) = config.option(&row.option.key) {
                 row.option = fresh;
             }
+            if row.option.kind == OptionKind::Profile {
+                row.profiles = Some(config.profile_choices(&row.option.value));
+            }
         }
-        for row in self.rows.borrow().iter().filter(|r| r.control != focus) {
+        // A profile combo also when focused: its selection can add or remove an entry.
+        for row in self
+            .rows
+            .borrow()
+            .iter()
+            .filter(|r| r.control != focus || r.option.kind == OptionKind::Profile)
+        {
             set_control_value(row);
         }
     }
 
     /// Re-read sections (profiles appear or disappear) after a reload, keeping the selection.
+    /// A profile row's help can change, and its card height with it. The Profiles page is
+    /// built again when the profiles changed.
     pub fn config_reloaded(&self) {
+        let profiles_changed = self.on_profiles_page()
+            && self.app.upgrade().is_some_and(|app| {
+                let names: Vec<String> = app.ws().config().profiles.keys().cloned().collect();
+                names != *self.shown_profiles.borrow()
+            });
+        if profiles_changed || self.lists_changed() || self.shortcuts_changed() {
+            self.post_rebuild();
+        }
         self.refresh_values();
-        self.set_status("", false);
+        self.layout_rows();
+        self.show_hotkey_problem();
+        self.update_problems();
+    }
+
+    /// The status line names a hotkey that does not work (another app has it, or the keyboard
+    /// layout has no such key), else a command that cannot start or that ended right after
+    /// it started (the banner shows it too); else it is empty.
+    fn show_hotkey_problem(&self) {
+        let problem = self.app.upgrade().and_then(|app| {
+            app.hotkey_problem().or_else(|| {
+                let ws = app.ws();
+                let command = ws.config_warnings_shown().iter().find(|w| {
+                    w.key
+                        .as_deref()
+                        .is_some_and(|key| ListLabels::of(key) == ListLabels::COMMAND)
+                });
+                command.map(ToString::to_string)
+            })
+        });
+        self.set_status(problem.as_deref().unwrap_or_default(), problem.is_some());
     }
 
     pub fn config_failed(&self, message: &str) {
         self.set_status(&format!("The config file has a problem: {message}"), true);
+        self.update_problems();
     }
 
     fn set_status(&self, text: &str, error: bool) {
@@ -786,6 +1250,9 @@ impl Settings {
             Some(row) => row.option.key.clone(),
             None => return,
         };
+        if key.starts_with(settings_model::ENTRY_FIELD) {
+            return self.entry_commit(index, value);
+        }
         let result = app.ws().set_config(&key, value);
         match result {
             Ok(()) => self.set_status("", false),
@@ -802,25 +1269,130 @@ impl Settings {
 
     /// An edit-like control lost focus (or Enter): commit its text if it changed.
     fn commit_text(&self, index: usize) {
-        let (kind, text, changed) = {
+        let (kind, default, text, changed, editor) = {
             let rows = self.rows.borrow();
             let Some(row) = rows.get(index) else { return };
-            let text = window_text(row.control);
+            let text = match (row.option.kind, row.extra) {
+                (OptionKind::PercentOrCount { .. }, Some(units)) => settings_model::extent_text(
+                    &window_text(row.control),
+                    combo_selection(units).unwrap_or(0),
+                ),
+                _ => window_text(row.control),
+            };
             (
                 row.option.kind,
+                row.option.default.clone(),
                 text.clone(),
                 text != *row.committed.borrow(),
+                row.option.key == settings_model::EDITOR,
             )
         };
         if !changed {
             return;
         }
+        let is_name = self
+            .rows
+            .borrow()
+            .get(index)
+            .is_some_and(|row| row.option.key == settings_model::PROFILE_NAME);
+        if is_name {
+            return self.rename_profile(index, &text);
+        }
         if let Some(row) = self.rows.borrow().get(index) {
             *row.committed.borrow_mut() = text.clone();
         }
-        match settings_model::parse_text(kind, &text) {
-            Ok(value) => self.commit(index, value),
+        // A field of an entry: the form checks it, and keeps its spaces.
+        if self.is_entry_field(index) {
+            return self.entry_commit(
+                index,
+                ConfigValue::Text(window_text(self.rows.borrow()[index].control)),
+            );
+        }
+        // An editor command that cannot run is not written.
+        if editor && let Some(problem) = settings_model::editor_problem(&text) {
+            self.set_status(&problem, true);
+            return;
+        }
+        match settings_model::parse_text(kind, &text, &default) {
+            Ok(value) => self.check_then_commit(index, value),
             Err(message) => self.set_status(&message, true),
+        }
+    }
+
+    /// Commit `value`; when it starts a command with a new program, only after a check on a
+    /// worker thread (it can wait for the file system) finds that program.
+    fn check_then_commit(&self, index: usize, value: ConfigValue) {
+        let (key, program) = match self.rows.borrow().get(index) {
+            Some(row) => (
+                row.option.key.clone(),
+                settings_model::program_to_check(&row.option, &value),
+            ),
+            None => return,
+        };
+        let (Some(program), Some(app)) = (program, self.app.upgrade()) else {
+            return self.commit(index, value);
+        };
+        let check = self.checks.get() + 1;
+        self.checks.set(check);
+        let config = app.ws().config().clone();
+        let checked = self.checked.clone();
+        let hwnd = self.hwnd().0 as isize;
+        std::thread::spawn(move || {
+            let found = config.find_program(None, &program).map(|_| ());
+            let split = split_command_line(&program)
+                .filter(|words| found.is_err() && config.find_program(None, &words[0]).is_ok());
+            *checked.lock().unwrap_or_else(PoisonError::into_inner) = Some(ProgramChecked {
+                check,
+                index,
+                key,
+                program,
+                value,
+                found,
+                split,
+            });
+            // SAFETY: posting to the settings window from another thread; a window that
+            // closed meanwhile only makes the post fail.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as _)),
+                    WM_PROGRAM_CHECKED,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+
+    /// The newest program check finished: commit, or say why the program cannot start (the
+    /// edit keeps the text). A check that did not run commits too.
+    fn program_checked(&self) {
+        let checked = self
+            .checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(checked) = checked.filter(|c| c.check == self.checks.get()) else {
+            return;
+        };
+        let same_row = self
+            .rows
+            .borrow()
+            .get(checked.index)
+            .is_some_and(|row| row.option.key == checked.key);
+        if !same_row {
+            return;
+        }
+        match checked.found {
+            Err(error) if !matches!(error, ProgramError::Unchecked(_)) => self.set_status(
+                &settings_model::program_problem(
+                    &checked.key,
+                    &checked.program,
+                    &error,
+                    checked.split.as_deref(),
+                ),
+                true,
+            ),
+            _ => self.commit(checked.index, checked.value),
         }
     }
 
@@ -828,17 +1400,75 @@ impl Settings {
         let Some(index) = self.row_of(control) else {
             return;
         };
-        let (kind, is_extra) = {
+        let (kind, is_extra, key) = {
             let rows = self.rows.borrow();
             let row = &rows[index];
-            (row.option.kind, row.extra == Some(control))
+            (
+                row.option.kind,
+                row.extra == Some(control),
+                row.option.key.clone(),
+            )
         };
+        if let Some(color) = key.strip_prefix(settings_model::COLOR_ROW) {
+            if code == BN_CLICKED {
+                self.remove_color(color);
+            }
+            return;
+        }
+        if key.starts_with(settings_model::PROBLEM_ROW) {
+            if code == BN_CLICKED {
+                self.problem_clicked(index, is_extra);
+            }
+            return;
+        }
+        if key.starts_with(settings_model::ENTRY_FIELD) && code == EN_CHANGE {
+            // Typing: the form shows what is wrong now; the entry is written when the field
+            // loses the focus.
+            // SAFETY: plain query.
+            if unsafe { GetFocus() } == control {
+                self.entry_typing(index);
+            }
+            return;
+        }
+        if settings_model::is_entry_button_row(&key) {
+            if code == BN_CLICKED {
+                self.entry_button(&key, is_extra);
+            }
+            return;
+        }
+        if key.starts_with(settings_model::SHORTCUT_ROW) {
+            if code == BN_CLICKED {
+                self.shortcut_menu(index);
+            }
+            return;
+        }
+        let editor = key == settings_model::EDITOR;
         match (kind, code) {
+            (_, BN_CLICKED) if is_extra && editor => self.choose_editor(index),
+            (_, BN_CLICKED) if is_extra && key == settings_model::PROFILE_SELECT => {
+                self.new_profile()
+            }
+            (_, BN_CLICKED) if is_extra && key == settings_model::PROFILE_NAME => {
+                self.delete_profile()
+            }
+            (_, BN_CLICKED) if is_extra && key == settings_model::ENTRY_SELECT => self.new_entry(),
+            (_, CBN_SELCHANGE) if key == settings_model::ENTRY_SELECT => {
+                if let Some(selected) = combo_selection(control) {
+                    self.select_entry(selected);
+                }
+            }
+            (_, CBN_SELCHANGE) if key == settings_model::PROFILE_SELECT => {
+                let name = combo_selection(control)
+                    .and_then(|i| self.rows.borrow()[index].schemes.get(i).cloned());
+                if name.is_some() {
+                    *self.profile.borrow_mut() = name;
+                    self.post_rebuild();
+                }
+            }
             (OptionKind::Bool, BN_CLICKED) => {
                 // SAFETY: our own checkbox.
-                let on = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
-                    == BST_CHECKED.0 as isize;
-                self.commit(index, ConfigValue::Bool(on));
+                let state = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0;
+                self.commit(index, settings_model::switch_value(state as usize));
             }
             (OptionKind::Choice(choices), CBN_SELCHANGE) => {
                 if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
@@ -848,8 +1478,11 @@ impl Settings {
             (OptionKind::ColorScheme, CBN_SELCHANGE) => {
                 let name = combo_selection(control)
                     .and_then(|i| self.rows.borrow()[index].schemes.get(i).cloned());
-                if let Some(name) = name {
-                    self.commit(index, ConfigValue::Text(name));
+                match name {
+                    // "Not set" of a field of a profile.
+                    Some(name) if name.is_empty() => self.commit(index, ConfigValue::Unset),
+                    Some(name) => self.commit(index, ConfigValue::Text(name)),
+                    None => {}
                 }
             }
             (OptionKind::FontFamily, CBN_SELCHANGE) => {
@@ -860,11 +1493,731 @@ impl Settings {
                     self.commit(index, ConfigValue::Text(text));
                 }
             }
+            (OptionKind::Profile, CBN_SELCHANGE) => {
+                // The missing entry writes nothing.
+                let value = combo_selection(control).and_then(|i| {
+                    self.rows.borrow()[index]
+                        .profiles
+                        .as_ref()
+                        .and_then(|p| p.value(i))
+                });
+                if let Some(value) = value {
+                    self.commit(index, value);
+                }
+            }
+            (OptionKind::Profile, BN_CLICKED) if is_extra => self.show_profiles(),
+            // Another unit for the number in the edit; nothing with an empty edit.
+            (OptionKind::PercentOrCount { .. }, CBN_SELCHANGE) if is_extra => {
+                self.commit_text(index)
+            }
             (OptionKind::FontFamily, CBN_KILLFOCUS) => self.commit_text(index),
+            (OptionKind::Shortcut, BN_CLICKED) => self.start_recording(index),
             (OptionKind::Color, BN_CLICKED) if is_extra => self.pick_color(index),
-            (OptionKind::ColorList | OptionKind::Table, BN_CLICKED) => self.open_config_file(),
             (_, EN_KILLFOCUS) => self.commit_text(index),
             _ => {}
+        }
+    }
+
+    // ---- Problems page ---------------------------------------------------------------------
+
+    /// A button of card `index` of the Problems page: its fix, the row of its option, or the
+    /// config file; `show`: its second button, "Show setting".
+    /// "Remove" of a colour that the config sets: the core's writer removes it from the file.
+    fn remove_color(&self, key: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let result = app.ws().set_config(key, ConfigValue::Unset);
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn problem_clicked(&self, index: usize, show: bool) {
+        let Some(card) = settings_model::problem_cards(&self.problems.borrow())
+            .into_iter()
+            .nth(index)
+        else {
+            return;
+        };
+        let action = match (show, card.show) {
+            (true, Some(key)) => ProblemAction::ShowSetting(key),
+            _ => card.action,
+        };
+        match action {
+            ProblemAction::Fix(fix) => {
+                let Some(app) = self.app.upgrade() else {
+                    return;
+                };
+                // The reload that follows builds the cards again, after this click.
+                match app.fix_config_problem(self.hwnd(), &fix) {
+                    Ok(true) => self.set_status("", false),
+                    Ok(false) => {}
+                    Err(err) => self.set_status(&err.to_string(), true),
+                }
+            }
+            ProblemAction::ShowSetting(key) => self.show_option(&key),
+            ProblemAction::OpenConfig => self.open_config_file(),
+        }
+    }
+
+    /// Shows the row of the option at `key` with the focus in it; a field of a profile on the
+    /// Profiles page of its profile.
+    fn show_option(&self, key: &str) {
+        let profile = kukka_core::config::split_profile_key(key).map(|(profile, _)| profile);
+        let index = self.sections.borrow().iter().position(|s| match profile {
+            Some(_) => s.key == settings_model::PROFILES,
+            None => s.options.iter().any(|o| o.key == key),
+        });
+        if profile.is_some() {
+            *self.profile.borrow_mut() = profile;
+        }
+        if let Some(index) = index {
+            self.show_section(index);
+            *self.focus_option.borrow_mut() = Some(key.to_owned());
+            self.post_rebuild();
+        }
+    }
+
+    /// Shows the Problems page ("Show Problems" of the banner).
+    pub fn show_problems(&self) {
+        let index = self
+            .sections
+            .borrow()
+            .iter()
+            .position(|s| s.key == settings_model::PROBLEMS);
+        if let Some(index) = index {
+            self.show_section(index);
+            self.post_rebuild();
+        }
+    }
+
+    /// After a load: the Problems page shows the problems of the config, and the navigation
+    /// list has the page only while there are problems. The cards are built again after the
+    /// message that changed them (a click on a card).
+    fn update_problems(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let problems = app.ws().config_problems();
+        if *self.problems.borrow() == problems {
+            return;
+        }
+        let had = !self.problems.borrow().is_empty();
+        let on_page = self.on_problems_page();
+        let empty = problems.is_empty();
+        *self.problems.borrow_mut() = problems;
+        if had == empty {
+            let current = self
+                .sections
+                .borrow()
+                .get(self.current.get())
+                .map(|s| s.key);
+            self.load_sections();
+            let index = {
+                let sections = self.sections.borrow();
+                sections
+                    .iter()
+                    .position(|s| Some(s.key) == current)
+                    .or_else(|| {
+                        sections
+                            .iter()
+                            .position(|s| s.key != settings_model::PROBLEMS)
+                    })
+                    .unwrap_or(0)
+            };
+            self.show_section(index);
+            self.post_rebuild();
+            if on_page && empty {
+                self.set_status("The configuration file has no problems now.", false);
+            }
+        } else if on_page {
+            self.post_rebuild();
+        }
+        // The count in the navigation list.
+        // SAFETY: our own list box.
+        let _ = unsafe { InvalidateRect(Some(self.nav.get()), None, true) };
+    }
+
+    // ---- Triggers and Link Rules -----------------------------------------------------------
+
+    /// Whether row `index` is a field of an entry.
+    fn is_entry_field(&self, index: usize) -> bool {
+        self.rows
+            .borrow()
+            .get(index)
+            .is_some_and(|r| r.option.key.starts_with(settings_model::ENTRY_FIELD))
+    }
+
+    /// The kind and the place in `kind.fields()` of the field that row `index` edits.
+    fn entry_field_at(&self, index: usize) -> Option<(EntryKind, usize)> {
+        let kind = self.entry_kind()?;
+        let rows = self.rows.borrow();
+        let key = rows
+            .get(index)?
+            .option
+            .key
+            .strip_prefix(settings_model::ENTRY_FIELD)?;
+        Some((kind, kind.fields().iter().position(|f| f.key == key)?))
+    }
+
+    /// The entries of the file are not the entries that the page shows (a change of the
+    /// file, or the write of this page): the selected entry shows the file's values again.
+    fn lists_changed(&self) -> bool {
+        let (Some(kind), Some(app)) = (self.entry_kind(), self.app.upgrade()) else {
+            return false;
+        };
+        let entries = app.ws().config().entries(kind);
+        if entries == *self.shown_entries.borrow() {
+            return false;
+        }
+        let mut current = self.entry.borrow_mut();
+        let saved = match current.as_ref() {
+            Some((Some(index), _)) => Some(entries.get(*index).cloned()),
+            _ => None,
+        };
+        match saved {
+            Some(Some(saved)) => *current = Some((current.as_ref().and_then(|c| c.0), saved)),
+            Some(None) => *current = None,
+            None => {}
+        }
+        true
+    }
+
+    /// The shortcuts of the file are not the ones that the page shows.
+    fn shortcuts_changed(&self) -> bool {
+        let Some(app) = self.app.upgrade().filter(|_| self.on_shortcuts_page()) else {
+            return false;
+        };
+        let now = app.ws().shortcuts();
+        let shown = self.shortcut_infos.borrow();
+        now.iter()
+            .map(|i| &i.chords)
+            .ne(shown.iter().map(|i| &i.chords))
+    }
+
+    /// A field of the entry changed (a control committed): store it, and write the entry
+    /// when it has no problem. A new entry waits for its button.
+    fn entry_commit(&self, index: usize, value: ConfigValue) {
+        let Some((kind, at)) = self.entry_field_at(index) else {
+            return;
+        };
+        let new = settings_model::entry_value(&kind.fields()[at], &value);
+        let shown = |values: &EntryValues| -> Vec<bool> {
+            kind.fields()
+                .iter()
+                .map(|f| settings_model::is_shown(kind, f, values))
+                .collect()
+        };
+        let layout_changed = {
+            let mut current = self.entry.borrow_mut();
+            let Some((_, values)) = current.as_mut() else {
+                return;
+            };
+            if values[at] == new {
+                return;
+            }
+            let before = shown(values);
+            values[at] = new;
+            settings_model::hide_unused(kind, values);
+            before != shown(values)
+        };
+        self.entry_touched.set(true);
+        self.save_entry(kind);
+        if layout_changed {
+            self.post_rebuild();
+        }
+    }
+
+    /// Writes the entry that the form shows when it has no problem; else shows the problem.
+    fn save_entry(&self, kind: EntryKind) {
+        let (Some(app), Some((index, values))) = (self.app.upgrade(), self.entry.borrow().clone())
+        else {
+            return;
+        };
+        self.show_entry_problems(&values);
+        let Some(index) = index else { return };
+        if !app.ws().config().check_entry(kind, &values).is_empty() {
+            return;
+        }
+        let result = app.ws().set_entry(kind, index, &values);
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+    }
+
+    /// A text field of the entry changes: show the problems of the form with the text.
+    fn entry_typing(&self, index: usize) {
+        let Some((kind, at)) = self.entry_field_at(index) else {
+            return;
+        };
+        let text = window_text(self.rows.borrow()[index].control);
+        let Some((_, mut values)) = self.entry.borrow().clone() else {
+            return;
+        };
+        values[at] = settings_model::entry_value(&kind.fields()[at], &ConfigValue::Text(text));
+        settings_model::hide_unused(kind, &mut values);
+        self.entry_touched.set(true);
+        self.show_entry_problems(&values);
+    }
+
+    /// The help of each field of the form tells what the core finds wrong with `values`, in
+    /// the error colour; a field without a problem shows its help. Nothing before the user
+    /// changed the form.
+    fn show_entry_problems(&self, values: &EntryValues) {
+        let (Some(kind), Some(app)) = (self.entry_kind(), self.app.upgrade()) else {
+            return;
+        };
+        let problems = if self.entry_touched.get() {
+            app.ws().config().check_entry(kind, values)
+        } else {
+            Vec::new()
+        };
+        let mut changed = false;
+        for row in self.rows.borrow().iter() {
+            let Some(key) = row.option.key.strip_prefix(settings_model::ENTRY_FIELD) else {
+                continue;
+            };
+            let problem = problems.iter().find(|p| p.field == key);
+            let text = match problem {
+                Some(problem) => problem.message.clone(),
+                None => settings_model::help_text(&row.option, row.profiles.as_ref()),
+            };
+            row.problem.set(problem.is_some());
+            if window_text(row.help) != text {
+                let text = wide(&text);
+                // SAFETY: our own label.
+                let _ = unsafe { SetWindowTextW(row.help, pcwstr(&text)) };
+                changed = true;
+            }
+        }
+        if changed {
+            self.layout_rows();
+        }
+    }
+
+    /// The buttons of the order and the add row depend on the entry; the problems show again
+    /// after the rows were built.
+    fn update_entry_page(&self) {
+        if self.entry_kind().is_none() {
+            return;
+        }
+        let (index, count) = (
+            self.entry.borrow().as_ref().and_then(|(i, _)| *i),
+            self.shown_entries.borrow().len(),
+        );
+        for row in self.rows.borrow().iter() {
+            if row.option.key == settings_model::ENTRY_ORDER {
+                // SAFETY: our own buttons.
+                unsafe {
+                    let _ = EnableWindow(row.control, index.is_some_and(|i| i > 0));
+                    if let Some(down) = row.extra {
+                        let _ = EnableWindow(down, index.is_some_and(|i| i + 1 < count));
+                    }
+                }
+            }
+        }
+        let values = self.entry.borrow().as_ref().map(|(_, v)| v.clone());
+        if let Some(values) = values {
+            self.show_entry_problems(&values);
+        }
+    }
+
+    /// An entry of the drop-down: the page edits it.
+    fn select_entry(&self, selected: usize) {
+        let (Some(kind), Some(app)) = (self.entry_kind(), self.app.upgrade()) else {
+            return;
+        };
+        let entries = app.ws().config().entries(kind);
+        // The last item of the drop-down is the new entry, which is selected already.
+        let Some(values) = entries.get(selected) else {
+            return;
+        };
+        *self.entry.borrow_mut() = Some((Some(selected), values.clone()));
+        self.entry_touched.set(false);
+        self.post_rebuild();
+    }
+
+    /// "New trigger": an empty form, its first field focused. The entry is written by "Add".
+    fn new_entry(&self) {
+        let Some(kind) = self.entry_kind() else {
+            return;
+        };
+        *self.entry.borrow_mut() = Some((None, kind.empty_values()));
+        self.entry_touched.set(false);
+        self.set_status("", false);
+        *self.focus_option.borrow_mut() = kind
+            .fields()
+            .first()
+            .map(|f| format!("{}{}", settings_model::ENTRY_FIELD, f.key));
+        self.post_rebuild();
+    }
+
+    fn entry_button(&self, key: &str, second: bool) {
+        match (key, second) {
+            (settings_model::ENTRY_ORDER, false) => self.move_entry(-1),
+            (settings_model::ENTRY_ORDER, true) => self.move_entry(1),
+            (settings_model::ENTRY_REMOVE, _) => self.remove_entry(),
+            (settings_model::ENTRY_ADD, _) => self.add_entry(),
+            _ => {}
+        }
+    }
+
+    /// Writes the new entry at the end of the list, if the form has no problem; else the
+    /// form shows it.
+    fn add_entry(&self) {
+        let (Some(kind), Some(app), Some((None, values))) = (
+            self.entry_kind(),
+            self.app.upgrade(),
+            self.entry.borrow().clone(),
+        ) else {
+            return;
+        };
+        if !app.ws().config().check_entry(kind, &values).is_empty() {
+            self.entry_touched.set(true);
+            self.show_entry_problems(&values);
+            return;
+        }
+        let next = app.ws().config().entries(kind).len();
+        let result = app.ws().add_entry(kind, &values);
+        match result {
+            Ok(()) => {
+                *self.entry.borrow_mut() = Some((Some(next), values));
+                self.entry_touched.set(false);
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    /// Moves the entry one place up (`-1`) or down (`1`).
+    fn move_entry(&self, step: isize) {
+        let (Some(kind), Some(app), Some((Some(from), values))) = (
+            self.entry_kind(),
+            self.app.upgrade(),
+            self.entry.borrow().clone(),
+        ) else {
+            return;
+        };
+        let Some(to) = from.checked_add_signed(step) else {
+            return;
+        };
+        let result = app.ws().move_entry(kind, from, to);
+        match result {
+            Ok(()) => {
+                *self.entry.borrow_mut() = Some((Some(to), values));
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    /// Asks, then removes the entry that the page edits.
+    fn remove_entry(&self) {
+        let (Some(kind), Some(app), Some((Some(index), _))) = (
+            self.entry_kind(),
+            self.app.upgrade(),
+            self.entry.borrow().clone(),
+        ) else {
+            return;
+        };
+        let Some(saved) = app.ws().config().entries(kind).get(index).cloned() else {
+            return;
+        };
+        let title = app.ws().config().entry_summary(kind, &saved).0;
+        let (heading, text) = settings_model::remove_entry_text(kind, &title);
+        if !super::dialogs::confirm_remove(Some(self.hwnd()), &heading, &text) {
+            return;
+        }
+        let result = app.ws().delete_entry(kind, index);
+        match result {
+            Ok(()) => {
+                *self.entry.borrow_mut() = None;
+                self.entry_touched.set(false);
+                self.set_status("", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    // ---- Keyboard Shortcuts ----------------------------------------------------------------
+
+    /// The button of an action: a menu with change and remove for each of its shortcuts, add
+    /// another, and revert to the default.
+    fn shortcut_menu(&self, index: usize) {
+        let (button, id) = {
+            let rows = self.rows.borrow();
+            let Some(row) = rows.get(index) else { return };
+            let key = row.option.key.strip_prefix(settings_model::SHORTCUT_ROW);
+            (row.control, key.unwrap_or_default().to_owned())
+        };
+        let Some(info) = self
+            .shortcut_infos
+            .borrow()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let choices = settings_model::shortcut_choices(&info);
+        // SAFETY: a popup menu of our own, shown modally on the UI thread; no borrow of
+        // `rows` is held while it runs.
+        let command = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (_, label)) in choices.iter().enumerate() {
+                let label = wide(label);
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, pcwstr(&label));
+            }
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(button, &mut rect);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                rect.left,
+                rect.bottom,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            command.0 as usize
+        };
+        let Some((choice, _)) = command.checked_sub(1).and_then(|i| choices.get(i)) else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let result = match choice {
+            ShortcutChoice::Change(_) | ShortcutChoice::Add => {
+                *self.shortcut_op.borrow_mut() = Some(choice.clone());
+                return self.start_recording(index);
+            }
+            ShortcutChoice::Remove(chord) => app.ws().remove_shortcut(info.action, *chord),
+            ShortcutChoice::Revert => app.ws().revert_shortcut(info.action),
+        };
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    /// The recorded key press (`None`: Backspace or Delete) of the action of row `index`
+    /// goes where the menu said: it replaces a shortcut, or is one more.
+    fn record_shortcut(&self, index: usize, chord: Option<KeyChord>) {
+        let Some(op) = self.shortcut_op.take() else {
+            return;
+        };
+        self.recording.set(None);
+        let (Some(app), Some(id)) = (
+            self.app.upgrade(),
+            self.rows.borrow().get(index).map(|r| {
+                r.option
+                    .key
+                    .strip_prefix(settings_model::SHORTCUT_ROW)
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+        ) else {
+            return;
+        };
+        let Some(info) = self
+            .shortcut_infos
+            .borrow()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let action = info.action;
+        let (result, moved) = {
+            let mut ws = app.ws();
+            let moved = chord
+                .and_then(|c| ws.shortcut_owner(&c).map(|owner| (c, owner)))
+                .filter(|(_, owner)| *owner != action)
+                .map(|(c, owner)| {
+                    settings_model::shortcut_moved_text(&c, &owner.title(), &info.title)
+                });
+            let result = match (op, chord) {
+                (ShortcutChoice::Change(old), None) => ws.remove_shortcut(action, old),
+                (ShortcutChoice::Change(old), Some(new)) if old == new => Ok(()),
+                (ShortcutChoice::Change(old), Some(new)) if info.chords.first() == Some(&old) => {
+                    ws.set_shortcut(action, Some(new))
+                }
+                (ShortcutChoice::Change(old), Some(new)) => ws
+                    .remove_shortcut(action, old)
+                    .and_then(|()| ws.add_shortcut(action, new)),
+                (ShortcutChoice::Add, Some(new)) => ws.add_shortcut(action, new),
+                _ => Ok(()),
+            };
+            (result, moved)
+        };
+        match result {
+            Ok(()) => self.set_status(moved.as_deref().unwrap_or_default(), false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    // ---- shortcut recorder -----------------------------------------------------------------
+
+    /// The shortcut button of row `index` records the next key press with a modifier.
+    fn start_recording(&self, index: usize) {
+        let Some(button) = self.rows.borrow().get(index).map(|r| r.control) else {
+            return;
+        };
+        self.recording.set(Some(index));
+        let text = wide("Press a shortcut\u{2026}");
+        // SAFETY: our own button.
+        unsafe {
+            let _ = SetWindowTextW(button, pcwstr(&text));
+            let _ = SetFocus(Some(button));
+        }
+        let text = match self.shortcut_op.borrow().as_ref() {
+            Some(ShortcutChoice::Change(_)) => {
+                "Press the new key combination. Escape cancels, Backspace removes the shortcut."
+            }
+            Some(_) => "Press the key combination to add. Escape cancels.",
+            None => {
+                "Press the new key combination. Escape cancels, Backspace turns the hotkey off."
+            }
+        };
+        self.set_status(text, false);
+    }
+
+    /// The button shows the shortcut in effect again.
+    fn stop_recording(&self) {
+        self.shortcut_op.take();
+        if let Some(index) = self.recording.take()
+            && let Some(row) = self.rows.borrow().get(index)
+        {
+            set_control_value(row);
+        }
+    }
+
+    /// The messages of a shortcut button while it records; `None` for the default handling.
+    fn recorder_message(&self, button: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        let index = self.recording.get()?;
+        if self.rows.borrow().get(index).map(|r| r.control) != Some(button) {
+            return None;
+        }
+        match msg {
+            // Tab, Enter and Escape too: the message loop's IsDialogMessage asks first.
+            WM_GETDLGCODE => Some(LRESULT(DLGC_WANTALLKEYS as isize)),
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                self.record_key(index, button, wp, lp);
+                Some(LRESULT(0))
+            }
+            // No beeps, and Alt does not open the window menu.
+            WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
+                Some(LRESULT(0))
+            }
+            WM_KILLFOCUS => {
+                self.stop_recording();
+                self.show_hotkey_problem();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Escape cancels, Backspace or Delete turns the shortcut off, a modifier alone waits for
+    /// the key; any other key press becomes the shortcut, unless it would take a key that
+    /// programs in the terminal need.
+    fn record_key(&self, index: usize, button: HWND, wp: WPARAM, lp: LPARAM) {
+        let plain = input::mod_state().mods().binding_mods().is_empty();
+        let vk = VIRTUAL_KEY(wp.0 as u16);
+        if plain && vk == VK_ESCAPE {
+            self.stop_recording();
+            self.show_hotkey_problem();
+            return;
+        }
+        if self.shortcut_op.borrow().is_some() {
+            let chord = if plain && (vk == VK_BACK || vk == VK_DELETE) {
+                None
+            } else {
+                let KeyDown::Event(event) = input::key_down(button, wp, lp) else {
+                    return;
+                };
+                let Some(chord) = KeyChord::from_key_event(&event) else {
+                    return;
+                };
+                match settings_model::recorded_chord(chord) {
+                    Ok(chord) => Some(chord),
+                    Err(message) => {
+                        self.set_status(&message, true);
+                        return;
+                    }
+                }
+            };
+            return self.record_shortcut(index, chord);
+        }
+        let value = if plain && (vk == VK_BACK || vk == VK_DELETE) {
+            ConfigValue::Text(String::new())
+        } else {
+            let KeyDown::Event(event) = input::key_down(button, wp, lp) else {
+                return;
+            };
+            let Some(chord) = KeyChord::from_key_event(&event) else {
+                return;
+            };
+            match settings_model::recorded_shortcut(chord) {
+                Ok(value) => value,
+                Err(message) => {
+                    self.set_status(&message, true);
+                    return;
+                }
+            }
+        };
+        self.recording.set(None);
+        // On success the reload shows why the new hotkey does not work, if it does not.
+        self.commit(index, value);
+        if let Some(row) = self.rows.borrow().get(index) {
+            set_control_value(row);
+        }
+        if !self.status_is_error.get() {
+            self.name_hidden_shortcut();
+        }
+    }
+
+    /// The status line names the kukka shortcut that the hotkey takes first, if there is one.
+    fn name_hidden_shortcut(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let shortcut = app.ws().config().hotkey.shortcut.clone();
+        let Ok(chord) = shortcut.parse::<KeyChord>() else {
+            return;
+        };
+        let owner = app
+            .ws()
+            .shortcut_owner(&chord)
+            .filter(|action| *action != Action::ToggleHotkeyWindow);
+        if let Some(owner) = owner {
+            self.set_status(
+                &format!(
+                    "{} is also the shortcut of {} in kukka. The hotkey takes it first.",
+                    chord.label(Platform::Windows),
+                    owner.title()
+                ),
+                false,
+            );
         }
     }
 
@@ -906,6 +2259,104 @@ impl Settings {
         if let Some(app) = self.app.upgrade() {
             app.open_config();
         }
+    }
+
+    /// The editor button: a menu with System Default, the installed editors and "Browse for
+    /// a Program", the current choice checked.
+    fn choose_editor(&self, index: usize) {
+        let (button, current) = {
+            let rows = self.rows.borrow();
+            let Some(row) = rows.get(index) else { return };
+            let Some(button) = row.extra else { return };
+            (button, settings_model::value_text(&row.option.value))
+        };
+        let choices = settings_model::installed_editors();
+        let browse = choices.len() + 2;
+        let check = |on: bool| {
+            if on {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            }
+        };
+        // SAFETY: a popup menu of our own, shown modally on the UI thread; no borrow of
+        // `rows` is held while it runs.
+        let command = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let system = wide("System Default");
+            let _ = AppendMenuW(menu, check(current.is_empty()), 1, pcwstr(&system));
+            for (i, choice) in choices.iter().enumerate() {
+                let name = wide(choice.name);
+                let _ = AppendMenuW(menu, check(choice.command == current), i + 2, pcwstr(&name));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let other = wide("Browse for a Program\u{2026}");
+            let _ = AppendMenuW(menu, MF_STRING, browse, pcwstr(&other));
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(button, &mut rect);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                rect.left,
+                rect.bottom,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            command.0 as usize
+        };
+        match command {
+            0 => {}
+            1 => self.commit_editor(index, ConfigValue::Unset, Some(false)),
+            _ if command == browse => self.browse_editor(index),
+            _ => {
+                if let Some(choice) = choices.get(command - 2) {
+                    let editor = ConfigValue::Text(choice.command.clone());
+                    self.commit_editor(index, editor, Some(choice.in_terminal));
+                }
+            }
+        }
+    }
+
+    /// "Browse for a Program": the program becomes the command, with the arguments of a
+    /// known editor of the same name.
+    fn browse_editor(&self, index: usize) {
+        let path = match ask_program_path(self.hwnd()) {
+            Ok(Some(path)) => path.to_string_lossy().into_owned(),
+            Ok(None) => return,
+            Err(err) => {
+                self.set_status(&format!("Cannot choose a program: {err}"), true);
+                return;
+            }
+        };
+        let (command, in_terminal) =
+            match kukka_core::editors::editor_for_program(kukka_core::Platform::current(), &path) {
+                Some(choice) => (choice.command, Some(choice.in_terminal)),
+                None => (kukka_core::editors::program_command(&path), None),
+            };
+        match settings_model::editor_problem(&command) {
+            Some(problem) => self.set_status(&problem, true),
+            None => self.commit_editor(index, ConfigValue::Text(command), in_terminal),
+        }
+    }
+
+    /// Writes `links.editor` (row `index`) and, when it is `Some`, `links.editor_in_terminal`.
+    fn commit_editor(&self, index: usize, editor: ConfigValue, in_terminal: Option<bool>) {
+        self.commit(index, editor);
+        let (Some(in_terminal), Some(app)) = (in_terminal, self.app.upgrade()) else {
+            return;
+        };
+        // The default (off) is not written.
+        let value = if in_terminal {
+            ConfigValue::Bool(true)
+        } else {
+            ConfigValue::Unset
+        };
+        if let Err(err) = app.ws().set_config(settings_model::IN_TERMINAL, value) {
+            self.set_status(&err.to_string(), true);
+        }
+        app.pump();
     }
 
     /// The cards' total height, with the gap after the last one and the bottom padding.
@@ -953,12 +2404,13 @@ impl Settings {
         let gdi = self.gdi.borrow();
         let r = item.rcItem;
         let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
-        let text = self
-            .sections
-            .borrow()
-            .get(item.itemID as usize)
-            .map(|s| s.title)
-            .unwrap_or("");
+        let text = match self.sections.borrow().get(item.itemID as usize) {
+            Some(s) if s.key == settings_model::PROBLEMS => {
+                format!("{} ({})", s.title, self.problems.borrow().len())
+            }
+            Some(s) => s.title.to_owned(),
+            None => String::new(),
+        };
         // SAFETY: drawing into the DC the list box handed us for this item.
         unsafe {
             FillRect(item.hDC, &r, gdi.bg);
@@ -1019,7 +2471,12 @@ impl Settings {
             .iter()
             .any(|r| r.title == control || r.help == control);
         let is_help = self.rows.borrow().iter().any(|r| r.help == control);
-        let color = if control == self.status.get() && self.status_is_error.get() {
+        // The help of a profile option that names a missing profile.
+        let is_problem = self.rows.borrow().iter().any(|r| {
+            r.help == control
+                && (r.problem.get() || r.profiles.as_ref().is_some_and(|p| p.missing.is_some()))
+        });
+        let color = if (control == self.status.get() && self.status_is_error.get()) || is_problem {
             p.error
         } else if is_help {
             p.dim
@@ -1043,6 +2500,14 @@ impl Settings {
         match msg {
             WM_SIZE => {
                 self.layout();
+                Some(LRESULT(0))
+            }
+            WM_PROGRAM_CHECKED => {
+                self.program_checked();
+                Some(LRESULT(0))
+            }
+            WM_REBUILD_ROWS => {
+                self.rebuild_rows();
                 Some(LRESULT(0))
             }
             WM_GETMINMAXINFO => {
@@ -1328,9 +2793,15 @@ fn make_row(
             id,
         )?;
         // Help wraps: `layout_rows` sizes it (and its card) to the text.
+        let help_text = match option.kind {
+            OptionKind::Environment => {
+                format!("{}\nWrite one NAME=value on each line.", option.help)
+            }
+            _ => option.help.clone(),
+        };
         let help = create(
             w!("STATIC"),
-            &option.help,
+            &help_text,
             SS_LEFT.0 | SS_NOPREFIX.0,
             WINDOW_EX_STYLE(0),
             id + 1,
@@ -1338,11 +2809,97 @@ fn make_row(
         let tab = WS_TABSTOP.0;
         let edit_style = tab | ES_AUTOHSCROLL as u32;
         let (control, extra, schemes) = match option.kind {
+            // A card of the Problems page: the button of the problem (`set_control_value` gives
+            // it its label), and "Show setting" when the card has it.
+            _ if settings_model::is_button_row(&option.key) => {
+                let button = create(
+                    w!("BUTTON"),
+                    "",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                let show = match &option.default {
+                    ConfigValue::Text(label) => {
+                        let show = create(
+                            w!("BUTTON"),
+                            label,
+                            tab | BS_PUSHBUTTON as u32,
+                            WINDOW_EX_STYLE(0),
+                            id + 3,
+                        )?;
+                        SendMessageW(
+                            show,
+                            WM_SETFONT,
+                            Some(WPARAM(body.0 as usize)),
+                            Some(LPARAM(0)),
+                        );
+                        Some(show)
+                    }
+                    _ => None,
+                };
+                (button, show, Vec::new())
+            }
+            // The profile that the Profiles page edits (`Settings::build_rows` fills it).
+            _ if matches!(
+                option.key.as_str(),
+                settings_model::PROFILE_SELECT | settings_model::ENTRY_SELECT
+            ) =>
+            {
+                let combo = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                let label = match &option.default {
+                    ConfigValue::Text(label) => label.as_str(),
+                    _ => "New profile",
+                };
+                let new = create(
+                    w!("BUTTON"),
+                    label,
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    new,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (combo, Some(new), Vec::new())
+            }
+            // The name of that profile: an edit that renames it.
+            _ if option.key == settings_model::PROFILE_NAME => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let delete = create(
+                    w!("BUTTON"),
+                    "Delete\u{2026}",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    delete,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (edit, Some(delete), Vec::new())
+            }
+            // A field of a profile has a third state: not set.
             OptionKind::Bool => (
                 create(
                     w!("BUTTON"),
                     "",
-                    tab | BS_AUTOCHECKBOX as u32,
+                    tab | if settings_model::is_profile_field(&option) {
+                        BS_AUTO3STATE
+                    } else {
+                        BS_AUTOCHECKBOX
+                    } as u32,
                     WINDOW_EX_STYLE(0),
                     id + 2,
                 )?,
@@ -1371,10 +2928,44 @@ fn make_row(
                     id + 2,
                 )?;
                 let schemes = kukka_core::config::color_schemes(themes_dir().as_deref());
-                for s in &schemes {
-                    add_combo_item(combo, &s.title);
+                let entries = settings_model::scheme_entries(&option, &schemes);
+                for (_, label) in &entries {
+                    add_combo_item(combo, label);
                 }
-                (combo, None, schemes.into_iter().map(|s| s.name).collect())
+                (
+                    combo,
+                    None,
+                    entries.into_iter().map(|(name, _)| name).collect(),
+                )
+            }
+            // The entries come from the loaded config: `set_control_value` fills them.
+            OptionKind::Profile => {
+                let combo = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 2,
+                )?;
+                // A field of a trigger only chooses; the Profiles page is a click away.
+                if settings_model::entry_empty_label(&option).is_some() {
+                    (combo, None, Vec::new())
+                } else {
+                    let open = create(
+                        w!("BUTTON"),
+                        "Manage profiles",
+                        tab | BS_PUSHBUTTON as u32,
+                        WINDOW_EX_STYLE(0),
+                        id + 3,
+                    )?;
+                    SendMessageW(
+                        open,
+                        WM_SETFONT,
+                        Some(WPARAM(body.0 as usize)),
+                        Some(LPARAM(0)),
+                    );
+                    (combo, Some(open), Vec::new())
+                }
             }
             OptionKind::FontFamily => {
                 let combo = create(
@@ -1412,6 +3003,28 @@ fn make_row(
                 );
                 (edit, Some(updown), Vec::new())
             }
+            // The number, and its unit: "%" or rows (columns).
+            OptionKind::PercentOrCount { .. } => {
+                let number = edit_style | ES_NUMBER as u32;
+                let edit = create(w!("EDIT"), "", number, WS_EX_CLIENTEDGE, id + 2)?;
+                let units = create(
+                    w!("COMBOBOX"),
+                    "",
+                    tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    units,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                for unit in settings_model::extent_units(&option) {
+                    add_combo_item(units, unit);
+                }
+                (edit, Some(units), Vec::new())
+            }
             OptionKind::Color => {
                 let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
                 let swatch = create(
@@ -1423,10 +3036,26 @@ fn make_row(
                 )?;
                 (edit, Some(swatch), Vec::new())
             }
-            OptionKind::ColorList | OptionKind::Table => (
+            // One `NAME=value` on each line.
+            OptionKind::Environment => (
+                create(
+                    w!("EDIT"),
+                    "",
+                    tab | ES_MULTILINE as u32
+                        | ES_AUTOVSCROLL as u32
+                        | ES_WANTRETURN as u32
+                        | WS_VSCROLL.0,
+                    WS_EX_CLIENTEDGE,
+                    id + 2,
+                )?,
+                None,
+                Vec::new(),
+            ),
+            // `Settings::build_rows` makes it a recorder.
+            OptionKind::Shortcut => (
                 create(
                     w!("BUTTON"),
-                    "Edit in config file",
+                    "",
                     tab | BS_PUSHBUTTON as u32,
                     WINDOW_EX_STYLE(0),
                     id + 2,
@@ -1434,6 +3063,24 @@ fn make_row(
                 None,
                 Vec::new(),
             ),
+            // The command, and a button with the choices (`Settings::choose_editor`).
+            _ if option.key == settings_model::EDITOR => {
+                let edit = create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?;
+                let button = create(
+                    w!("BUTTON"),
+                    "",
+                    tab | BS_PUSHBUTTON as u32,
+                    WINDOW_EX_STYLE(0),
+                    id + 3,
+                )?;
+                SendMessageW(
+                    button,
+                    WM_SETFONT,
+                    Some(WPARAM(body.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+                (edit, Some(button), Vec::new())
+            }
             _ => (
                 create(w!("EDIT"), "", edit_style, WS_EX_CLIENTEDGE, id + 2)?,
                 None,
@@ -1495,7 +3142,9 @@ fn make_row(
             control,
             extra,
             schemes,
+            profiles: None,
             committed: RefCell::default(),
+            problem: Cell::new(false),
         })
     }
 }
@@ -1507,12 +3156,26 @@ fn set_control_value(row: &Row) {
     // SAFETY: setting state of our own controls.
     unsafe {
         match row.option.kind {
-            OptionKind::Bool => {
-                let state = if settings_model::bool_value(&row.option) {
-                    1
-                } else {
-                    0
+            _ if row.option.key == settings_model::ENTRY_SELECT => {
+                let selected = match row.option.value {
+                    ConfigValue::Integer(i) => i as usize,
+                    _ => usize::MAX,
                 };
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(selected)), None);
+                let _ = EnableWindow(control, !row.schemes.is_empty());
+            }
+            _ if row.option.key == settings_model::PROFILE_SELECT => {
+                let name = row.option.value.as_str();
+                let index = row
+                    .schemes
+                    .iter()
+                    .position(|s| Some(s.as_str()) == name)
+                    .unwrap_or(usize::MAX);
+                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
+                let _ = EnableWindow(control, !row.schemes.is_empty());
+            }
+            OptionKind::Bool => {
+                let state = settings_model::switch_state(&row.option);
                 SendMessageW(control, BM_SETCHECK, Some(WPARAM(state)), None);
             }
             OptionKind::Choice(_) => {
@@ -1520,18 +3183,73 @@ fn set_control_value(row: &Row) {
                 SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
             }
             OptionKind::ColorScheme => {
-                let name = match &row.option.value {
-                    ConfigValue::Unset => row.option.default.as_str().map(str::to_owned),
-                    value => value.as_str().map(str::to_owned),
-                };
-                let index = name
-                    .and_then(|n| row.schemes.iter().position(|s| *s == n))
+                let name = settings_model::scheme_selection(&row.option);
+                let index = row
+                    .schemes
+                    .iter()
+                    .position(|s| *s == name)
                     .unwrap_or(usize::MAX);
                 SendMessageW(control, CB_SETCURSEL, Some(WPARAM(index)), None);
             }
-            OptionKind::ColorList | OptionKind::Table => {}
+            OptionKind::Profile => {
+                let help = wide(&settings_model::help_text(
+                    &row.option,
+                    row.profiles.as_ref(),
+                ));
+                let _ = SetWindowTextW(row.help, pcwstr(&help));
+                SendMessageW(control, CB_RESETCONTENT, None, None);
+                if let Some(profiles) = &row.profiles {
+                    let mut labels = profiles.labels();
+                    if let (Some(empty), Some(first)) = (
+                        settings_model::entry_empty_label(&row.option),
+                        labels.first_mut(),
+                    ) {
+                        *first = empty.to_owned();
+                    }
+                    for label in labels {
+                        add_combo_item(control, &label);
+                    }
+                    let index = WPARAM(profiles.selected);
+                    SendMessageW(control, CB_SETCURSEL, Some(index), None);
+                }
+            }
+            OptionKind::Environment => {
+                let text = settings_model::env_text(&row.option.value);
+                let w = wide(&text);
+                *row.committed.borrow_mut() = text;
+                let _ = SetWindowTextW(control, pcwstr(&w));
+            }
+            OptionKind::PercentOrCount { .. } => {
+                let (number, unit) = settings_model::extent_shown(&row.option);
+                if let Some(units) = row.extra {
+                    SendMessageW(units, CB_SETCURSEL, Some(WPARAM(unit)), None);
+                }
+                // The default follows other options (the position of the hotkey window).
+                let cue = wide(&settings_model::default_hint(&row.option));
+                SendMessageW(
+                    control,
+                    EM_SETCUEBANNER,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(cue.as_ptr() as isize)),
+                );
+                *row.committed.borrow_mut() = settings_model::extent_text(&number, unit);
+                let number = wide(&number);
+                let _ = SetWindowTextW(control, pcwstr(&number));
+            }
+            OptionKind::Shortcut => {
+                let text = wide(&settings_model::shortcut_label(&row.option));
+                let _ = SetWindowTextW(control, pcwstr(&text));
+            }
             _ => {
                 let text = settings_model::value_text(&row.option.value);
+                if row.option.key == settings_model::EDITOR
+                    && let Some(button) = row.extra
+                {
+                    let choices = settings_model::installed_editors();
+                    let label = settings_model::editor_label(&text, &choices);
+                    let label = wide(&format!("{label} \u{25BE}"));
+                    let _ = SetWindowTextW(button, pcwstr(&label));
+                }
                 let w = wide(&text);
                 *row.committed.borrow_mut() = text;
                 let _ = SetWindowTextW(control, pcwstr(&w));
@@ -1652,6 +3370,29 @@ fn themes_dir() -> Option<std::path::PathBuf> {
     kukka_core::Config::default_path().map(|p| kukka_core::Config::themes_dir(&p))
 }
 
+/// Asks for the program of the editor with the system's Open dialog. `None` when the user
+/// cancels.
+fn ask_program_path(owner: HWND) -> windows::core::Result<Option<std::path::PathBuf>> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+    let title = wide("Choose the Editor Program");
+    // SAFETY: the shell's Open dialog, modal on our UI thread; the returned path string is
+    // freed with CoTaskMemFree.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetTitle(pcwstr(&title))?;
+        if dialog.Show(Some(owner)).is_err() {
+            // Cancelled (ERROR_CANCELLED) or the dialog could not open.
+            return Ok(None);
+        }
+        let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let result = path.to_string().ok().map(std::path::PathBuf::from);
+        CoTaskMemFree(Some(path.0 as *const _));
+        Ok(result)
+    }
+}
+
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: GWLP_USERDATA holds the Rc<Settings> handed to CreateWindowExW, installed in
     // WM_NCCREATE and released once in WM_NCDESTROY.
@@ -1677,6 +3418,24 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         settings
             .handle_main(msg, wp, lp)
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+    }
+}
+
+/// A shortcut button: its keys go to the recorder while it records.
+unsafe extern "system" fn recorder_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    settings: usize,
+) -> LRESULT {
+    // SAFETY: `settings` is the borrowed pointer to the Settings that owns the button's page
+    // (as in `page_proc`); the button is destroyed before the Settings.
+    unsafe {
+        (*(settings as *const Settings))
+            .recorder_message(hwnd, msg, wp, lp)
+            .unwrap_or_else(|| DefSubclassProc(hwnd, msg, wp, lp))
     }
 }
 

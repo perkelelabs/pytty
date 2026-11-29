@@ -22,9 +22,10 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     && fc-cache -f
 
 # Zig 0.16.0 for libghostty-vt.
+ENV KUKKA_UA="kukka-dev (https://github.com/matti/kukka)"
 ARG ZIG_VERSION=0.16.0
 RUN arch="$(uname -m)" \
-    && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
+    && curl -fsSL -A "$KUKKA_UA" "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
        | tar -xJ -C /opt \
     && ln -s "/opt/zig-${arch}-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig \
     && zig version
@@ -33,7 +34,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     CARGO_TARGET_DIR=/target \
     PATH=/usr/local/cargo/bin:$PATH
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+RUN curl -fsSL -A "$KUKKA_UA" https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
         --component clippy,rustfmt \
     && rustc --version
 

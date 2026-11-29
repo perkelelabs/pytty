@@ -10,11 +10,14 @@
 //! the workspace directly.
 
 mod broadcast;
+mod command_check;
+mod ended;
 mod processes;
 mod restore;
 mod tmux;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +30,9 @@ use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
-    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigValue,
-    ConfigWatcher, PaneContext, PaneTitleBars, TabOrder,
+    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
+    ConfigValue, ConfigWatcher, EntryKind, PaneContext, PaneTitleBars, ProblemFix, ProfileRule,
+    TabOrder,
 };
 use crate::layout::{
     LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
@@ -36,6 +40,7 @@ use crate::layout::{
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
 
 /// What a notification is about.
@@ -100,15 +105,22 @@ pub enum WorkspaceEvent {
         points: f32,
     },
     ToggleFullscreen(WindowId),
-    /// Open the config file in the user's editor (it exists; a template was written if not).
+    /// Open the config file with the system's handler (it exists; a template was written if
+    /// not). With `links.editor` set, the pane's [`Event::OpenFile`] comes instead.
     OpenConfig(PathBuf),
     /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
-    /// their line and column. Clear a config problem banner when this has none.
+    /// their line and column: first the entries that kukka skipped (unknown keys, values of
+    /// the wrong type or out of range; their defaults apply), then the others. Clear a
+    /// config problem banner when this has none. Also sent without a reload when the
+    /// warnings change: the check of the programs of `terminal.command` and the profiles'
+    /// commands finished, or a pane could not start its command (it runs the login shell
+    /// instead). After a `ConfigFailed`, the problem of the file stays first in `warnings`
+    /// until a load succeeds.
     ConfigReloaded {
         warnings: Vec<ConfigDiagnostic>,
     },
-    /// The config file failed to load (with the line and column of the problem); the
-    /// previous config stays in effect.
+    /// The config file failed to load: it has a TOML syntax error (with its line and
+    /// column) or cannot be read. The previous config stays in effect.
     ConfigFailed(ConfigDiagnostic),
     /// The user asked to quit.
     Quit,
@@ -118,6 +130,20 @@ pub enum WorkspaceEvent {
     PaneAppearanceChanged {
         pane: PaneId,
     },
+    /// Remove these desktop notifications from the desktop
+    /// ([`Workspace::register_notification`]): their pane came into view or closed.
+    WithdrawNotifications(Vec<NotificationId>),
+}
+
+/// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
+/// count from 1 in each process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NotificationId(u64);
+
+impl NotificationId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// How to start a new pane's program (scripting, IPC). Unset fields use the config.
@@ -222,8 +248,69 @@ pub struct ActionInfo {
     /// Bound shortcuts; render with [`KeyChord::label`] and [`KeyChord::key_name`].
     pub shortcuts: Vec<KeyChord>,
     pub enabled: bool,
+    /// Why `enabled` is false; `None` when it is true.
+    pub unavailable: Option<Unavailable>,
     /// For toggles (zoom) and radio items (the selected tab).
     pub checked: bool,
+}
+
+/// Why an action cannot run now. `to_string` tells the user what it needs, for example
+/// "Needs two or more panes".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// Copy: nothing is selected.
+    NoSelection,
+    /// Find Next and Find Previous: no search is active.
+    NoSearch,
+    /// Open Link: no link under the pointer, and the selection is no link.
+    NoLink,
+    /// The tab has one pane.
+    OnePane,
+    /// The tab has no pane next to the focused one in this direction.
+    NoPaneTowards(Direction),
+    /// The window has one tab.
+    OneTab,
+    /// Select Tab n: the window has fewer than n tabs.
+    FewerTabs(u8),
+    /// kukka runs without a configuration file.
+    NoConfigFile,
+    /// No settings of another terminal to import.
+    NothingToImport,
+    /// No pane of the window broadcasts its input.
+    NoBroadcast,
+    /// Zoom: the pane is pinned, so it shows next to every tab.
+    PinnedPane,
+    /// Pin Pane: tmux lays out its own panes.
+    TmuxPane,
+    /// The pane has no terminal, or the action never runs (`unbind`).
+    NotNow,
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::NoSelection => "Needs a selection",
+            Self::NoSearch => "Needs an active search",
+            Self::NoLink => "Needs a hovered or selected link",
+            Self::OnePane => "Needs two or more panes",
+            Self::NoPaneTowards(Direction::Left) => "Needs a pane to the left",
+            Self::NoPaneTowards(Direction::Right) => "Needs a pane to the right",
+            Self::NoPaneTowards(Direction::Up) => "Needs a pane above",
+            Self::NoPaneTowards(Direction::Down) => "Needs a pane below",
+            Self::OneTab => "Needs two or more tabs",
+            Self::FewerTabs(n) => return write!(f, "Needs {n} or more tabs"),
+            Self::NoConfigFile => "Needs a configuration file",
+            // As `import_available` decides.
+            Self::NothingToImport if cfg!(target_os = "macos") => "Needs iTerm2 settings",
+            Self::NothingToImport if cfg!(windows) => "Needs Windows Terminal settings",
+            Self::NothingToImport => "Not available on this system",
+            Self::NoBroadcast => "Needs an active broadcast",
+            Self::PinnedPane => "Not for a pinned pane",
+            Self::TmuxPane => "Not for a tmux pane",
+            Self::NotNow => "Not available now",
+        };
+        f.write_str(text)
+    }
 }
 
 struct Pane {
@@ -234,8 +321,12 @@ struct Pane {
     profile: Option<String>,
     /// Set by scripting; wins over the profile's badge.
     badge: Option<String>,
+    /// Set by `toggle_timestamps`; wins over [`Config::timestamps`].
+    timestamps: Option<bool>,
     /// The tmux pane it shows, for panes of a tmux client.
     tmux: Option<tmux::TmuxPane>,
+    /// How its program started; `None` for a tmux pane, which has no program here.
+    start: Option<ended::Start>,
 }
 
 struct Window {
@@ -246,8 +337,25 @@ struct Window {
     focused: bool,
     /// Where the frontend last put it, for restoring.
     frame: Option<WindowFrame>,
+    state: WindowState,
     /// Panes that type together ([`Workspace::set_broadcast`]).
     broadcast: Option<Broadcast>,
+}
+
+impl Window {
+    /// A new window, not focused, at the place and in the state the frontend gives it.
+    fn new(id: WindowId, layout: WindowLayout, font_size: f32) -> Self {
+        Self {
+            tab_dragging: false,
+            id,
+            layout,
+            font_size,
+            focused: false,
+            frame: None,
+            state: WindowState::Normal,
+            broadcast: None,
+        }
+    }
 }
 
 /// A window's position and size in the frontend's units (points), saved with the session.
@@ -257,6 +365,18 @@ pub struct WindowFrame {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// How a window is shown, saved with the session. Maximized and full screen are states, not
+/// sizes: the [`WindowFrame`] keeps the normal size, which the window gets back when it
+/// leaves the state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowState {
+    #[default]
+    Normal,
+    Maximized,
+    Fullscreen,
 }
 
 /// How far one `resize_pane` step moves a divider, as a share of the split.
@@ -271,6 +391,10 @@ pub struct Workspace {
     platform: Platform,
     bindings: KeyBindings,
     windows: Vec<Window>,
+    /// The frontend's hotkey window ([`Workspace::set_hotkey_window`]), never saved.
+    hotkey_window: Option<WindowId>,
+    /// The last saved window, as the user closed it ([`Workspace::save_session`]).
+    closed_window: Option<restore::ClosedWindow>,
     panes: HashMap<PaneId, Pane>,
     /// Keys whose press ran a shortcut; their releases are swallowed too.
     consumed_keys: HashSet<KeyCode>,
@@ -291,19 +415,32 @@ pub struct Workspace {
     startup_finished: bool,
     close_requests: Vec<(CloseRequestId, CloseRequest)>,
     next_close_request: u64,
+    /// The desktop notifications of each pane that are still on the desktop.
+    notifications: HashMap<PaneId, Vec<NotificationId>>,
+    next_notification: u64,
     /// tmux clients in control mode (`tmux -CC`).
     tmux: Vec<tmux::TmuxClient>,
     /// Every pane of every window types together ([`Workspace::set_broadcast_all`]).
     broadcast_all: bool,
     /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
     broadcast_source: Option<PaneId>,
+    command_problems: command_check::CommandProblems,
+    /// Why the last load of the config file failed, until a load succeeds: the first line
+    /// of the config warnings.
+    config_failure: Option<ConfigDiagnostic>,
+    /// Why the config file is not watched (no hot reload): the last line of the config
+    /// warnings.
+    watch_failure: Option<ConfigDiagnostic>,
+    /// A program that ends sooner than this after its start ended at once
+    /// ([`ended::QUICK_EXIT`]; tests change it).
+    quick_exit: std::time::Duration,
     /// The daemon that programs outlive the app in (`[restore] processes`).
     processes: processes::Processes,
 }
 
 /// How a new pane's terminal starts.
 #[derive(Clone, Copy)]
-enum Start<'a> {
+enum PaneStart<'a> {
     /// A new program on an empty terminal.
     Fresh,
     /// A new program below the contents of a snapshot (restoring).
@@ -313,19 +450,28 @@ enum Start<'a> {
     Attach(kukka_pty::SessionId, PaneId),
 }
 
+impl<'a> PaneStart<'a> {
+    /// A new program, below `contents` when there are any.
+    fn below(contents: Option<&'a [u8]>) -> Self {
+        contents.map_or(Self::Fresh, Self::Below)
+    }
+}
+
 impl Workspace {
     /// A workspace with `config` and no config file. Returns config warnings.
     pub fn new(config: Config, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
         let platform = Platform::current();
         let bindings = config.keybindings(platform).0;
         let warnings = config.diagnostics(platform);
-        let workspace = Self {
+        let mut workspace = Self {
             config,
             config_file: None,
             appearance: Appearance::Dark,
             platform,
             bindings,
             windows: Vec::new(),
+            hotkey_window: None,
+            closed_window: None,
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
             hovered: None,
@@ -340,32 +486,41 @@ impl Workspace {
             startup_finished: false,
             close_requests: Vec::new(),
             next_close_request: 0,
+            notifications: HashMap::new(),
+            next_notification: 0,
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
             processes: processes::Processes::default(),
+            command_problems: Default::default(),
+            config_failure: None,
+            watch_failure: None,
+            quick_exit: ended::QUICK_EXIT,
         };
+        workspace.set_reported_warnings(&warnings);
+        workspace.check_commands();
         (workspace, warnings)
     }
 
     /// Load the config file (at `path`, or the platform location) and reload it whenever
-    /// it changes. A broken file falls back to the defaults; problems are returned.
+    /// it changes. The entries that kukka cannot use are skipped; a file with a syntax error
+    /// falls back to the defaults. Problems are returned.
     pub fn load(path: Option<PathBuf>, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
         let file = path
             .map(ConfigFile::new)
             .or_else(ConfigFile::at_default_path);
-        let mut diagnostics = Vec::new();
+        let mut failure = None;
         let config = file
             .as_ref()
             .map(ConfigFile::load)
             .transpose()
             .unwrap_or_else(|err| {
-                diagnostics.push(err.diagnostic());
+                failure = Some(err.diagnostic());
                 None
             })
             .unwrap_or_default();
-        let (mut workspace, warnings) = Self::new(config, notifier);
-        diagnostics.extend(warnings);
+        let (mut workspace, _) = Self::new(config, notifier);
+        workspace.config_failure = failure;
         if let Some(file) = file {
             let reloaded = workspace.reloaded.clone();
             let notifier = workspace.notifier.clone();
@@ -378,12 +533,16 @@ impl Workspace {
             });
             match watcher {
                 Ok(watcher) => workspace._watcher = Some(watcher),
-                Err(err) => diagnostics.push(ConfigDiagnostic::new(format!(
-                    "config hot reload is off: {err}"
-                ))),
+                Err(err) => {
+                    workspace.watch_failure = Some(ConfigDiagnostic::new(format!(
+                        "config hot reload is off: {err}"
+                    )))
+                }
             }
             workspace.config_file = Some(file);
         }
+        let diagnostics = workspace.config_warnings();
+        workspace.set_reported_warnings(&diagnostics);
         (workspace, diagnostics)
     }
 
@@ -409,6 +568,252 @@ impl Workspace {
         Ok(())
     }
 
+    /// The config problems for the banner of each terminal window and for the problem list of
+    /// the settings window, with what the user can do about each: the warnings of the last
+    /// `ConfigReloaded` ([`Workspace::config_warnings_shown`]). While the file has a syntax
+    /// error (after a `ConfigFailed`), only that problem: kukka reads none of the file, and
+    /// the other warnings are of an older text. [`ProblemBanner::of`] gives the banner.
+    ///
+    /// [`ProblemBanner::of`]: crate::config::ProblemBanner::of
+    pub fn config_problems(&self) -> Vec<ConfigProblem> {
+        if let Some(failure) = &self.config_failure {
+            return vec![ConfigProblem {
+                diagnostic: failure.clone(),
+                fix: None,
+                option: None,
+            }];
+        }
+        self.config_warnings_shown()
+            .iter()
+            .map(|warning| self.config.problem(warning))
+            .collect()
+    }
+
+    /// Apply `fix` (of one of [`Workspace::config_problems`]) to the config file and apply
+    /// the file (`ConfigReloaded` follows: the banner of every window and the problem list
+    /// update). Only when the file as it is now still has that faulty entry at that place
+    /// (another program or window can have changed it): else [`ConfigError::Changed`], the
+    /// file stays as it is and kukka reads it again.
+    pub fn fix_config_problem(&mut self, fix: &ProblemFix) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        match file.fix(fix) {
+            Ok(config) => {
+                self.apply_config(Ok(config));
+                Ok(())
+            }
+            Err(ConfigError::Changed) => {
+                self.reload_config();
+                Err(ConfigError::Changed)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Open a new tab after `target` (`Action::NewTab`) or a new window (`Action::NewWindow`)
+    /// whose session uses profile `profile`: the profiles of the command palette and the
+    /// menus "New Tab with Profile" and "New Window with Profile". Without `target` both open
+    /// a window. `Ok(false)` for a profile that the config does not have (a menu from before
+    /// a rename or a delete) and for other actions.
+    pub fn open_with_profile(
+        &mut self,
+        action: Action,
+        target: Option<PaneId>,
+        profile: &str,
+    ) -> Result<bool> {
+        if !self.config.profiles.contains_key(profile)
+            || !matches!(action, Action::NewTab | Action::NewWindow)
+        {
+            return Ok(false);
+        }
+        let spawn = SpawnOptions {
+            profile: Some(profile.to_owned()),
+            ..SpawnOptions::default()
+        };
+        match target {
+            Some(pane) => self.perform_with(action, pane, &spawn),
+            None => {
+                self.open_window_with(None, &spawn)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Add an empty profile to the config file and apply it, like
+    /// [`Workspace::set_config`]. See [`ConfigFile::create_profile`]; the fields of a profile
+    /// are options (`Config::profile_options`), set with `set_config`.
+    pub fn create_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.create_profile(name), None, None)
+    }
+
+    /// Add a copy of profile `source` called `name` ([`ConfigFile::duplicate_profile`]).
+    pub fn duplicate_profile(
+        &mut self,
+        source: &str,
+        name: &str,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.duplicate_profile(source, name), None, None)
+    }
+
+    /// Rename profile `old` in the config file and where it names the profile
+    /// ([`ConfigFile::rename_profile`]); the open panes of the profile keep it.
+    pub fn rename_profile(&mut self, old: &str, new: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.rename_profile(old, new), Some(old), Some(new))
+    }
+
+    /// Delete profile `name` and the references to it ([`ConfigFile::delete_profile`]);
+    /// its open panes use the default profile.
+    pub fn delete_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.delete_profile(name), Some(name), None)
+    }
+
+    /// Replace the `when` rules of profile `name` ([`ConfigFile::set_profile_rules`]).
+    pub fn set_profile_rules(
+        &mut self,
+        name: &str,
+        rules: &[ProfileRule],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.set_profile_rules(name, rules), None, None)
+    }
+
+    /// Add a trigger or a link rule at the end of its list in the config file and apply it
+    /// ([`ConfigFile::add_entry`]); the values must have no problem
+    /// ([`Config::check_entry`]).
+    pub fn add_entry(
+        &mut self,
+        kind: EntryKind,
+        values: &[Option<String>],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.add_entry(kind, values), None, None)
+    }
+
+    /// Replace entry `index` of [`Config::entries`] ([`ConfigFile::set_entry`]).
+    pub fn set_entry(
+        &mut self,
+        kind: EntryKind,
+        index: usize,
+        values: &[Option<String>],
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.set_entry(kind, index, values), None, None)
+    }
+
+    /// Remove entry `index` ([`ConfigFile::delete_entry`]).
+    pub fn delete_entry(
+        &mut self,
+        kind: EntryKind,
+        index: usize,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.delete_entry(kind, index), None, None)
+    }
+
+    /// Move entry `from` to the index `to` ([`ConfigFile::move_entry`]).
+    pub fn move_entry(
+        &mut self,
+        kind: EntryKind,
+        from: usize,
+        to: usize,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.move_entry(kind, from, to), None, None)
+    }
+
+    /// Edit the profiles of the config file, give the open panes of profile `old` the
+    /// profile `new` (`None`: the default profile), then apply the new config.
+    fn edit_profiles(
+        &mut self,
+        edit: impl FnOnce(&ConfigFile) -> std::result::Result<Config, ConfigError>,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = edit(file)?;
+        if let Some(old) = old {
+            for pane in self.panes.values_mut() {
+                if pane.profile.as_deref() == Some(old) {
+                    pane.profile = new.map(str::to_owned);
+                }
+            }
+        }
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// Every action with its shortcuts in effect and its platform defaults, for a shortcut
+    /// editor.
+    pub fn shortcuts(&self) -> Vec<ShortcutInfo> {
+        self.config.shortcuts(self.platform)
+    }
+
+    /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.
+    pub fn shortcut_owner(&self, chord: &KeyChord) -> Option<Action> {
+        self.bindings.action_for(chord)
+    }
+
+    /// Replace the shortcut that `action` shows (the first of its chords) with `chord`
+    /// (`None`: remove it) in the config file's `[keybindings]`, and apply it now like
+    /// [`Workspace::set_config`]. The other chords of the action stay; another action that
+    /// has `chord` loses only that chord. See [`shortcuts::set_shortcut_edits`].
+    pub fn set_shortcut(
+        &mut self,
+        action: Action,
+        chord: Option<KeyChord>,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::set_shortcut_edits(&self.config, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Give `action` one more shortcut, `chord`, and apply it like
+    /// [`Workspace::set_config`]. See [`shortcuts::add_shortcut_edits`]: the added shortcut
+    /// is the one that menus show.
+    pub fn add_shortcut(
+        &mut self,
+        action: Action,
+        chord: KeyChord,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::add_shortcut_edits(&self.config, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Take shortcut `chord` away from `action`, and keep its other shortcuts. See
+    /// [`shortcuts::remove_shortcut_edits`].
+    pub fn remove_shortcut(
+        &mut self,
+        action: Action,
+        chord: KeyChord,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::remove_shortcut_edits(&self.config, self.platform, action, chord);
+        self.write_keybindings(&edits)
+    }
+
+    /// Give `action` its default shortcuts again: its entries in `[keybindings]` go.
+    pub fn revert_shortcut(&mut self, action: Action) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::revert_shortcut_edits(&self.config, self.platform, action);
+        self.write_keybindings(&edits)
+    }
+
+    fn write_keybindings(
+        &mut self,
+        edits: &[shortcuts::KeybindingEdit],
+    ) -> std::result::Result<(), ConfigError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = file.set_keybindings(edits)?;
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// Load the config file again and apply it (`ConfigReloaded` or `ConfigFailed`
+    /// follows). Also reads the colour schemes it names again: the watcher sees only the
+    /// file itself, so call this after changing a scheme file. `false` without a file.
+    pub fn reload_config(&mut self) -> bool {
+        let Some(file) = &self.config_file else {
+            return false;
+        };
+        let result = file.load();
+        self.apply_config(result);
+        true
+    }
+
     /// The renderer font for a window at its current size: pass it to
     /// `Renderer::new` / `Renderer::set_font`.
     pub fn font_config(&self, window: WindowId) -> kukka_text::FontConfig {
@@ -427,6 +832,17 @@ impl Workspace {
             .map_or(self.config.font.size, |w| w.font_size);
         self.config
             .profile_font_config(self.pane_profile(pane), points)
+    }
+
+    /// The renderer font of the hotkey window `window` (`None`: before it exists): the font
+    /// of `hotkey.profile` at the window's zoom. Its cells turn the rows and columns of
+    /// `hotkey.height` and `hotkey.width` into pixels (`hotkey_frame::hotkey_lengths`).
+    pub fn hotkey_font_config(&self, window: Option<WindowId>) -> kukka_text::FontConfig {
+        let points = window
+            .and_then(|w| self.window(w))
+            .map_or(self.config.font.size, |w| w.font_size);
+        self.config
+            .profile_font_config(self.config.hotkey.profile.as_deref(), points)
     }
 
     /// The profile in effect for a pane: one applied by a `when` rule, else the one it was
@@ -485,6 +901,16 @@ impl Workspace {
         session.set_badge(text);
     }
 
+    /// Show or hide a pane's timestamps: as toggled there, else as its profile says.
+    fn refresh_timestamps(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            let on = state
+                .timestamps
+                .unwrap_or_else(|| self.config.timestamps(self.pane_profile(pane)));
+            state.session.set_timestamps(on);
+        }
+    }
+
     /// Focus a pane (selecting its tab) and bring its window to the front
     /// ([`WorkspaceEvent::ActivateWindow`]).
     pub fn activate_pane(&mut self, pane: PaneId) -> bool {
@@ -494,6 +920,40 @@ impl Workspace {
         self.focus_pane(pane);
         self.push(WorkspaceEvent::ActivateWindow(window));
         true
+    }
+
+    /// Whether the user looks at `pane`: its window has the keyboard focus, its tab is
+    /// selected and it is the focused pane of the tab. A notification of a pane in view
+    /// needs no desktop notification.
+    pub fn pane_in_view(&self, pane: PaneId) -> bool {
+        self.window_of(pane)
+            .is_some_and(|window| self.keyboard_focus(&[window]).contains(&pane))
+    }
+
+    /// The frontend shows a desktop notification about `pane`: the id to show it with. A
+    /// [`WorkspaceEvent::WithdrawNotifications`] names it again when the pane comes into
+    /// view or closes, and [`Workspace::take_notifications`] at quit (ADR 0002). `None`
+    /// when the pane is gone: show nothing then.
+    pub fn register_notification(&mut self, pane: PaneId) -> Option<NotificationId> {
+        if !self.panes.contains_key(&pane) {
+            return None;
+        }
+        self.next_notification += 1;
+        let id = NotificationId(self.next_notification);
+        self.notifications.entry(pane).or_default().push(id);
+        Some(id)
+    }
+
+    /// kukka quits: the desktop notifications of all panes, for the frontend to remove
+    /// before it ends. The core forgets them.
+    pub fn take_notifications(&mut self) -> Vec<NotificationId> {
+        let mut ids: Vec<NotificationId> = self
+            .notifications
+            .drain()
+            .flat_map(|(_, ids)| ids)
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// The window with keyboard focus, if any.
@@ -536,6 +996,18 @@ impl Workspace {
         self.open_window_with(size, &SpawnOptions::default())
     }
 
+    /// Opens the hotkey window and marks it ([`Workspace::set_hotkey_window`]): its session
+    /// uses `hotkey.profile`, and so do its later tabs and splits.
+    pub fn open_hotkey_window(&mut self) -> Result<WindowId> {
+        let spawn = SpawnOptions {
+            profile: self.config.hotkey.profile.clone(),
+            ..SpawnOptions::default()
+        };
+        let window = self.open_window_with(None, &spawn)?;
+        self.set_hotkey_window(window);
+        Ok(window)
+    }
+
     /// [`Workspace::open_window`] with a directory, command or profile for its session.
     pub fn open_window_with(
         &mut self,
@@ -547,13 +1019,8 @@ impl Workspace {
         let window = WindowId::new();
         let pane = self.spawn_pane(window, size, None, spawn)?;
         self.windows.push(Window {
-            tab_dragging: false,
-            id: window,
-            layout: WindowLayout::new(pane),
-            font_size: self.config.font.size,
             focused: true,
-            frame: None,
-            broadcast: None,
+            ..Window::new(window, WindowLayout::new(pane), self.config.font.size)
         });
         self.sync_broadcast(window);
         // A new window is taken to be the key one until the frontend says otherwise.
@@ -573,6 +1040,19 @@ impl Workspace {
     /// Where a window was: after [`Workspace::restore_session`], where to put it.
     pub fn window_frame(&self, window: WindowId) -> Option<WindowFrame> {
         self.window(window)?.frame
+    }
+
+    /// Remember how a window is shown (call when it is maximized, made full screen or
+    /// shown normally again); saved with the session. Its frame keeps the normal size.
+    pub fn set_window_state(&mut self, window: WindowId, state: WindowState) {
+        if let Some(w) = self.window_mut(window) {
+            w.state = state;
+        }
+    }
+
+    /// How a window was shown: after [`Workspace::restore_session`], how to show it.
+    pub fn window_state(&self, window: WindowId) -> WindowState {
+        self.window(window).map_or(WindowState::Normal, |w| w.state)
     }
 
     pub fn windows(&self) -> Vec<WindowId> {
@@ -739,15 +1219,20 @@ impl Workspace {
         w.focused = focused;
         if let Some(pane) = self.focused_pane(window) {
             self.with_session(pane, |s| s.focus(focused));
+            if focused {
+                self.withdraw_notifications(pane);
+            }
         }
     }
 
-    /// Close a window and hang up all its panes.
+    /// Close a window and hang up all its panes. The last window saved with the session
+    /// is kept for [`Workspace::save_session`] (not on macOS).
     pub fn close_window(&mut self, window: WindowId) {
         self.detach_tmux_in(window);
         let Some(index) = self.windows.iter().position(|w| w.id == window) else {
             return;
         };
+        self.keep_if_last(window);
         let w = self.windows.remove(index);
         for pane in w.layout.panes() {
             self.drop_pane(pane);
@@ -882,13 +1367,8 @@ impl Workspace {
             None => {
                 let id = WindowId::new();
                 self.windows.push(Window {
-                    tab_dragging: false,
-                    id,
-                    layout: WindowLayout::from_tab(moved),
-                    font_size,
                     focused: true,
-                    frame: None,
-                    broadcast: None,
+                    ..Window::new(id, WindowLayout::from_tab(moved), font_size)
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
                 id
@@ -953,6 +1433,10 @@ impl Workspace {
         });
         if self.window(window).is_some_and(|w| w.layout.is_empty()) {
             self.windows.retain(|w| w.id != window);
+            // Ended with its last pane: neither it nor a window closed before comes back.
+            if self.hotkey_window != Some(window) {
+                self.closed_window = None;
+            }
             self.push(WorkspaceEvent::WindowClosed(window));
         }
     }
@@ -974,6 +1458,10 @@ impl Workspace {
         if let Some(action) = self.lookup_key(event) {
             self.consumed_keys.insert(event.code);
             self.perform(action, pane)?;
+            return Ok(true);
+        }
+        if self.ended_pane_key(pane, event) {
+            self.consumed_keys.insert(event.code);
             return Ok(true);
         }
         let Some(session) = self.session(pane) else {
@@ -1076,6 +1564,33 @@ impl Workspace {
             }
         }
         Ok(outcome)
+    }
+
+    /// The text to type for files dropped on `pane`, quoted for the shell that reads it: on
+    /// Windows by the pane's foreground program (cmd, PowerShell, wsl, ssh, ...), elsewhere
+    /// for a POSIX shell. When `confirm` is set, show the text and ask before
+    /// [`Workspace::paste_unchecked`]; otherwise [`Workspace::paste`] it.
+    pub fn dropped_paths<'a>(
+        &self,
+        pane: PaneId,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> crate::shell_quote::DroppedPaths {
+        use crate::shell_quote::Shell;
+        let shell = if cfg!(windows) {
+            // ConPTY consoles have no foreground group, so this is a guess that only picks
+            // the quoting; the confirmation does not depend on it.
+            self.session(pane).map_or(Shell::Unknown, |s| {
+                let foreground = s.foreground_process();
+                let all = s.descendants();
+                Shell::detect(
+                    foreground.as_ref().map(|p| p.name.as_str()),
+                    all.iter().map(|p| p.name.as_str()),
+                )
+            })
+        } else {
+            Shell::Posix
+        };
+        crate::shell_quote::quote_dropped(shell, cfg!(windows), paths)
     }
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
@@ -1377,18 +1892,20 @@ impl Workspace {
     }
 
     pub fn action_info(&self, action: Action, target: PaneId) -> ActionInfo {
-        let (enabled, checked) = self.action_state(action, target);
+        let (unavailable, checked) = self.action_state(action, target);
         ActionInfo {
             action,
             id: action.id(),
             title: action.title(),
             shortcuts: self.bindings.chords_for(action),
-            enabled,
+            enabled: unavailable.is_none(),
+            unavailable,
             checked,
         }
     }
 
-    fn action_state(&self, action: Action, target: PaneId) -> (bool, bool) {
+    /// Why `action` cannot run on `target` (`None`: it can), and whether it is checked.
+    fn action_state(&self, action: Action, target: PaneId) -> (Option<Unavailable>, bool) {
         let session = self.session(target);
         let window = self.window_of(target).and_then(|w| self.window(w));
         let layout = window.map(|w| &w.layout);
@@ -1398,39 +1915,67 @@ impl Workspace {
         let pinned = layout.is_some_and(|l| l.is_pinned(target));
         // Panes shown together, the pinned one included.
         let split = layout.zip(index).is_some_and(|(l, i)| l.is_split(i));
+        let need = |ok: bool, why: Unavailable| (!ok).then_some(why);
+        let has_session = need(session.is_some(), Unavailable::NotNow);
         match action {
-            Action::Copy => (session.is_some_and(Session::has_selection), false),
-            Action::FindNext | Action::FindPrevious => {
-                (session.is_some_and(Session::search_active), false)
-            }
+            Action::Copy => (
+                need(
+                    session.is_some_and(Session::has_selection),
+                    Unavailable::NoSelection,
+                ),
+                false,
+            ),
+            Action::FindNext | Action::FindPrevious => (
+                need(
+                    session.is_some_and(Session::search_active),
+                    Unavailable::NoSearch,
+                ),
+                false,
+            ),
             Action::OpenLink => (
-                session.is_some_and(|s| s.link_target(None).is_some()),
+                need(
+                    session.is_some_and(|s| s.link_target(None).is_some()),
+                    Unavailable::NoLink,
+                ),
                 false,
             ),
             Action::ToggleZoom => (
-                !pinned && tab.is_some_and(Tab::is_split),
+                if pinned {
+                    Some(Unavailable::PinnedPane)
+                } else {
+                    need(tab.is_some_and(Tab::is_split), Unavailable::OnePane)
+                },
                 tab.is_some_and(Tab::is_zoomed),
             ),
-            Action::PinPane => (self.can_pin(target), pinned),
-            Action::Split(_) => (session.is_some(), false),
-            Action::FocusPane(dir) => (
-                layout
+            Action::PinPane => (need(self.can_pin(target), Unavailable::TmuxPane), pinned),
+            Action::FocusPane(dir) => {
+                let why = if split {
+                    Unavailable::NoPaneTowards(dir)
+                } else {
+                    Unavailable::OnePane
+                };
+                let neighbor = layout
                     .zip(index)
-                    .is_some_and(|(l, i)| l.neighbor(i, dir).is_some()),
-                false,
-            ),
+                    .is_some_and(|(l, i)| l.neighbor(i, dir).is_some());
+                (need(neighbor, why), false)
+            }
             Action::FocusNextPane | Action::FocusPreviousPane | Action::ResizePane(_) => {
-                (split, false)
+                (need(split, Unavailable::OnePane), false)
             }
             Action::EqualizePanes => (
-                tab.is_some_and(Tab::is_split)
-                    || (pinned
-                        && layout
-                            .and_then(|l| l.pinned())
-                            .is_some_and(|p| p.is_split())),
+                need(
+                    tab.is_some_and(Tab::is_split)
+                        || (pinned
+                            && layout
+                                .and_then(|l| l.pinned())
+                                .is_some_and(|p| p.is_split())),
+                    Unavailable::OnePane,
+                ),
                 false,
             ),
-            Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => (tabs > 1, false),
+            Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => {
+                (need(tabs > 1, Unavailable::OneTab), false)
+            }
             Action::SelectTab(n) => {
                 let index = if n == 0 {
                     tabs.checked_sub(1)
@@ -1439,24 +1984,28 @@ impl Workspace {
                 };
                 let active = window.map(|w| w.layout.active_index());
                 (
-                    index.is_some_and(|i| i < tabs),
+                    need(index.is_some_and(|i| i < tabs), Unavailable::FewerTabs(n)),
                     index.is_some() && index == active,
                 )
             }
-            Action::OpenConfig | Action::ReloadConfig => (self.config_file.is_some(), false),
-            Action::ImportSettings => (import_available(), false),
-            Action::CopyMode => (session.is_some(), session.is_some_and(Session::copy_mode)),
-            Action::ToggleTimestamps => {
-                (session.is_some(), session.is_some_and(Session::timestamps))
-            }
+            Action::OpenConfig | Action::ReloadConfig => (
+                need(self.config_file.is_some(), Unavailable::NoConfigFile),
+                false,
+            ),
+            Action::ImportSettings => (
+                need(import_available(), Unavailable::NothingToImport),
+                false,
+            ),
+            Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
+            Action::ToggleTimestamps => (has_session, session.is_some_and(Session::timestamps)),
             Action::BroadcastAll
             | Action::BroadcastWindow
             | Action::BroadcastTab
             | Action::BroadcastPane
             | Action::BroadcastSource
             | Action::BroadcastOff => self.broadcast_action_state(action, target),
-            Action::Unbind => (false, false),
-            _ => (session.is_some(), false),
+            Action::Unbind => (Some(Unavailable::NotNow), false),
+            _ => (has_session, false),
         }
     }
 
@@ -1491,7 +2040,7 @@ impl Workspace {
         let Some(session) = self.session(target) else {
             return Ok(false);
         };
-        let size = session.size();
+        let size = session.pane_size();
         match action {
             Action::NewWindow => {
                 self.open_window_with(Some(size), spawn)?;
@@ -1584,7 +2133,13 @@ impl Workspace {
                 });
             }
             Action::SelectAll => session.select_all()?,
-            Action::ToggleTimestamps => session.set_timestamps(!session.timestamps()),
+            Action::ToggleTimestamps => {
+                let on = !session.timestamps();
+                if let Some(pane) = self.panes.get_mut(&target) {
+                    pane.timestamps = Some(on);
+                }
+                self.refresh_timestamps(target);
+            }
             Action::CopyMode => {
                 if session.copy_mode() {
                     session.exit_copy_mode();
@@ -1646,14 +2201,25 @@ impl Workspace {
                     self.push(WorkspaceEvent::ConfigFailed(err.diagnostic()));
                     return Ok(false);
                 }
-                self.push(WorkspaceEvent::OpenConfig(file.path().to_owned()));
+                let path = file.path().to_owned();
+                // The editor of clicked paths opens it too, when one is set.
+                if self.config.editor_command(&path, None, None).is_some() {
+                    self.push(WorkspaceEvent::Pane {
+                        pane: target,
+                        event: Event::OpenFile {
+                            path,
+                            line: None,
+                            column: None,
+                        },
+                    });
+                } else {
+                    self.push(WorkspaceEvent::OpenConfig(path));
+                }
             }
             Action::ReloadConfig => {
-                let Some(file) = &self.config_file else {
+                if !self.reload_config() {
                     return Ok(false);
-                };
-                let result = file.load();
-                self.apply_config(result);
+                }
             }
             Action::Preferences => self.push(WorkspaceEvent::Ui {
                 window,
@@ -1698,14 +2264,16 @@ impl Workspace {
     // ---- events -------------------------------------------------------------------
 
     /// Drain everything that happened since the last call: session events from every pane
-    /// (exited panes are closed when `close_on_exit` is set), config reloads, and the
-    /// workspace's own events. Call it on every notification.
+    /// (exited panes are closed when `close_on_exit` is set, unless the program ended right
+    /// after it started: then the pane stays), config reloads, and the workspace's own events.
+    /// Call it on every notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
         let reloaded = self.reloaded.lock().take();
         if let Some(result) = reloaded {
             self.apply_config(result);
         }
+        self.take_command_check();
         let mut exited = Vec::new();
         let mut moved = Vec::new();
         let mut badges = Vec::new();
@@ -1726,7 +2294,7 @@ impl Workspace {
                             regroup.insert(state.window);
                         }
                     }
-                    Event::ChildExited(_) => exited.push(pane),
+                    Event::ChildExited(status) => exited.push((pane, *status)),
                     // Where the pane is or what runs in it may have changed.
                     Event::Semantic(_) => {
                         self.prompt_panes.insert(pane);
@@ -1755,10 +2323,8 @@ impl Workspace {
         for pane in moved {
             self.refresh_badge(pane);
         }
-        if self.config.terminal.close_on_exit {
-            for pane in exited {
-                self.close_pane(pane);
-            }
+        for (pane, status) in exited {
+            self.program_ended(pane, status);
         }
         self.poll_tmux();
         for window in regroup {
@@ -1869,8 +2435,9 @@ impl Workspace {
             .collect()
     }
 
-    /// Tell sessions that gained or lost keyboard focus since `before`.
-    fn sync_focus(&self, before: &[PaneId], windows: &[WindowId]) {
+    /// Tell sessions that gained or lost keyboard focus since `before`. A pane that gained
+    /// it came into view: its desktop notifications go.
+    fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
         let after = self.keyboard_focus(windows);
         for pane in before.iter().filter(|p| !after.contains(p)) {
             self.with_session(*pane, |s| s.focus(false));
@@ -1878,6 +2445,15 @@ impl Workspace {
         for pane in after.iter().filter(|p| !before.contains(p)) {
             self.with_session(*pane, |s| s.focus(true));
             self.select_tmux_pane(*pane);
+            self.withdraw_notifications(*pane);
+        }
+    }
+
+    /// `pane` came into view or closed: ask the frontend to remove its desktop
+    /// notifications.
+    fn withdraw_notifications(&mut self, pane: PaneId) {
+        if let Some(ids) = self.notifications.remove(&pane) {
+            self.push(WorkspaceEvent::WithdrawNotifications(ids));
         }
     }
 
@@ -1903,7 +2479,7 @@ impl Workspace {
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
     ) -> Result<PaneId> {
-        self.spawn_pane_with(window, size, cwd_from, spawn, Start::Fresh)
+        self.spawn_pane_with(window, size, cwd_from, spawn, PaneStart::Fresh)
     }
 
     /// [`Workspace::spawn_pane`] with a say in how the terminal starts (restoring).
@@ -1913,12 +2489,22 @@ impl Workspace {
         size: GridSize,
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
-        start: Start<'_>,
+        start: PaneStart<'_>,
     ) -> Result<PaneId> {
         let pane = match start {
             // `KUKKA_PANE` in the program's environment stays true.
-            Start::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => pane,
+            PaneStart::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => {
+                pane
+            }
             _ => PaneId::new(),
+        };
+        // The tabs and splits of the hotkey window use its profile.
+        let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
+            .then(|| self.config.hotkey.profile.clone())
+            .flatten();
+        let spawn = &SpawnOptions {
+            profile: spawn.profile.clone().or(hotkey_profile),
+            ..spawn.clone()
         };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
@@ -1938,20 +2524,29 @@ impl Workspace {
             .env
             .push(("KUKKA_PANE".to_owned(), pane.get().to_string()));
         config.env.extend(self.session_env.iter().cloned());
-        self.config.prepare_shell_integration(&mut config);
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         config.daemon = self.process_daemon();
         config.daemon_tag = pane.get();
-        let session = match start {
-            Start::Fresh => Session::spawn(config, wakeup)?,
-            Start::Below(contents) => Session::spawn_restored(config, wakeup, contents)?,
-            Start::Attach(id, _) => Session::attach(config, wakeup, id)?,
+        let attach = matches!(start, PaneStart::Attach(..));
+        let session = match self.start_session(config.clone(), wakeup.clone(), start) {
+            // A command of the config that cannot start: the login shell instead, and the
+            // reason in the config problem banner.
+            Err(Error::Spawn(err))
+                if !attach && spawn.command.is_none() && !config.command.is_empty() =>
+            {
+                self.command_failed(profile, &config.command[0], &err);
+                config.command.clear();
+                self.start_session(config.clone(), wakeup, start)?
+            }
+            result => result?,
         };
         // Without keyboard focus until the layout gives it (sync_focus): a pane split off in
         // a window that is not key draws the hollow cursor.
         session.focus(false);
         let session = Arc::new(session);
+        // How the program started, unless it is one that started before this app did.
+        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
         self.panes.insert(
             pane,
             Pane {
@@ -1960,7 +2555,9 @@ impl Workspace {
                 window,
                 profile: spawn.profile.clone(),
                 badge: None,
+                timestamps: None,
                 tmux: None,
+                start: origin,
             },
         );
         self.refresh_badge(pane);
@@ -1968,10 +2565,26 @@ impl Workspace {
         Ok(pane)
     }
 
+    /// Start a session of `config` with automatic shell integration, as `start` says.
+    fn start_session(
+        &self,
+        mut config: crate::session::SessionConfig,
+        wakeup: crate::session::Wakeup,
+        start: PaneStart<'_>,
+    ) -> Result<Session> {
+        self.config.prepare_shell_integration(&mut config);
+        match start {
+            PaneStart::Fresh => Session::spawn(config, wakeup),
+            PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
+            PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
+        }
+    }
+
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
     fn drop_pane(&mut self, pane: PaneId) {
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
+        self.withdraw_notifications(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
         }
@@ -2029,24 +2642,50 @@ impl Workspace {
         });
         self.refresh_badge(pane);
         self.refresh_background(pane);
+        self.refresh_timestamps(pane);
         self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
+    }
+
+    /// `hotkey.profile` changed from `old`: the panes of the hotkey window that use the old
+    /// profile take the new one, so that a change in the settings shows at once. Their
+    /// programs keep running; colours, font, timestamps and triggers follow (the refresh of
+    /// `apply_config`).
+    fn follow_hotkey_profile(&mut self, old: Option<&str>) {
+        let new = self.config.hotkey.profile.clone();
+        let Some(window) = self.hotkey_window.filter(|_| new.as_deref() != old) else {
+            return;
+        };
+        let panes: Vec<PaneId> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| p.window == window && p.profile.as_deref() == old)
+            .map(|(&pane, _)| pane)
+            .collect();
+        for pane in panes {
+            if let Some(state) = self.panes.get_mut(&pane) {
+                state.profile.clone_from(&new);
+            }
+            self.push(WorkspaceEvent::PaneAppearanceChanged { pane });
+        }
     }
 
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
         match result {
             Ok(config) => {
-                let old_size = self.config.font.size;
-                let bars_changed =
-                    self.config.window.pane_title_bars != config.window.pane_title_bars;
-                let order_changed = self.config.window.tab_order != config.window.tab_order;
-                self.config = config;
+                let old = std::mem::replace(&mut self.config, config);
+                self.config_failure = None;
+                let old_size = old.font.size;
+                let bars_changed = old.window.pane_title_bars != self.config.window.pane_title_bars;
+                let order_changed = old.window.tab_order != self.config.window.tab_order;
                 for window in self.windows() {
                     if (order_changed && self.order_tabs(window)) || bars_changed {
                         self.push(WorkspaceEvent::LayoutChanged(window));
                     }
                 }
+                self.follow_hotkey_profile(old.hotkey.profile.as_deref());
                 self.bindings = self.config.keybindings(self.platform).0;
-                let warnings = self.config.diagnostics(self.platform);
+                self.check_commands();
+                let warnings = self.config_warnings();
                 self.auto_profiles.retain_existing(&self.config);
                 let panes: Vec<PaneId> = self.panes.keys().copied().collect();
                 for pane in panes {
@@ -2067,6 +2706,7 @@ impl Workspace {
                 for pane in self.panes.keys() {
                     self.refresh_badge(*pane);
                     self.refresh_background(*pane);
+                    self.refresh_timestamps(*pane);
                 }
                 for (&pane, state) in &self.panes {
                     let profile = self.pane_profile(pane);
@@ -2075,6 +2715,9 @@ impl Workspace {
                         .set_triggers(Arc::from(self.config.triggers_for(profile)));
                     state.session.set_downloads(downloads);
                     state.session.set_visual_bell(visual_bell);
+                    state
+                        .session
+                        .set_timestamp_repeat_mark(self.config.terminal.timestamp_repeat_mark);
                     state.session.set_clipboard_read(clipboard_read);
                     state.session.set_clipboard_write(clipboard_write);
                     // Only fails on engine allocation errors; the old budget stays then.
@@ -2097,9 +2740,15 @@ impl Workspace {
                         });
                     }
                 }
-                self.push(WorkspaceEvent::ConfigReloaded { warnings });
+                self.push_config_warnings(warnings);
             }
-            Err(err) => self.push(WorkspaceEvent::ConfigFailed(err.diagnostic())),
+            Err(err) => {
+                let failure = err.diagnostic();
+                self.config_failure = Some(failure.clone());
+                let warnings = self.config_warnings();
+                self.set_reported_warnings(&warnings);
+                self.push(WorkspaceEvent::ConfigFailed(failure));
+            }
         }
     }
 }
@@ -2165,7 +2814,7 @@ mod tests {
     use super::*;
     use crate::layout::LayoutNodeKind;
     use crate::links::LinkTarget;
-    use kukka_frame::Frame;
+    use kukka_frame::{Frame, Rgb};
     use kukka_vt::Mods;
     use parking_lot::Condvar;
     use std::time::{Duration, Instant};
@@ -2347,6 +2996,55 @@ mod tests {
                 .contains(&WorkspaceEvent::WindowClosed(window))
         );
         assert!(ws.session(first).is_none());
+    }
+
+    /// The hotkey window counts its rows and columns in the font of its profile at its zoom.
+    #[test]
+    fn the_hotkey_window_has_the_font_of_its_profile_at_its_zoom() {
+        let mut config = Config::from_toml(
+            "[font]\nsize = 12\n[hotkey]\nprofile = \"quake\"\n[profiles.quake]\nfont_size = 18\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        assert_eq!(ws.hotkey_font_config(None).size, 18.0);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        ws.perform(Action::IncreaseFontSize, pane).unwrap();
+        // The window is at 13 points of 12: the profile's 18 points become 19.5.
+        assert_eq!(ws.hotkey_font_config(Some(window)).size, 19.5);
+    }
+
+    /// The hotkey window opens with `hotkey.profile`, its new tabs use it too, and another
+    /// profile in the settings applies to its open panes at once.
+    #[test]
+    fn the_hotkey_window_uses_its_profile() {
+        let mut config = Config::from_toml(
+            "[hotkey]\nprofile = \"quake\"\n[profiles.quake]\ntimestamps = false\n[profiles.other]\n",
+        )
+        .unwrap();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_| {}));
+        let normal = ws.open_window(None).unwrap();
+        let normal_pane = ws.focused_pane(normal).unwrap();
+        let hotkey = ws.open_hotkey_window().unwrap();
+        let first = ws.focused_pane(hotkey).unwrap();
+        assert_eq!(ws.pane_profile(first), Some("quake"));
+        assert_eq!(ws.pane_profile(normal_pane), None);
+        ws.perform(Action::NewTab, first).unwrap();
+        let tab = ws.focused_pane(hotkey).unwrap();
+        assert_ne!(tab, first);
+        assert_eq!(ws.pane_profile(tab), Some("quake"));
+        ws.poll_events();
+        config.hotkey.profile = Some("other".into());
+        ws.apply_config(Ok(config));
+        assert_eq!(ws.pane_profile(first), Some("other"));
+        assert_eq!(ws.pane_profile(tab), Some("other"));
+        assert_eq!(ws.pane_profile(normal_pane), None);
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::PaneAppearanceChanged { pane: first })
+        );
     }
 
     #[test]
@@ -2754,9 +3452,14 @@ mod tests {
         assert!(ws.perform(Action::NewTab, first).unwrap());
         let second = ws.focused_pane(window).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while ws.busy_panes(PaneScope::All) != [first, second] {
+        // `seen` before the check, and the check after `poll_events` (which lets each pane
+        // notify again): a pane that becomes busy after the check notifies after `seen`.
+        loop {
             let seen = signal.count();
             ws.poll_events();
+            if ws.busy_panes(PaneScope::All) == [first, second] {
+                break;
+            }
             signal.wait_past(seen, deadline);
         }
         let tabs = ws.snapshot(window).unwrap().tabs;
@@ -3223,5 +3926,455 @@ mod tests {
         // Closing the pane hangs up the child even though the handle was shared.
         ws.close_pane(pane);
         assert!(ws.session(pane).is_none());
+    }
+
+    #[test]
+    fn reload_config_applies_a_changed_scheme_file() {
+        let dir = std::env::temp_dir().join(format!("kukka-reload-scheme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scheme = dir.join("themes/mine.toml");
+        std::fs::create_dir_all(scheme.parent().unwrap()).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[theme]\ndark = \"mine\"\n[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        std::fs::write(&scheme, "background = \"#010101\"\n").unwrap();
+        let (mut ws, problems) = Workspace::load(Some(dir.join("config.toml")), Arc::new(|_| {}));
+        assert!(problems.is_empty(), "{problems:?}");
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let background = |ws: &Workspace| ws.session(pane).unwrap().colors().background;
+        assert_eq!(background(&ws), Rgb::new(1, 1, 1));
+        ws.poll_events();
+
+        std::fs::write(&scheme, "background = \"#020202\"\n").unwrap();
+        assert!(ws.reload_config());
+
+        assert_eq!(background(&ws), Rgb::new(2, 2, 2));
+        let events = ws.poll_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. })),
+            "{events:?}"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reload applies the file without its faulty entries: a skipped entry gets its
+    /// default, also when the previous file had a good value for it.
+    #[test]
+    fn a_reload_applies_the_rest_of_a_file_with_a_faulty_entry() {
+        let dir = std::env::temp_dir().join(format!("kukka-reload-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[window]\ncolumns = 120\n[font]\nsize = 15\n").unwrap();
+        let (mut ws, problems) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(ws.config().window.columns, 120);
+
+        std::fs::write(
+            &path,
+            "[window]\ncolumns = \"wide\"\nrows = 40\n[font]\nsize = 16\n[hotkey]\nsize = 40\n",
+        )
+        .unwrap();
+        assert!(ws.reload_config());
+
+        let config = ws.config();
+        assert_eq!(config.window.columns, Config::default().window.columns);
+        assert_eq!(config.window.rows, 40);
+        assert_eq!(config.font.size, 16.0);
+        let warnings = ws.poll_events().into_iter().find_map(|event| match event {
+            WorkspaceEvent::ConfigReloaded { warnings } => Some(warnings),
+            _ => None,
+        });
+        let keys: Vec<_> = warnings
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["window.columns", "hotkey.size"]);
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fix of the first problem of the banner writes the file and reports the problems
+    /// that stay to every window. A fix of a file that changed since the report writes
+    /// nothing and reads the file again.
+    #[test]
+    fn a_fix_of_a_config_problem_writes_the_file_and_reports_the_rest() {
+        use crate::config::{BannerMore, ProblemBanner};
+        let dir = std::env::temp_dir().join(format!("kukka-fix-problem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[hotkey]\nsize = 40\n\n[window]\ncolumns = \"wide\"\nrows = 30\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::ShowProblems);
+        let remove = banner.fix.unwrap();
+        assert_eq!(remove.label, "Remove");
+
+        ws.fix_config_problem(&remove).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[hotkey]\n\n[window]\ncolumns = \"wide\"\nrows = 30\n"
+        );
+        let warnings = ws.poll_events().into_iter().find_map(|event| match event {
+            WorkspaceEvent::ConfigReloaded { warnings } => Some(warnings),
+            _ => None,
+        });
+        let keys: Vec<_> = warnings
+            .unwrap()
+            .into_iter()
+            .filter_map(|w| w.key)
+            .collect();
+        assert_eq!(keys, ["window.columns"]);
+        let problems = ws.config_problems();
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::OpenConfiguration);
+        let reset = banner.fix.unwrap();
+        assert_eq!(reset.label, "Reset to the Default");
+
+        // Another window applies the same fix again: the entry is gone.
+        assert!(matches!(
+            ws.fix_config_problem(&remove),
+            Err(ConfigError::Changed)
+        ));
+        // Another program corrects the value before the click: kukka keeps it, reads the
+        // file again, and the problem goes.
+        let corrected = "[hotkey]\n\n[window]\ncolumns = 100\nrows = 30\n";
+        std::fs::write(&path, corrected).unwrap();
+        assert!(matches!(
+            ws.fix_config_problem(&reset),
+            Err(ConfigError::Changed)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrected);
+        assert_eq!(ws.config().window.columns, 100);
+        assert!(ws.config_problems().is_empty());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the file has a syntax error, the banner and the problem list show only that
+    /// error, without a fix: kukka reads none of the file.
+    #[test]
+    fn a_syntax_error_is_the_only_config_problem() {
+        use crate::config::{BannerMore, ProblemBanner};
+        let dir = std::env::temp_dir().join(format!("kukka-syntax-problem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[hotkey]\nsize = 40\n").unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        assert_eq!(ws.config_problems().len(), 1);
+        std::fs::write(&path, "[hotkey]\nsize = 40\n[window\n").unwrap();
+        assert!(ws.reload_config());
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].diagnostic.line, Some(3));
+        assert_eq!(problems[0].fix, None);
+        let banner = ProblemBanner::of(&problems).unwrap();
+        assert_eq!(banner.more, BannerMore::OpenConfiguration);
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_config_uses_the_links_editor_when_one_is_set() {
+        let dir = std::env::temp_dir().join(format!("kukka-open-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+
+        assert!(ws.perform(Action::OpenConfig, pane).unwrap());
+        let events = ws.poll_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::OpenConfig(p) if *p == path)),
+            "no editor: the system's handler opens it, {events:?}"
+        );
+
+        ws.set_config("links.editor", "vim").unwrap();
+        ws.poll_events();
+        assert!(ws.perform(Action::OpenConfig, pane).unwrap());
+        let events = ws.poll_events();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                WorkspaceEvent::Pane {
+                    pane: p,
+                    event: Event::OpenFile { path: file, line: None, column: None },
+                } if *p == pane && *file == path
+            )),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::OpenConfig(_))),
+            "{events:?}"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_and_revert_a_shortcut_in_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("kukka-set-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "# mine\n[keybindings]\n\"f5\" = \"copy\"\n").unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let new_tab = |ws: &Workspace| {
+            ws.shortcuts()
+                .into_iter()
+                .find(|s| s.action == Action::NewTab)
+                .unwrap()
+        };
+        let chord: KeyChord = "f5".parse().unwrap();
+        assert_eq!(ws.shortcut_owner(&chord), Some(Action::Copy));
+        // The default shortcut of New Tab on this platform, which the file must unbind.
+        let default = if cfg!(target_os = "macos") {
+            "super+t"
+        } else {
+            "ctrl+shift+t"
+        };
+
+        ws.set_shortcut(Action::NewTab, Some(chord)).unwrap();
+
+        assert_eq!(ws.shortcut_owner(&chord), Some(Action::NewTab));
+        assert_eq!(new_tab(&ws).chords, vec![chord]);
+        assert!(new_tab(&ws).is_overridden());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("# mine\n[keybindings]\n\"{default}\" = \"unbind\"\nf5 = \"new_tab\"\n")
+        );
+        assert!(
+            ws.poll_events()
+                .iter()
+                .any(|e| matches!(e, WorkspaceEvent::ConfigReloaded { .. }))
+        );
+
+        ws.revert_shortcut(Action::NewTab).unwrap();
+
+        assert!(!new_tab(&ws).is_overridden());
+        assert_eq!(ws.shortcut_owner(&chord), None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mine\n[keybindings]\n"
+        );
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_panes_follow_a_renamed_or_deleted_profile() {
+        let dir = std::env::temp_dir().join(format!("kukka-rename-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\n[profiles.work]\nbadge = \"WORK\"\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let spawn = SpawnOptions {
+            profile: Some("work".into()),
+            ..SpawnOptions::default()
+        };
+        let window = ws.open_window_with(None, &spawn).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert_eq!(ws.pane_badge(pane), Some("WORK"));
+
+        ws.rename_profile("work", "office").unwrap();
+
+        assert_eq!(ws.pane_profile(pane), Some("office"));
+        assert_eq!(ws.pane_badge(pane), Some("WORK"));
+        assert!(ws.config().profiles.contains_key("office"));
+
+        ws.delete_profile("office").unwrap();
+
+        assert_eq!(ws.pane_profile(pane), None);
+        assert_eq!(ws.pane_badge(pane), None);
+        assert!(ws.config().profiles.is_empty());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opens_a_tab_or_a_window_with_a_profile() {
+        let dir = std::env::temp_dir().join(format!("kukka-open-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\n[profiles.\"My Work\"]\nbadge = \"WORK\"\n",
+        )
+        .unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+
+        // A tab of the window of the pane.
+        assert!(
+            ws.open_with_profile(Action::NewTab, Some(first), "My Work")
+                .unwrap()
+        );
+        let tab = ws.focused_pane(window).unwrap();
+        assert_ne!(tab, first);
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
+        assert_eq!(ws.pane_profile(tab), Some("My Work"));
+        assert_eq!(ws.pane_badge(tab), Some("WORK"));
+
+        // A window.
+        assert!(
+            ws.open_with_profile(Action::NewWindow, Some(first), "My Work")
+                .unwrap()
+        );
+        let windows = ws.windows();
+        assert_eq!(windows.len(), 2);
+        let pane = ws.focused_pane(windows[1]).unwrap();
+        assert_eq!(ws.pane_profile(pane), Some("My Work"));
+
+        // Without a pane, a tab is a window too.
+        assert!(
+            ws.open_with_profile(Action::NewTab, None, "My Work")
+                .unwrap()
+        );
+        assert_eq!(ws.windows().len(), 3);
+
+        // A profile that is gone (a menu not rebuilt yet), or another action: nothing.
+        assert!(
+            !ws.open_with_profile(Action::NewTab, Some(first), "gone")
+                .unwrap()
+        );
+        assert!(
+            !ws.open_with_profile(Action::Copy, Some(first), "My Work")
+                .unwrap()
+        );
+        assert_eq!(ws.windows().len(), 3);
+        assert_eq!(ws.snapshot(window).unwrap().tabs.len(), 2);
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ids of each `WithdrawNotifications` among `events`.
+    fn withdrawn(events: &[WorkspaceEvent]) -> Vec<Vec<NotificationId>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::WithdrawNotifications(ids) => Some(ids.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn notifications_go_when_their_pane_comes_into_view() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.pane_in_view(first), "the focused pane of the key window");
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(!ws.pane_in_view(first), "its tab is not selected");
+        assert!(ws.pane_in_view(second));
+
+        // Two notifications of a pane in a tab that is not selected: one removal for both
+        // when the user selects the tab.
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        assert_ne!(ids[0], ids[1], "each notification has its own id");
+        ws.poll_events();
+        let first_tab = ws.snapshot(window).unwrap().tabs[0].id;
+        assert!(ws.select_tab(window, first_tab));
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+
+        // A window without the keyboard focus: its focused pane is not in view, also when
+        // its tab is selected. The pane comes into view with the focus of the window.
+        ws.set_window_focused(window, false);
+        assert!(!ws.pane_in_view(first));
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        assert!(ws.focus_pane(second));
+        assert!(withdrawn(&ws.poll_events()).is_empty());
+        assert!(ws.focus_pane(first));
+        assert!(withdrawn(&ws.poll_events()).is_empty());
+        ws.set_window_focused(window, true);
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+        ws.set_window_focused(window, false);
+        ws.set_window_focused(window, true);
+        assert!(withdrawn(&ws.poll_events()).is_empty(), "removed only once");
+
+        // A pane of a split comes into view when it gets the focus.
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let id = ws.register_notification(first).unwrap();
+        assert!(ws.focus_pane(first));
+        assert_eq!(withdrawn(&ws.poll_events()), [vec![id]]);
+
+        // The notifications go with the pane when its tab moves to a new window, and go
+        // when that window takes the focus.
+        assert!(ws.focus_pane(second));
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        ws.poll_events();
+        let first_tab = ws.snapshot(window).unwrap().tabs[0].id;
+        let moved = ws.move_tab_to(first_tab, None, 0).unwrap();
+        assert_ne!(moved, window);
+        assert_eq!(ws.focused_pane(moved), Some(first));
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+    }
+
+    #[test]
+    fn notifications_go_with_their_pane_and_at_quit() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let ids = [first, first].map(|pane| ws.register_notification(pane).unwrap());
+        ws.poll_events();
+        ws.close_pane(first);
+        assert_eq!(withdrawn(&ws.poll_events()), [ids.to_vec()]);
+        assert_eq!(
+            ws.register_notification(first),
+            None,
+            "a closed pane gets no notification"
+        );
+
+        // At quit the frontend takes the rest of every pane.
+        ws.set_window_focused(window, false);
+        assert!(ws.perform(Action::NewTab, second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        let ids = [second, third, second].map(|pane| ws.register_notification(pane).unwrap());
+        let mut taken = ws.take_notifications();
+        taken.sort();
+        assert_eq!(taken, ids);
+        assert!(ws.take_notifications().is_empty());
+        ws.set_window_focused(window, true);
+        assert!(
+            withdrawn(&ws.poll_events()).is_empty(),
+            "taken notifications are forgotten"
+        );
     }
 }

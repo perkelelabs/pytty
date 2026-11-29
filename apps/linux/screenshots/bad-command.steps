@@ -1,0 +1,61 @@
+# A `terminal.command` whose program cannot start. Run with COMPOSITOR=x11: xdotool types
+# into the Command item rows. Checks print "bad-command-check <name>: ok|FAIL".
+# The preferences check the program ("Path to command") before they write it, with the PATH of
+# terminal.env.
+exec mkdir -p ~/.config/kukka ~/bin && cp /bin/sh ~/bin/kukka-sh && printf '# my config\n[terminal]\nenv = { PATH = "/usr/bin:/bin" }\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs terminal
+prefs-focus Command
+exec xdotool key space && sleep 0.3
+prefs-row Add Path to Command
+exec xdotool type --delay 5 '/no/such/zsh' && xdotool key Return && sleep 0.5
+exec grep -q '^command' ~/.config/kukka/config.toml && echo "bad-command-check missing-not-written: FAIL" || echo "bad-command-check missing-not-written: ok"
+prefs-in-view missing-shown Path to command: the program does not exist
+shot missing
+exec xdotool key ctrl+a && xdotool type --delay 5 '/etc' && xdotool key Return && sleep 0.5
+prefs-in-view directory-shown Path to command: the program is a directory
+exec xdotool key ctrl+a && xdotool type --delay 5 '/etc/passwd' && xdotool key Return && sleep 0.5
+prefs-in-view not-executable-shown Path to command: the program is not executable
+exec xdotool key ctrl+a && xdotool type --delay 5 'bin/sh' && xdotool key Return && sleep 0.5
+prefs-in-view relative-shown Path to command: the program is a relative path; use an absolute path or ~/
+exec xdotool key ctrl+a && xdotool type --delay 5 'no-such-program' && xdotool key Return && sleep 0.5
+exec grep -q '^command' ~/.config/kukka/config.toml && echo "bad-command-check errors-not-written: FAIL" || echo "bad-command-check errors-not-written: ok"
+prefs-in-view not-in-path-shown Path to command: the program is not in PATH (/usr/bin:/bin)
+shot not-in-path
+# Typing clears the error; a program in PATH is written.
+exec xdotool key ctrl+a && xdotool type --delay 5 'sh' && sleep 0.3
+prefs-in-view typing-clears Path to command
+exec xdotool key Return && sleep 0.5
+exec grep -q '^command = \["sh"\]$' ~/.config/kukka/config.toml && echo "bad-command-check in-path-written: ok" || { echo "bad-command-check in-path-written: FAIL"; cat ~/.config/kukka/config.toml; }
+# `~` is the home directory. Arguments are not checked.
+exec xdotool key ctrl+a && xdotool type --delay 5 '~/bin/kukka-sh' && xdotool key Return && sleep 0.5
+prefs-row Add Argument
+exec xdotool type --delay 5 -- '-l' && xdotool key Return && sleep 0.5
+exec grep -q '^command = \["~/bin/kukka-sh", "-l"\]$' ~/.config/kukka/config.toml && echo "bad-command-check home-and-argument-written: ok" || { echo "bad-command-check home-and-argument-written: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-focus Command
+shot written
+# The removal of the program row makes the argument the program: it is not written.
+prefs-focus Path to command
+exec xdotool key Tab && xdotool key space && sleep 0.5
+exec grep -q '^command = \["~/bin/kukka-sh", "-l"\]$' ~/.config/kukka/config.toml && echo "bad-command-check removal-not-written: ok" || { echo "bad-command-check removal-not-written: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-in-view removal-shown Path to command: the program is not in PATH (/usr/bin:/bin)
+shot removed
+prefs-close
+# A bad command from the file: the banner names it, and new tabs and splits start the
+# login shell. KUKKA_PANE tells the panes apart.
+exec printf '[terminal]\ncommand = ["/no/such/program"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+type echo $KUKKA_PANE > /tmp/pane-first\n
+exec sleep 0.3
+do new_tab
+exec sleep 0.5
+type echo $KUKKA_PANE $((6*7)) > /tmp/pane-tab\n
+exec sleep 0.5; a=$(cat /tmp/pane-first); b=$(cat /tmp/pane-tab 2>/dev/null); [ "${b#* }" = 42 ] && [ "${b%% *}" != "$a" ] && echo "bad-command-check new-tab: ok" || echo "bad-command-check new-tab: FAIL (first $a, tab $b)"
+do split:right
+exec sleep 0.5
+type echo $KUKKA_PANE $((6*7)) > /tmp/pane-split\n
+exec sleep 0.5; a=$(cat /tmp/pane-tab); b=$(cat /tmp/pane-split 2>/dev/null); [ "${b#* }" = 42 ] && [ "$b" != "$a" ] && echo "bad-command-check split: ok" || echo "bad-command-check split: FAIL (tab $a, split $b)"
+shot reloaded

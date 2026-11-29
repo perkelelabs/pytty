@@ -147,5 +147,5 @@ OSC 1337 `CurrentDir` / `RemoteHost`), when a command starts or ends (shell inte
 marks) and when the title changes; `command` is the foreground process (the shell itself at
 the prompt), `host` and `user` come from OSC 1337 `RemoteHost`, else the OSC 7 host.
 Without a remote host the local host name and user are used. The profile's colours,
-schemes, `font_family`, `font_size` and `badge` apply to the pane; `command`, `cwd` and
-`env` only matter when a session starts.
+schemes, `font_family`, `font_size`, `badge` and `timestamps` apply to the pane; `command`,
+`cwd` and `env` only matter when a session starts.

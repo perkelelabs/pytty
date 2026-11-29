@@ -16,15 +16,48 @@ final class SettingsModel {
 
     private(set) var sections: [Section] = []
     private(set) var schemes: [ColorSchemeInfo] = []
-    /// A config problem (file failed to load, skipped entries) for the banner.
-    var problem: String?
+    /// The config problems, for the Problems page (ADR 0004).
+    private(set) var problems: [ConfigProblemInfo] = []
+    /// The option that the Problems page led to: its page scrolls to its row.
+    private(set) var revealed: String?
+    /// Why the hotkey window's shortcut is not registered, shown under its recorder.
+    var hotkeyProblem: String?
     /// The last rejected edit, shown under the option.
     private(set) var rejected: (key: String, message: String)?
+    /// The profiles of the config, for the Profiles page.
+    private(set) var profiles: [ProfileInfo] = []
+    /// The profile that the Profiles page edits, and its fields.
+    private(set) var selectedProfile: String?
+    private(set) var profileOptions: [ConfigOption] = []
+    /// The automatic switching rules of the selected profile.
+    private(set) var profileRules: [ProfileRuleInfo] = []
+    /// The colours that the file sets in `colors`, `dark_colors` and `light_colors`, and in the
+    /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
+    private(set) var colorOverrides: [ConfigOption] = []
+    private(set) var profileColorOverrides: [ConfigOption] = []
+    /// The triggers and the link rules of the config, for their pages.
+    private(set) var entries: [EntryKind: [EntryInfo]] = [:]
+    /// Every action with its shortcuts, for the Keyboard Shortcuts page.
+    private(set) var shortcuts: [ShortcutInfo] = []
+    /// The names of the profiles for the profile field of an entry.
+    var profileNames: [String] { profiles.map(\.name) }
+    /// Shows the Profiles page; the window sets it. The rows that name a profile send the
+    /// user there.
+    @ObservationIgnored var showProfiles: () -> Void = {}
+    /// Selects the page of a section (the window sets it).
+    @ObservationIgnored var showSection: (String) -> Void = { _ in }
+    /// Called after each `reload` (the window adds and removes the Problems page).
+    @ObservationIgnored var onReload: () -> Void = {}
 
+    /// The Settings window: the sheets and the questions of the pages are its.
+    @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private let core: Core
 
-    /// Sections edited in the file only (tables, per-appearance colour layers, profiles).
-    static let fileOnlySections: Set<String> = ["", "dark_colors", "light_colors", "profiles", "keybindings"]
+    /// Sections with a page of their own: the Profiles page edits profiles, the Keyboard
+    /// Shortcuts page `[keybindings]`. The colour override sections are hidden by the core's
+    /// rule (`ConfigOption.isColorOverride`). The top-level section ("", "General") is shown:
+    /// `default_profile` picks a profile.
+    static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
 
     init(core: Core) {
         self.core = core
@@ -35,7 +68,9 @@ final class SettingsModel {
     func reload() {
         var order: [String] = []
         var bySection: [String: Section] = [:]
-        for option in core.configOptions() where !Self.fileOnlySections.contains(option.section) {
+        let all = core.configOptions()
+        colorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
+        for option in all where !Self.fileOnlySections.contains(option.section) && !option.isColorOverride {
             if bySection[option.section] == nil {
                 order.append(option.section)
                 bySection[option.section] = Section(id: option.section, title: option.sectionTitle, options: [])
@@ -44,17 +79,139 @@ final class SettingsModel {
         }
         sections = order.compactMap { bySection[$0] }
         schemes = core.colorSchemes()
+        profiles = core.profiles()
+        if !profiles.contains(where: { $0.name == selectedProfile }) {
+            selectedProfile = profiles.first?.name
+        }
+        loadProfileOptions()
+        problems = core.configProblems()
+        for kind in [EntryKind.trigger, .linkRule] { entries[kind] = core.entries(kind) }
+        shortcuts = core.shortcuts()
+        onReload()
+    }
+
+    /// Whether the file sets `option`, also to a value that kukka skips (its value is empty
+    /// then): Reset shows and removes the entry.
+    func isSet(_ option: ConfigOption) -> Bool { !option.value.isEmpty || core.configIsSet(option.key) }
+
+    /// Whether `reveal(key)` can lead to a row.
+    func canReveal(_ key: String) -> Bool {
+        if key.hasPrefix("profiles.") {
+            let rest = key.dropFirst("profiles.".count)
+            return rest.lastIndex(of: ".").map { dot in profiles.contains { $0.name == rest[..<dot] } } ?? false
+        }
+        return sections.contains { $0.options.contains { $0.key == key } }
+    }
+
+    /// Leads to the row of option `key` (`profiles.<name>.<field>` to the page of the
+    /// profile); false when no page has it.
+    @discardableResult
+    func reveal(_ key: String) -> Bool {
+        if key.hasPrefix("profiles.") {
+            let rest = key.dropFirst("profiles.".count)
+            guard let dot = rest.lastIndex(of: "."), profiles.contains(where: { $0.name == rest[..<dot] }) else { return false }
+            selectProfile(String(rest[..<dot]))
+            revealed = key
+            showProfiles()
+            return true
+        }
+        guard let section = sections.first(where: { $0.options.contains { $0.key == key } }) else { return false }
+        revealed = key
+        showSection(section.id)
+        return true
+    }
+
+    private func loadProfileOptions() {
+        let all = selectedProfile.map { core.profileOptions($0) } ?? []
+        profileOptions = all.filter { !$0.isColorOverride }
+        profileRules = selectedProfile.map { core.profileRules($0) } ?? []
+        profileColorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
     }
 
     func option(_ key: String) -> ConfigOption? {
-        sections.lazy.flatMap(\.options).first { $0.key == key }
+        sections.lazy.flatMap(\.options).first { $0.key == key } ?? profileOptions.first { $0.key == key }
+    }
+
+    // MARK: Triggers, link rules, shortcuts
+
+    func checkEntry(_ kind: EntryKind, _ values: [String?]) -> [EntryProblem] { core.checkEntry(kind, values) }
+    func entrySummary(_ kind: EntryKind, _ values: [String?]) -> (title: String, subtitle: String) {
+        core.entrySummary(kind, values)
+    }
+
+    /// These return the error message on failure.
+    func addEntry(_ kind: EntryKind, _ values: [String?]) -> String? { entryEdit(core.addEntry(kind, values)) }
+    func setEntry(_ kind: EntryKind, _ index: Int, _ values: [String?]) -> String? {
+        entryEdit(core.setEntry(kind, index, values))
+    }
+    func deleteEntry(_ kind: EntryKind, _ index: Int) -> String? { entryEdit(core.deleteEntry(kind, index)) }
+    func moveEntry(_ kind: EntryKind, from: Int, to: Int) -> String? {
+        entryEdit(core.moveEntry(kind, from: from, to: to))
+    }
+    func addShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.addShortcut(action, chord)) }
+    func removeShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.removeShortcut(action, chord)) }
+    func revertShortcut(_ action: String) -> String? { entryEdit(core.revertShortcut(action)) }
+    /// The title of the action that has `chord` now, nil when none.
+    func shortcutOwner(_ chord: String) -> (action: String, title: String)? {
+        guard let action = core.shortcutOwner(chord) else { return nil }
+        return (action, shortcuts.first { $0.action == action }?.title ?? action)
+    }
+
+    private func entryEdit(_ error: String?) -> String? {
+        reload()
+        return error
+    }
+
+    // MARK: Profiles
+
+    func selectProfile(_ name: String) {
+        selectedProfile = name
+        loadProfileOptions()
+    }
+
+    /// Why a new profile, or profile `renaming` after a rename, cannot be called `name`.
+    func checkProfileName(_ name: String, renaming: String?) -> String? {
+        core.checkProfileName(name, renaming: renaming)
+    }
+
+    /// `base`, or `base 2`, `base 3`...: the first name that no profile has.
+    func freeProfileName(_ base: String) -> String {
+        let names = [base] + (2..<100).map { "\(base) \($0)" }
+        return names.first { checkProfileName($0, renaming: nil) == nil } ?? base
+    }
+
+    /// Writes the rules of the selected profile; the error message on failure.
+    func setProfileRules(_ rules: [ProfileRuleInfo]) -> String? {
+        guard let name = selectedProfile else { return nil }
+        return entryEdit(core.setProfileRules(name, rules.filter { !$0.isBlank }))
+    }
+
+    func profileDeleteText(_ name: String) -> String { core.profileDeleteText(name) }
+
+    /// These return the error message on failure; on success the page edits `select`.
+    func createProfile(_ name: String) -> String? { profileEdit(core.createProfile(name), select: name) }
+    func duplicateProfile(_ source: String, as name: String) -> String? {
+        profileEdit(core.duplicateProfile(source, as: name), select: name)
+    }
+    func renameProfile(_ old: String, to new: String) -> String? {
+        profileEdit(core.renameProfile(old, to: new), select: new)
+    }
+    func deleteProfile(_ name: String) -> String? { profileEdit(core.deleteProfile(name), select: nil) }
+
+    private func profileEdit(_ error: String?, select name: String?) -> String? {
+        if error == nil {
+            selectedProfile = name
+        }
+        reload()
+        return error
     }
 
     /// Writes a TOML literal (empty resets to the default). Writing what is already in effect
     /// is skipped: controls echo their value when they appear, and opening Settings must
     /// never touch the file.
     func set(_ key: String, _ literal: String) {
-        if let current = option(key), literal == current.value || (!literal.isEmpty && Self.same(literal, current.effective)) {
+        if let current = option(key),
+           literal.isEmpty ? !isSet(current) : (literal == current.value || Self.same(literal, current.effective)) {
             return
         }
         if let message = core.setConfig(key, literal) {

@@ -481,17 +481,19 @@ impl Import {
         }
         self.set(name, "hotkey.profile", profile.name.as_str());
         let window_type = integer(d, "Window Type").unwrap_or(0);
-        let (position, percent_key) = match window_type {
-            2 | 9 => ("top", "Height Percentage"),
-            5 | 8 => ("bottom", "Height Percentage"),
-            6 | 10 => ("left", "Width Percentage"),
-            7 | 11 => ("right", "Width Percentage"),
-            1 | 4 | 15 | 16 => ("fullscreen", ""),
-            _ => ("center", "Height Percentage"),
+        let height = ("Height Percentage", "hotkey.height");
+        let width = ("Width Percentage", "hotkey.width");
+        let (position, (percent_key, key)) = match window_type {
+            2 | 9 => ("top", height),
+            5 | 8 => ("bottom", height),
+            6 | 10 => ("left", width),
+            7 | 11 => ("right", width),
+            1 | 4 | 15 | 16 => ("fullscreen", ("", "")),
+            _ => ("center", height),
         };
         self.set(name, "hotkey.position", position);
         if let Some(percent) = integer(d, percent_key).filter(|p| (10..=100).contains(p)) {
-            self.set(name, "hotkey.size", percent);
+            self.set(name, key, format!("{percent}%"));
         }
         if let Some(autohide) = boolean(d, "HotKey Window AutoHides") {
             self.set(name, "hotkey.hide_on_focus_loss", autohide);

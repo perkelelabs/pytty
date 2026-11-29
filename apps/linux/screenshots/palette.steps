@@ -1,2 +1,23 @@
+# Command palette. Run with COMPOSITOR=x11: xdotool sends real keys to the search field.
+# The input method in the container loses most keys of a series, so the steps press only
+# Return, once, on the row that the palette selects first.
 do command_palette
 dialog-text split
+shot split
+# One pane: Zoom Pane is there, dimmed, with the reason, after the enabled matches.
+dialog-text zoom
+shot zoom
+dialog-text pane
+shot pane
+# A short list in full view: the enabled Find rows, then the disabled ones at the end.
+dialog-text 'find
+shot find
+# Enter on a disabled row does nothing: 'zoom (exact) finds only Zoom Pane, which is
+# selected. The palette stays open.
+dialog-text 'zoom
+shot disabled-selected
+exec xdotool key Return && sleep 0.5
+shot disabled-enter
+# Control: Enter on an enabled row runs it and closes the palette (palette.png: two panes).
+dialog-text 'split right
+exec xdotool key Return && sleep 1

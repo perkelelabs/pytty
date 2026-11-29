@@ -2,9 +2,6 @@
 //! window's pinned pane) share. Both place pane views (`pane.rs`) and dividers at rectangles
 //! the core computes.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gtk::prelude::*;
 use gtk::{glib, graphene};
 use kukka_core::{Axis, DividerRect, Rect, SplitId};
@@ -50,35 +47,27 @@ impl Divider {
         grip.set_cursor_from_name(Some(cursor));
         grip.set_parent(parent);
 
-        // Drag start in the parent's coordinates.
-        let start = Rc::new(Cell::new((0.0, 0.0)));
+        // GTK gives the drag offset in the grip's coordinates, and the grip moves with the
+        // divider: convert the pointer to the parent's coordinates instead, at each event.
         let drag = gtk::GestureDrag::new();
         let weak = ObjectExt::downgrade(parent);
-        drag.connect_drag_begin(glib::clone!(
-            #[strong]
-            weak,
+        drag.connect_drag_update(glib::clone!(
             #[weak]
             grip,
-            #[strong]
-            start,
-            move |_, x, y| {
-                let point = weak.upgrade().and_then(|parent| {
-                    grip.compute_point(&parent, &graphene::Point::new(x as f32, y as f32))
+            move |drag, dx, dy| {
+                let Some(parent) = weak.upgrade() else { return };
+                let ratio = drag.start_point().and_then(|(x, y)| {
+                    let pointer = graphene::Point::new((x + dx) as f32, (y + dy) as f32);
+                    let p = grip.compute_point(&parent, &pointer)?;
+                    Some(rect(&parent)?.ratio_at(p.x(), p.y()))
                 });
-                if let Some(p) = point {
-                    start.set((f64::from(p.x()), f64::from(p.y())));
+                if let Some(ratio) = ratio
+                    && with_ws(|ws| ws.set_split_ratio(split, ratio))
+                {
+                    parent.queue_allocate();
                 }
             }
         ));
-        drag.connect_drag_update(move |_, dx, dy| {
-            let Some(parent) = weak.upgrade() else { return };
-            let (x, y) = start.get();
-            if let Some(ratio) = rect(&parent).map(|d| d.ratio_at((x + dx) as f32, (y + dy) as f32))
-                && with_ws(|ws| ws.set_split_ratio(split, ratio))
-            {
-                parent.queue_allocate();
-            }
-        });
         grip.add_controller(drag);
         Self { split, line, grip }
     }

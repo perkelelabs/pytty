@@ -18,13 +18,19 @@
 
 mod app;
 mod config;
+mod editors;
+mod entries;
 mod event;
 mod features;
 mod import;
 mod input;
 mod latency;
+mod lists;
 mod logging;
+mod problems;
+mod profiles;
 mod search;
+mod shortcuts;
 mod snapshot;
 mod surface;
 
@@ -32,18 +38,22 @@ use std::ffi::{CStr, CString, c_char};
 
 pub use app::*;
 pub use config::*;
+pub use editors::*;
+pub use entries::*;
 pub use event::*;
 pub use features::*;
 pub use import::*;
 pub use input::*;
 pub use latency::*;
 pub use logging::*;
+pub use problems::*;
 pub use search::*;
+pub use shortcuts::*;
 pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 12;
+pub const KUKKA_ABI_VERSION: u32 = 13;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]

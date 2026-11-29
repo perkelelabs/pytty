@@ -698,6 +698,15 @@ impl Tab {
         found
     }
 
+    /// Put `new` in the place of `pane`; it has the focus if `pane` had it.
+    pub fn replace_pane(&mut self, pane: PaneId, new: PaneId) -> bool {
+        let found = self.root.replace_leaf(pane, &mut |_| Node::Pane(new));
+        if found && self.focused == pane {
+            self.focused = new;
+        }
+        found
+    }
+
     /// Close `pane`. Focus moves to the nearest remaining pane in visual order.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
         let closed = self.root.close(pane, &mut self.focused)?;
@@ -1598,6 +1607,22 @@ mod tests {
         let d = PaneId::new();
         tab.split(a, Direction::Left, d);
         assert_eq!(tab.panes(), vec![d, a, b, c]);
+    }
+
+    #[test]
+    fn a_replaced_pane_keeps_its_place_and_focus() {
+        let (a, b, c) = (PaneId::new(), PaneId::new(), PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Right, b);
+        let before = pane_rects(&tab);
+
+        assert!(tab.replace_pane(b, c));
+        assert_eq!(tab.panes(), vec![a, c]);
+        assert_eq!(tab.focused(), c);
+        assert_eq!(pane_rects(&tab)[1].1, before[1].1);
+        assert!(tab.replace_pane(a, b));
+        assert_eq!(tab.focused(), c, "the focus stays where it was");
+        assert!(!tab.replace_pane(a, b), "a is gone");
     }
 
     #[test]

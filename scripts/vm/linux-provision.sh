@@ -39,11 +39,12 @@ DCONF
 sudo dconf update
 mkdir -p ~/.config && echo yes > ~/.config/gnome-initial-setup-done
 sudo dnf -y remove gnome-tour gnome-initial-setup || true
+UA="kukka-dev (https://github.com/matti/kukka)"
 arch=$(uname -m)
-curl -fsSL "https://ziglang.org/download/0.16.0/zig-${arch}-linux-0.16.0.tar.xz" | sudo tar -xJ -C /opt
+curl -fsSL -A "$UA" "https://ziglang.org/download/0.16.0/zig-${arch}-linux-0.16.0.tar.xz" | sudo tar -xJ -C /opt
 sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
 zig version
-curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component clippy,rustfmt
+curl -fsSL -A "$UA" https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component clippy,rustfmt
 ~/.cargo/bin/rustc --version
 sudo dnf clean all
 echo PROVISION-DONE

@@ -215,15 +215,8 @@ impl Workspace {
                     true
                 });
             } else {
-                self.windows.push(Window {
-                    tab_dragging: false,
-                    id: window,
-                    layout: WindowLayout::from_tab(tab),
-                    font_size: self.config.font.size,
-                    focused: false,
-                    frame: None,
-                    broadcast: None,
-                });
+                let layout = WindowLayout::from_tab(tab);
+                (self.windows).push(Window::new(window, layout, self.config.font.size));
                 self.sync_broadcast(window);
                 self.push(WorkspaceEvent::WindowOpened(window));
                 self.push(WorkspaceEvent::LayoutChanged(window));
@@ -311,10 +304,12 @@ impl Workspace {
                 window,
                 profile,
                 badge: None,
+                timestamps: None,
                 tmux: Some(TmuxPane {
                     gateway: gateway_pane,
                     pane: tmux_pane,
                 }),
+                start: None,
             },
         );
         Ok(pane)

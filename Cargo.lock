@@ -1802,6 +1802,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "futures-util",
+ "gdk4-x11",
  "gtk4",
  "gtk4-layer-shell",
  "kukka-cli",
@@ -1809,6 +1810,8 @@ dependencies = [
  "kukka-ipc",
  "kukka-render",
  "libadwaita",
+ "libc",
+ "log",
 ]
 
 [[package]]

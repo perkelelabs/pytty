@@ -158,6 +158,32 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     ws.close_pane(pane);
     wait_until("the program survived its pane", || !alive(shell));
 
+    // The hotkey window is not saved, so quitting ends its program and asks about it;
+    // the program of the other window is kept and comes back alone.
+    let kept = open_shell(&mut ws);
+    let kept_shell = ws.session(kept).unwrap().child_pid();
+    let hotkey = open_shell(&mut ws);
+    ws.set_hotkey_window(ws.window_of(hotkey).unwrap());
+    let hotkey_shell = ws.session(hotkey).unwrap().child_pid();
+    run(&ws, hotkey, "sleep 300");
+    wait_until("sleep did not start", || {
+        foreground(&ws, hotkey).as_deref() == Some("sleep")
+    });
+    assert!(!quits_without_asking(&mut ws, Action::Quit, hotkey));
+    ws.save_on_quit().unwrap();
+    drop(ws);
+    wait_until("the hotkey window's program survived quit", || {
+        !alive(hotkey_shell)
+    });
+    assert!(alive(kept_shell), "the saved window's program ended");
+    let mut ws = launch(&state, |_| {});
+    let windows = ws.restore_on_launch().unwrap();
+    assert_eq!(windows.len(), 1);
+    let kept = ws.focused_pane(windows[0]).unwrap();
+    assert_eq!(ws.session(kept).unwrap().child_pid(), kept_shell);
+    ws.close_pane(kept);
+    wait_until("the program survived its pane", || !alive(kept_shell));
+
     // Quitting to end the programs asks, as it ends them, and leaves nothing behind.
     let pane = open_shell(&mut ws);
     let shell = ws.session(pane).unwrap().child_pid();

@@ -225,6 +225,7 @@ fn in_sandbox() -> bool {
 /// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
 fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
     let (ready, report) = io::pipe()?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut argv: Vec<OsString> = vec![
         program.into(),
         // Selects the daemon in a program with other modes (the Flatpak host agent).

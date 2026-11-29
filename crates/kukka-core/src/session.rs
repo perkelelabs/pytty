@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 use crate::config::{BackgroundImage as BackgroundImageConfig, DownloadPolicy};
 use crate::tmux::{self, Gateway};
 use kukka_frame::Frame;
-use kukka_frame::{BackgroundImage, ImageData};
+use kukka_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchQuery, SearchStatus,
+    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchCover, SearchQuery, SearchStatus,
     SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
@@ -71,6 +71,10 @@ const DETACH_GRACE: Duration = Duration::from_secs(3);
 /// How long the visual bell's flash takes to fade.
 const FLASH_DURATION: Duration = Duration::from_millis(200);
 
+/// Narrower panes show no timestamps: the terminal keeps at least as many columns as the
+/// timestamp column takes.
+const MIN_COLUMNS_WITH_TIMESTAMPS: u16 = 2 * TIMESTAMP_COLUMNS;
+
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     /// Program and arguments; empty runs the user's default shell as a login shell.
@@ -78,6 +82,7 @@ pub struct SessionConfig {
     /// Defaults to the home directory.
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// The pane's size, as in [`Session::resize`].
     pub size: GridSize,
     pub theme: Theme,
     /// Scrollback memory budget; `None` is unbounded.
@@ -111,6 +116,8 @@ pub struct SessionConfig {
     pub visual_bell: bool,
     /// Show when rows were written from the start ([`Session::set_timestamps`]).
     pub timestamps: bool,
+    /// Mark the rows that repeat the time above ([`Session::set_timestamp_repeat_mark`]).
+    pub timestamp_repeat_mark: bool,
     /// Regexes matched against output, with actions ([`crate::triggers`]).
     pub triggers: Arc<[crate::config::Trigger]>,
     /// Run the program as a session of this daemon, so it can outlive the app
@@ -145,6 +152,7 @@ impl Default for SessionConfig {
             downloads: DownloadPolicy::Ask,
             visual_bell: false,
             timestamps: false,
+            timestamp_repeat_mark: true,
             triggers: Arc::from(Vec::new()),
             daemon: None,
             daemon_tag: 0,
@@ -425,6 +433,8 @@ struct Shared {
     remote: Mutex<HostTracker>,
     /// Reads of output so far, for telling idle sessions ([`Compressor`]).
     output_count: AtomicU64,
+    /// When the child process ended.
+    ended_at: Mutex<Option<Instant>>,
     /// Output arrived since the scrollback was last compressed.
     compress_due: AtomicBool,
     /// tmux control mode runs on this session's PTY ([`crate::tmux`]).
@@ -437,6 +447,8 @@ struct Shared {
     broadcast: AtomicBool,
     /// Timestamps are shown beside the rows.
     timestamps: AtomicBool,
+    /// Rows that repeat the time above get a mark.
+    timestamp_repeat_mark: AtomicBool,
     /// When the last visual bell rang, while its flash fades.
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
@@ -494,6 +506,7 @@ impl Shared {
                 pending: Vec::new(),
             }),
             output_count: AtomicU64::new(0),
+            ended_at: Mutex::new(None),
             // A new session's first pass finds what a restored snapshot brought.
             compress_due: AtomicBool::new(true),
             remote: Mutex::new(HostTracker::default()),
@@ -503,6 +516,7 @@ impl Shared {
             copy_mode: AtomicBool::new(false),
             broadcast: AtomicBool::new(false),
             timestamps: AtomicBool::new(false),
+            timestamp_repeat_mark: AtomicBool::new(true),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
@@ -747,10 +761,16 @@ impl Shared {
         render
     }
 
-    fn hold_active(&self) -> bool {
-        self.hold_since
+    /// Whether a frame must wait: the program holds rendering (`held`, read under the
+    /// terminal lock) and the hold has not timed out. A hold whose start is not recorded
+    /// yet counts: a render thread that waited for the terminal lock gets it right after the
+    /// first bytes of a repaint are parsed, and a frame built then shows the cleared,
+    /// partly painted screen until the program releases the hold.
+    fn frame_held(&self, held: bool) -> bool {
+        held && self
+            .hold_since
             .lock()
-            .is_some_and(|start| start.elapsed() < RENDER_HOLD_TIMEOUT)
+            .is_none_or(|start| start.elapsed() < RENDER_HOLD_TIMEOUT)
     }
 }
 
@@ -801,10 +821,15 @@ pub struct Session {
     cursor_blinking: AtomicBool,
     input: Input,
     program: Program,
+    /// The pane's size ([`Session::resize`]): the terminal grid and, while the pane shows
+    /// timestamps, their column. Locked after the terminal, never before it.
+    pane: Mutex<GridSize>,
     /// A tmux pane's view size: what its tmux client should make room for.
     tmux_view: Mutex<Option<(u16, u16)>>,
     epoch: Instant,
     double_click: Duration,
+    /// Input went to the program (typing, a paste, [`Session::write`]).
+    input_sent: AtomicBool,
 }
 
 /// Where a session's program runs.
@@ -852,18 +877,9 @@ impl Session {
     }
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
-        let size = grid_size(&config);
-        let vt = configured_vt(&config, snapshot)?;
-        let mut command = match config.command.split_first() {
-            Some((program, args)) => kukka_pty::Command::new(program).args(args),
-            None => kukka_pty::Command::default_shell(),
-        };
-        if let Some(cwd) = &config.cwd {
-            command = command.cwd(cwd);
-        }
-        for (key, value) in &config.env {
-            command = command.env(key, value);
-        }
+        let (size, _) = grid_in_pane(grid_size(&config), config.timestamps);
+        let vt = configured_vt(&config, size, snapshot)?;
+        let command = pty_command(&config);
         let through_daemon = config.daemon.as_ref().and_then(|daemon| {
             let spawned = daemon.spawn(&command, pty_size(size), config.daemon_tag);
             spawned
@@ -895,13 +911,17 @@ impl Session {
         };
         let attached = daemon.attach(id)?;
         let size = attached.size;
+        // The pane around the terminal: with the timestamp column when it fits.
+        let times = config.timestamps
+            && size.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
         config.size = GridSize {
-            cols: size.cols,
+            cols: size.cols + if times { TIMESTAMP_COLUMNS } else { 0 },
             rows: size.rows,
             ..config.size
         };
+        let (grid, _) = grid_in_pane(grid_size(&config), config.timestamps);
         let restored = attached.snapshot.is_some();
-        let vt = configured_vt(&config, attached.snapshot.as_deref())?;
+        let vt = configured_vt(&config, grid, attached.snapshot.as_deref())?;
         if attached.truncated {
             log::info!(
                 "session {id} wrote more while detached than the daemon keeps; the oldest of it is missing"
@@ -932,6 +952,7 @@ impl Session {
             let child = child.clone();
             move || {
                 if let Ok(status) = child.wait() {
+                    *shared.ended_at.lock() = Some(Instant::now());
                     // Report the exit after the child's last output, so its final title,
                     // notifications and text arrive first.
                     shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
@@ -957,7 +978,7 @@ impl Session {
         gateway: Arc<Gateway>,
         pane: u32,
     ) -> Result<Self> {
-        let vt = configured_vt(&config, None)?;
+        let vt = configured_vt(&config, grid_size(&config), None)?;
         let shared = configured_shared(vt, wakeup, &config);
         // Nothing to wait for: output comes from the gateway.
         shared.finish_reading();
@@ -979,6 +1000,7 @@ impl Session {
         shared
             .triggers
             .set(config.triggers.clone(), Arc::downgrade(&shared), &input);
+        let pane = grid_size(&config);
         Ok(Self {
             render: Mutex::new(RenderSide {
                 view: RenderView::new()?,
@@ -1006,9 +1028,11 @@ impl Session {
             shared,
             input,
             program,
+            pane: Mutex::new(pane),
             tmux_view: Mutex::new(None),
             epoch: Instant::now(),
             double_click: config.double_click,
+            input_sent: AtomicBool::new(false),
         })
     }
 
@@ -1047,6 +1071,15 @@ impl Session {
     /// tmux commands.
     pub fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
+            self.input_sent.store(true, Ordering::Release);
+            self.send(bytes.to_vec());
+        }
+    }
+
+    /// Bytes that answer the program (focus reports, clipboard reads): not input of the
+    /// user ([`Session::had_input`]).
+    fn reply(&self, bytes: &[u8]) {
+        if !bytes.is_empty() {
             self.send(bytes.to_vec());
         }
     }
@@ -1059,28 +1092,37 @@ impl Session {
     }
 
     /// Encode and send a key event (when no keybinding claimed it). Returns whether
-    /// anything was sent. Typing scrolls the viewport back to the bottom.
+    /// anything was sent. Typing scrolls the viewport back to the bottom and ends the
+    /// selection.
     pub fn key(&self, event: &KeyEvent) -> Result<bool> {
         // In tmux control mode the pane takes no typing; Escape detaches, as in iTerm2.
         if let Some(gateway) = self.tmux_gateway() {
             if event.code == KeyCode::Escape && event.action == KeyAction::Press {
+                self.input_sent.store(true, Ordering::Release);
                 gateway.send("detach-client", crate::tmux::Request::Ignore);
             }
             return Ok(true);
         }
         let mut bytes = Vec::new();
-        let scrolled = {
+        let changed = {
             let mut vt = self.shared.vt.lock();
             vt.encode_key(event, &mut bytes)?;
-            !bytes.is_empty() && event.action != KeyAction::Release && vt.scroll_to_bottom()
+            let pressed = !bytes.is_empty() && event.action != KeyAction::Release;
+            let scrolled = pressed && vt.scroll_to_bottom();
+            // A modifier alone can send bytes (kitty keyboard protocol), but it also starts
+            // the chord that copies the selection.
+            let deselected = pressed && !event.code.is_modifier() && end_selection(&mut vt);
+            scrolled || deselected
         };
         if bytes.is_empty() {
             return Ok(false);
         }
+        self.input_sent.store(true, Ordering::Release);
         self.send(bytes);
         self.shared.update_status(StatusTracker::seen);
-        // The echo renders when it arrives; only a view scrolled back needs a frame now.
-        if scrolled {
+        // The echo renders when it arrives; only a moved view or an ended selection needs a
+        // frame now.
+        if changed {
             self.shared.mark_dirty();
         }
         Ok(true)
@@ -1140,7 +1182,8 @@ impl Session {
         }
     }
 
-    /// Show when each row was written beside it (iTerm2's Show Timestamps).
+    /// Show when each row was written, in a column beside it (iTerm2's Show Timestamps).
+    /// The next [`Session::fill_frame`] gives the grid its new width.
     pub fn set_timestamps(&self, on: bool) {
         if self.shared.timestamps.swap(on, Ordering::AcqRel) != on {
             self.shared.mark_dirty();
@@ -1149,6 +1192,14 @@ impl Session {
 
     pub fn timestamps(&self) -> bool {
         self.shared.timestamps.load(Ordering::Acquire)
+    }
+
+    /// Mark the rows that repeat the time of the row above (`terminal.timestamp_repeat_mark`;
+    /// [`kukka_frame::Timestamps::repeat_mark`]).
+    pub fn set_timestamp_repeat_mark(&self, on: bool) {
+        if self.shared.timestamp_repeat_mark.swap(on, Ordering::AcqRel) != on {
+            self.shared.mark_dirty();
+        }
     }
 
     /// When the visible rows were written, formatted in local time: (viewport row, text)
@@ -1185,7 +1236,8 @@ impl Session {
     }
 
     /// Route a mouse event: to the program if it enabled mouse reporting (Shift overrides),
-    /// otherwise to selection (left button) and scrollback (wheel).
+    /// otherwise to selection (left button) and scrollback (wheel). A button press that goes
+    /// to the program ends the selection.
     pub fn mouse(&self, event: &MouseEvent) -> Result<MouseOutcome> {
         let mut input = self.pointer.lock();
         input.pointer = (event.x, event.y);
@@ -1197,17 +1249,21 @@ impl Session {
             }
         }
         let mut vt = self.shared.vt.lock();
+        let mut deselected = false;
         let outcome = if vt.mouse_tracking() && !event.mods.contains(Mods::SHIFT) {
             let mut bytes = Vec::new();
             vt.encode_mouse(event, input.buttons_down != 0, &mut bytes)?;
             self.write(&bytes);
+            let button_press =
+                event.action == MouseAction::Press && event.button.and_then(button_bit).is_some();
+            deselected = button_press && end_selection(&mut vt);
             MouseOutcome::Reported
         } else {
             self.local_mouse(&mut vt, &mut input, event)?
         };
         drop(vt);
         drop(input);
-        if matches!(outcome, MouseOutcome::Selection | MouseOutcome::Scrolled) {
+        if deselected || matches!(outcome, MouseOutcome::Selection | MouseOutcome::Scrolled) {
             self.shared.mark_dirty();
         }
         Ok(outcome)
@@ -1337,7 +1393,7 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
-        self.write(&bytes);
+        self.reply(&bytes);
         self.shared.mark_dirty();
     }
 
@@ -1372,8 +1428,9 @@ impl Session {
         self.cursor_blinking.load(Ordering::Acquire)
     }
 
-    /// Resize the grid (the primary screen reflows) and the PTY. The size it has already
-    /// changes nothing.
+    /// The pane is `size` large: resize the grid (the primary screen reflows) and the PTY.
+    /// While the pane shows timestamps, the grid has [`TIMESTAMP_COLUMNS`] fewer columns
+    /// for their column. The size it has already changes nothing.
     pub fn resize(&self, size: GridSize) -> Result<()> {
         let size = GridSize {
             cols: size.cols.max(1),
@@ -1381,18 +1438,20 @@ impl Session {
             ..size
         };
         match &self.program {
-            Program::Pty { master, .. } => {
+            Program::Pty { .. } => {
                 let mut vt = self.shared.vt.lock();
-                if vt.size() == size {
+                *self.pane.lock() = size;
+                let (_, resized) = self.fit(&mut vt)?;
+                drop(vt);
+                if resized.is_none() {
                     return Ok(());
                 }
-                vt.resize(size)?;
-                drop(vt);
-                master.resize(pty_size(size))?;
+                self.resize_pty(resized)?;
             }
             // tmux decides the grid: the view's size is for the tmux client to make room for,
             // the cell metrics apply here.
             Program::Tmux => {
+                *self.pane.lock() = size;
                 *self.tmux_view.lock() = Some((size.cols, size.rows));
                 let mut vt = self.shared.vt.lock();
                 let grid = vt.size();
@@ -1407,8 +1466,41 @@ impl Session {
         Ok(())
     }
 
+    /// The terminal grid: the size the program sees.
     pub fn size(&self) -> GridSize {
         self.shared.vt.lock().size()
+    }
+
+    /// The pane's size as last given to [`Session::resize`] (at first the configured one):
+    /// the terminal grid ([`Session::size`]) and, while the pane shows timestamps, their
+    /// column.
+    pub fn pane_size(&self) -> GridSize {
+        *self.pane.lock()
+    }
+
+    /// Fits the terminal grid to the pane, less the timestamp column while it shows:
+    /// timestamps on, the primary screen, a program of its own (tmux sizes its panes).
+    /// Called with the terminal locked. Returns whether the column shows and, when the grid
+    /// changed, the size for [`Session::resize_pty`] once the terminal is unlocked.
+    fn fit(&self, vt: &mut Vt) -> Result<(bool, Option<GridSize>)> {
+        if matches!(self.program, Program::Tmux) {
+            return Ok((false, None));
+        }
+        let times = self.timestamps() && !vt.alt_screen();
+        let (grid, times) = grid_in_pane(*self.pane.lock(), times);
+        if vt.size() == grid {
+            return Ok((times, None));
+        }
+        vt.resize(grid)?;
+        Ok((times, Some(grid)))
+    }
+
+    /// The PTY follows a grid that [`Session::fit`] changed.
+    fn resize_pty(&self, grid: Option<GridSize>) -> Result<()> {
+        if let (Some(grid), Program::Pty { master, .. }) = (grid, &self.program) {
+            master.resize(pty_size(grid))?;
+        }
+        Ok(())
     }
 
     pub fn scroll(&self, scroll: Scroll) {
@@ -1717,6 +1809,18 @@ impl Session {
         self.shared.vt.lock().search_active()
     }
 
+    /// The find panel shows over the top right corner of this pane (`None`: it closed), in
+    /// device pixels of the pane's surface. Find next and previous then scroll the selected
+    /// match clear of it where the scrollback permits (ADR 0003).
+    pub fn set_search_cover(&self, cover: Option<SearchCover>) {
+        self.shared.vt.lock().set_search_cover(cover);
+    }
+
+    /// The selected match is in view under the find panel: make the panel translucent.
+    pub fn search_match_covered(&self) -> bool {
+        self.shared.vt.lock().search_match_covered()
+    }
+
     /// Catch the search up with new output.
     pub fn search_status(&self) -> Result<SearchStatus> {
         let mut vt = self.shared.vt.lock();
@@ -1845,7 +1949,7 @@ impl Session {
         clipboard.pending.remove(index);
         drop(clipboard);
         if let Some(text) = text {
-            self.write(&kukka_vt::clipboard_reply(target, text));
+            self.reply(&kukka_vt::clipboard_reply(target, text));
         }
         true
     }
@@ -1880,12 +1984,17 @@ impl Session {
     }
 
     /// The pointer shape to show over the terminal: a pointing hand over an underlined link,
-    /// else what the program asked for (OSC 22), else the text cursor.
+    /// else what the program asked for (OSC 22), else the arrow while the program has mouse
+    /// reporting on, else the text cursor.
     pub fn mouse_shape(&self) -> MouseShape {
         if self.pointer.lock().hover.is_some() {
             return MouseShape::Pointer;
         }
-        self.shared.vt.lock().mouse_shape()
+        let vt = self.shared.vt.lock();
+        match vt.mouse_shape() {
+            MouseShape::Text if vt.mouse_tracking() => MouseShape::Default,
+            shape => shape,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -1902,6 +2011,14 @@ impl Session {
         match &self.program {
             Program::Pty { master, child } => master.foreground_process(child),
             Program::Tmux => None,
+        }
+    }
+
+    /// Every program started under the pane's shell (Windows), or only the foreground one.
+    pub fn descendants(&self) -> Vec<ProcessInfo> {
+        match &self.program {
+            Program::Pty { master, child } => master.descendants(child),
+            Program::Tmux => Vec::new(),
         }
     }
 
@@ -1954,6 +2071,47 @@ impl Session {
             Program::Pty { child, .. } => child.exit_status(),
             Program::Tmux => None,
         }
+    }
+
+    /// How long the program ran, once it ended.
+    pub fn lifetime(&self) -> Option<Duration> {
+        let ended = (*self.shared.ended_at.lock())?;
+        Some(ended.saturating_duration_since(self.epoch))
+    }
+
+    /// Whether input went to the program: typing, a paste, a mouse report,
+    /// [`Session::write`]. Focus reports and clipboard replies are not input.
+    pub fn had_input(&self) -> bool {
+        self.input_sent.load(Ordering::Acquire)
+    }
+
+    /// The last line of text that the program printed, if it printed text. Restored
+    /// contents are not output.
+    pub(crate) fn last_output_line(&self) -> Option<String> {
+        if self.shared.output_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let text = self.text(false).ok()?;
+        let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+        Some(line.to_owned())
+    }
+
+    /// Write `text` (lines separated by `\n`) in bold below the output, from the start of a
+    /// line, as kukka's own: for a program that ended. Leaves the alternate screen first, so
+    /// the text stays (also in a snapshot).
+    pub(crate) fn show_notice(&self, text: &str) {
+        let mut vt = self.shared.vt.lock();
+        if vt.alt_screen() {
+            vt.feed(b"\x1b[?1049l");
+        }
+        if vt.cursor().col > 0 {
+            vt.feed(b"\r\n");
+        }
+        for line in text.lines() {
+            vt.feed(format!("\x1b[0;1m{line}\x1b[0m\r\n").as_bytes());
+        }
+        drop(vt);
+        self.shared.mark_dirty();
     }
 
     /// Hang up the child, as when its window is closed. Dropping the session does this too.
@@ -2063,20 +2221,22 @@ impl Session {
             side.view.forget_images();
             side.background_sent = None;
         }
-        let shows_times = self.timestamps();
-        let (pending, search, hover, times) = {
+        let (pending, search, hover, times, resized) = {
             let mut vt = self.shared.vt.lock();
-            if vt.render_held() && self.shared.hold_active() {
+            if self.shared.frame_held(vt.render_held()) {
                 // Try again next refresh; the hold times out.
                 self.shared.render_dirty.store(true, Ordering::Release);
                 return Ok(false);
             }
+            // The timestamp column comes and goes with timestamps and the alternate screen.
+            let (shows_times, resized) = self.fit(&mut vt)?;
             // Rendering brings the search up to date with new output.
             let pending = vt.begin_render(&mut side.view)?;
             let hover = hover.and_then(|(start, end)| HoverSpan::visible(&vt, start, end));
             let times = shows_times.then(|| vt.row_times());
-            (pending, search_news(&mut vt), hover, times)
+            (pending, search_news(&mut vt), hover, times, resized)
         };
+        self.resize_pty(resized)?;
         let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
         let mut render = pending.finish()?;
@@ -2098,6 +2258,7 @@ impl Session {
                 flash,
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
                 timestamps: timestamps.as_deref(),
+                repeat_mark: self.shared.timestamp_repeat_mark.load(Ordering::Acquire),
             },
         )?;
         if flash > 0.0 {
@@ -2534,7 +2695,7 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
     let total = output.len();
     let mut prepared = None;
     loop {
-        let (used, reply, events, held, stop) = {
+        let (used, reply, events, render, stop) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
@@ -2542,13 +2703,9 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
             let (used, stop) = vt.feed_until(output);
             // Under the terminal lock, so the trigger worker knows how far ahead it is.
             shared.triggers.output(&output[..used]);
-            (
-                used,
-                vt.take_replies(),
-                vt.take_events(),
-                vt.render_held(),
-                stop,
-            )
+            // Also under it: a frame never sees a hold whose start is not recorded.
+            let render = shared.update_hold(vt.render_held());
+            (used, vt.take_replies(), vt.take_events(), render, stop)
         };
         output = &output[used..];
         if let Some(replies) = replies
@@ -2557,7 +2714,7 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
             replies.send(reply);
         }
         shared.vt_events(events);
-        if shared.update_hold(held) {
+        if render {
             shared.mark_dirty();
         }
         match stop {
@@ -2579,9 +2736,21 @@ fn grid_size(config: &SessionConfig) -> GridSize {
     }
 }
 
-/// A terminal set up as `config` says, with the contents of `snapshot` if it decodes.
-fn configured_vt(config: &SessionConfig, snapshot: Option<&[u8]>) -> Result<Vt> {
-    let size = grid_size(config);
+/// The terminal grid in a pane of `pane` cells, and whether the pane shows its timestamp
+/// column: with `times`, [`TIMESTAMP_COLUMNS`] fewer columns, if the pane has
+/// [`MIN_COLUMNS_WITH_TIMESTAMPS`].
+fn grid_in_pane(pane: GridSize, times: bool) -> (GridSize, bool) {
+    if times && pane.cols >= MIN_COLUMNS_WITH_TIMESTAMPS {
+        let cols = pane.cols - TIMESTAMP_COLUMNS;
+        (GridSize { cols, ..pane }, true)
+    } else {
+        (pane, false)
+    }
+}
+
+/// A terminal of `size` set up as `config` says, with the contents of `snapshot` if it
+/// decodes.
+fn configured_vt(config: &SessionConfig, size: GridSize, snapshot: Option<&[u8]>) -> Result<Vt> {
     // Restored contents are not output: triggers only see what comes after.
     let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
         Some(vt) => vt,
@@ -2623,6 +2792,9 @@ fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shar
     shared
         .timestamps
         .store(config.timestamps, Ordering::Release);
+    shared
+        .timestamp_repeat_mark
+        .store(config.timestamp_repeat_mark, Ordering::Release);
     shared
 }
 
@@ -2731,6 +2903,24 @@ fn pty_size(size: GridSize) -> PtySize {
     }
 }
 
+/// What a session of `config` starts: its command (a `~` that starts the program is the
+/// home directory), else the login shell.
+pub(crate) fn pty_command(config: &SessionConfig) -> kukka_pty::Command {
+    let mut command = match config.command.split_first() {
+        Some((program, args)) => {
+            kukka_pty::Command::new(crate::config::expand_home(program)).args(args)
+        }
+        None => kukka_pty::Command::default_shell(),
+    };
+    if let Some(cwd) = &config.cwd {
+        command = command.cwd(cwd);
+    }
+    for (key, value) in &config.env {
+        command = command.env(key, value);
+    }
+    command
+}
+
 /// The viewport cell under a surface position, clamped to the grid.
 fn cell_at(size: GridSize, x: f32, y: f32) -> CellPoint {
     let axis = |pos: f32, padding: u32, cell: u32, count: u16| -> u16 {
@@ -2747,6 +2937,12 @@ fn cell_at(size: GridSize, x: f32, y: f32) -> CellPoint {
         col: axis(x, size.padding_x, size.cell_width, size.cols),
         row: axis(y, size.padding_y, size.cell_height, size.rows),
     }
+}
+
+/// End the selection because input goes to the program; returns whether there was one.
+/// Copy mode keeps its selection: its own keys end it.
+fn end_selection(vt: &mut Vt) -> bool {
+    !vt.copy_mode() && vt.has_selection() && vt.clear_selection().is_ok()
 }
 
 fn button_bit(button: MouseButton) -> Option<u8> {
@@ -2917,12 +3113,41 @@ mod tests {
     fn render_hold_times_out() {
         let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
         assert!(!shared.update_hold(true), "a new hold defers rendering");
-        assert!(shared.hold_active());
+        assert!(shared.frame_held(true));
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
         assert!(shared.update_hold(true), "an expired hold renders anyway");
-        assert!(!shared.hold_active());
+        assert!(!shared.frame_held(true));
         assert!(shared.update_hold(false));
-        assert!(!shared.hold_active());
+        assert!(!shared.frame_held(false));
+    }
+
+    /// A full repaint (Claude Code: hold, clear, paint, release) never shows half done,
+    /// also when a frame is built right after its first bytes are parsed.
+    #[test]
+    fn a_frame_waits_for_a_held_repaint() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        assert!(!shared.frame_held(false));
+        assert!(
+            shared.frame_held(true),
+            "held before the start of the hold is recorded"
+        );
+        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None);
+        assert!(shared.frame_held(shared.vt.lock().render_held()));
+        // As a frame that found the hold leaves it.
+        shared.render_dirty.store(false, Ordering::SeqCst);
+        shared.dirty_notified.store(false, Ordering::SeqCst);
+        process_output(&shared, b" done\x1b[?2026l", None);
+        assert!(!shared.frame_held(shared.vt.lock().render_held()));
+        assert!(
+            shared.render_dirty.load(Ordering::SeqCst),
+            "the finished repaint is drawn"
+        );
+        process_output(&shared, b"\x1b[?2026h", None);
+        *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
+        assert!(
+            !shared.frame_held(true),
+            "a hold that timed out is drawn anyway"
+        );
     }
 
     #[test]

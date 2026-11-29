@@ -61,7 +61,7 @@ pub enum SurfaceTarget {
 #[cfg(target_os = "linux")]
 pub const DMABUF_FOURCC: u32 = u32::from_le_bytes(*b"AB24");
 
-/// DRM format modifier of exported dmabufs: `DRM_FORMAT_MOD_LINEAR`.
+/// DRM format modifier the renderer asks the driver for: `DRM_FORMAT_MOD_LINEAR`.
 #[cfg(target_os = "linux")]
 pub const DMABUF_MODIFIER: u64 = 0;
 
@@ -76,7 +76,7 @@ pub struct DmabufFrame {
     pub fd: std::os::fd::RawFd,
     /// Always [`DMABUF_FOURCC`].
     pub fourcc: u32,
-    /// Always [`DMABUF_MODIFIER`].
+    /// The DRM format modifier of the image, as the driver reports it: [`DMABUF_MODIFIER`].
     pub modifier: u64,
     pub offset: u32,
     pub stride: u32,

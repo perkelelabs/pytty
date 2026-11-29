@@ -177,12 +177,27 @@ impl Editor {
         })
     }
 
-    /// The plan; fails if the result would not load (a mapping bug must never leave a
-    /// broken config behind).
+    /// The plan; fails if the result would not load or has an entry that kukka skips and
+    /// the file before did not have (a mapping bug must never leave a broken config behind).
     pub(crate) fn finish(mut self) -> Result<ImportPlan, ImportError> {
         place_new_tables(&mut self.doc);
         let new_text = self.doc.to_string();
-        Config::parse(&new_text, Some(&self.config_path))?;
+        let config = Config::parse(&new_text, Some(&self.config_path))?;
+        let before: Vec<String> = Config::parse(&self.old_text, None)
+            .map(|old| {
+                old.load_problems()
+                    .iter()
+                    .map(|p| p.message.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(added) = config
+            .load_problems()
+            .iter()
+            .find(|problem| !before.contains(&problem.message))
+        {
+            return Err(ConfigError::Parse(added.clone()).into());
+        }
         Ok(ImportPlan {
             config_path: self.config_path,
             old_text: self.old_text,

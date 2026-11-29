@@ -137,6 +137,8 @@ impl Backend for Sink {
 
     fn trim(&mut self) {}
 
+    fn drop_spare(&mut self) {}
+
     fn resize(&mut self, _: u32, _: u32) {}
 
     fn resize_grid(&mut self, _: u16, _: u16, _: u32) {}
@@ -254,10 +256,16 @@ fn typing_with_overlays_timestamps_and_a_badge_allocates_nothing() {
     });
     frame.timestamps = Some(Timestamps {
         color: Rgb::new(0x80, 0x80, 0x80),
+        repeat_mark: true,
         rows: (0..ROWS)
             .map(|row| RowTimestamp {
                 row,
-                text: format!("14:03:{:02}", row / 3).into(),
+                text: match row / 3 % 3 {
+                    0 => format!("14:03:{:02}", row / 3),
+                    1 => format!("Mon 14:{:02}", row / 3),
+                    _ => format!("2026-10-{:02}", row / 3),
+                }
+                .into(),
             })
             .collect(),
     });

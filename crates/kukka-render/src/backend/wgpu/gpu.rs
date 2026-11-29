@@ -100,6 +100,13 @@ impl Gpu {
         Ok(gpu)
     }
 
+    /// An offscreen device of its own, for a test that must not share one: another test
+    /// may lose the shared device.
+    #[cfg(test)]
+    pub fn unshared() -> Arc<Gpu> {
+        Gpu::create(instance(OFFSCREEN_BACKENDS), None).expect("an offscreen device")
+    }
+
     /// [`Gpu::window`] with the resources and the pipelines for `format` set up.
     pub fn warm_up(format: wgpu::TextureFormat) -> Result<Arc<Gpu>, RenderError> {
         let gpu = Self::window()?;

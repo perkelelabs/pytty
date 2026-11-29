@@ -10,6 +10,8 @@ import KukkaCore
 ///   action:<selector>   send an action through the responder chain (action:toggleTabBar:)
 ///   type:<text>         key events for each character, typed literally
 ///   enter               press Return
+///   escape              press Escape in the visible Find in All Panes panel, else in the
+///                       visible command palette, else in the terminal window
 ///   ctrl:<letter>       a control key through the real key path (ctrl:c interrupts)
 ///   ime:<text>          set IME marked text (preedit), as an input method would
 ///   commit:<text>       commit IME text (insertText), ending the composition
@@ -42,9 +44,11 @@ import KukkaCore
 ///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
 ///                       Screen Recording permission is needed)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
-///   notifications:<path> notifications posted so far (smoke runs log instead of posting)
+///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
+///                       instead)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
+///   searches:<path>     every pane with a search (Find or Find in All Panes) and its matches
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
 ///   corefocus           tell the core every window has focus (cursor blink, focus reports)
 ///                       without making any window key
@@ -76,6 +80,26 @@ import KukkaCore
 ///   import:offer        the first-launch offer as a sheet on the terminal window
 ///   import:details      open "Show details" (import:skipped: the Not Imported table)
 ///   import:apply        click Import (writes into KUKKA_CONFIG)
+///   options:<path>      what the Settings window shows: its tabs, the hotkey problem, the
+///                       installed editors, and each option of the selected tab (value,
+///                       choices, note); `settings:` with no section selects General. On the
+///                       Profiles tab (`settings:profiles`): the profiles, the selected one
+///                       and its fields
+///   problem:<path>      the config banner: its text, whether each terminal window and the
+///                       hotkey panel has it, the labels of its two buttons
+///   bannerfix / bannermore  press the fix / second button of a terminal window's banner
+///   alert:<path>        the sheet that asks before a fix: its texts and buttons
+///   alertpress:<title>  press that button of the sheet
+///   problems:<path>     the rows of the Problems page (title | fix label)
+///   problemfix:<n>      press the fix button of row n of the Problems page
+///   record:<shortcut>   click the shortcut recorder of the Settings tab shown and press the
+///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
+///   pick:<title>        choose the item with that title in the first pop-up button of the
+///                       Settings tab shown that has it (pick:Vim), through its open menu
+///   field:<text>        type text into the first editable field of the Settings tab shown
+///                       and press Return (field:nosuch {path})
+///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
+///                       Open panel is skipped and returns the path
 ///   hotkey              toggle the hotkey window
 ///   quit             quit and end the programs in the panes (`quit_and_end_programs`), so
 ///                       a run leaves none behind
@@ -159,11 +183,15 @@ enum DebugAutomation {
     /// window), so steps work even when the app was not activated.
     private static var focusedView: TerminalView? {
         let groups = windows.groups.values
-        let group = groups.first(where: \.hasKeyWindow)
+        let group = (aimAtHotkeyWindow ? windows.groups[AppDelegate.shared.hotkeyCoreWindow] : nil)
+            ?? groups.first(where: \.hasKeyWindow)
             ?? NSApp.orderedWindows.lazy.compactMap { w in groups.first { $0.tabWindows.contains(w) } }.first
             ?? groups.first
         return group?.focusedPane.flatMap(windows.view(for:))
     }
+
+    /// `target:hotkey` aims the steps that type at the hotkey panel, `target:default` back.
+    private static var aimAtHotkeyWindow = false
 
     /// Where a window's pinned pane is: the tab window holding its view (it must be the one
     /// on screen), the view's frame in that window (top-left origin), the pane with the
@@ -260,6 +288,9 @@ enum DebugAutomation {
             type(arg)
         case "enter":
             type("\n")
+        case "escape":
+            let panels = [windows.globalFind.window, AppDelegate.shared.palette.window]
+            type("\u{1b}", in: panels.compactMap { $0 }.first(where: \.isVisible))
         case "ctrl":
             ctrl(arg)
         case "ime":
@@ -323,6 +354,9 @@ enum DebugAutomation {
             palette.model.query = arg
             palette.model.items = AppDelegate.shared.core.paletteItems(arg)
             snapshotOverride = palette.window
+        case "paletterun":
+            // Return in the palette: runs the selected row (the key goes to the pane in a smoke run).
+            AppDelegate.shared.palette.run(nil)
         case "findall":
             let find = windows.globalFind
             find.show()
@@ -333,6 +367,20 @@ enum DebugAutomation {
             view.showFindBar()
             view.findBar?.setOptions(regex: verb == "findregex", caseSensitive: false)
             view.findBar?.pattern = arg
+        case "findbar":
+            // The focused pane's find bar: its frame in the pane (points), its opacity, the
+            // controls that show and whether the core says the match is under it.
+            guard let view = focusedView else { break }
+            var out = "pane \(view.bounds.width)x\(view.bounds.height)\n"
+            if let bar = view.findBar, !bar.isHidden {
+                let shown = bar.controls.filter { !$0.0.isHidden }.map { "\($0.1)" }.joined(separator: ",")
+                out += "bar \(bar.frame.minX),\(bar.frame.minY) \(bar.frame.width)x\(bar.frame.height)\n"
+                out += "count \(bar.countText)\nalpha \(bar.alphaValue)\ncontrols \(shown)\n"
+                out += "covered \(kukka_app_search_match_covered(windows.core.handle, view.pane.raw))\n"
+            } else {
+                out += "closed\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "settings":
             let settings = AppDelegate.shared.settingsWindow
             if arg == "close" {
@@ -399,6 +447,17 @@ enum DebugAutomation {
                     + " controller \(w.windowController.map { "\(Swift.type(of: $0))" } ?? "-") title \(w.title.debugDescription)"
             }.joined(separator: "\n")
             try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "searches":
+            // The core's searches, which the panes highlight (a snapshot can lag in a VM).
+            let out = windows.core.searchResults().map { "pane \($0.pane.raw) matches \($0.count)\n" }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "reveal":
+            // A click on the notification of pane <n> (the `pane<n>` of the notifications
+            // file), or of the focused pane of the hotkey window.
+            let hotkeyPane = windows.groups.values.first { group in
+                if case .panel = group.presentation { return true } else { return false }
+            }?.focusedPane
+            if let pane = arg == "hotkey" ? hotkeyPane : UInt64(arg).map(PaneID.init) { windows.reveal(pane) }
         case "notifications":
             try? windows.attention.smokeLog.joined(separator: "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "ax":
@@ -429,10 +488,78 @@ enum DebugAutomation {
             PaneRenderer.wakeDraw.withLock { $0 = arg == "1" }
         case "problem":
             let banners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is ConfigBanner } }
-            try? "problem: \(windows.configProblem ?? "nil")\nbanners: \(banners)\n".write(toFile: arg, atomically: true, encoding: .utf8)
+            let panel = windows.groups.values.compactMap(\.panelController).map { controller in
+                controller.window?.contentView?.subviews.contains { $0 is ConfigBanner } ?? false
+            }
+            let info = windows.configBanner
+            try? ("problem: \(info?.text ?? "nil")\nbanners: \(banners)\npanel banners: \(panel)\n"
+                + "fix: \(info?.first.fixLabel ?? "nil")\nmore: \(info?.moreLabel ?? "nil")\n")
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "bannerfix", "bannermore":
+            // Press a button of the config banner of the first terminal window that has one.
+            let banner = windows.tabs.values.lazy.compactMap { $0.window?.contentView?.subviews.first { $0 is ConfigBanner } }
+                .compactMap { $0 as? ConfigBanner }.first
+            if verb == "bannerfix" { banner?.pressFix() } else { banner?.pressMore() }
+        case "alert":
+            // The sheet of a window (the confirmation of a fix): its texts and buttons.
+            let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first
+            let text = sheet.map { subviews(of: NSTextField.self, in: $0).map(\.stringValue) } ?? []
+            let buttons = sheet.map { subviews(of: NSButton.self, in: $0).map(\.title) } ?? []
+            try? "alert: \(sheet == nil ? "none" : "shown")\ntexts: \(text.joined(separator: " | "))\nbuttons: \(buttons.joined(separator: " | "))\n"
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "alertpress":
+            // Press the button with this title on the sheet of a window.
+            if let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first,
+               let button = subviews(of: NSButton.self, in: sheet).first(where: { $0.title == arg }) {
+                button.performClick(nil)
+            }
+        case "problems":
+            // The rows of the Problems page of the Settings: title | fix label.
+            let model = AppDelegate.shared.settingsWindow.model
+            try? model.problems.map { "\($0.title) | \($0.fixLabel)\n" }.joined()
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "problemfix":
+            // The fix button of row <n> of the Problems page.
+            let model = AppDelegate.shared.settingsWindow.model
+            if let n = Int(arg), model.problems.indices.contains(n) {
+                ConfigProblemFix.run(model.problems[n], in: AppDelegate.shared.settingsWindow.window)
+            }
         case "menu":
             let context = focusedView.map { "Pane context menu\n" + describe($0.contextMenu(), depth: 1) } ?? ""
             try? (describe(NSApp.mainMenu, depth: 0) + context).write(toFile: arg, atomically: true, encoding: .utf8)
+        case "windowinfo":
+            // Each visible window with its frame, its full screen state and the visible frame
+            // of its screen (AppKit coordinates, points).
+            let out = NSApp.windows.filter(\.isVisible).map { w in
+                "\(Swift.type(of: w)) frame \(w.frame) fullscreen \(w.styleMask.contains(.fullScreen))"
+                    + " visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n"
+            }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "setframe":
+            // "x,y,w,h" in points. The VM's window server does not report a programmatic move
+            // to the window delegate, so the step posts the notification of a move.
+            let n = arg.split(separator: ",").compactMap { Double($0) }
+            if n.count == 4, let window = targetWindow {
+                window.setFrame(NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), display: true)
+                NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: window)
+            }
+        case "fullscreen":
+            targetWindow?.toggleFullScreen(nil)
+        case "openprofile":
+            // "new_tab:work": the profile item of the Shell menu for the focused pane, which a
+            // smoke run has no key window for.
+            let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
+            if parts.count == 2, !windows.core.open(parts[0], pane: focusedView?.pane, profile: parts[1]) {
+                NSLog("kukka debug: no profile \(parts[1])")
+            }
+        case "menuitem":
+            // "Shell>New Tab with Profile>work": a click on that item, the submenus updated first.
+            var menu = NSApp.mainMenu
+            for title in arg.components(separatedBy: ">") {
+                menu?.update()
+                guard let index = menu?.items.firstIndex(where: { $0.title == title }) else { menu = nil; break }
+                if let sub = menu?.items[index].submenu { menu = sub } else { menu?.performActionForItem(at: index); break }
+            }
         case "import":
             let controller = AppDelegate.shared.iTerm2Import
             switch arg {
@@ -443,8 +570,105 @@ enum DebugAutomation {
             default: controller.show()
             }
             snapshotOverride = controller.window
+        case "options":
+            // What the Settings window shows: its tabs, and the selected tab's options as
+            // their rows get them.
+            let settings = AppDelegate.shared.settingsWindow
+            let tabs = settings.window?.contentViewController as? NSTabViewController
+            let model = settings.model
+            let index = tabs?.selectedTabViewItemIndex ?? -1
+            // The identifier of a tab is its section's key ("profiles" for Profiles).
+            let selected = tabs.flatMap { $0.tabViewItems.indices.contains(index) ? $0.tabViewItems[index].identifier as? String : nil }
+            var out = "tabs: \((tabs?.tabViewItems ?? []).map(\.label).joined(separator: ", "))\n"
+                + "hotkey problem: \(model.hotkeyProblem ?? "nil")\n"
+                + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
+            var options = model.sections.first { $0.id == (selected ?? "") }?.options ?? []
+            if selected == "profiles" {
+                out += "profiles: \(model.profiles.map(\.name).joined(separator: ", "))\n"
+                    + "selected profile: \(model.selectedProfile ?? "nil")\n"
+                options = model.profileOptions
+            }
+            for option in options {
+                out += "option \(option.key) kind \(option.kind.rawValue) value \(option.value) missing \(option.missing)\n"
+                    + "  choices: \(option.choices.map(\.label).joined(separator: ", "))\n"
+                    + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "record":
+            guard let window = AppDelegate.shared.settingsWindow.window,
+                  let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window).first else {
+                NSLog("kukka debug: no shortcut recorder")
+                break
+            }
+            button.performClick(nil)
+            let parsed = kukka_parse_shortcut(arg)
+            var flags: NSEvent.ModifierFlags = []
+            if parsed.mods & UInt16(KUKKA_MODS_CTRL) != 0 { flags.insert(.control) }
+            if parsed.mods & UInt16(KUKKA_MODS_ALT) != 0 { flags.insert(.option) }
+            if parsed.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { flags.insert(.shift) }
+            if parsed.mods & UInt16(KUKKA_MODS_SUPER) != 0 { flags.insert(.command) }
+            let key = String(arg.split(separator: "+").last ?? "")
+            let chars = ["grave": "`", "escape": "\u{1b}", "backspace": "\u{7f}"][key] ?? key
+            // Through the event queue, so the recorder's local monitor sees it.
+            if parsed.valid, let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: parsed.keycode) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        case "pick":
+            // SwiftUI fills a picker's menu only while it is open: open each pop-up, and while
+            // its menu tracks, choose the item and close it.
+            guard let window = AppDelegate.shared.settingsWindow.window else { break }
+            var picked = false
+            for popup in subviews(of: NSPopUpButton.self, in: window) where !picked {
+                let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        guard let menu = popup.menu else { return }
+                        let index = popup.indexOfItem(withTitle: arg)
+                        if index >= 0 {
+                            picked = true
+                            menu.performActionForItem(at: index)
+                        }
+                        menu.cancelTracking()
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                popup.performClick(nil)
+            }
+            if !picked { NSLog("kukka debug: no pop-up with \(arg)") }
+        case "field":
+            guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window) else {
+                NSLog("kukka debug: no text field")
+                break
+            }
+            window.makeFirstResponder(field)
+            guard let editor = field.currentEditor() as? NSTextView else { break }
+            editor.selectAll(nil)
+            editor.insertText(arg, replacementRange: editor.selectedRange())
+            editor.insertNewline(nil)
+        case "choose":
+            chosenFile = URL(filePath: arg)
+            guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window) else {
+                NSLog("kukka debug: no Choose button")
+                break
+            }
+            // "Choose…" is the button right of the field (SwiftUI buttons have no title here).
+            let button = subviews(of: NSButton.self, in: window).filter({
+                let f = field.convert(field.bounds, to: nil), b = $0.convert($0.bounds, to: nil)
+                return b.minX >= f.maxX && b.minY < f.maxY && b.maxY > f.minY
+            }).min(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
+            if let button {
+                button.performClick(nil)
+            } else {
+                // SwiftUI of macOS 26 draws the button with no AppKit view: a click where it is.
+                click(field, at: NSPoint(x: field.bounds.maxX + 30, y: field.bounds.midY))
+            }
         case "hotkey":
-            AppDelegate.shared.toggleHotkeyWindow(nil)
+            // `hotkey:hide` slides the panel out (a toggle only hides a key panel).
+            if arg == "hide" { AppDelegate.shared.hideHotkeyWindow() } else { AppDelegate.shared.toggleHotkeyWindow(nil) }
+        case "target":
+            aimAtHotkeyWindow = arg == "hotkey"
         case "quit":
             // A run leaves nothing behind unless it says so: the programs in the panes end
             // with it, whatever `[restore] processes` says.
@@ -456,6 +680,20 @@ enum DebugAutomation {
             NSLog("kukka debug: unknown step \(step)")
         }
         return 0.3
+    }
+
+    /// What the next Open panel of the Settings returns instead of showing (`choose:`).
+    static var chosenFile: URL?
+
+    /// The first editable text field of a window (the Settings tab shown).
+    private static func editableField(in window: NSWindow) -> NSTextField? {
+        subviews(of: NSTextField.self, in: window).first { $0.isEditable && !$0.isHidden }
+    }
+
+    /// The views of a class in a window, depth first.
+    private static func subviews<T: NSView>(of _: T.Type, in window: NSWindow) -> [T] {
+        func walk(_ view: NSView) -> [T] { [view as? T].compactMap { $0 } + view.subviews.flatMap(walk) }
+        return window.contentView.map(walk) ?? []
     }
 
     private static func append(_ line: String, to path: String) {
@@ -497,13 +735,13 @@ enum DebugAutomation {
         return Int(count)
     }
 
-    private static func type(_ text: String) {
-        guard let window = targetWindow else { return }
+    private static func type(_ text: String, in panel: NSWindow? = nil) {
+        guard let window = panel ?? targetWindow else { return }
         for ch in text {
             let isReturn = ch == "\n"
             let s = isReturn ? "\r" : String(ch)
-            // Return and Delete (DEL) as their keys; anything else as text.
-            let keyCode: UInt16 = isReturn ? 0x24 : ch == "\u{7f}" ? 0x33 : 0xFFFF
+            // Return, Delete (DEL) and Escape as their keys; anything else as text.
+            let keyCode: UInt16 = isReturn ? 0x24 : ch == "\u{7f}" ? 0x33 : ch == "\u{1b}" ? 0x35 : 0xFFFF
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 guard let event = NSEvent.keyEvent(
                     with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

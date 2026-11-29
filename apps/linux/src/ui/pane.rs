@@ -337,6 +337,15 @@ impl PaneView {
         }
     }
 
+    /// The height of the title bar as allocated; 0 without one.
+    pub fn bar_height(&self) -> i32 {
+        if self.bar.is_visible() {
+            self.bar.height()
+        } else {
+            0
+        }
+    }
+
     /// Minimum and natural size.
     pub fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32) {
         let (min, nat, ..) = self.root.measure(orientation, for_size);

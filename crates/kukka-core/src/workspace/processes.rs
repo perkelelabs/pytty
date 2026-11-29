@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use kukka_pty::{Daemon, SessionId};
 use kukka_vt::GridSize;
 
-use super::{SpawnOptions, Start, Window, Workspace, WorkspaceEvent};
+use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
 use crate::layout::{PaneId, WindowId, WindowLayout};
 
 /// The daemon's file name, next to the app's own executable or in the app bundle.
@@ -129,11 +129,15 @@ impl Workspace {
     }
 
     /// Whether quitting now leaves the pane's program running: it runs in a daemon
-    /// session, and the pane is saved for the next launch to show it again.
+    /// session, and the pane is saved for the next launch to show it again (not one of
+    /// the hotkey window, not skipped by `[restore] skip`).
     pub(super) fn outlives_quit(&self, pane: PaneId) -> bool {
         self.keeps_programs()
             && !self.processes.end_on_quit
             && !self.skipped_on_save(pane)
+            && (self.window_of(pane))
+                .and_then(|window| self.window(window))
+                .is_some_and(|window| self.is_saved(window))
             && self
                 .session(pane)
                 .is_some_and(|session| session.daemon_session().is_some())
@@ -191,7 +195,7 @@ impl Workspace {
         for (id, known_as) in std::mem::take(&mut self.processes.detached) {
             let window = opened.first().copied().unwrap_or_else(WindowId::new);
             let spawn = SpawnOptions::default();
-            let start = Start::Attach(id, known_as);
+            let start = PaneStart::Attach(id, known_as);
             let pane = match self.spawn_pane_with(window, size, None, &spawn, start) {
                 Ok(pane) => pane,
                 Err(err) => {
@@ -207,15 +211,8 @@ impl Workspace {
                 });
                 continue;
             }
-            self.windows.push(Window {
-                tab_dragging: false,
-                id: window,
-                layout: WindowLayout::new(pane),
-                font_size: self.config.font.size,
-                focused: false,
-                frame: None,
-                broadcast: None,
-            });
+            let layout = WindowLayout::new(pane);
+            (self.windows).push(Window::new(window, layout, self.config.font.size));
             self.sync_broadcast(window);
             self.push(WorkspaceEvent::WindowOpened(window));
             self.push(WorkspaceEvent::LayoutChanged(window));

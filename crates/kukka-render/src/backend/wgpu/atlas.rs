@@ -104,8 +104,10 @@ impl AtlasStore for WgpuAtlasStore {
         };
         self.staging.finish();
         let _queue = self.gpu.lock_queue();
-        self.gpu.queue.submit([encoder.finish()]);
-        self.staging.recall();
+        let submission = self.gpu.queue.submit([encoder.finish()]);
+        if let Err(err) = self.staging.submitted(&self.gpu.device, submission) {
+            log::warn!("waiting for the GPU failed: {err}");
+        }
     }
 
     fn allocations(&self) -> u64 {

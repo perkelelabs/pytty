@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::remote::{Client, Link, Server};
-use crate::{Command, Pty, PtySize};
+use crate::{Command, ProgramError, Pty, PtySize};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
@@ -59,6 +59,10 @@ pub(crate) fn process_cwd(pid: u32) -> Option<Option<PathBuf>> {
 
 pub(crate) fn default_shell_program() -> Option<OsString> {
     agent().and_then(|client| client.default_shell().ok())
+}
+
+pub(crate) fn find_program(command: &Command) -> Option<Result<PathBuf, ProgramError>> {
+    agent().map(|client| client.find_program(command))
 }
 
 /// Start the agent on the host with one end of a socket pair, and greet it.

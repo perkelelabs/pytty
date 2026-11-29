@@ -179,19 +179,3 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 }
-
-/// Paths as shell arguments, quoted when they contain spaces (Windows Terminal behaviour).
-pub fn paths_as_text(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|p| {
-            let s = p.display().to_string();
-            if s.contains(' ') {
-                format!("\"{s}\"")
-            } else {
-                s
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}

@@ -1,0 +1,2 @@
+# The next launch: the kukka that quit (SIGTERM) left no notification in the list.
+exec /src/docker/notifications.sh notifications after-quit 0

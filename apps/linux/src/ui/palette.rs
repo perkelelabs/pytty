@@ -1,7 +1,8 @@
 //! Command palette (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`
 //! (actions, open tabs, profiles, colour schemes; fuzzy-ranked) in a `GtkListView`, re-queried
 //! on every keystroke, with matched characters in bold and shortcuts as keycaps in the core's
-//! order. Enter or a click runs the item with `run_palette_item`.
+//! order. Enter or a click runs the item with `run_palette_item`. A disabled action is dimmed
+//! (its subtitle tells why); the selection can move to it, but Enter or a click does nothing.
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -56,13 +57,20 @@ pub fn present(win: &KukkaWindow) {
         #[weak]
         selection,
         move |position: u32| {
-            let Some(id) = selection
+            let Some((id, enabled)) = selection
                 .item(position)
                 .and_downcast::<glib::BoxedAnyObject>()
-                .map(|o| o.borrow::<PaletteItem>().id.clone())
+                .map(|o| {
+                    let item = o.borrow::<PaletteItem>();
+                    (item.id.clone(), item.enabled)
+                })
             else {
                 return;
             };
+            // A disabled action does nothing; the palette stays open and its row tells why.
+            if !enabled {
+                return;
+            }
             dialog.close();
             if let Err(err) = with_ws(|ws| ws.run_palette_item(&id)) {
                 glib::g_warning!("kukka", "palette {id}: {err}");
@@ -194,12 +202,20 @@ fn row_factory() -> gtk::SignalListItemFactory {
                     .build(),
             );
         }
+        // Dimmed, not insensitive: the keyboard selection still reaches the row.
+        for widget in [title.upcast_ref::<gtk::Widget>(), keys.upcast_ref()] {
+            if data.enabled {
+                widget.remove_css_class("dim-label");
+            } else {
+                widget.add_css_class("dim-label");
+            }
+        }
     });
     factory
 }
 
 /// `Ctrl+Shift+T` as keycaps in the core's order; a `+` key stays a key.
-fn keycaps(label: &str) -> Vec<&str> {
+pub fn keycaps(label: &str) -> Vec<&str> {
     let mut keys: Vec<&str> = label.split('+').filter(|k| !k.is_empty()).collect();
     if label.ends_with("++") || label == "+" {
         keys.push("+");
@@ -242,6 +258,14 @@ pub fn search_dialog(
         .child(&toolbar)
         .build();
     entry.set_key_capture_widget(Some(&dialog));
+    // The entry binds Escape to `stop-search`, so the dialog does not get it.
+    entry.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
     dialog
 }
 

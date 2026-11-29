@@ -23,6 +23,11 @@ impl Rgb {
         Self { r, g, b }
     }
 
+    /// `#rrggbb`, as config files write colours.
+    pub fn to_hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
     /// WCAG relative luminance, 0.0 (black) to 1.0 (white).
     pub fn luminance(self) -> f32 {
         let [r, g, b] = self.linear();
@@ -326,24 +331,37 @@ pub struct Frame {
     /// The pane gets broadcast input (iTerm2's Broadcast Input): the renderer stripes it.
     pub broadcast: bool,
     /// When each visible row was last written (iTerm2's Show Timestamps), while the pane shows
-    /// them; `None` otherwise.
+    /// its timestamp column; `None` otherwise. The column is [`TIMESTAMP_COLUMNS`] wide, right
+    /// of the grid's last column: the pane is that much wider than `cols`.
     pub timestamps: Option<Timestamps>,
 }
 
-/// Row times, drawn at the right end of their rows over the text, on the frame background.
-/// A row showing the same time as the row right above it gets none drawn.
+/// Columns that a pane gives to its timestamp column while it shows
+/// ([`Frame::timestamps`]): the grid ends at their left, and the times are drawn in them.
+pub const TIMESTAMP_COLUMNS: u16 = 10;
+
+/// The longest time text, in characters, that the timestamp column takes.
+pub const TIMESTAMP_MAX_CHARS: usize = 10;
+
+/// Row times, drawn in the timestamp column right of the grid: right-aligned, on the row's
+/// baseline, smaller than the terminal text. A row showing the same time as the row right
+/// above it gets no time drawn: a repeat mark with `repeat_mark`, else nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timestamps {
     /// Text colour (a dimmed foreground).
     pub color: Rgb,
     /// Rows with a time, top to bottom; rows never written are left out.
     pub rows: Vec<RowTimestamp>,
+    /// A row that repeats the time above gets a repeat mark (iTerm2's ditto mark: two thin
+    /// vertical lines the height of the row, under the middle of a time of day).
+    pub repeat_mark: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowTimestamp {
     pub row: u16,
-    /// Local time as the core formats it ("14:03:59", "Mon 14:03:59", "2026-10-12 14:03").
+    /// Local time as the core formats it ("14:03:59", "Mon 14:03", "2026-10-12"), at most
+    /// [`TIMESTAMP_MAX_CHARS`] characters.
     pub text: CompactString,
 }
 

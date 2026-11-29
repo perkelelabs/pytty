@@ -16,6 +16,9 @@ const ID_CLOSE: i32 = 100;
 const ID_IMPORT: i32 = 101;
 const ID_NOT_NOW: i32 = 102;
 const ID_NEVER: i32 = 103;
+const ID_ALLOW: i32 = 104;
+const ID_DENY: i32 = 105;
+const ID_DELETE: i32 = 106;
 
 /// Shows `config` with the window title "kukka"; the pressed button, or None if the dialog
 /// failed.
@@ -35,6 +38,71 @@ fn show(mut config: TASKDIALOGCONFIG) -> Option<i32> {
             None
         }
     }
+}
+
+/// "Delete “<name>”?" with what else the delete changes (`ProfileUses::delete_text`). True
+/// when the user chose to delete.
+pub fn confirm_delete_profile(owner: Option<HWND>, name: &str, text: &str) -> bool {
+    confirm_destructive(owner, &format!("Delete “{name}”?"), text, "Delete")
+}
+
+/// The question before an entry of a list goes (`remove_entry_text`). True when the user chose
+/// to remove it.
+pub fn confirm_remove(owner: Option<HWND>, heading: &str, text: &str) -> bool {
+    confirm_destructive(owner, heading, text, "Remove")
+}
+
+/// A warning with the button `accept` and Cancel, which is the default.
+fn confirm_destructive(owner: Option<HWND>, heading: &str, text: &str, accept: &str) -> bool {
+    let instruction = wide(heading);
+    let content = wide(text);
+    let delete_label = wide(accept);
+    let buttons = [TASKDIALOG_BUTTON {
+        nButtonID: ID_DELETE,
+        pszButtonText: pcwstr(&delete_label),
+    }];
+    let pressed = show(TASKDIALOGCONFIG {
+        hwndParent: owner.unwrap_or_default(),
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Cancel is the default: Enter must not delete by accident.
+        nDefaultButton: IDCANCEL.0,
+        ..Default::default()
+    });
+    pressed == Some(ID_DELETE)
+}
+
+/// The question of the core before a fix of a config problem that removes settings without a
+/// fault (`FixConfirmation`). True when the user chose to remove.
+pub fn confirm_fix(owner: Option<HWND>, confirm: &kukka_core::config::FixConfirmation) -> bool {
+    let instruction = wide(&confirm.heading);
+    let content = wide(&confirm.body);
+    let accept = wide(confirm.accept);
+    let buttons = [TASKDIALOG_BUTTON {
+        nButtonID: ID_DELETE,
+        pszButtonText: pcwstr(&accept),
+    }];
+    let pressed = show(TASKDIALOGCONFIG {
+        hwndParent: owner.unwrap_or_default(),
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Cancel is the default: Enter must not remove by accident.
+        nDefaultButton: IDCANCEL.0,
+        ..Default::default()
+    });
+    pressed == Some(ID_DELETE)
 }
 
 /// "Close <what>?" with the programs that would end. True when the user chose to close.
@@ -74,6 +142,39 @@ pub fn confirm_close(owner: Option<HWND>, what: &str, count: usize, programs: &[
         ..Default::default()
     });
     pressed == Some(ID_CLOSE)
+}
+
+/// "Allow Reading the Clipboard?" for an OSC 52 read. True when the user chose Allow;
+/// Esc and closing the dialog deny.
+pub fn allow_clipboard_read(owner: Option<HWND>) -> bool {
+    let instruction = wide("Allow Reading the Clipboard?");
+    let content = wide("A program in this terminal asks to read your clipboard (OSC 52).");
+    let allow = wide("Allow");
+    let deny = wide("Deny");
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_ALLOW,
+            pszButtonText: pcwstr(&allow),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_DENY,
+            pszButtonText: pcwstr(&deny),
+        },
+    ];
+    let pressed = show(TASKDIALOGCONFIG {
+        hwndParent: owner.unwrap_or_default(),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Deny is the default: Enter must not give the clipboard away by accident.
+        nDefaultButton: ID_DENY,
+        ..Default::default()
+    });
+    pressed == Some(ID_ALLOW)
 }
 
 /// The answer to an import offer.

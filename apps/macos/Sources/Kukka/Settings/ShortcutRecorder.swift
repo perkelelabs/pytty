@@ -6,6 +6,7 @@ import SwiftUI
 /// syntax (`ctrl+grave`, `cmd+shift+t`). Escape cancels, Delete clears.
 struct ShortcutRecorder: NSViewRepresentable {
     var shortcut: String
+    var placeholder = "None"
     var onChange: (String) -> Void
 
     func makeNSView(context: Context) -> RecorderButton {
@@ -16,12 +17,15 @@ struct ShortcutRecorder: NSViewRepresentable {
 
     func updateNSView(_ button: RecorderButton, context: Context) {
         button.onChange = onChange
+        button.placeholder = placeholder
         button.shortcut = shortcut
     }
 
     final class RecorderButton: NSButton {
         var onChange: ((String) -> Void)?
         var shortcut = "" { didSet { updateTitle() } }
+        /// The title while there is no shortcut.
+        var placeholder = "None" { didSet { updateTitle() } }
         private var monitor: Any?
 
         init() {
@@ -38,7 +42,7 @@ struct ShortcutRecorder: NSViewRepresentable {
         private var recording: Bool { monitor != nil }
 
         private func updateTitle() {
-            title = recording ? "Type Shortcut…" : (shortcut.isEmpty ? "None" : Self.display(shortcut))
+            title = recording ? "Type Shortcut…" : (shortcut.isEmpty ? placeholder : Self.display(shortcut))
         }
 
         @objc private func startRecording() {
@@ -105,7 +109,8 @@ struct ShortcutRecorder: NSViewRepresentable {
 
         /// `ctrl+shift+t` as macOS writes it: ⌃⇧T.
         static func display(_ shortcut: String) -> String {
-            let symbols: [String: String] = ["ctrl": "\u{2303}", "alt": "\u{2325}", "shift": "\u{21e7}", "cmd": "\u{2318}"]
+            let symbols: [String: String] = ["ctrl": "\u{2303}", "alt": "\u{2325}", "shift": "\u{21e7}", "cmd": "\u{2318}",
+                                       "super": "\u{2318}"]
             let parts = shortcut.split(separator: "+").map(String.init)
             guard let key = parts.last else { return shortcut }
             let mods = parts.dropLast().map { symbols[$0] ?? $0 }.joined()

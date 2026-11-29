@@ -18,7 +18,9 @@ final class WindowGroup {
     private unowned let windows: TerminalWindows
     private(set) var layout: WindowLayout?
     /// The hotkey panel's controller (tab windows are in `TerminalWindows.tabs`).
-    private var panelController: TabWindowController?
+    private(set) var panelController: TabWindowController?
+    /// In full screen, or on the way in or out of it (`setFullScreen`).
+    private var fullScreen = false
     private var applyingLayout = false
 
     /// One live split tree travels between native tab windows, including its dividers.
@@ -64,9 +66,18 @@ final class WindowGroup {
         core.perform("close_tab", pane: pane)
     }
 
-    /// Remembers where the window is for session restore.
+    /// Remembers where the window is for session restore; not in full screen, which is a
+    /// state over the normal frame.
     func windowDidMoveOrResize(_ window: NSWindow) {
+        guard !fullScreen else { return }
         core.setWindowFrame(id, window.frame)
+    }
+
+    /// The window enters (before the transition) or left (after it) full screen.
+    func setFullScreen(_ on: Bool, _ window: NSWindow) {
+        fullScreen = on
+        core.setWindowFullScreen(id, on)
+        windowDidMoveOrResize(window)
     }
 
     func tabDidBecomeKey(_ controller: TabWindowController) {
@@ -143,7 +154,7 @@ final class WindowGroup {
             let controller = windows.tabs[tab.id] ?? {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
                 LaunchTrace.mark("window_created")
-                controller.showConfigBanner(windows.configProblem)
+                controller.showConfigBanner(windows.configBanner)
                 windows.tabs[tab.id] = controller
                 return controller
             }()
@@ -171,8 +182,15 @@ final class WindowGroup {
                 FocusPolicy.show(window)
             } else if !window.isVisible, let next = layout.tabs.dropFirst().lazy
                         .compactMap({ self.windows.tabs[$0.id]?.window }).first(where: \.isVisible) {
-                // A new first tab (`new_tab_at_start`): in front of the tabs already shown.
-                next.addTabbedWindow(window, ordered: .below)
+                // A new first tab (`new_tab_at_start`): in front of the tabs already shown. A
+                // hidden tab that is already right before `next` stays: AppKit throws when a
+                // window is added to the tab bar that has it (seen once after a tab closed).
+                let native = nativeTabs(next) ?? [next]
+                let before = native.firstIndex(of: next).flatMap { $0 > 0 ? native[$0 - 1] : nil }
+                if before !== window {
+                    if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
+                    next.addTabbedWindow(window, ordered: .below)
+                }
             } else if !window.isVisible {
                 placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
             }
@@ -191,7 +209,11 @@ final class WindowGroup {
 
     private func syncPanel(_ layout: WindowLayout, _ panel: NSWindow, views: [PaneID: TerminalView]) {
         guard let active = activeTab else { return }
-        let controller = panelController ?? TabWindowController(tabID: active.id, window: panel)
+        let controller = panelController ?? {
+            let controller = TabWindowController(tabID: active.id, window: panel)
+            controller.showConfigBanner(windows.configBanner)
+            return controller
+        }()
         panelController = controller
         controller.group = self
         controller.show(active, pinned: layout.pinned, views: views, tmux: tmuxLayout(active, views: views, window: panel))
@@ -230,6 +252,7 @@ final class WindowGroup {
         if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
             window.setFrame(frame, display: false)
             FocusPolicy.show(window)
+            if core.windowWasFullScreen(id) { window.toggleFullScreen(nil) }
             return
         }
         let scale = NSScreen.main?.backingScaleFactor ?? 2

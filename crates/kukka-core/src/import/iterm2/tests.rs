@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::config::Appearance;
-use crate::config::Config;
+use crate::config::{Config, PercentOrCount};
 
 /// Synthetic preferences (no real user data): a default profile and a "Prod" profile with
 /// a hotkey window, plus a dynamic profile inheriting from Prod.
@@ -98,7 +98,7 @@ fn imports_profiles_and_settings() {
     assert!(!config.window.confirm_close);
     assert_eq!(config.hotkey.shortcut, "ctrl+grave");
     assert_eq!(config.hotkey.position.as_str(), "top");
-    assert_eq!(config.hotkey.size, 50);
+    assert_eq!(config.hotkey.height, Some(PercentOrCount::Percent(50)));
     assert_eq!(config.hotkey.profile.as_deref(), Some("Prod"));
     assert!(config.hotkey.all_workspaces);
 
@@ -204,6 +204,21 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
         std::fs::read(&plist).unwrap(),
         before,
         "iTerm2's file is untouched"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An entry of the user's file that kukka skips does not stop an import, and stays.
+#[test]
+fn keeps_an_entry_that_kukka_skips() {
+    let dir = temp_dir("skipped");
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "[hotkey]\nsize = 40\n").unwrap();
+    let plan = plan(&binary_sources(&dir), &config_path).unwrap();
+    assert!(
+        plan.new_text.contains("[hotkey]\nsize = 40\n"),
+        "{}",
+        plan.new_text
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,20 +5,25 @@
 //! view (`PinnedSplit`), outside every page.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
+use kukka_core::config::{ProblemBanner, ProblemFix};
+use kukka_core::workspace::WindowState;
 use kukka_core::{
     Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus,
     TabId, TabSnapshot, WindowId,
 };
 
 use super::app::{KukkaApplication, with_ws};
+use super::config_banner::{BannerActions, ConfigBanner};
+use super::find_panel::FindPanel;
 use super::pinned::PinnedSplit;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
-use super::{keys, menus};
+use super::{keys, menus, preferences, problems_page};
 
 mod imp {
     use super::*;
@@ -33,8 +38,8 @@ mod imp {
         pub toasts: OnceCell<adw::ToastOverlay>,
         pub title: OnceCell<adw::WindowTitle>,
         pub menu_button: OnceCell<gtk::MenuButton>,
-        pub banner: OnceCell<adw::Banner>,
-        pub find_bar: OnceCell<gtk::SearchBar>,
+        pub banner: OnceCell<Rc<ConfigBanner>>,
+        pub find_panel: OnceCell<FindPanel>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
         pub find_status: OnceCell<gtk::Label>,
         pub find_regex: OnceCell<gtk::ToggleButton>,
@@ -105,23 +110,23 @@ impl KukkaWindow {
             .build();
         win.build_ui();
         win.setup_actions();
-        // The close button is the `close_window` action: the core closes the window (asking
-        // first, `AppUi::ConfirmClose`, when programs still run) and `WindowClosed` destroys it.
+        // The close button goes to the core (`KukkaApplication::request_close`): it closes the
+        // window (asking first, `AppUi::ConfirmClose`, when programs still run) and
+        // `WindowClosed` destroys it.
         win.connect_close_request(|win| {
             let imp = win.imp();
-            if win.hides_on_close() || imp.core_closed.get() || imp.id.get().is_none() {
+            if win.hides_on_close() || imp.core_closed.get() {
                 return glib::Propagation::Proceed;
             }
-            match win.focused_pane() {
-                Some(pane) => {
-                    glib::idle_add_local_once(glib::clone!(
-                        #[weak]
-                        win,
-                        move || win.perform("close_window", Some(pane))
-                    ));
+            let Some(id) = imp.id.get() else {
+                return glib::Propagation::Proceed;
+            };
+            match (win.focused_pane(), KukkaApplication::get()) {
+                (Some(_), Some(app)) => {
+                    app.request_close(id);
                     glib::Propagation::Stop
                 }
-                None => {
+                _ => {
                     win.close_and_forget();
                     glib::Propagation::Proceed
                 }
@@ -142,6 +147,22 @@ impl KukkaWindow {
         };
         win.connect_default_width_notify(track);
         win.connect_default_height_notify(track);
+        // Maximized and full screen are states: GTK keeps the normal size in the default
+        // size meanwhile.
+        let track_state = |win: &Self| {
+            if let Some(id) = win.id() {
+                let state = if win.is_fullscreen() {
+                    WindowState::Fullscreen
+                } else if win.is_maximized() {
+                    WindowState::Maximized
+                } else {
+                    WindowState::Normal
+                };
+                with_ws(|ws| ws.set_window_state(id, state));
+            }
+        };
+        win.connect_maximized_notify(track_state);
+        win.connect_fullscreened_notify(track_state);
         win.connect_is_active_notify(|win| {
             if let Some(id) = win.imp().id.get() {
                 let active = win.is_active();
@@ -177,12 +198,14 @@ impl KukkaWindow {
         with_ws(|ws| ws.focused_pane(id))
     }
 
+    /// Shows `message` as plain text (it can come from a program in the terminal).
     pub fn toast(&self, message: &str) {
-        self.imp()
-            .toasts
-            .get()
-            .expect("built")
-            .add_toast(adw::Toast::new(message));
+        self.imp().toasts.get().expect("built").add_toast(
+            adw::Toast::builder()
+                .title(message)
+                .use_markup(false)
+                .build(),
+        );
     }
 
     /// Every pane view of the window: the tabs' and the pinned pane's.
@@ -216,6 +239,19 @@ impl KukkaWindow {
         {
             term.grab_focus();
         }
+    }
+
+    /// The container that shows `pane`: the pinned group or a tab.
+    fn content_of(&self, pane: PaneId) -> Option<TabContent> {
+        self.pinned_split()
+            .group()
+            .filter(|group| group.terminal(pane).is_some())
+            .cloned()
+            .or_else(|| {
+                self.tab_contents()
+                    .into_iter()
+                    .find(|t| t.terminal(pane).is_some())
+            })
     }
 
     fn pinned_split(&self) -> &PinnedSplit {
@@ -333,17 +369,24 @@ impl KukkaWindow {
         imp.syncing.set(false);
         self.sync_titles();
         self.sync_toggles();
-        // Focus once new pane views are mapped; keep it in the find bar while searching.
+        // The searched pane closed: the find panel closes too. It moved between a tab and the
+        // pinned place: the panel goes with it.
+        if let Some(pane) = imp.find_pane.get() {
+            match self.content_of(pane) {
+                Some(content) if content.find_pane() != Some(pane) => {
+                    let panel = imp.find_panel.get().expect("built");
+                    content.set_find_panel(Some((pane, panel.upcast_ref())));
+                }
+                Some(_) => {}
+                None => self.close_find(),
+            }
+        }
+        // Focus once new pane views are mapped; keep it in the find panel while it has it.
         glib::idle_add_local_once(glib::clone!(
             #[weak(rename_to = win)]
             self,
             move || {
-                if !win
-                    .imp()
-                    .find_bar
-                    .get()
-                    .is_some_and(gtk::SearchBar::is_search_mode)
-                {
+                if !win.find_has_focus() {
                     win.focus_terminal();
                 }
             }
@@ -490,15 +533,19 @@ impl KukkaWindow {
         page.set_needs_attention(rank <= 2 && !page.is_selected());
     }
 
-    /// Shows config problems (`path:line:column: message`) in a banner; empty hides it.
-    pub fn show_diagnostics(&self, diagnostics: &[String]) {
-        let banner = self.imp().banner.get().expect("built");
-        match diagnostics {
-            [] => banner.set_revealed(false),
-            [one] => banner.set_title(one),
-            [first, rest @ ..] => banner.set_title(&format!("{first} (and {} more)", rest.len())),
-        }
-        banner.set_revealed(!diagnostics.is_empty());
+    /// Shows the config problem banner (`ProblemBanner::of` the problems); `None` hides it.
+    pub fn show_problems(&self, banner: Option<ProblemBanner>) {
+        self.imp().banner.get().expect("built").show(banner);
+    }
+
+    /// The config problem banner (for scripted checks).
+    pub fn banner(&self) -> Option<Rc<ConfigBanner>> {
+        self.imp().banner.get().cloned()
+    }
+
+    /// The text of the config problem banner while it shows (for scripted checks).
+    pub fn banner_text(&self) -> Option<String> {
+        self.imp().banner.get()?.text()
     }
 
     /// `window.opacity` below 1 needs a transparent window background behind the panes.
@@ -524,11 +571,53 @@ impl KukkaWindow {
             .for_each(TerminalWidget::config_changed);
     }
 
+    /// The find action in `pane`: the find panel shows over the pane's top right corner. A
+    /// focus move leaves the panel where it is; the find action in another pane moves it
+    /// there, with its text, and the highlights of the pane it leaves go (ADR 0003).
     pub fn show_find(&self, pane: PaneId) {
         let imp = self.imp();
-        imp.find_pane.set(Some(pane));
-        imp.find_bar.get().expect("built").set_search_mode(true);
+        let previous = imp.find_pane.replace(Some(pane));
+        let panel = imp.find_panel.get().expect("built");
+        if let Some(content) = self.content_of(pane) {
+            content.set_find_panel(Some((pane, panel.upcast_ref())));
+        }
         imp.find_entry.get().expect("built").grab_focus();
+        if let Some(old) = previous.filter(|old| *old != pane) {
+            let _ = with_ws(|ws| ws.search_query(old, &SearchQuery::default()));
+            panel.set_see_through(false);
+            self.search();
+        }
+    }
+
+    /// Escape or the close button: the find panel goes, the search of its pane ends and the
+    /// focus goes back to the terminal.
+    pub fn close_find(&self) {
+        let imp = self.imp();
+        let Some(pane) = imp.find_pane.take() else {
+            return;
+        };
+        let panel = imp.find_panel.get().expect("built");
+        if let Some(tab) = panel.parent().and_downcast::<TabContent>() {
+            tab.set_find_panel(None);
+        }
+        panel.set_see_through(false);
+        // The next search starts with an empty field.
+        imp.find_entry.get().expect("built").set_text("");
+        let _ = with_ws(|ws| ws.search_query(pane, &SearchQuery::default()));
+        self.set_find_label("", false);
+        self.focus_terminal();
+    }
+
+    /// The find panel while it is open, and the pane that it searches (debug scripts).
+    pub fn find_panel(&self) -> Option<(PaneId, FindPanel)> {
+        let imp = self.imp();
+        Some((imp.find_pane.get()?, imp.find_panel.get()?.clone()))
+    }
+
+    /// The keyboard focus is in the find panel.
+    fn find_has_focus(&self) -> bool {
+        let panel = self.imp().find_panel.get().expect("built");
+        gtk::prelude::GtkWindowExt::focus(self).is_some_and(|focus| focus.is_ancestor(panel))
     }
 
     pub fn update_find(&self, status: &SearchStatus) {
@@ -544,20 +633,28 @@ impl KukkaWindow {
         self.set_find_label(&label, false);
     }
 
-    /// A pane rendered a new frame: refresh the match count while it is being searched.
+    /// A pane rendered a new frame: refresh the match count while it is being searched, and
+    /// make the find panel translucent while the selected match is under it.
     pub fn pane_rendered(&self, pane: PaneId, session: &kukka_core::Session) {
-        if self.imp().find_pane.get() == Some(pane)
-            && session.search_active()
+        let imp = self.imp();
+        if imp.find_pane.get() != Some(pane) {
+            return;
+        }
+        if session.search_active()
             && let Ok(status) = session.search_status()
         {
             self.update_find(&status);
         }
+        imp.find_panel
+            .get()
+            .expect("built")
+            .set_see_through(session.search_match_covered());
     }
 
-    /// Fills the find bar as a user would (debug scripts).
+    /// Fills the find panel as a user would (debug scripts).
     pub fn find_text(&self, pattern: &str, regex: bool) {
         let imp = self.imp();
-        if !imp.find_bar.get().expect("built").is_search_mode()
+        if imp.find_pane.get().is_none()
             && let Some(pane) = self.focused_pane()
         {
             self.show_find(pane);
@@ -570,6 +667,8 @@ impl KukkaWindow {
     fn set_find_label(&self, text: &str, error: bool) {
         let label = self.imp().find_status.get().expect("built");
         label.set_label(text);
+        // The panel is narrow: an error message shows in full as a tooltip.
+        label.set_tooltip_text(error.then_some(text));
         if error {
             label.add_css_class("error");
         } else {
@@ -577,19 +676,14 @@ impl KukkaWindow {
         }
     }
 
-    /// Runs the find bar's query (pattern, regex and case toggles) on the searched pane.
+    /// Runs the find panel's query (pattern, regex and case toggles) on the searched pane.
     fn search(&self) {
         let imp = self.imp();
-        let Some(pane) = imp.find_pane.get().or_else(|| self.focused_pane()) else {
+        let Some(pane) = imp.find_pane.get() else {
             return;
         };
-        let active = imp.find_bar.get().expect("built").is_search_mode();
         let query = SearchQuery {
-            pattern: if active {
-                imp.find_entry.get().expect("built").text().into()
-            } else {
-                String::new()
-            },
+            pattern: imp.find_entry.get().expect("built").text().into(),
             regex: imp.find_regex.get().expect("built").is_active(),
             case: if imp.find_case.get().expect("built").is_active() {
                 SearchCase::Sensitive
@@ -646,13 +740,9 @@ impl KukkaWindow {
             gtk::gdk::DragAction::MOVE,
             &[super::pane::PaneDrag::static_type()],
         );
-        let banner = adw::Banner::builder()
-            .button_label("Open Configuration")
-            .use_markup(false)
-            .build();
-        banner.set_action_name(Some("win.do"));
-        banner.set_action_target_value(Some(&"open_config".to_variant()));
-        let find_bar = self.build_find_bar();
+        let banner = self.build_banner();
+        // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
+        self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
         let pinned = PinnedSplit::new(&tab_view);
         toasts.set_child(Some(&pinned));
@@ -660,8 +750,7 @@ impl KukkaWindow {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
-        toolbar.add_top_bar(&banner);
-        toolbar.add_top_bar(&find_bar);
+        toolbar.add_top_bar(&banner.root);
         toolbar.set_content(Some(&toasts));
 
         let overview = adw::TabOverview::builder()
@@ -741,6 +830,18 @@ impl KukkaWindow {
             self,
             move |_, page, position| win.on_page_attached(page, position)
         ));
+        // The tab of the searched pane closes or goes to another window: the find panel in
+        // it closes.
+        tab_view.connect_page_detached(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, _| {
+                let content = page.child().downcast::<TabContent>().ok();
+                if content.and_then(|c| c.find_pane()).is_some() {
+                    win.close_find();
+                }
+            }
+        ));
         tab_view.connect_create_window(glib::clone!(
             #[weak(rename_to = win)]
             self,
@@ -794,19 +895,70 @@ impl KukkaWindow {
         imp.toasts.set(toasts).expect("once");
         imp.title.set(title).expect("once");
         imp.menu_button.set(menu_button).expect("once");
-        imp.banner.set(banner).expect("once");
+        if imp.banner.set(banner).is_err() {
+            unreachable!("the window builds its banner once");
+        }
         self.apply_opacity();
     }
 
-    fn build_find_bar(&self) -> gtk::SearchBar {
+    /// The config problem banner; its buttons act for this window.
+    fn build_banner(&self) -> Rc<ConfigBanner> {
+        let win = self.downgrade();
+        let fix = glib::clone!(
+            #[strong]
+            win,
+            move |fix: &ProblemFix| {
+                if let Some(win) = win.upgrade() {
+                    let parent = win.clone();
+                    problems_page::apply_fix(fix, &parent, move |fix| win.fix_config_problem(fix));
+                }
+            }
+        );
+        let show_problems = glib::clone!(
+            #[strong]
+            win,
+            move || {
+                if let (Some(win), Some(app)) = (win.upgrade(), KukkaApplication::get()) {
+                    preferences::present_problems(&app, Some(&win));
+                }
+            }
+        );
+        let open_configuration = move || {
+            if let Some(win) = win.upgrade() {
+                win.perform("open_config", None);
+            }
+        };
+        ConfigBanner::new(BannerActions {
+            fix: Box::new(fix),
+            show_problems: Box::new(show_problems),
+            open_configuration: Box::new(open_configuration),
+        })
+    }
+
+    /// Applies `fix` to the config file; a problem shows as a toast. `ConfigReloaded` updates
+    /// the banner of every window.
+    fn fix_config_problem(&self, fix: &ProblemFix) {
+        let result = with_ws(|ws| ws.fix_config_problem(fix));
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+        if let Err(err) = result {
+            self.toast(&err.to_string());
+        }
+    }
+
+    fn build_find_panel(&self) {
         let imp = self.imp();
         let entry = gtk::SearchEntry::builder()
-            .hexpand(true)
             .placeholder_text("Find in terminal")
             .build();
+        // A narrow pane can have a narrow field.
+        entry.set_width_chars(4);
         let status = gtk::Label::builder()
             .css_classes(["dim-label", "numeric"])
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            // Room for "No matches" before the label goes in a narrow pane.
+            .width_chars(10)
             .build();
         let toggle = |label: &str, tooltip: &str| {
             let button = gtk::ToggleButton::builder()
@@ -823,28 +975,49 @@ impl KukkaWindow {
         };
         let regex = toggle(".*", "Regular Expression");
         let case = toggle("Aa", "Match Case");
-        let button = |icon: &str, tooltip: &str, id: &str| {
-            gtk::Button::builder()
+        // On the searched pane, which need not have the focus.
+        let button = |icon: &str, tooltip: &str, id: &'static str| {
+            let button = gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(tooltip)
-                .action_name("win.do")
-                .action_target(&id.to_variant())
-                .build()
+                .build();
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| win.perform(id, win.imp().find_pane.get())
+            ));
+            button
         };
         let nav = gtk::Box::builder().css_classes(["linked"]).build();
         nav.append(&button("go-up-symbolic", "Find Previous", "find_previous"));
         nav.append(&button("go-down-symbolic", "Find Next", "find_next"));
-        let row = gtk::Box::builder().spacing(6).build();
-        row.append(&entry);
-        row.append(&status);
-        row.append(&regex);
-        row.append(&case);
-        row.append(&nav);
-        let bar = gtk::SearchBar::builder()
-            .child(&adw::Clamp::builder().maximum_size(640).child(&row).build())
-            .show_close_button(true)
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Close")
+            .css_classes(["flat", "circular"])
             .build();
-        bar.connect_entry(&entry);
+        close.connect_clicked(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.close_find()
+        ));
+        let panel = FindPanel::new(
+            &[
+                entry.upcast_ref(),
+                status.upcast_ref(),
+                regex.upcast_ref(),
+                case.upcast_ref(),
+                nav.upcast_ref(),
+                close.upcast_ref(),
+            ],
+            &[
+                case.upcast_ref(),
+                regex.upcast_ref(),
+                status.upcast_ref(),
+                nav.upcast_ref(),
+                close.upcast_ref(),
+            ],
+        );
 
         entry.connect_search_changed(glib::clone!(
             #[weak(rename_to = win)]
@@ -856,23 +1029,33 @@ impl KukkaWindow {
             self,
             move |_| win.perform("find_next", win.imp().find_pane.get())
         ));
-        bar.connect_search_mode_enabled_notify(glib::clone!(
+        // Escape in the field stops the search; on a button of the panel it closes it too.
+        entry.connect_stop_search(glib::clone!(
             #[weak(rename_to = win)]
             self,
-            move |bar| {
-                if !bar.is_search_mode() {
-                    win.search();
-                    win.imp().find_pane.set(None);
-                    win.focus_terminal();
+            move |_| win.close_find()
+        ));
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape {
+                    win.close_find();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
                 }
             }
         ));
-        imp.find_bar.set(bar.clone()).expect("once");
+        panel.add_controller(keys);
+        imp.find_panel.set(panel).expect("once");
         imp.find_entry.set(entry).expect("once");
         imp.find_status.set(status).expect("once");
         imp.find_regex.set(regex).expect("once");
         imp.find_case.set(case).expect("once");
-        bar
     }
 
     /// libadwaita reorders locally before starting a transfer between windows. Observe
@@ -1005,6 +1188,22 @@ impl KukkaWindow {
         }
     }
 
+    /// A new tab of this window, or a new window, with profile `profile`.
+    fn open_with_profile(&self, action: Action, profile: &str) {
+        let pane = self.focused_pane();
+        if let Err(err) = with_ws(|ws| ws.open_with_profile(action, pane, profile)) {
+            glib::g_warning!("kukka", "{action:?} with profile {profile}: {err}");
+        }
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+    }
+
+    /// The button of the main menu, for scripted checks.
+    pub fn menu_button(&self) -> gtk::MenuButton {
+        self.imp().menu_button.get().expect("built").clone()
+    }
+
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaWindow>;
         let string = Some(glib::VariantTy::STRING);
@@ -1051,6 +1250,31 @@ impl KukkaWindow {
                         .or_else(|| win.tab_view().selected_page());
                     if let Some(page) = page {
                         win.move_to_new_window(&page);
+                    }
+                })
+                .build(),
+            // The items of "New Tab with Profile" and "New Window with Profile".
+            Entry::builder("new-tab-profile")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    if let Some(profile) = param.and_then(|p| p.str()) {
+                        win.open_with_profile(Action::NewTab, profile);
+                    }
+                })
+                .build(),
+            Entry::builder("new-window-profile")
+                .parameter_type(string)
+                .activate(|win: &Self, _, param| {
+                    if let Some(profile) = param.and_then(|p| p.str()) {
+                        win.open_with_profile(Action::NewWindow, profile);
+                    }
+                })
+                .build(),
+            Entry::builder("manage-profiles")
+                .activate(|win: &Self, _, _| {
+                    if let Some(app) = KukkaApplication::get() {
+                        preferences::present(&app, Some(win));
+                        preferences::show_profiles();
                     }
                 })
                 .build(),

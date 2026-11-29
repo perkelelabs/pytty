@@ -5,7 +5,9 @@
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
-#                                             (COMPOSITOR=weston, sway or x11)
+#                                             (COMPOSITOR=weston, sway, x11, mutter or gnome;
+#                                             mutter and gnome run in the image
+#                                             kukka-linux-gnome:dev)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
@@ -27,20 +29,33 @@ IMAGE=kukka-linux:dev
 build_image() {
     [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] || docker build -q -f "$ROOT/docker/$1" -t "$2" "$ROOT/docker" >/dev/null
 }
-image() { build_image linux.Dockerfile "$IMAGE"; }
+image() {
+    build_image linux.Dockerfile "$IMAGE"
+    # Mutter and GNOME Shell bring GNOME's schemas, so they are in an image of their own.
+    if [[ "${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome ]]; then
+        build_image linux-gnome.Dockerfile kukka-linux-gnome:dev
+        IMAGE=kukka-linux-gnome:dev
+    fi
+}
 
-# Image and target volume for `run`; the deb packaging run switches both.
-TARGET_VOLUME=kukka-target
+# Image and target volume for `run`; the deb packaging run switches both. Every worktree
+# mounts at /src, so two worktrees that build at the same time need a volume each:
+# KUKKA_TARGET_VOLUME names it.
+TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
 
 # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
 # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
 DEVICES=()
 [[ -n "${KUKKA_NO_DMABUF:-}" ]] || DEVICES=(--device /dev/udmabuf --device /dev/dma_heap/system)
+# KUKKA_GPU=1 gives the container the GPU of the host (its render node) instead of lavapipe.
+[[ -z "${KUKKA_GPU:-}" ]] || DEVICES+=(--device /dev/dri)
 
 run() {
     local tty=()
     [[ -t 0 && -t 1 ]] && tty=(-it)
     # No core dumps: a crash would write a multi-hundred-MB `core` into the bind-mounted repo.
+    # XDG_CURRENT_DESKTOP comes from KUKKA_DESKTOP (GNOME: the app sees a GNOME session),
+    # never from the host's desktop.
     docker run --rm --ulimit core=0 ${tty[@]+"${tty[@]}"} ${DEVICES[@]+"${DEVICES[@]}"} \
         -v "$ROOT":/src \
         -v kukka-cargo-registry:/usr/local/cargo/registry \
@@ -48,7 +63,8 @@ run() {
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RENDER -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e KUKKA_LAYOUT -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
 }
 
@@ -98,7 +114,7 @@ case "$cmd" in
                     -v "$ROOT":/src -w /src "$base" bash docker/package-test.sh "$kind"
             fi
         done
-        (cd "$ROOT" && ls build/linux/packages/ build/linux/package-*.png 2>/dev/null)
+        (shopt -s nullglob; cd "$ROOT" && ls build/linux/packages/ build/linux/package-*.png)
         ;;
     screenshot)
         name="${1:-window}"
@@ -113,10 +129,13 @@ case "$cmd" in
         else
             export KUKKA_DEBUG_SCRIPT=""
         fi
-        # `<name>.steps2`: a second launch in the same container (session restore).
+        # `<name>.steps2`: a second launch in the same container (session restore). Its line
+        # `# relaunches: <n>` runs it n times (KUKKA_RELAUNCHES wins).
         if [[ -f "${preset}2" ]]; then
             KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2")"
             export KUKKA_DEBUG_SCRIPT2
+            relaunches="$(sed -n 's/^# relaunches: *\([0-9]*\)$/\1/p' "${preset}2")"
+            export KUKKA_RELAUNCHES="${KUKKA_RELAUNCHES:-${relaunches:-1}}"
         fi
         case "${3:-dark}" in
             light) export ADW_DEBUG_COLOR_SCHEME=prefer-light ;;
@@ -125,7 +144,7 @@ case "$cmd" in
         mkdir -p "$ROOT/build/linux"
         rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
         run bash -c "cargo build -p kukka-linux -p kukka-ptyd && docker/screenshot.sh /src/build/linux/$name.png"
-        (cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png 2>/dev/null)
+        (shopt -s nullglob; cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png)
         ;;
     bench)
         # BENCH_PHASES=AD runs a subset; the 100 MB input is generated once into the target volume.

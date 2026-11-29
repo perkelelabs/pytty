@@ -1,0 +1,6 @@
+# The window size between launches; run it with COMPOSITOR=mutter (GNOME), also at
+# KUKKA_SCALE=2 KUKKA_MONITORS=3200x2000. A new window has the configured grid
+# (100 x 30). window-size.steps2 opens it three times: the same size each time.
+check-grid new 100x30
+resize 1000 650
+check-size resized 1000x650 normal

@@ -1,0 +1,24 @@
+# less with terminal.timestamps = true. With LESS=-RFX less does not send its init string
+# (-X), so it does not switch to the alternate screen: it draws its pages on the normal
+# screen, and they get times like any output (less-x). glow's pager is less too ($PAGER,
+# else "less -r"), so it does the same. Without -X less uses the alternate screen: no times,
+# the whole width (less-alt). Checks print "timestamps-less-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear; seq -f 'line %g' 1 200 > /tmp/lines.txt; echo ready-$((6*7))\n
+expect ready-42
+type LESS=-RFX less -r /tmp/lines.txt\n
+expect line 20
+timestamps less-x on
+shot less-x
+type q
+type echo after-x-$((6*7))\n
+expect after-x-42
+type LESS=-R less /tmp/lines.txt\n
+expect line 20
+timestamps less-alt off
+shot less-alt
+type q
+type echo after-alt-$((6*7))\n
+expect after-alt-42
+timestamps after on

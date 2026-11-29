@@ -33,10 +33,13 @@ impl PaneRenderer {
                         output: Output::Dmabuf(Arc::default()),
                     });
                 }
-                Err(err) => glib::g_info!(
-                    "kukka",
-                    "dmabuf rendering unavailable ({err}); using offscreen"
-                ),
+                Err(err) => {
+                    log::warn!("dmabuf rendering unavailable ({err}); using offscreen");
+                    glib::g_info!(
+                        "kukka",
+                        "dmabuf rendering unavailable ({err}); using offscreen"
+                    );
+                }
             }
         }
         let renderer = Renderer::new(SurfaceTarget::Offscreen, size_px, scale, font)?;
@@ -74,13 +77,32 @@ impl PaneRenderer {
         self.renderer.cell_size()
     }
 
-    /// Renders `frame` and returns it as a texture.
-    pub fn render(&mut self, frame: &Frame) -> Result<gdk::Texture, String> {
+    /// Returns the dmabufs GTK released to the renderer.
+    fn apply_releases(&mut self) {
         if let Output::Dmabuf(released) = &self.output {
             for id in released.lock().expect("not poisoned").drain(..) {
                 self.renderer.release_dmabuf(id);
             }
         }
+    }
+
+    /// Lets go of the memory kept for bursts of output, for a pane that stopped rendering:
+    /// upload buffers and the dmabufs but the one GTK shows and a spare.
+    pub fn trim(&mut self) {
+        self.apply_releases();
+        self.renderer.trim();
+    }
+
+    /// Lets go of the spare dmabuf too, for a pane idle for long: only the frame GTK shows
+    /// stays.
+    pub fn drop_spare(&mut self) {
+        self.apply_releases();
+        self.renderer.drop_spare();
+    }
+
+    /// Renders `frame` and returns it as a texture.
+    pub fn render(&mut self, frame: &Frame) -> Result<gdk::Texture, String> {
+        self.apply_releases();
         self.renderer.render(frame).map_err(|e| e.to_string())?;
         match &self.output {
             Output::Dmabuf(released) => {
@@ -105,6 +127,12 @@ impl PaneRenderer {
                         .set_stride(0, dmabuf.stride)
                         .set_offset(0, dmabuf.offset)
                         .build_with_release_func(move || {
+                            log::trace!(
+                                "GTK releases dmabuf {} ({}x{})",
+                                dmabuf.id,
+                                dmabuf.width,
+                                dmabuf.height
+                            );
                             released.lock().expect("not poisoned").push(dmabuf.id)
                         })
                 }

@@ -5,7 +5,8 @@
 //! Terminal windows are `WS_EX_NOREDIRECTIONBITMAP` (DirectComposition only), so GDI child
 //! controls inside them would not be visible. The bar is therefore a small owned popup window
 //! that follows its pane; the owner keeps its active look while the bar has focus (see
-//! `Window::refresh_active`).
+//! `Window::refresh_active`). `crate::find_layout` decides its place, its controls and the area
+//! of the pane that it covers (ADR 0003).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -18,7 +19,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
     DeleteObject, FW_NORMAL, FillRect, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS,
-    SetBkColor, SetTextColor,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::SystemServices::{SS_CENTER, SS_CENTERIMAGE};
@@ -33,13 +34,10 @@ use windows::core::{PCWSTR, w};
 
 use super::util::{hiword, loword, pcwstr, wide};
 use super::window::Window;
+use crate::find_layout::{self, Control, SEE_THROUGH_ALPHA};
+use crate::geometry::Rect;
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaFindBar");
-/// Size in DIPs.
-const WIDTH: f32 = 424.0;
-const HEIGHT: f32 = 36.0;
-/// Gap to the pane's top and right edges.
-const MARGIN: f32 = 8.0;
 
 const ID_EDIT: u16 = 1;
 const ID_REGEX: u16 = 2;
@@ -48,6 +46,16 @@ const ID_COUNT: u16 = 4;
 const ID_PREV: u16 = 5;
 const ID_NEXT: u16 = 6;
 const ID_CLOSE: u16 = 7;
+/// The control of each id, for `find_layout`.
+const CONTROLS: [(u16, Control); 7] = [
+    (ID_EDIT, Control::Field),
+    (ID_REGEX, Control::Regex),
+    (ID_CASE, Control::Case),
+    (ID_COUNT, Control::Count),
+    (ID_PREV, Control::Previous),
+    (ID_NEXT, Control::Next),
+    (ID_CLOSE, Control::Close),
+];
 /// Enter / Shift+Enter / F3 in the edit field (wParam 1 = towards older output).
 const WM_APP_STEP: u32 = WM_APP + 10;
 const WM_APP_CLOSE: u32 = WM_APP + 11;
@@ -109,6 +117,8 @@ pub struct FindBar {
     field_brush: Cell<HBRUSH>,
     /// Count label text, kept to skip redundant updates.
     count_text: RefCell<String>,
+    /// Translucent: the selected match is under the bar.
+    see_through: Cell<bool>,
 }
 
 impl FindBar {
@@ -208,6 +218,7 @@ impl FindBar {
                 bar_brush: Cell::new(HBRUSH::default()),
                 field_brush: Cell::new(HBRUSH::default()),
                 count_text: RefCell::new(String::new()),
+                see_through: Cell::new(false),
             });
             // The popup holds a strong reference; released in WM_NCDESTROY.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(bar.clone()) as isize);
@@ -227,7 +238,7 @@ impl FindBar {
         self.hwnd
     }
 
-    /// Theme and DPI: colours, control themes, fonts and layout.
+    /// Theme and DPI: colours, control themes and fonts (`place` lays out the controls).
     pub fn set_style(&self, dark: bool, dpi: u32) {
         let s = dpi as f32 / 96.0;
         let px = |dip: f32| (dip * s).round() as i32;
@@ -305,29 +316,6 @@ impl FindBar {
                         Some(LPARAM(1)),
                     );
                 }
-                let (h, button) = (px(28.0), px(28.0));
-                let y = px(4.0);
-                let mut x = px(6.0);
-                for (id, w) in [
-                    (ID_EDIT, px(160.0)),
-                    (ID_REGEX, button),
-                    (ID_CASE, button),
-                    (ID_COUNT, px(96.0)),
-                    (ID_PREV, button),
-                    (ID_NEXT, button),
-                    (ID_CLOSE, button),
-                ] {
-                    let _ = SetWindowPos(
-                        self.control(id),
-                        None,
-                        x,
-                        y,
-                        w,
-                        h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    x += w + px(2.0);
-                }
             }
             let _ = InvalidateRect(Some(self.hwnd), None, true);
         }
@@ -338,30 +326,78 @@ impl FindBar {
         unsafe { GetDlgItem(Some(self.hwnd), i32::from(id)) }.unwrap_or_default()
     }
 
-    /// Show at the top right of `pane` (client rect of the owner, physical pixels).
-    pub fn place(&self, owner: HWND, pane: RECT) {
-        let s = self.dpi.get() as f32 / 96.0;
-        let (w, h, m) = (
-            (WIDTH * s).round() as i32,
-            (HEIGHT * s).round() as i32,
-            (MARGIN * s).round() as i32,
-        );
+    /// Show over the top right corner of `pane` (client area of the owner, physical pixels)
+    /// with the controls that fit there. Returns what the bar covers of the pane, in pixels
+    /// from its top left corner (`kukka_core::SearchCover`).
+    pub fn place(&self, owner: HWND, pane: Rect) -> (u32, u32) {
+        let layout = find_layout::layout(pane, self.dpi.get());
         let mut origin = windows::Win32::Foundation::POINT {
-            x: (pane.right - w - m).max(pane.left),
-            y: pane.top + m,
+            x: layout.bar.x as i32,
+            y: layout.bar.y as i32,
         };
         // SAFETY: coordinate conversion and positioning of our own windows.
         unsafe {
+            for (id, control) in CONTROLS {
+                let hwnd = self.control(id);
+                match layout.controls.iter().find(|(c, _)| *c == control) {
+                    Some((_, at)) => {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            at.x as i32,
+                            at.y as i32,
+                            at.w as i32,
+                            at.h as i32,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                    None => {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+            }
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(owner, &mut origin);
             let _ = SetWindowPos(
                 self.hwnd,
                 None,
                 origin.x,
                 origin.y,
-                w,
-                h,
+                layout.bar.w as i32,
+                layout.bar.h as i32,
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
             );
+        }
+        layout.cover
+    }
+
+    /// Translucent while the selected match is under the bar (ADR 0003). The bar is a
+    /// layered window only meanwhile, so that it keeps its normal look when it is opaque.
+    pub fn set_see_through(&self, see_through: bool) {
+        if self.see_through.replace(see_through) == see_through {
+            return;
+        }
+        let layered = WS_EX_LAYERED.0 as isize;
+        // SAFETY: the extended style and the layered attributes of our own popup.
+        unsafe {
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            if see_through {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style | layered);
+                let _ = SetLayeredWindowAttributes(
+                    self.hwnd,
+                    COLORREF(0),
+                    SEE_THROUGH_ALPHA,
+                    LWA_ALPHA,
+                );
+            } else {
+                // Without the layered style the window is opaque again; it must draw again.
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style & !layered);
+                let _ = RedrawWindow(
+                    Some(self.hwnd),
+                    None,
+                    None,
+                    RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
+                );
+            }
         }
     }
 

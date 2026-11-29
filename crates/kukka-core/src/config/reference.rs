@@ -5,9 +5,42 @@ use std::fmt::Write as _;
 use super::schema::{ConfigValue, OptionKind};
 use super::{Config, color_schemes};
 
-/// Defaults that differ per platform, as the reference states them.
-const PLATFORM_DEFAULTS: &[(&str, &str)] =
-    &[("font.size", "`13` on macOS, `11` on Windows and Linux")];
+/// Defaults that differ per platform or follow another option, as the reference states them.
+const PLATFORM_DEFAULTS: &[(&str, &str)] = &[
+    ("font.size", "`13` on macOS, `11` on Windows and Linux"),
+    (
+        "hotkey.height",
+        "by `position`: `\"40%\"` at the top, bottom and center, `\"100%\"` at the left and right",
+    ),
+    (
+        "hotkey.width",
+        "by `position`: `\"100%\"` at the top and bottom, `\"40%\"` at the left, right and center",
+    ),
+];
+
+/// Notes under the table of a section: what a platform does not support.
+const SECTION_NOTES: &[(&str, &str)] = &[(
+    "hotkey",
+    "`height` and `width` are a share of the screen as text with a `%` (`height = \"40%\"`) \
+or a number of rows or columns (`width = 160`). Both apply at every position but \
+`fullscreen`, and neither is ever more than the screen (its part without panels and docks): \
+on a narrow screen a width of 160 columns becomes the width of the screen. A window that is \
+smaller than the screen along its edge is at the centre of that edge. The number is the size \
+of the whole window with its padding: with timestamps on, the times take 10 of the columns, \
+and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; \
+the window keeps its size. The tab strip of Windows, which always shows, comes on top of \
+the rows. kukka counts the rows and columns in the font of the hotkey window (its profile \
+and zoom) at the scale of the screen where it opens.\n\n\
+On Linux the desktop limits some options; the settings window says so on each row. On \
+GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
+only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \
+`all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed \
+(Settings > Hotkey Window): then all of them work, but there is no slide: GNOME animates \
+the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway \
+and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window \
+is on every workspace. On X11 every option works. Details: \
+[linux.md](linux.md#quick-terminal-and-global-hotkey).",
+)];
 
 const INTRO: &str = "# Configuration reference
 
@@ -16,9 +49,8 @@ const INTRO: &str = "# Configuration reference
      `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
 
 kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
-is reloaded when saved; a broken file keeps the previous configuration in effect and is
-reported with its line and column. Settings windows edit the same file through the core,
-keeping your comments and formatting.
+is reloaded when saved. Settings windows edit the same file through the core, keeping your
+comments and formatting.
 
 | Platform | Config file | Colour schemes | State (never in the config) |
 |---|---|---|---|
@@ -26,19 +58,114 @@ keeping your comments and formatting.
 | Windows | `%APPDATA%\\kukka\\config.toml` | `themes\\` next to the config file | `%LOCALAPPDATA%\\kukka` |
 
 `KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
-(`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native install's.
+(`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and its path are the same
+as a native install's. `~/.var/app/dev.kukka.Kukka` holds only the private state and cache
+of the Flatpak app, not the config.
 
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
-Unknown keys are errors, so typos never pass silently. Invalid colours, shortcuts, scheme
-and profile names are warnings: the entry is skipped and the rest applies.
+kukka skips an entry that it cannot use and applies the rest of the file: an unknown key or
+section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
+scheme or profile name. A skipped option has its default value (in a profile: the general
+setting), also after a reload when the file had a good value for it before. An item of
+`[[triggers]]`, `[[links.rules]]` or the `when` rules of a profile with a fault is skipped as
+a whole. A banner at the top of each terminal window shows the problems with their lines and
+columns until the file has none, so typos never pass silently; `kukka doctor` lists each
+one. Only a TOML syntax error (an unclosed quote or bracket, a key two times) stops the
+whole file: at start kukka uses the defaults, and after a change the previous settings stay
+in effect. The settings window can change options while the file has problems. A change
+keeps the skipped entries of the other options as they are; the new value or the reset of
+an option replaces the skipped entries in it.
+
+The problems can be corrected without an edit of the file (Linux and Windows; macOS has the
+C ABI only). The banner has the button of the fix of its first problem: **Remove** for an
+entry that kukka does not use (an unknown key or section, a shortcut, a variable of `env` or
+a colour of `palette_overrides` with a wrong value), and for a wrong value of an option the
+words of the reset button of its row, **Reset to the Default** (in a profile: **Reset to the
+General Setting**). Its second button is **Open Configuration** when the file has one
+problem, and **Show Problems** when it has more: the Problems page of the settings window,
+first in its sidebar while the file has problems, lists each problem in the words of the
+banner, with its line, what its fix removes and the same button. A problem of an option
+leads to the row of the option. A fix removes only the faulty entry, with the comment at the
+end of its line; the comments and blank lines above it and the rest of the file stay. An
+unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]` or `when` go
+as a whole, so kukka asks first and names the settings that go (one typo in a trigger does
+not make the trigger worthless: to keep it, correct the line in the file). A fix acts on the
+file as it is now, and only when the entry at that place is still the reported faulty one;
+else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
+offers Open Configuration.
 ";
 
-const OUTRO: &str = "## Profiles
+const OUTRO: &str = "## Commands
+
+`terminal.command` and the `command` of a profile are lists: the program, then its
+arguments. An empty list starts your login shell. Each argument is one item, and the
+program gets it as it is: no shell splits it at its spaces. Thus `[\"/bin/zsh\", \"-l\"]`
+starts zsh with the argument `-l`, but `[\"/bin/zsh\", \"echo hi\"]` gives zsh the one
+argument `echo hi`, which zsh reads as the name of a script file. To run a shell command,
+give it to the shell's `-c`: `[\"/bin/zsh\", \"-c\", \"echo hi; exec zsh\"]`. The Linux
+preferences call the items \"Path to command\", \"Argument 1\", \"Argument 2\"; the Windows
+settings show the same names in the empty field, where commas separate the items. The
+program is one of these:
+
+- An absolute path, such as `/bin/zsh`.
+- A path that starts with `~/`, your home directory.
+- A name without a directory, such as `zsh`. kukka looks for it in the `PATH` that the pane
+  gets (`terminal.env` and the `env` of the profile can set `PATH`). On Windows kukka looks
+  as Windows does: it adds `.exe` to a name without an extension, then looks in the
+  directory of kukka, its current directory, the system directories and its `PATH`.
+
+A relative path with a directory, such as `bin/zsh`, gets a warning: new tabs and splits
+start in the directory of the current pane, thus kukka does not always find the program.
+Inside Flatpak the panes run on the host, so kukka looks for the program on the host, with
+the `PATH` of the host.
+
+When the program cannot start (the file does not exist, it is a directory, it is not
+executable, or the name is not in `PATH`), the pane starts your login shell, and the config
+problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
+when it loads the file, and again when a pane cannot start one, so it also finds a program
+that you remove later. The settings windows of Linux and Windows check the program (the
+first item) before they write the command; they do not check the arguments. A program typed
+with its arguments in the first item (`zsh -l`) is not found; these settings windows then
+show how to write it as items (Linux: a \"Split into Arguments\" button, Windows: the
+status line).
+
+When a command of this file or your login shell ends less than 3 seconds after it starts,
+before you type in its pane, kukka does not close the pane, also with `close_on_exit`:
+that is a wrong command or argument, not an exit that you wanted. The pane keeps the output
+of the program and adds a line that names the command and its exit status (or signal).
+Then:
+
+- A command of this file gives its place to your login shell, in the same pane, and the
+  config problem banner names the command, its exit status and its last line of output.
+  This applies at start, in new tabs and splits, in restored windows and after a reload.
+  The banner line goes when the file has another command.
+- Your login shell (no command, or in the place of one) stays ended. Enter starts it again,
+  Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
+  same.
+
+A command that a script or the editor of a link gives closes its pane as before. Typed
+input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
+one second after it started. The exit status does not decide: `exit` gives the status of
+the last command, and a program such as `true` ends with status 0 but leaves nothing to
+see.
+
+## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
-the one new sessions use, `hotkey.profile` the one for the hotkey window.
+the one new sessions use, `hotkey.profile` the one for the hotkey window. The Profiles page
+of the settings window makes, edits, renames and deletes profiles in this file, with your
+comments kept; you can also edit this file, or import the profiles of iTerm2 or Windows
+Terminal (below). The settings windows show `default_profile` and `hotkey.profile` as a
+list of the profiles of this file and \"None\" (unset). A name that is not a profile is a
+warning, and the settings windows show it as missing.
+
+A rename changes the name also in `default_profile`, `hotkey.profile` and the `profile` of
+`[[triggers]]`. A delete removes these entries when they name the profile, and the
+triggers that run only in it. A profile name can be any text without a control character
+or a space at the start or end, and two profiles cannot have names that differ only in
+case. A name that is not a bare TOML key is quoted: `[profiles.\"My Work\"]`.
 
 ```toml
 [profiles.work]
@@ -57,7 +184,7 @@ when = [{ host = \"*.corp.example.com\" }, { cwd = \"~/work/**\", command = \"*v
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font and badge then apply to the pane. Details in
+profile's colours, schemes, font, badge and timestamps then apply to the pane. Details in
 [scripting.md](scripting.md#automatic-profile-switching).
 
 ## Triggers
@@ -78,7 +205,9 @@ profile = \"prod\"            # only in panes using this profile (automatic swit
 ```
 
 Invalid regexes, colours and missing fields are warnings with the line and column; the
-trigger is skipped. Fields the action does not use are reported too.
+trigger is skipped. Fields the action does not use are reported too. A settings window adds,
+changes, removes and reorders the triggers (the Triggers page of the Linux preferences) and
+writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-link-rules-as-entries)).
 
 ## Importing from iTerm2
 
@@ -135,6 +264,18 @@ imported: a scheme or quake key you never set stays kukka's default.
 macOS, Ctrl+Shift elsewhere); `\"unbind\"` removes a default. Shortcut syntax and the action
 list are in [core-api.md](core-api.md#actions).
 
+Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
+before its defaults. To give an action more than one shortcut, add more entries.
+
+The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
+replaces only the shortcut that the action shows: it writes `\"<shortcut>\" = \"<action>\"`
+at the end of the table, and `\"unbind\"` when the old shortcut is a default. The other
+shortcuts of the action stay. Adding another shortcut writes the entry at the end of the table
+and keeps all shortcuts of the action, so the added one is the one that menus show; removing
+one shortcut removes its entries, and writes `\"unbind\"` when it is a default. A shortcut that
+another action has moves to the action. Revert removes the entries of the action, so all its
+defaults apply again. Comments in the file stay.
+
 ```toml
 [keybindings]
 \"cmd+alt+t\" = \"new_tab\"
@@ -142,6 +283,14 @@ list are in [core-api.md](core-api.md#actions).
 ```
 
 ## Colour schemes and appearance
+
+A user changes colours through colour schemes, so no settings window has a page for
+`[colors]`, `[dark_colors]` and `[light_colors]` (nor for the `colors` of a profile). The
+rule is in the core: `config::is_color_override_section(section)` (C ABI
+`kukka_config_is_color_override_section`); the three sections stay in the file. A colour
+that the file sets wins over the scheme, so each settings window lists the colours that the
+file sets (an option of these sections whose value is not its default) with a Remove button,
+which calls `set_config(key, Unset)`.
 
 Colours are layered: the scheme for the current appearance (`theme.dark` or
 `theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
@@ -163,6 +312,7 @@ pub fn markdown() -> String {
     let mut section = None;
     for option in Config::schema() {
         if section != Some(option.section) {
+            write_note(&mut out, section);
             section = Some(option.section);
             let header = if option.section.is_empty() {
                 "Top level".to_owned()
@@ -189,6 +339,7 @@ pub fn markdown() -> String {
             option.help.replace('|', "\\|")
         );
     }
+    write_note(&mut out, section);
     out.push('\n');
     out.push_str(OUTRO);
     for scheme in color_schemes(None) {
@@ -199,6 +350,13 @@ pub fn markdown() -> String {
         let _ = writeln!(out, "- `{}`: {} ({appearance})", scheme.name, scheme.title);
     }
     out
+}
+
+/// The note of `section` ([`SECTION_NOTES`]) after its table, if it has one.
+fn write_note(out: &mut String, section: Option<&str>) {
+    if let Some((_, note)) = SECTION_NOTES.iter().find(|(s, _)| Some(*s) == section) {
+        let _ = write!(out, "\n{note}\n");
+    }
 }
 
 fn default_text(value: &ConfigValue) -> String {
@@ -233,9 +391,18 @@ fn kind_text(kind: OptionKind) -> String {
         OptionKind::FontFamily => "font family".into(),
         OptionKind::Shortcut => "shortcut".into(),
         OptionKind::ColorScheme => "scheme name".into(),
+        OptionKind::Profile => "profile name".into(),
         OptionKind::TextList => "list of strings".into(),
         OptionKind::ColorList => "list of colours".into(),
         OptionKind::Table => "table".into(),
+        OptionKind::Environment => "table of strings".into(),
+        OptionKind::PercentOrCount { unit } => format!(
+            "percentage, `\"{}%\"` to `\"{}%\"`, or {unit}, {} to {}",
+            super::schema::PERCENTS.start(),
+            super::schema::PERCENTS.end(),
+            super::schema::COUNTS.start(),
+            super::schema::COUNTS.end()
+        ),
     }
 }
 

@@ -29,7 +29,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR, s, w};
 
-use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{
+    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader, PtySize, PtyWriter,
+};
 
 /// `CreatePseudoConsole` flag from microsoft/terminal `src/inc/conpty-static.h`. Older
 /// system conhosts gave bit 0x8 another meaning, so it is only passed to the sideloaded
@@ -308,6 +310,65 @@ fn find_in_path(exe: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The program as `CreateProcessW` (without an application name) finds it.
+pub(crate) fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
+    let Some(program) = command.program() else {
+        return Ok(default_shell().into());
+    };
+    if program.is_empty() {
+        return Err(ProgramError::Empty);
+    }
+    let program = Path::new(program);
+    // A name without an extension gets `.exe`, also with a directory part.
+    let name = match program.extension() {
+        Some(_) => program.to_owned(),
+        None => program.with_extension("exe"),
+    };
+    if program
+        .parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty())
+    {
+        return runnable(&name).map(|()| name);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let system = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| [root.join("System32"), root]);
+    exe_dir
+        .into_iter()
+        .chain(std::env::current_dir().ok())
+        .chain(system.into_iter().flatten())
+        .chain(std::env::split_paths(&path))
+        .map(|dir| dir.join(&name))
+        .find(|candidate| runnable(candidate).is_ok())
+        .ok_or_else(|| ProgramError::NotInPath(path.to_string_lossy().into_owned()))
+}
+
+/// Whether `path` is a file with an extension of `PATHEXT` (the types Windows runs).
+fn runnable(path: &Path) -> Result<(), ProgramError> {
+    let meta = path.metadata().map_err(|_| ProgramError::NotFound)?;
+    if meta.is_dir() {
+        return Err(ProgramError::Directory);
+    }
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()));
+    let listed = extension.is_some_and(|ext| {
+        pathext
+            .split(';')
+            .any(|known| known.eq_ignore_ascii_case(&ext))
+    });
+    if meta.is_file() && listed {
+        Ok(())
+    } else {
+        Err(ProgramError::NotExecutable)
+    }
+}
+
 /// Join program and arguments with the quoting rules of the MSVC runtime (as std does).
 fn command_line(program: &OsStr, args: &[OsString]) -> Vec<u16> {
     let mut line = Vec::new();
@@ -392,6 +453,31 @@ pub(crate) struct Master(Arc<PseudoConsole>);
 impl Master {
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         self.0.resize(size)
+    }
+
+    /// Every process started under the shell, children before grandchildren; not the shell.
+    pub(crate) fn descendants(&self, shell: u32) -> Vec<ProcessInfo> {
+        let Some(processes) = processes() else {
+            return Vec::new();
+        };
+        let mut found: Vec<ProcessInfo> = Vec::new();
+        let mut parents = vec![shell];
+        let mut next = 0;
+        // Bounded: recycled pids can make the parent links loop.
+        while next < parents.len() && parents.len() < 256 {
+            let parent = parents[next];
+            next += 1;
+            for (pid, ppid, name) in &processes {
+                if *ppid == parent && *pid != parent && !parents.contains(pid) {
+                    parents.push(*pid);
+                    found.push(ProcessInfo {
+                        pid: *pid,
+                        name: name.clone(),
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// Consoles have no foreground process group: follow the processes started under the

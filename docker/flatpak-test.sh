@@ -3,13 +3,33 @@
 # runs it headless. The script checks that the shell runs on the host (here: the container),
 # not in the sandbox, and that quitting names the running `sleep` (the foreground process
 # can only be read on the host): kukka-host-agent at work. package-flatpak-host-shell.png
-# shows the host shell, package-flatpak.png the quit confirmation.
+# shows the host shell, package-flatpak.png the quit confirmation. The output of the app and
+# of its headless session goes to build/linux/package-flatpak.log, because in a container it
+# has many normal portal, D-Bus and input method messages. The script shows the end of the
+# log only when the test fails.
 set -euo pipefail
 
 flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/kukka.flatpak >/dev/null
 export KUKKA_FLATPAK=1
 export KUKKA_DEBUG_SCRIPT=$'type test -e /.flatpak-info && echo "shell in the SANDBOX" || echo "shell on the HOST: $(. /etc/os-release; echo $PRETTY_NAME)"\\n\nexpect shell \nexpect-windows 1\nshot host-shell\ntype sleep 600\\n\ndo quit'
-/src/docker/screenshot.sh /src/build/linux/package-flatpak.png
+log=build/linux/package-flatpak.log
+: >"/src/$log"
+# One headless run of the app, its output appended to the log; on failure the end of it.
+run() {
+    local status=0
+    /src/docker/screenshot.sh "/src/build/linux/$1" >>"/src/$log" 2>&1 || status=$?
+    if ((status != 0)); then
+        echo "Flatpak install test failed ($1, exit status $status), last lines of $log:" >&2
+        tail -n 60 "/src/$log" >&2
+        exit "$status"
+    fi
+}
+fail() {
+    echo "flatpak: $*; last lines of $log:" >&2
+    tail -n 60 "/src/$log" >&2
+    exit 1
+}
+run package-flatpak.png
 
 # Programs outlive the app (`[restore] processes`): the daemon is the host agent's --ptyd
 # mode on the host. The first launch leaves a program waiting for input and quits
@@ -20,12 +40,12 @@ marker=/tmp/kukka-flatpak-reattach
 rm -f "$marker"
 daemon() { pgrep -f 'kukka-host-agent --ptyd' >/dev/null; }
 export KUKKA_DEBUG_SCRIPT=$'keep-programs\ntype sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
-/src/docker/screenshot.sh /src/build/linux/package-flatpak-keep.png
-daemon || { echo "flatpak: no pty daemon on the host after the app quit" >&2; exit 1; }
+run package-flatpak-keep.png
+daemon || fail "no pty daemon on the host after the app quit"
 export KUKKA_DEBUG_SCRIPT=$'expect-windows 1\nexpect waiting\ntype again\\n\nexpect got-again'
-/src/docker/screenshot.sh /src/build/linux/package-flatpak-reattach.png
+run package-flatpak-reattach.png
 [[ $(cat "$marker" 2>/dev/null) == got-again ]] \
-    || { echo "flatpak: the program of the first launch did not answer in the second" >&2; exit 1; }
+    || fail "the program of the first launch did not answer in the second"
 for _ in $(seq 50); do daemon || break; sleep 0.1; done
-if daemon; then echo "flatpak: the pty daemon outlived its last program" >&2; exit 1; fi
-echo "flatpak: programs outlive the app ok"
+if daemon; then fail "the pty daemon outlived its last program"; fi
+echo "Flatpak install test passed (programs outlive the app), log: $log"

@@ -60,7 +60,8 @@ def fetch(url: str, path: Path) -> Path:
     if not path.exists():
         print(f"downloading {url}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(url) as response:
+        request = urllib.request.Request(url, headers={"User-Agent": "kukka-dev (https://github.com/matti/kukka)"})
+        with urllib.request.urlopen(request) as response:
             path.write_bytes(response.read())
     return path
 

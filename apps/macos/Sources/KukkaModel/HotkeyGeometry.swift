@@ -1,44 +1,33 @@
 import CoreGraphics
 
-/// Where the hotkey window sits on a screen and where it slides in from (`[hotkey]`
-/// `position` and `size`). Rectangles use AppKit screen coordinates (origin bottom-left).
+/// Rectangles of the hotkey window. The size comes from the core (`kukka_app_hotkey_frame`,
+/// ADR 0001), which has the rule for all platforms; what is left for the frontend is the
+/// change of coordinates and the frame the panel slides from. Rectangles use AppKit screen
+/// coordinates (origin bottom-left) unless a function says otherwise.
 public enum HotkeyGeometry {
-    /// - Parameters:
-    ///   - position: `top`, `bottom`, `left`, `right`, `center` or `fullscreen`.
-    ///   - percent: share of the screen it covers (height for top and bottom, width for left
-    ///     and right, both for center).
-    ///   - visible: the screen's visible frame (without menu bar and Dock).
-    ///   - full: the screen's whole frame.
-    /// - Returns: the frame when shown, and the frame it slides from (equal when it does not
-    ///   slide).
-    public static func frames(position: String, percent: Double, visible: CGRect, full: CGRect)
-        -> (shown: CGRect, hidden: CGRect) {
-        let p = min(max(percent, 10), 100) / 100
+    /// A rectangle between AppKit's coordinates and the core's (origin at the top left of
+    /// the primary screen, y grows down). The same function turns it back.
+    public static func flip(_ rect: CGRect, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// The frame the panel slides in from and back to: its shown frame moved out of the
+    /// edge of `position`. Equal to `shown` when the panel does not slide: at the centre
+    /// or full screen, and when the moved frame would show on another screen (`others`, the
+    /// frames of the other screens), which touches that edge.
+    public static func hidden(of shown: CGRect, position: String, others: [CGRect] = []) -> CGRect {
+        let hidden: CGRect
         switch position {
-        case "bottom":
-            let h = (full.height * p).rounded()
-            let shown = CGRect(x: visible.minX, y: visible.minY, width: visible.width, height: min(h, visible.height))
-            return (shown, shown.offsetBy(dx: 0, dy: -shown.height))
-        case "left":
-            let w = (full.width * p).rounded()
-            let shown = CGRect(x: visible.minX, y: visible.minY, width: min(w, visible.width), height: visible.height)
-            return (shown, shown.offsetBy(dx: -shown.width, dy: 0))
-        case "right":
-            let w = (full.width * p).rounded()
-            let shown = CGRect(x: visible.maxX - min(w, visible.width), y: visible.minY,
-                               width: min(w, visible.width), height: visible.height)
-            return (shown, shown.offsetBy(dx: shown.width, dy: 0))
-        case "center":
-            let w = (visible.width * p).rounded(), h = (visible.height * p).rounded()
-            let shown = CGRect(x: visible.midX - w / 2, y: visible.midY - h / 2, width: w, height: h)
-            return (shown, shown)
-        case "fullscreen":
-            return (full, full)
-        default: // top
-            let h = (full.height * p).rounded()
-            let shown = CGRect(x: visible.minX, y: visible.maxY - min(h, visible.height),
-                               width: visible.width, height: min(h, visible.height))
-            return (shown, shown.offsetBy(dx: 0, dy: shown.height))
+        case "bottom": hidden = shown.offsetBy(dx: 0, dy: -shown.height)
+        case "left": hidden = shown.offsetBy(dx: -shown.width, dy: 0)
+        case "right": hidden = shown.offsetBy(dx: shown.width, dy: 0)
+        case "center", "fullscreen": return shown
+        default: hidden = shown.offsetBy(dx: 0, dy: shown.height) // top
         }
+        let overlaps = others.contains {
+            let common = $0.intersection(hidden)
+            return !common.isNull && common.width > 0 && common.height > 0
+        }
+        return overlaps ? shown : hidden
     }
 }

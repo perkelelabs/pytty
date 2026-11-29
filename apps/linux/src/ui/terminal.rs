@@ -3,8 +3,10 @@
 //!
 //! Redraws are frame-clock driven: the core's pane notification calls `queue_frame`, which
 //! installs a one-shot tick callback; the tick fills the pane's `Frame`, renders it and swaps
-//! the texture. An idle terminal costs nothing. Panes sit inside a `GtkGraphicsOffload`, so
-//! dmabuf textures can go straight to a compositor subsurface.
+//! the texture. An idle terminal costs nothing: `TRIM_DELAY_MS` after its last frame a pane
+//! trims its renderer, `DROP_SPARE_DELAY_MS` after it the pane drops the spare dmabuf, and
+//! then no timer runs. Panes sit inside a `GtkGraphicsOffload`, so dmabuf textures can go
+//! straight to a compositor subsurface.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -15,19 +17,29 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use kukka_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, MouseShape, PaneId, Session,
+    MouseOutcome, MouseShape, PaneId, SearchCover, Session,
 };
 
 use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
-use crate::shell;
 
 /// Screen readers hear at most this often about new output (each update is a diff).
 const A11Y_THROTTLE_MS: u64 = 250;
 
 const BLINK_INTERVAL_MS: u64 = 600;
+
+/// A pane that has not rendered for this long trims its renderer (`PaneRenderer::trim`).
+/// GTK releases the frames it no longer shows soon (the time is not measured), so by then only the shown
+/// frame is held; a pause in typing shorter than this trims nothing.
+const TRIM_DELAY_MS: u64 = 1000;
+
+/// A pane that has not rendered for this long drops its spare dmabuf too
+/// (`PaneRenderer::drop_spare`), so it keeps only the frame GTK shows. Its next frame creates
+/// a buffer again: about 1 ms more for a 4010x3236 pane on radv.
+const DROP_SPARE_DELAY_MS: u64 = 30_000;
+
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 mod imp {
@@ -54,6 +66,8 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
+        /// Runs `TRIM_DELAY_MS`, then `DROP_SPARE_DELAY_MS`, after the last render.
+        pub trim: RefCell<Option<glib::SourceId>>,
         /// Renderer panics so far (see `recover_renderer`).
         pub renderer_failures: Cell<u32>,
         /// `window.dim_inactive_panes`: veil opacity over inactive panes (0 is off).
@@ -116,6 +130,9 @@ mod imp {
             if let Some(source) = self.blink.take() {
                 source.remove();
             }
+            if let Some(source) = self.trim.take() {
+                source.remove();
+            }
             if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
                 app.unregister_terminal(pane, &self.obj());
             }
@@ -146,14 +163,18 @@ mod imp {
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let obj = self.obj();
-            let (cell_w, cell_h) = obj.cell_size_logical();
-            let padding = obj.padding_logical();
-            let grid = self.session.get().map(|s| s.size());
+            let scale = self.scale.get();
+            let (cell_w, cell_h) = obj.cell_size_px();
+            // The renderer rounds the padding to device pixels on each side.
+            let padding = (obj.padding_logical() * scale).round();
+            let grid = self.session.get().map(|s| s.pane_size());
             let (cells, min_cells, len) = match orientation {
                 gtk::Orientation::Horizontal => (grid.map_or(80, |g| g.cols), 4, cell_w),
                 _ => (grid.map_or(24, |g| g.rows), 2, cell_h),
             };
-            let px = |n: u16| (f64::from(n) * len + 2.0 * padding).ceil() as i32;
+            // Whole logical pixels that hold `n` cells of device pixels at any scale.
+            let px =
+                |n: u16| ((f64::from(n) * f64::from(len) + 2.0 * padding) / scale).ceil() as i32;
             (px(min_cells), px(cells).max(px(min_cells)), -1, -1)
         }
 
@@ -442,10 +463,18 @@ impl TerminalWidget {
         self.queue_draw();
     }
 
-    /// Simulates an input method commit (debug hooks) or forwards one from the IM.
+    /// Simulates an input method commit (debug hooks) or forwards one from the IM: typed
+    /// text without a key, so that it scrolls to the bottom and ends the selection as typing.
     pub fn commit_text(&self, text: &str) {
-        if let Some(session) = self.session() {
-            session.write(text.as_bytes());
+        let Some(session) = self.session() else {
+            return;
+        };
+        let event = KeyEvent {
+            text: Some(text.to_owned()),
+            ..KeyEvent::default()
+        };
+        if let Err(err) = session.key(&event) {
+            glib::g_warning!("kukka", "commit: {err}");
         }
     }
 
@@ -477,6 +506,20 @@ impl TerminalWidget {
             return false;
         };
         with_ws(|ws| ws.open_link(pane, Some(kukka_core::CellPoint { col, row })))
+    }
+
+    /// The find panel covers this pane right of `left` and above `bottom` (logical pixels
+    /// from the pane's top left corner), or nothing (`None`).
+    pub fn set_search_cover(&self, cover: Option<(i32, i32)>) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let scale = self.imp().scale.get();
+        let px = |v: i32| (f64::from(v.max(0)) * scale).round() as u32;
+        session.set_search_cover(cover.map(|(left, bottom)| SearchCover {
+            left: px(left),
+            bottom: px(bottom),
+        }));
     }
 
     /// Cell size and padding in logical pixels, for scripted mouse input.
@@ -524,14 +567,18 @@ impl TerminalWidget {
     }
 
     fn cell_size_logical(&self) -> (f64, f64) {
-        let imp = self.imp();
-        let scale = imp.scale.get();
-        let (cw, ch) = imp
+        let scale = self.imp().scale.get();
+        let (cw, ch) = self.cell_size_px();
+        (f64::from(cw) / scale, f64::from(ch) / scale)
+    }
+
+    /// The cell size in device pixels at the widget's scale.
+    fn cell_size_px(&self) -> (u32, u32) {
+        self.imp()
             .renderer
             .borrow()
             .as_ref()
-            .map_or((8, 16), PaneRenderer::cell_size);
-        (f64::from(cw) / scale, f64::from(ch) / scale)
+            .map_or((8, 16), PaneRenderer::cell_size)
     }
 
     /// After a renderer panic: start a fresh renderer, at most `MAX_RENDERER_FAILURES` times;
@@ -583,11 +630,29 @@ impl TerminalWidget {
         let px = |v: i32| (f64::from(v) * scale).round().max(1.0) as u32;
         let size = (px(self.width()), px(self.height()));
         if size != imp.size_px.get() || scale != imp.scale.get() {
+            let rescaled = scale != imp.scale.get();
             imp.size_px.set(size);
             imp.scale.set(scale);
             imp.needs_resize.set(true);
+            if rescaled {
+                self.rescale_renderer();
+            }
             self.queue_frame();
         }
+    }
+
+    /// The cell size depends on the scale. Give the renderer the new scale now, not at the
+    /// next frame: `measure` divides its cell size by the new scale, and a new window takes
+    /// its size from that measure (the configured columns and rows).
+    fn rescale_renderer(&self) {
+        let imp = self.imp();
+        if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
+            let padding = self.padding_logical() as f32;
+            if let Err(err) = renderer.resize(imp.size_px.get(), imp.scale.get() as f32, padding) {
+                glib::g_warning!("kukka", "resize: {err}");
+            }
+        }
+        self.queue_resize();
     }
 
     /// The frame tick: render, then let the rest of the UI catch up with what changed.
@@ -656,11 +721,60 @@ impl TerminalWidget {
                 Ok(texture) => {
                     imp.texture.replace(Some(texture));
                     self.queue_draw();
+                    self.schedule_trim();
                 }
                 Err(err) => glib::g_warning!("kukka", "render: {err}"),
             }
         }
         changed
+    }
+
+    /// Restarts the one-shot timers that let go of renderer memory once the pane stops
+    /// rendering: the trim, then the spare dmabuf.
+    fn schedule_trim(&self) {
+        self.after_idle(TRIM_DELAY_MS, "trim", |term, renderer| {
+            renderer.trim();
+            term.after_idle(
+                DROP_SPARE_DELAY_MS - TRIM_DELAY_MS,
+                "drop spare",
+                |_, renderer| renderer.drop_spare(),
+            );
+        });
+    }
+
+    /// Runs `step` on the renderer `delay_ms` from now, in place of the step that is pending.
+    /// The timer holds the pane weakly and neither renders nor draws.
+    fn after_idle(
+        &self,
+        delay_ms: u64,
+        name: &'static str,
+        step: impl FnOnce(&Self, &mut PaneRenderer) + 'static,
+    ) {
+        let imp = self.imp();
+        if let Some(source) = imp.trim.take() {
+            source.remove();
+        }
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(delay_ms),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || {
+                    let imp = term.imp();
+                    imp.trim.take();
+                    if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
+                        let (width, height) = imp.size_px.get();
+                        log::debug!(
+                            "{name} timer fires: pane {} {width}x{height}, dmabuf {}",
+                            imp.pane.get().map_or(0, PaneId::get),
+                            renderer.is_dmabuf()
+                        );
+                        step(&term, renderer);
+                    }
+                }
+            ),
+        );
+        imp.trim.replace(Some(source));
     }
 
     /// Runs the blink timer only while the cursor blinks and the window has focus.
@@ -827,7 +941,7 @@ impl TerminalWidget {
     }
 
     /// Underlines the link under the pointer while the link modifier (Ctrl) is held, and
-    /// shows the pointer shape the core asks for (a hand over links, else OSC 22).
+    /// shows the pointer shape the core asks for (`Session::mouse_shape`).
     fn update_hover(&self, held: bool) {
         let (Some(pane), Some(session)) = (self.pane(), self.session()) else {
             return;
@@ -998,25 +1112,30 @@ impl TerminalWidget {
             #[upgrade_or]
             false,
             move |_, value, _, _| {
-                let text = if let Ok(files) = value.get::<gdk::FileList>() {
+                let (Some(app), Some(pane)) = (KukkaApplication::get(), term.pane()) else {
+                    return false;
+                };
+                if let Ok(files) = value.get::<gdk::FileList>() {
+                    // A name that is not UTF-8 would reach the shell as another name: skip it.
                     let paths: Vec<String> = files
                         .files()
                         .iter()
-                        .map(|f| {
-                            f.path().map_or_else(
-                                || f.uri().to_string(),
-                                |p| p.to_string_lossy().into_owned(),
-                            )
+                        .filter_map(|f| match f.path() {
+                            Some(p) => p.to_str().map(str::to_owned),
+                            None => Some(f.uri().to_string()),
                         })
                         .collect();
-                    shell::quote_paths(paths.iter().map(String::as_str))
+                    if paths.is_empty() {
+                        return false;
+                    }
+                    let dropped =
+                        with_ws(|ws| ws.dropped_paths(pane, paths.iter().map(String::as_str)));
+                    // Trailing space so typing can continue.
+                    app.paste_text_confirmed(pane, &format!("{} ", dropped.text), dropped.confirm);
                 } else if let Ok(text) = value.get::<String>() {
-                    text
+                    app.paste_text(pane, &text);
                 } else {
                     return false;
-                };
-                if let (Some(app), Some(pane)) = (KukkaApplication::get(), term.pane()) {
-                    app.paste_text(pane, &text);
                 }
                 true
             }

@@ -1,0 +1,5 @@
+# Next launch: the window comes back maximized, its panes start the command, it ends at
+# once, and the panes that take their place keep the window maximized.
+expect-windows 1
+check-text relaunch-replaced This pane runs your login shell instead.
+check-size relaunch-maximized 1000x650 maximized

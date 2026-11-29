@@ -437,9 +437,9 @@ impl Renderer {
                 }
                 log::debug!("glyph atlas full, rebuilding rows");
             }
-            // Timestamps first: the cursor and prompt marks go over them.
+            // Timestamps, in their column right of the grid.
             self.grid
-                .timestamp_quads(frame, fonts, atlas, &mut self.over);
+                .timestamp_quads(frame, self.scale_factor, fonts, atlas, &mut self.over);
             overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
             self.grid.preedit_quads(frame, fonts, atlas, &mut self.over);
             self.stats = FrameStats {
@@ -541,11 +541,22 @@ impl Renderer {
         self.backend.starved()
     }
 
-    /// Lets go of the memory a pane keeps for bursts of output (upload buffers): for a pane
-    /// that went idle or is hidden. Frames after it allocate what they need again. Small
-    /// frames (typing, cursor blinks, scrolling) also let go of what a burst grew.
+    /// Lets go of the memory a pane keeps for bursts of output: for a pane that went idle or
+    /// is hidden. That is the upload buffers and, for a dmabuf target, the free dmabufs but
+    /// one spare (call `release_dmabuf` for what GTK released first). Frames after it
+    /// allocate what they need again. Small frames (typing, cursor blinks, scrolling) also
+    /// let go of upload buffers a burst grew, and dmabufs not rendered into for a while go by
+    /// themselves.
     pub fn trim(&mut self) {
         self.backend.trim();
+    }
+
+    /// Lets go of the spare dmabuf that [`trim`](Self::trim) keeps, for a pane idle for long:
+    /// only the buffers GTK holds and the current frame stay (call `release_dmabuf` for what
+    /// GTK released first). The next frame creates a buffer again. Other targets have no
+    /// spare.
+    pub fn drop_spare(&mut self) {
+        self.backend.drop_spare();
     }
 
     /// GPU memory in use, bytes, for diagnostics.

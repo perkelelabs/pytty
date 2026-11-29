@@ -58,6 +58,12 @@ fn cases(cell: (u32, u32)) -> Vec<(&'static str, Frame)> {
         ("cursor_guide", support::cursor_guide_scene()),
         ("broadcast", support::broadcast_scene()),
         ("timestamps", support::timestamps_scene()),
+        ("timestamps_light", support::timestamps_light_scene()),
+        ("timestamps_no_mark", support::timestamps_no_mark_scene()),
+        (
+            "timestamps_light_no_mark",
+            support::timestamps_light_no_mark_scene(),
+        ),
         (
             "background_cover",
             support::background_scene(40, ImageFit::Cover),
@@ -90,7 +96,7 @@ fn render(renderer: &mut Renderer, frame: &Frame) -> Image {
     let pad = 2 * (PADDING * SCALE) as u32;
     renderer
         .resize(
-            frame.cols as u32 * cw + pad,
+            support::pane_cols(frame) as u32 * cw + pad,
             frame.row_count() as u32 * ch + pad,
             SCALE,
         )

@@ -8,13 +8,17 @@ pub mod action;
 mod background;
 mod badge;
 pub mod config;
+pub mod editors;
 mod frame;
+pub mod hotkey_frame;
 pub mod import;
 pub mod layout;
 pub mod links;
 pub mod palette;
 pub mod session;
 pub mod shell_integration;
+pub mod shell_quote;
+pub mod shortcuts;
 pub mod status;
 pub mod theme;
 mod timestamps;
@@ -34,7 +38,7 @@ pub use kukka_vt::{
     AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize,
     KeyAction, KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent,
     MouseShape, OptionAsAlt, ProgramState, Progress, ScreenPoint, Scroll, Scrollbar, SearchCase,
-    SearchQuery, SearchStatus, SemanticMark, TermColors,
+    SearchCover, SearchQuery, SearchStatus, SemanticMark, TermColors,
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
@@ -46,10 +50,11 @@ pub use session::{
     Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result, SelectionRange, Session,
     SessionConfig, Wakeup,
 };
+pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, Notifier, Notify, PaneMatches,
-    PaneScope, SavedSession, SpawnOptions, TmuxCells, WindowFrame, WindowSnapshot, Workspace,
-    WorkspaceEvent, default_state_dir,
+    ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, NotificationId, Notifier, Notify,
+    PaneMatches, PaneScope, SavedSession, SpawnOptions, TmuxCells, Unavailable, WindowFrame,
+    WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
 };

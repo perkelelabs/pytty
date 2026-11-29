@@ -103,7 +103,8 @@ impl Output {
     }
 
     /// Bytes of the frames rendered into at `width` x `height`: the layer's two drawables, the
-    /// swap chain's buffers, the offscreen texture or the dmabufs.
+    /// swap chain's buffers or the offscreen texture. Dmabufs count the buffers that exist,
+    /// which can differ in size for a moment after a resize.
     pub fn bytes(&self, width: u32, height: u32) -> u64 {
         let frame = u64::from(width) * u64::from(height) * 4;
         match self {
@@ -113,7 +114,7 @@ impl Output {
             Output::Surface(_) => frame * 2,
             Output::Offscreen(_) => frame,
             #[cfg(target_os = "linux")]
-            Output::Dmabuf(_) => frame * super::dmabuf::MAX_BUFFERS as u64,
+            Output::Dmabuf(exporter) => exporter.bytes(),
         }
     }
 

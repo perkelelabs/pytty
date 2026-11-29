@@ -105,6 +105,7 @@ final class TerminalView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateSurface()
+        positionFindBar()
         if let veil, let layer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -124,6 +125,7 @@ final class TerminalView: NSView {
             CATransaction.commit()
         }
         updateSurface()
+        positionFindBar()
     }
 
     /// The view's size in device pixels: the size of the frames it asks for.
@@ -219,6 +221,7 @@ final class TerminalView: NSView {
         updateBlinkTimer()
         announceOutputChanged()
         refreshFindStatus()
+        updateFindTranslucency()
     }
 
     /// Runs a blink timer only while the cursor actually blinks.

@@ -2,14 +2,15 @@
 //!
 //! ```text
 //! cargo run -p kukka-render --example frame_png -- [OUT.png] [--scene NAME] [--scale F]
-//!     [--font FAMILY] [--size PT] [--test-font] [--bench N]
+//!     [--font FAMILY] [--size PT] [--test-font] [--timestamps] [--bench N]
 //! ```
 //! Scenes: showcase (default), text, wide, presentation, preedit, box, decoration, cursor,
 //! overlay, contrast, badge, flash, cursor_guide, background, transparent, image,
-//! image_layers, image_kitty, icons, parity, busy (200x60 of code). `--bench N` then times N
-//! frames each of new content in every row, scrolling by a line, one changed row and cursor
-//! moves, and prints mean, median and 99th percentile CPU time and the heap allocations per
-//! frame, wgpu's included (use `--release`).
+//! image_layers, image_kitty, icons, parity, busy (200x60 of code). `--timestamps` gives
+//! the scene's rows times, a new one every fourth row. `--bench N` then times N frames each
+//! of new content in every row, scrolling by a line, one changed row and cursor moves, and
+//! prints mean, median and 99th percentile CPU time and the heap allocations per frame,
+//! wgpu's included (use `--release`).
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -56,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scale = 2.0;
     let mut font = FontConfig::default();
     let mut bench = 0;
+    let mut timestamps = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -66,6 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--size" => font.size = value()?.parse()?,
             "--test-font" => font = support::test_font(),
             "--bench" => bench = value()?.parse()?,
+            "--timestamps" => timestamps = true,
             _ if !arg.starts_with("--") => out = PathBuf::from(arg),
             _ => return Err(format!("unknown option {arg}").into()),
         }
@@ -76,11 +79,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let padding = 8.0;
     renderer.set_padding(Padding::uniform(padding));
     let (cw, ch) = renderer.cell_size();
-    let frame =
+    let mut frame =
         scene(&scene_name, (cw, ch)).ok_or_else(|| format!("unknown scene {scene_name}"))?;
+    if timestamps {
+        frame.timestamps = Some(support::burst_timestamps(frame.row_count()));
+    }
     let pad = (padding * scale).round() as u32 * 2;
     let size = (
-        frame.cols as u32 * cw + pad,
+        support::pane_cols(&frame) as u32 * cw + pad,
         frame.row_count() as u32 * ch + pad,
     );
     renderer.resize(size.0, size.1, scale)?;
