@@ -499,11 +499,13 @@ STEPS
 }
 
 # A held shortcut that acts once per press: cmd+2 held on tab 1 selects tab 2 once, and held
-# again on tab 2 does nothing. No repeat reaches the menu bar's key equivalents, which is
-# what ran the item again and flashed the Window menu's title. (A smoke run has no menu bar
-# to look at: it is an accessory app. The check is that the window swallows the repeats.) A
-# shortcut that steps (cmd+g, Find Next) still repeats through the menu. The same with the
-# keyboard focus in the find bar's field, where editing still repeats (cmd+z, Undo).
+# again on tab 2 does nothing. The menu bar never sends an action for a repeat (what ran
+# the item again and flashed the Window menu's title): `key:`/`hold:` dispatch as AppKit
+# does (window, then the main menu's own key equivalent matching) and the log has what the
+# menu reported (NSMenu's willSendAction), so after the first press the menu sends nothing
+# and no menu opens. The same with the keyboard focus in the find bar's field, where a
+# shortcut that steps (cmd+g, Find Next) and editing (cmd+z, Undo) still repeat through the
+# menu.
 check main held-shortcuts
 check_held_shortcuts() {
   rm -rf "$KUKKA_STATE_DIR"
@@ -520,13 +522,12 @@ layout:$tmp/held.txt
 hold:cmd+2
 wait:0.4
 layout:$tmp/held.txt
-hold:cmd+g
-wait:0.2
 notifications:$tmp/held-log.txt
 find:x
 wait:0.3
 layout:$tmp/held.txt
 hold:cmd+2
+hold:cmd+g
 hold:cmd+z
 wait:0.2
 layout:$tmp/held.txt
@@ -540,17 +541,22 @@ STEPS
     && $(grep -c '^key cmd+2 repeat: held$' "$tmp/held-log.txt") -eq 6 ]] \
     || fail "held cmd+2: the repeats were not swallowed before the menu: $(cat "$tmp/held-log.txt")"
   ! grep -q '^key cmd+2 repeat: menu' "$tmp/held-log.txt" || fail "held cmd+2 reached the menu bar: $(cat "$tmp/held-log.txt")"
-  [[ $(grep -c '^key cmd+g repeat: menu Find Next$' "$tmp/held-log.txt") -eq 3 ]] \
-    || fail "held cmd+g does not repeat through the menu: $(cat "$tmp/held-log.txt")"
+  ! grep -q '^menu tracking' "$tmp/held-find-log.txt" || fail "a menu opened while shortcuts were held: $(cat "$tmp/held-find-log.txt")"
   # In the find bar: the log from here on.
-  tail -n +"$(($(wc -l < "$tmp/held-log.txt") + 1))" "$tmp/held-find-log.txt" > "$tmp/held-find.txt"
+  # (The log has no newline after its last line.)
+  tail -n +"$(($(grep -c '' "$tmp/held-log.txt") + 1))" "$tmp/held-find-log.txt" > "$tmp/held-find.txt"
   block "$tmp/held.txt" 4 | grep -q 'focus pane2 responder -$' \
     || fail "held cmd+2 in the find bar: the find field does not have the keyboard: $(block "$tmp/held.txt" 4)"
   [[ $(active 5) == 1 ]] || fail "held cmd+2 in the find bar: tab $(active 5) selected: $(block "$tmp/held.txt" 5)"
   [[ $(grep -c '^key cmd+2 press: menu Select Tab 2$' "$tmp/held-find.txt") -eq 1 \
     && $(grep -c '^key cmd+2 repeat: held$' "$tmp/held-find.txt") -eq 3 ]] \
     || fail "held cmd+2 in the find bar: the repeats were not swallowed before the menu: $(cat "$tmp/held-find.txt")"
-  [[ $(grep -c '^key cmd+z repeat: menu Undo$' "$tmp/held-find.txt") -eq 3 ]] \
+  [[ $(grep -c '^key cmd+g repeat: menu Find Next$' "$tmp/held-find.txt") -eq 3 ]] \
+    || fail "held cmd+g does not repeat through the menu: $(cat "$tmp/held-find.txt")"
+  # The window leaves the press and every repeat to the menu (its Undo is disabled here,
+  # with nothing to undo in the field).
+  [[ $(grep -c '^key cmd+z press: menu' "$tmp/held-find.txt") -eq 1 \
+    && $(grep -c '^key cmd+z repeat: menu' "$tmp/held-find.txt") -eq 3 ]] \
     || fail "held cmd+z in the find bar does not repeat: $(cat "$tmp/held-find.txt")"
   echo "checks: held shortcuts ok"
 }

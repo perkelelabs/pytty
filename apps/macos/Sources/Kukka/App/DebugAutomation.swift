@@ -14,10 +14,11 @@ import KukkaCore
 ///                       visible command palette, else in the terminal window
 ///   ctrl:<letter>       a control key through the real key path (ctrl:c interrupts)
 ///   key:<chord>         a shortcut pressed and released (key:cmd+shift+i; cmd, shift, alt,
-///                       ctrl and a letter or digit), sent the way AppKit sends a key
-///                       equivalent: the focused view first, then the menu bar's item with
-///                       that shortcut, else the view's keyDown. The log (notifications:)
-///                       gets "key <chord> press: <who took it>"
+///                       ctrl and a letter or digit), dispatched as NSApplication dispatches
+///                       a key equivalent: the window's performKeyEquivalent, then the main
+///                       menu's (AppKit's own matching and dispatch), else the window's
+///                       keyDown. The log (notifications:) gets "key <chord> press: <what
+///                       happened>", from what the menu reports (see `shortcut`)
 ///   hold:<chord>        the same held down: the press, then three key repeats
 ///   chooser:<path>      the broadcast chooser a held shortcut opened, as text (rows, checked
 ///                       "(on)", "(disabled)"); empty when none is open. Smoke runs keep the
@@ -1032,42 +1033,55 @@ enum DebugAutomation {
         "m": 46, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
     ]
 
-    /// `key:` and `hold:`: a shortcut as key events, each offered as AppKit offers a key
-    /// equivalent: to the focused view (`performKeyEquivalent`), then to the menu bar's item
-    /// with that shortcut, else to the view as a plain key. No window is key in a smoke run,
-    /// so the menu's action is sent to the focused pane's view, where the responder chain of
-    /// a key window would take it. The log tells who took each event: `held` (the window
-    /// took it as a key equivalent: the core swallowed a repeat), `menu <title>` or `view`.
+    /// `key:` and `hold:`: a shortcut as key events, dispatched as `NSApplication.sendEvent`
+    /// dispatches a key down with a key window: the window's `performKeyEquivalent` (the
+    /// terminal window's check for held shortcuts, then its views), then the main menu's own
+    /// `performKeyEquivalent` (AppKit's matching of the items, validation, the action and the
+    /// highlight of the menu bar title), else the window's `keyDown`. A smoke run has no key
+    /// window: `NSApp.sendEvent` drops key events without one, and no window of an inactive
+    /// app becomes key (a non-activating panel does, but then the app is active and has the
+    /// keyboard). So these steps call the same three in that order, and while the menu runs,
+    /// its items without a target are aimed at the window's responder chain, where AppKit
+    /// would send their actions with the window key. The log (notifications:) gets what
+    /// happened to each event, as the menu reports it (`NSMenu.willSendActionNotification`):
+    /// `menu <item>` (the menu sent that item's action and flashed its title), `menu (no
+    /// action)` (an item matched but is disabled), `held` (the window took it before the
+    /// menu), `view` (a plain key). A menu that opens meanwhile logs `menu tracking <title>`.
     private static func shortcut(_ chord: String, repeats: Int) {
         let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
         let parts = chord.lowercased().split(separator: "+").map(String.init)
         var flags: NSEvent.ModifierFlags = []
         for name in parts.dropLast() { flags.formUnion(names[name] ?? []) }
-        guard let view = focusedView, let window = view.window, let key = parts.last, key.count == 1,
-              let ch = key.first, let code = keyCodes[ch] else {
+        guard let view = focusedView, let window = view.window, let menu = NSApp.mainMenu, let key = parts.last,
+              key.count == 1, let ch = key.first, let code = keyCodes[ch] else {
             NSLog("kukka debug: bad shortcut \(chord)")
             return
         }
+        observeMenus()
+        // As a keyboard's event has them: the characters typed with Shift (Command and Control
+        // do not change them), and without it (what AppKit matches menu key equivalents on).
+        let typed = flags.contains(.shift) ? key.uppercased() : key
         func send(_ type: NSEvent.EventType, isRepeat: Bool) {
             guard let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: key,
-                charactersIgnoringModifiers: flags.contains(.shift) ? key.uppercased() : key, isARepeat: isRepeat,
-                keyCode: code) else { return }
+                windowNumber: window.windowNumber, context: nil, characters: typed,
+                charactersIgnoringModifiers: key, isARepeat: isRepeat, keyCode: code) else { return }
             let what = "key \(chord) \(type == .keyUp ? "release" : isRepeat ? "repeat" : "press")"
-            if type == .keyUp {
-                window.sendEvent(event)
-            } else if window.performKeyEquivalent(with: event) {
-                windows.smokeLog("\(what): held")
-            } else if let item = menuItem(NSApp.mainMenu, key: key, flags: flags) {
-                windows.smokeLog("\(what): menu \(item.title)")
-                if item.action == #selector(TerminalView.performCoreAction(_:)), view.validateMenuItem(item) {
-                    view.performCoreAction(item)
-                }
+            guard type == .keyDown else { return window.sendEvent(event) }
+            if window.performKeyEquivalent(with: event) { return windows.smokeLog("\(what): held") }
+            menuActions = []
+            let restore = aimTargetlessItems(of: menu, at: window)
+            let matched = menu.performKeyEquivalent(with: event)
+            restore()
+            if let actions = menuActions, !actions.isEmpty {
+                windows.smokeLog("\(what): menu \(actions.joined(separator: ", "))")
+            } else if matched {
+                windows.smokeLog("\(what): menu (no action)")
             } else {
                 windows.smokeLog("\(what): view")
                 window.sendEvent(event)
             }
+            menuActions = nil
         }
         send(.keyDown, isRepeat: false)
         for _ in 0..<repeats { send(.keyDown, isRepeat: true) }
@@ -1075,13 +1089,52 @@ enum DebugAutomation {
         if !flags.contains(.command) { send(.keyUp, isRepeat: false) }
     }
 
-    /// The menu item with this key equivalent, as the menu bar would find it.
-    private static func menuItem(_ menu: NSMenu?, key: String, flags: NSEvent.ModifierFlags) -> NSMenuItem? {
-        for item in menu?.items ?? [] {
-            if !item.isHidden, item.keyEquivalent == key, item.keyEquivalentModifierMask == flags { return item }
-            if let found = menuItem(item.submenu, key: key, flags: flags) { return found }
+    /// The titles of the items a menu sent actions for while `key:` dispatches an event (nil
+    /// otherwise).
+    private static var menuActions: [String]?
+    private static var menuObservers: [NSObjectProtocol] = []
+
+    /// Notes every action a menu sends and every menu that starts tracking (opens).
+    private static func observeMenus() {
+        guard menuObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        menuObservers.append(center.addObserver(forName: NSMenu.willSendActionNotification, object: nil, queue: nil) { note in
+            let title = (note.userInfo?["MenuItem"] as? NSMenuItem)?.title ?? "?"
+            MainActor.assumeIsolated { menuActions?.append(title) }
+        })
+        menuObservers.append(center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            let title = (note.object as? NSMenu)?.title ?? "?"
+            MainActor.assumeIsolated { windows.smokeLog("menu tracking \(title)") }
+        })
+    }
+
+    /// Aims the items of `menu` (and its submenus) that have an action and no target at the
+    /// first object of `window`'s responder chain that takes the action, as AppKit's
+    /// `sendAction(_:to:from:)` would with the window key; returns what puts them back.
+    private static func aimTargetlessItems(of menu: NSMenu, at window: NSWindow) -> () -> Void {
+        var aimed: [NSMenuItem] = []
+        func aim(_ menu: NSMenu) {
+            for item in menu.items {
+                if item.target == nil, let action = item.action, let target = responder(for: action, in: window) {
+                    item.target = target
+                    aimed.append(item)
+                }
+                if let submenu = item.submenu { aim(submenu) }
+            }
         }
-        return nil
+        aim(menu)
+        return { for item in aimed { item.target = nil } }
+    }
+
+    /// The first object of the window's responder chain that takes `action` (the window's
+    /// delegate last).
+    private static func responder(for action: Selector, in window: NSWindow) -> AnyObject? {
+        var next: NSResponder? = window.firstResponder
+        while let responder = next {
+            if responder.responds(to: action) { return responder }
+            next = responder.nextResponder
+        }
+        return window.delegate?.responds(to: action) == true ? window.delegate : nil
     }
 
     /// Control plus a letter, with the letter's US-layout keycode as a keyboard sends it.

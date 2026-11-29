@@ -661,11 +661,17 @@ match count),
 `find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
-a letter or digit; each event is offered as AppKit offers a key equivalent, to the focused
-pane's window (`performKeyEquivalent`), then to the menu bar's item with that shortcut, else to the
-view's `keyDown`, and the log of `notifications:` gets `key <chord> press: menu <title>`,
-`... repeat: held` (the window swallowed it) or `... : view`; no window is key in a smoke run,
-so the step finds the menu item itself and sends its action to the focused pane's view),
+a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
+equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own
+`performKeyEquivalent` (AppKit matches, validates and sends the item and flashes its menu bar
+title), else the window's `keyDown`; the log of `notifications:` gets what the menu reported
+(`NSMenu.willSendActionNotification`): `key <chord> press: menu <item>`, `... : menu (no
+action)` (a disabled item matched), `... repeat: held` (the window swallowed it before the
+menu) or `... : view`, and `menu tracking <title>` for a menu that opened. A smoke run has no
+key window, and `NSApp.sendEvent` drops key events without one; no window of an inactive app
+becomes key, and a non-activating panel that does makes the app active and takes the
+keyboard. So the step calls the three itself and, while the menu runs, aims the items without
+a target at the window's responder chain, where AppKit would send them with the window key),
 `hold:<chord>` (the same held down: the press and three key repeats), `chooser:<txt>` (the
 broadcast chooser a held shortcut asked for, in the format of `menu:`; empty when none),
 `chooserrow:<title>` (pick the chooser row whose title contains this), `latency:<n>:<path>`, `wakedraw:<0|1>`,
