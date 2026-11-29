@@ -741,8 +741,8 @@ VM smoke run is a drop-in for a host one. Only the absolute paths of steps that 
 (or that `waitfile:` waits for) count, never text in `type:` and the like: stale copies of
 those are removed in the guest first. `vm.sh paths steps.txt` lists them without a VM. A
 per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a wall-clock limit (`KUKKA_VM_TIMEOUT`
-seconds; 15 min for smoke and checks, 30 for latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
-takes about 7 s, checks about 14 s once the VM is up), and notification banners
+seconds; 15 min for smoke, 30 for checks and latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
+takes about 7 s once the VM is up; checks took 15 min on a loaded host, 2026-11-29), and notification banners
 (`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
 cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
 
