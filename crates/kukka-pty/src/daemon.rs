@@ -32,7 +32,10 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a daemon without sessions waits for its first client.
 const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A daemon can be on its way out while a client connects: try again that often.
-const CONNECT_ATTEMPTS: usize = 5;
+const CONNECT_ATTEMPTS: u32 = 6;
+/// The pause after the first failed attempt, doubled after each one (0.3 s in all): a
+/// daemon on its way out still holds the lock, so one started meanwhile gives way to it.
+const CONNECT_PAUSE: Duration = Duration::from_millis(20);
 const LOG_FILE: &str = "ptyd.log";
 
 /// A connection to the daemon. Cheap to clone; the connection closes with the last clone
@@ -72,7 +75,10 @@ impl Daemon {
     /// (`kukka-ptyd`) first when none runs. The daemon's errors go to `ptyd.log` in `dir`.
     pub fn connect(dir: &Path, program: &Path) -> io::Result<Self> {
         let mut failure = None;
-        for _ in 0..CONNECT_ATTEMPTS {
+        for attempt in 0..CONNECT_ATTEMPTS {
+            if attempt > 1 {
+                std::thread::sleep(CONNECT_PAUSE * 2u32.pow(attempt - 2));
+            }
             match Self::connect_running(dir) {
                 Ok(Some(daemon)) => {
                     warn_about_other_versions(dir);

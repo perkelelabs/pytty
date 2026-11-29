@@ -8,12 +8,13 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter};
 
-const PTYD: &str = env!("CARGO_BIN_EXE_kukka-ptyd");
-const TIMEOUT: Duration = Duration::from_secs(20);
+mod support;
+use support::{PTYD, TIMEOUT, alive, wait_until};
+
 /// What every session of these tests is spawned with, and listed with again.
 const TAG: u64 = 77;
 
@@ -163,19 +164,6 @@ impl Shell {
             let chunk = self.output.chunks.recv_timeout(TIMEOUT).unwrap();
             self.output.seen.extend(chunk);
         }
-    }
-}
-
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
-
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -340,10 +328,10 @@ fn detached_output_is_bounded_and_never_blocks_the_program() {
     assert!(attached.truncated);
     let mut output = Output::of(attached.pty.reader);
     let text = output.wait_for("the-end");
-    // What the daemon kept ends with the line; the shell's next prompt may come after it,
-    // in the same read.
+    // The daemon keeps 4 MiB; what the terminal itself still buffered when the client
+    // attached comes after it (Linux: up to some KiB), and so may the shell's next prompt.
     let kept = text.find("the-end").unwrap() + "the-end".len();
-    assert!(kept <= 4 << 20, "{kept} bytes kept");
+    assert!(kept <= (4 << 20) + (64 << 10), "{kept} bytes kept");
     assert!(kept > 3 << 20, "only {kept} bytes kept");
     daemon.end_sessions().unwrap();
 }

@@ -8,35 +8,13 @@
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use kukka_core::{
     Action, AppUi, Config, PaneId, PaneScope, SpawnOptions, Workspace, WorkspaceEvent,
 };
 
-const PTYD: &str = env!("CARGO_BIN_EXE_kukka-ptyd");
-const TIMEOUT: Duration = Duration::from_secs(20);
-
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    assert!(eventually(done), "{what}");
-}
-
-/// Whether `done` holds within [`TIMEOUT`].
-fn eventually(done: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + TIMEOUT;
-    while !done() {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    true
-}
-
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
+mod support;
+use support::{PTYD, alive, eventually, wait_until};
 
 /// A workspace as the app makes it at launch, with the daemon enabled.
 fn launch(state: &Path, change: impl FnOnce(&mut Config)) -> Workspace {
@@ -228,9 +206,19 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     let mut ws = launch(&state, |_| {});
     let pane = open_shell(&mut ws);
     let shell = ws.session(pane).unwrap().child_pid();
+    let session = ws.session(pane).unwrap().daemon_session();
+    assert!(session.is_some(), "not a daemon session");
     ws.save_on_quit().unwrap();
     drop(ws);
     assert!(alive(shell));
+    let daemon = kukka_pty::Daemon::connect_running(&state).unwrap();
+    let sessions = daemon.as_ref().map(|daemon| daemon.sessions().unwrap());
+    assert_eq!(
+        sessions.map(|s| s.len()),
+        Some(1),
+        "{session:?} is not left running"
+    );
+    drop(daemon);
     let mut ws = launch(&state, |config| config.restore.processes = false);
     let windows = ws.restore_on_launch().unwrap();
     if !eventually(|| !alive(shell)) {
