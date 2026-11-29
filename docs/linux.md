@@ -157,6 +157,18 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
   clients no position); otherwise it opens a new window. Window size changes go to
   `set_window_frame`; `shutdown` calls `save_on_quit()`.
+- **Programs outlive the app** (`[restore] processes`, default on; the model is in
+  [architecture](architecture.md#the-pty-daemon)): at startup the app enables the pty
+  daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
+  executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
+  `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
+  the next launch attaches to them. The daemon's socket, lock and log are in the state
+  directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
+  `quit_and_end_programs` is in the command palette and can be bound. Without the daemon
+  binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
+  (`KUKKA_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
+  `keep-programs` step. In the Flatpak the daemon is the host agent's `--ptyd` mode on the
+  host (below, "The pty daemon and systemd").
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.
@@ -386,6 +398,59 @@ not say hello within 3 s, terminals run inside the sandbox. Finish args: `--devi
 core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak). `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
+### The pty daemon and systemd
+
+With `[restore] processes` the programs of the panes belong to the pty daemon
+([architecture](architecture.md#the-pty-daemon)), in the native packages and in the
+Flatpak. Where they live decides what a quit, a crash and a logout do to them:
+
+| | Native (deb, rpm, build tree) | Flatpak |
+|---|---|---|
+| The daemon is | `/usr/libexec/kukka-ptyd` | `<app-path>/libexec/kukka-host-agent --ptyd`, on the host |
+| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus` |
+| Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...dev.kukka.Kukka@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
+| Socket | `~/.local/state/kukka/ptyd-v1.sock` | `~/.var/app/dev.kukka.Kukka/.local/state/kukka/ptyd-v1.sock` (the same path in the sandbox) |
+
+Both starting places are wrong for something that must outlive the app: systemd kills what
+is left in a service's control group when the service stops (a D-Bus activated kukka is
+one, and so is the session helper, which is `PartOf=graphical-session.target` and stops at
+logout). So on a systemd host (`/run/systemd/system` exists):
+
+- **The daemon** asks the user manager for a transient scope holding itself
+  (`kukka-spawn-<uuid>.scope`, description "Kukka terminal: kukka-ptyd", in
+  `app-dev.kukka.Kukka.slice`) before it listens, and waits at most 500 ms for it.
+- **Each program** starts through the daemon's `--scope-exec` launcher (the same code as
+  the host agent's, `kukka-pty`'s `scope` module), which gets a `kukka-spawn-<uuid>.scope`
+  of its own in the same slice and then execs the program. One scope per pane also means
+  `systemd-oomd` ends one pane, not all of them, and one drop-in for the slice limits them
+  all.
+- The scopes have no `PartOf=`. If the user manager does not answer, the daemon or the
+  program stays in the control group it started in; nothing fails because of a scope.
+
+What then happens to a pane's program:
+
+| Event | The program |
+|---|---|
+| Quit (`quit`) | keeps running in its scope; the next launch attaches to it |
+| `quit_and_end_programs`, closing its pane | is hung up |
+| The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
+| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same |
+| Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
+| Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
+
+This was decided deliberately: a program in the daemon follows the rule the Flatpak's pane
+scopes already set for a detached tmux server (it survives the logout when linger is on),
+and it now applies to the pane's shell too, which is the point of `processes`. The native
+packages get the same protection as the Flatpak. A daemon without linger does not survive
+the user manager; kukka does not turn linger on for the user.
+
+Tested: the launcher's argument form (`kukka-pty`), the launcher itself without a user
+manager and, where one answers, the scope it lands in
+(`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
+daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
+`docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
+first one's shell. Not tested: the scopes under a real user manager, and a logout.
+
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
 bump it with the extension) as the agent's sysroot; the app itself builds with the plain
@@ -427,6 +492,7 @@ scripts/linux.sh screenshot busy-quit        # quit with two programs -> one con
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry on
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
@@ -457,7 +523,8 @@ content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commi
 `find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
-`shot <name>`. A
+`shot <name>`, `keep-programs` (quitting leaves the programs running in the pty daemon;
+without it a scripted run ends them). A
 `<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
@@ -471,5 +538,12 @@ tab, and a window resize with reflow.
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
 - Session restore cannot place windows: Wayland lets clients choose only their size.
+- The pty daemon's systemd scopes and its Flatpak path (`flatpak-spawn --host` to the
+  agent's `--ptyd` mode, the socket under `~/.var/app`) have not been run on a real
+  systemd host with a logout; the container has no user manager. See "The pty daemon and
+  systemd" for what is tested.
+- No scripted GUI check asserts that programs outlive the app: `expect` steps do not fail
+  a run. The daemon and the core's use of it are tested on Linux by `cargo test`
+  (`crates/kukka-ptyd/tests`), and `scripts/linux.sh screenshot processes` shows it.
 - Scaling has been verified on headless sway with the software renderer only; real GPUs
   and GNOME's fractional scaling remain to be checked.

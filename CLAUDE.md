@@ -8,6 +8,7 @@
 - Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
 - Never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS kills fork children mid-libnotify init)
+- With `restore.processes` the pty daemon (`kukka-ptyd`) owns the PTYs and outlives the app; an older daemon serves a newer app, so its protocol (`kukka-pty` `remote.rs`) only grows within a major version ([architecture](docs/architecture.md#the-pty-daemon))
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config
 - No AI features
 - Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)

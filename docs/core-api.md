@@ -601,6 +601,46 @@ program before recording a pane or capturing its contents.
 - `Session::snapshot()` and `Session::spawn_restored(config, wakeup, snapshot)` do the same
   for a single session.
 
+### Programs that outlive the app
+
+With `[restore] processes` (default on, macOS and Linux) the programs themselves come back,
+not new shells: panes run as sessions of the daemon `kukka-ptyd`
+([architecture](architecture.md#the-pty-daemon)) instead of as children of the app.
+
+```rust
+// once, before the first window: where the daemon is installed (None: programs end with
+// the app, as on Windows and in a development build without it)
+if let Some(program) = Workspace::find_process_daemon() {
+    ws.enable_process_daemon(program);
+}
+```
+
+- `find_process_daemon()` looks at `KUKKA_PTYD`, then for `kukka-ptyd` next to the app's
+  executable, in `../Helpers` (a macOS bundle) and in `../libexec` (Linux packages).
+  `enable_process_daemon_in(program, dir)` names the state directory itself. Inside a
+  Flatpak sandbox it is `/app/libexec/kukka-host-agent`, which `kukka-pty` starts on the
+  host in its daemon mode.
+- The daemon is started when the first pane needs it. When it cannot be reached (logged,
+  retried after 30 s) panes run as children of the app.
+- `save_on_quit()` leaves the program of every saved pane running: `Session::detach()` stops
+  the pane's reader, gives the daemon the terminal's snapshot (kept in memory there, whatever
+  `restore.contents` says) and returns the session id, which `session.toml` records as the
+  pane's `process`. Programs of panes that are not saved (`restore.skip`, tmux) are hung up.
+  The workspace is finished afterwards: call it once, on the way out.
+- `restore_on_launch()` attaches each saved pane to its session when the daemon still has
+  it (`Session::attach(config, wakeup, id)`: the snapshot, then what the program wrote
+  meanwhile, then live output; the terminal keeps the size it had). Other panes start a new
+  shell as before. Sessions of the daemon that no saved pane names (the app crashed, or the
+  saved session was lost) are shown as new tabs: nothing runs on unseen. After a crash
+  there is no snapshot; the program gets a size change and back (SIGWINCH) to repaint.
+- With `processes` off (or `enabled` off), sessions a previous run left in the daemon are
+  hung up at launch.
+- `quit` asks (`ConfirmClose`) only about the programs that quitting ends, so with every
+  busy pane in the daemon it asks nothing. `quit_and_end_programs`
+  (`Action::QuitAndEndPrograms`) quits and ends them all, and asks about every busy pane;
+  `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
+- `session.daemon_session()` tells whether a pane's program would be left running.
+
 ## Inline images
 
 Programs can show images with any of the three common protocols. Frames carry them as
@@ -1054,6 +1094,20 @@ the process group) can never signal a recycled pid. Windows: ConPTY from a sidel
 `PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES` (0x08, current value from microsoft/terminal
 `conpty-static.h`); otherwise kernel32's pseudo console with no flags. Default shell:
 `pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`.
+
+Terminals can also live in another process (Unix): `Daemon::connect(dir, program)` reaches
+the persistent daemon `kukka-ptyd` for a private state directory (starting it when none
+runs), and `daemon.spawn(&Command, PtySize)` returns the same `Pty`, whose master descriptor
+came over the daemon's socket. The program gets the caller's environment, not the
+daemon's. `child.session()` is its `SessionId`; `child.stop_reading()` and
+`child.detach(snapshot)` leave it running without a client, `daemon.attach(id)` returns
+`Attached { pty, snapshot, size, truncated }` with a reader that yields what was written
+meanwhile first, `daemon.sessions()` lists what nobody is attached to, `daemon.hangup(id)`
+ends such a session and `daemon.end_sessions()` hangs up everything this connection is
+attached to (a connection that just closes leaves its sessions running). The protocol
+(`remote.rs`) is shared with the Flatpak host agent; see
+[architecture](architecture.md#the-pty-daemon). On Windows every `Daemon` call fails or
+returns nothing.
 
 ## Known gaps
 

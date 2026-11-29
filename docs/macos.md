@@ -335,7 +335,9 @@ config. The Swift side mirrors it and does platform work only:
   sheet on the pane's window, and answers with `kukka_app_confirm_close`. Every close goes
   through the core: shortcuts, menus, the tab close button and the red close button.
   Quitting from anywhere (Dock, logout) runs the core's `quit`; the app terminates on
-  `QUIT`, which is never asked again. Smoke runs log the question and close.
+  `QUIT`, which is never asked again. Smoke runs log the question and close. With
+  `[restore] processes` the core asks at quit only about programs that quitting ends, which
+  is usually none.
 - **Session restore** (`[restore]`, `enabled` defaults to true, `contents` to false). Every
   window move and resize reports its frame (`kukka_app_set_window_frame`); quitting calls
   `kukka_app_save_on_quit` and launch calls `kukka_app_restore_on_launch` (the core's
@@ -344,6 +346,28 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_window_frame` puts each window back where it was. Smoke runs set
   `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
   before the core starts, so they never read or write the real state.
+- **Programs outlive the app** (`[restore] processes`, default on; the model is in
+  [architecture](architecture.md#the-pty-daemon)). `build-core.sh` builds `kukka-ptyd`
+  (universal in release) and `bundle.sh` signs it into `Kukka.app/Contents/Helpers/`;
+  `kukka_app_new` finds it there (`Workspace::find_process_daemon`) and enables it, so
+  panes run in the daemon and Cmd-Q leaves their programs running for the next launch.
+  The app passes the daemon its signed controlling terminal helper (`--ctty-helper`).
+  Outside a bundle (`swift run`, unit tests) there is no daemon unless `KUKKA_PTYD` names
+  one, and programs end with the app. The app menu has "Quit and End Programs"
+  (`quit_and_end_programs`). The daemon runs in its own session, so it is not part of the
+  app for Activity Monitor's Quit or `killall Kukka`; replacing `Kukka.app` while it runs
+  leaves it alone (`install.sh` moves the old bundle away before deleting it, and a running
+  executable keeps its file). After the app is replaced the old daemon serves the new app
+  as long as the protocol's major version is the same; it spawns through the helper at the
+  path it was given, which the new bundle has too. The daemon's socket, lock and log
+  (`ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`) are in the state directory. At logout
+  launchd ends the daemon with the session; panes then come back with new shells.
+  **TCC attribution has not been verified**: a program started by the app inherits the
+  app as the process responsible for its privacy requests, and the daemon and its programs
+  are started that way, but what the system attributes them to once that app has quit (the
+  usual state after a restart of the app) was not tested. If prompts then name
+  `kukka-ptyd` or are denied, the daemon needs the app's usage strings or a different
+  launch (see the open questions in the change that added it).
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
   right after the core is created, so every session gets `KUKKA_SOCKET`; requests run in the
   event poll. `kukka toggle-hotkey-window` and `kukka notify` arrive as
@@ -374,7 +398,7 @@ config. The Swift side mirrors it and does platform work only:
   `hdiutil` into `target/macos/dmg/Kukka-<version>.dmg` (HFS+, zlib-compressed): the app,
   a link to /Applications and `Licenses.md`. Only Apple's tools.
 - Signing is ad hoc (hardened runtime) by default. `KUKKA_SIGN_IDENTITY` (a Developer ID
-  Application identity) signs the helper, the CLI, the app and the disk image with a
+  Application identity) signs the helper, the pty daemon, the CLI, the app and the disk image with a
   secure timestamp. With `KUKKA_NOTARY_PROFILE` (a `xcrun notarytool store-credentials`
   keychain profile) `dmg.sh` also submits the image to Apple's notary service, waits and
   staples the ticket. Neither is set up yet; choosing the Developer ID is the owner's call.
@@ -468,7 +492,10 @@ smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes)
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
 banner state), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked
 states), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
-(into `KUKKA_CONFIG`), `hotkey`, `quit`.
+(into `KUKKA_CONFIG`), `hotkey`, `quit` (quits and ends the programs in the panes, as
+`quit_and_end_programs` does, so a run leaves no shell and no pty daemon behind) and
+`quit:keep` (quits as the user does: with `[restore] processes` the programs keep running
+for the next run with the same `KUKKA_STATE_DIR`).
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -488,7 +515,12 @@ EOF
 
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
 directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
-interrupting `sleep`.
+interrupting `sleep`. Its last check ("programs outlive the app") quits with `quit:keep`
+while a program waits for input, starts the app again with the same state directory and
+requires the same shell pid, the screen as it was and the program still answering; then
+that closing a pane ends its program, and that no shell and no pty daemon is left after
+the final `quit`. Smoke runs get a pty daemon of their own, because its socket is in their
+private state directory.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.
