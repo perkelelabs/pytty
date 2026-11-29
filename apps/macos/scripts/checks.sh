@@ -352,7 +352,7 @@ echo "checks: pane title bars always ok"
 # answers. Closing a pane still ends its program, and after the last quit neither the
 # daemon nor a shell is left.
 rm -rf "$KUKKA_STATE_DIR"
-daemons() { pgrep -f "kukka-ptyd --socket $KUKKA_STATE_DIR/" || true; }
+daemons() { pgrep -f "kukka-ptyd --ptyd --socket $KUKKA_STATE_DIR/" || true; }
 "$here/smoke.sh" - <<STEPS
 wait:1
 type:clear; echo "shell=\$\$"; sh -c 'echo "inner=\$\$"; read word; echo "got-\$word-\$PPID"'

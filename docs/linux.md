@@ -1526,7 +1526,8 @@ scripts/linux.sh screenshot busy-quit        # quit with two programs -> one con
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
-scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry on
+scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
+                                             # on; "processes-relaunch-check <what>: ok|FAIL"
 scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
                                              # full-screen program (no times); prints
                                              # "timestamps-check <name>: ok|FAIL"
@@ -1724,7 +1725,8 @@ tab, and a window resize with reflow.
   agent's `--ptyd` mode, the socket under `~/.var/app`) have not been run on a real
   systemd host with a logout; the container has no user manager. See "The pty daemon and
   systemd" for what is tested.
-- Of the native build, no scripted GUI check asserts that programs outlive the app
-  (`expect` steps do not fail a run): the daemon and the core's use of it are tested by
-  `cargo test` (`crates/kukka-ptyd/tests`), and `scripts/linux.sh screenshot processes`
-  shows it. The Flatpak install test (`docker/flatpak-test.sh`) asserts it for the Flatpak.
+- Of the native build, the GUI run that shows programs outliving the app
+  (`scripts/linux.sh screenshot processes`) prints its checks but does not fail on them,
+  as the other presets; the daemon and the core's use of it are asserted by `cargo test`
+  (`crates/kukka-ptyd/tests`). The Flatpak install test (`docker/flatpak-test.sh`) fails
+  when the program of the first launch does not answer in the second.
