@@ -484,7 +484,8 @@ config. The Swift side mirrors it and does platform work only:
   The app passes the daemon its signed controlling terminal helper (`--ctty-helper`).
   Outside a bundle (`swift run`, unit tests) there is no daemon unless `KUKKA_PTYD` names
   one, and programs end with the app. The app menu has "Quit and End Programs"
-  (`quit_and_end_programs`). The daemon runs in its own session, so it is not part of the
+  (`quit_and_end_programs`). The hotkey panel is not saved, so Cmd-Q ends its programs
+  (and asks first when one is busy). The daemon runs in its own session, so it is not part of the
   app for Activity Monitor's Quit or `killall Kukka`; replacing `Kukka.app` while it runs
   leaves it alone (`install.sh` moves the old bundle away before deleting it, and a running
   executable keeps its file). After the app is replaced the old daemon serves the new app

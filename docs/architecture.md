@@ -115,7 +115,8 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   attaches anyway, shows the buffered output and changes the terminal's size and back, so
   full-screen programs repaint (SIGWINCH).
 - **What ends a program.** Closing its pane, tab or window (a hang-up, as always),
-  `quit_and_end_programs`, or turning `processes` off (sessions left from before are ended
+  `quit_and_end_programs`, a quit for the panes that are not saved (the hotkey window,
+  `restore.skip`; the quit question names them), or turning `processes` off (sessions left from before are ended
   at the next launch). A client that says goodbye (`EndAll`, sent on every clean quit after
   the detaches) ends the sessions it still holds; one that just disappears leaves them
   running. Sessions that no saved pane names come back as tabs at the next launch, so

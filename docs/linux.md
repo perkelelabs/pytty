@@ -459,7 +459,11 @@ of the core), also not on "Other" or in search.
   daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
   executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
   `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
-  the next launch attaches to them. The daemon's socket, lock and log are in the state
+  the next launch attaches to them. Closing the last window with its close button brings
+  the window back at the next launch as Quit does, but ends its programs, as closing any
+  window does; Quit (the app menu, the dock's Quit, a session end) keeps them. The quick
+  terminal is not saved, so quitting ends its programs (and asks first when one is busy). The
+  daemon's socket, lock and log are in the state
   directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
   `quit_and_end_programs` is in the command palette and can be bound. Without the daemon
   binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
