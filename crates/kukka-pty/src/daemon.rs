@@ -175,9 +175,31 @@ fn check_peer(socket: &UnixStream) -> io::Result<()> {
     ))
 }
 
+/// `SO_PEERCRED` itself: rustix's `socket_peercred` fails (with errno 0) when the peer's
+/// pid is 0, which is what a Flatpak sandbox sees of the daemon on the host (another pid
+/// namespace). Only the user matters here.
 #[cfg(target_os = "linux")]
 fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(socket)?.uid.as_raw())
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: a valid socket, and `cred` is writable for the `len` bytes passed.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cred.uid)
 }
 
 #[cfg(not(target_os = "linux"))]
