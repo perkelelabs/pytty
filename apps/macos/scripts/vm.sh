@@ -2,7 +2,7 @@
 # Runs a GUI test script inside the headless Tart macOS VM `kukka-vm`, so no test window ever
 # appears on the user's screen (docs/macos.md, "GUI runs in the VM").
 #   apps/macos/scripts/vm.sh smoke steps.txt     or     ... | apps/macos/scripts/vm.sh smoke -
-#   apps/macos/scripts/vm.sh checks
+#   apps/macos/scripts/vm.sh checks  [name|group ...]     (all without; --list names them, no VM)
 #   apps/macos/scripts/vm.sh bench   [bench.sh args]      (BENCH_PHASES etc. are passed on)
 #   apps/macos/scripts/vm.sh latency [samples]
 #   apps/macos/scripts/vm.sh paths steps.txt   (the output files of a step script; no VM)
@@ -45,6 +45,11 @@ if [[ ${1:-} == paths ]]; then
   [[ $# == 2 ]] || usage
   output_paths <"$2"
   exit
+fi
+# The names of the checks need no VM.
+if [[ ${1:-} == checks && ${2:-} == --list ]]; then
+  shift
+  exec "$pkg/scripts/checks.sh" "$@"
 fi
 
 build=1

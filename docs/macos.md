@@ -587,7 +587,14 @@ the focused pane's pin button),
 `bar:hover:<pane>:<fx>,<fy>` / `bar:drop:<pane>:<fx>,<fy>` (drag the focused pane's title bar
 over that pane, at a fraction of its size, or drop it there; a real drag session would
 follow the real pointer, so these call what the dragging destination calls), `native:tabout|merge|tofront|nexttab` (native tab bar
-gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
+gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>` (only for what is
+about time itself), `until:<condition>` (wait for it, checked every 50 ms; after 20 s the
+app exits with status 5 and logs the condition and the focused pane's screen: `prompt` the
+focused pane drew its first text, `text:<text>` its screen contains the text, `panes:<n>`
+n panes that each drew their prompt, `windows:<n>` n core windows with the hotkey panel,
+`tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
+lines of what `notifications:` writes contain the text; a script that starts with `until:`
+starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window, no permission needed; in a busy VM the capture can show
 a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
@@ -608,7 +615,9 @@ Settings tab's shortcut recorder and press the keys; `record:escape`, `record:ba
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
 `field:<text>` (type into the tab's first editable field and press Return),
 `choose:<path>` (click the button right of that field, the editor's "Choose…", with the
-Open panel skipped), `hotkey`, `quit`.
+Open panel skipped), `hotkey`, `quit`. After a step that changes something the next one
+comes 0.3 s later; after one that only writes down state (`layout:`, `ax:`, `options:`,
+`problem:`, `menu:` ...) at once.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -617,38 +626,51 @@ runs a script file (or stdin) against the debug app, in the VM through `vm.sh`
 
 ```sh
 apps/macos/scripts/vm.sh smoke - <<'EOF'
-wait:1.5
+until:prompt
 type:printf '\e[1;31mred\e[0m 你好 🙂\n'
 enter
-wait:1
+until:text:red
 snapshot:/tmp/kukka.png
 quit
 EOF
 ```
 
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
-directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
+directory for the run) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
 interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
 not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
 (`options:`), the
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
 
-`scripts/checks-problems.sh` (also the end of `checks.sh`; `vm.sh checks problems` runs only it)
-checks the config problems: three problems in the banner of the windows and the hotkey panel,
+Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
+the order of the full run. `vm.sh checks` runs all of them (about 15 min); `vm.sh checks
+<name|group>...` runs only those, in the order of the full run and with the check they need
+first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
+seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
+The groups are `main` (`checks.sh`), `round2`, `problems` and `editors` (the files below).
+Each check prints its time (`checks: [ctrl-c] 4 s`); a failure names the check. The full run
+keeps the config file and the state directory from one check to the next (session restore
+brings back what the check before left, unless the check removes it); a selection starts
+from an empty config and state. A check waits with `until:` for what it needs (the prompt,
+the output of a command, a new pane, tab or window, a notification) instead of a fixed
+`wait:`, which stays only where time is what is checked (a program that ends after 4 s,
+nothing posted within 2.5 s), where an animation runs, and where nothing observable marks
+the moment (a config reload, `sleep` started); those carry a comment.
+
+`scripts/checks-problems.sh` (group `problems` of `checks.sh`) checks the config problems:
+three problems in the banner of the windows and the hotkey panel,
 the fix button and its confirmation, a syntax error, Reset of a skipped value and the
 Problems page. Its configs that open the hotkey panel set `[hotkey] shortcut` (the default
 is empty, issue 11).
 
-`scripts/checks-editors.sh` (also the end of `checks.sh`; `vm.sh checks editors` runs only it)
-checks the editors of issue 13: a trigger and a link rule added (with the core's problem text
+`scripts/checks-editors.sh` (group `editors`) checks the editors of issue 13: a trigger and a link rule added (with the core's problem text
 and Save off for a broken regex), moved, changed and removed (the question's Cancel keeps it),
 a second and a third shortcut (`record:` on the Keyboard Shortcuts tab) and the removal of
 one, environment variables on Terminal and on a profile, and the automatic switching rules of a
 profile. In a sheet "Save" is the last
 button; the buttons of an `NSAlert` are in screen order (Cancel first).
 
-`scripts/checks-round2.sh` (the end of `checks.sh`; `vm.sh checks round2` runs only it) checks
-the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
+`scripts/checks-round2.sh` (group `round2`) checks the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
 Profiles…", the profile menus and items, the window size with timestamps, a command that
 ends at once, `close_on_exit`, quit and restore, the palette's profile items and the frame of
 the hotkey window. The Settings controls are SwiftUI views that no debug step reaches (their

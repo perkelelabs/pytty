@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # Behaviour checks with assertions, each a focus-safe smoke run (scripts/smoke.sh) of the
 # debug app with a private config and state directory. Exits non-zero on the first failure.
-#   apps/macos/scripts/checks.sh
+#   apps/macos/scripts/checks.sh                 every check, in order
+#   apps/macos/scripts/checks.sh <name|group>... only those (in the order of the full run,
+#                                                with the checks they need first)
+#   apps/macos/scripts/checks.sh --list [...]    the checks (that would run) and their groups
+# Groups: main (this file), round2 (checks-round2.sh), problems (checks-problems.sh),
+# editors (checks-editors.sh). Each check is a function check_<name> registered with
+# `check <group> <name> [<check it needs first>]`. The full run keeps one config file and state
+# directory from check to check (session restore brings back what the one before left); a
+# selection starts from an empty config and state like the full run.
 set -euo pipefail
-source "$(dirname "$0")/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
-: > "$KUKKA_CONFIG"
+
+# The registry: "<group> <name> <needs or ->", in the order of the full run.
+CHECKS=()
+check() { CHECKS+=("$1 $2 ${3:--}"); }
 
 fail() { echo "checks: FAIL, $1" >&2; exit 1; }
-# `vm.sh checks round2` runs only the checks of the settings round 2.
-[[ ${1:-} != round2 ]] || { source "$here/checks-round2.sh"; exit 0; }
-# `vm.sh checks problems` runs only the checks of the config problems.
-[[ ${1:-} != problems ]] || { source "$here/checks-problems.sh"; exit 0; }
-
-# `vm.sh checks editors` runs only the checks of the editors of the settings.
-[[ ${1:-} != editors ]] || { source "$here/checks-editors.sh"; exit 0; }
 
 # The n-th state a script's `layout:` steps wrote to a file.
 block() { awk -v n="$2" '/^---/ { i++ } i == n' "$1"; }
@@ -25,11 +25,64 @@ block() { awk -v n="$2" '/^---/ { i++ } i == n' "$1"; }
 # The pane's screen as the accessibility value (one line per row).
 screen() { sed -n '/^value:/,$p' "$tmp/ax.txt"; }
 
+# The windows of the layout file (`layout:` appends a block per call).
+layout_windows() { grep -c '^window ' "$1" || true; }
+
+# The three lines of one option in an `options:` file.
+option() { grep -A2 "^option $2 " "$1"; }
+
+# The `windows:` line of a panel, by its window controller's class.
+panel() { grep "controller $1 " "$tmp/windows.txt" || true; }
+
+# The Settings controls are SwiftUI views that only the accessibility tree reaches:
+# ui.applescript presses and types in them while the app waits for the driver (`mark:` /
+# `waitfile:`).
+ui() { osascript "$here/ui.applescript" "$@"; }
+
+# Runs "$@" as the driver of the next smoke run: it starts when the app wrote `ui-ready`, and the
+# app waits for `ui-done`. `finish_drive` fails the check when the driver did.
+drive() {
+  rm -f "$tmp/ui-ready" "$tmp/ui-done" "$tmp/ui-failed"
+  (
+    until [[ -e $tmp/ui-ready ]]; do sleep 0.2; done
+    "$@" || echo "$*" > "$tmp/ui-failed"
+    touch "$tmp/ui-done"
+  ) &
+  driver=$!
+}
+finish_drive() {
+  wait "$driver" || true
+  [[ ! -e $tmp/ui-failed ]] || fail "the UI driver failed: $(cat "$tmp/ui-failed")"
+}
+# One line of a command in the config, "(none)" when the key is not in the file.
+cfg() { grep -E "^$1 *=" "$KUKKA_CONFIG" || echo "(none)"; }
+# Settles: the Settings window writes the file and the app reloads it.
+settle() { sleep 1.2; }
+
+texts() { ui dump | grep '^text'; }
+axs() { ui dump | grep -v '^text'; }
+# One smoke run of a Settings tab while a driver works in it.
+settings_run() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+settings:$1
+wait:1
+mark:$tmp/ui-ready
+waitfile:$tmp/ui-done
+options:$tmp/last-options.txt
+quit
+STEPS
+  finish_drive
+}
+
 # Ctrl-C interrupts the foreground program: the shell must give the pane a controlling
 # terminal, or SIGINT never reaches `sleep`. (The status is read by a separate command: a
 # shell drops the rest of a command line interrupted by Ctrl-C.)
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main ctrl-c
+check_ctrl_c() {
+  # wait:1: until sleep runs; nothing on the screen shows that it started.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:clear; sleep 100
 enter
 wait:1
@@ -37,19 +90,23 @@ ctrl:c
 wait:0.5
 type:echo "sleep-ended:\$?"
 enter
-wait:0.5
+until:text:sleep-ended:130
 ax:$tmp/ax.txt
 quit
 STEPS
-screen | grep -q 'sleep-ended:130' || fail "ctrl-c did not interrupt sleep: $(screen | tr '\n' ' ')"
-echo "checks: ctrl-c ok"
+  screen | grep -q 'sleep-ended:130' || fail "ctrl-c did not interrupt sleep: $(screen | tr '\n' ' ')"
+  echo "checks: ctrl-c ok"
+}
 
 # Closing a pane that runs a program asks first and names the program (the core's
 # ConfirmClose; smoke runs log the question, then close).
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main close-confirmation
+check_close_confirmation() {
+  # wait:1: until sleep runs (see ctrl-c).
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:split:right
-wait:0.8
+until:panes:2
 type:sleep 100
 enter
 wait:1
@@ -58,48 +115,54 @@ wait:0.5
 notifications:$tmp/log.txt
 quit
 STEPS
-grep -q 'Close this pane? sleep is still running' "$tmp/log.txt" \
-  || fail "close confirmation did not name sleep: $(cat "$tmp/log.txt")"
-echo "checks: close confirmation ok"
+  grep -q 'Close this pane? sleep is still running' "$tmp/log.txt" \
+    || fail "close confirmation did not name sleep: $(cat "$tmp/log.txt")"
+  echo "checks: close confirmation ok"
+}
 
 # Closing a pane while another prints: the panes that stay get frames of their new size
 # (an older frame would show scaled to the view, the text stretched), no frame is given up
 # for want of a drawable, and the main thread never waits for a render thread (a beach
 # ball). The app's log (stderr here) tells: the renderer logs skipped frames, the stall
-# watchdog a main thread blocked for 2 s.
-{
-  echo "wait:1.5"
-  echo 'type:yes "64 bytes from 9.9.9.9: icmp_seq=32118 ttl=55 time=18.311 ms"'
-  echo "enter"
-  echo "wait:1"
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    printf '%s\n' core:split:right wait:0.35 core:close_pane wait:0.35 core:split:down wait:0.2 core:close_pane wait:0.2
-  done
-  echo "core:split:right"
-  echo "wait:0.5"
-  echo "frames:$tmp/frames-split.txt"
-  echo "core:close_pane"
-  echo "wait:0.5"
-  echo "frames:$tmp/frames.txt"
-  echo "ctrl:c"
-  echo "wait:0.5"
-  echo "quit"
-} | "$here/smoke.sh" - 2> "$tmp/close.log" || { cat "$tmp/close.log" >&2; fail "closing panes under output: the run failed"; }
-cat "$tmp/close.log" >&2
-[[ $(wc -l < "$tmp/frames-split.txt") -eq 2 && $(wc -l < "$tmp/frames.txt") -eq 1 ]] \
-  || fail "closing panes under output: expected 2 panes, then 1: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt")"
-awk '{ if ($4 != $6 || $6 == "0x0") bad = 1 } END { exit bad }' "$tmp/frames-split.txt" "$tmp/frames.txt" \
-  || fail "a pane shows a frame of another size than its view: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt" | tr '\n' ';')"
-! grep -q 'frame skipped' "$tmp/close.log" || fail "a frame was skipped for want of a drawable"
-! grep -q 'main thread blocked' "$tmp/close.log" || fail "the main thread was blocked while panes closed"
-! grep -q 'closing pane .* took' "$tmp/close.log" || fail "closing a pane made the main thread wait"
-echo "checks: closing panes under output ok ($(grep -c 'main thread was busy' "$tmp/close.log" || true) slow main thread turns)"
+# watchdog a main thread blocked for 2 s. The waits are the timing under test.
+check main close-under-output
+check_close_under_output() {
+  {
+    echo "until:prompt"
+    echo 'type:yes "64 bytes from 9.9.9.9: icmp_seq=32118 ttl=55 time=18.311 ms"'
+    echo "enter"
+    echo "wait:1"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      printf '%s\n' core:split:right wait:0.35 core:close_pane wait:0.35 core:split:down wait:0.2 core:close_pane wait:0.2
+    done
+    echo "core:split:right"
+    echo "wait:0.5"
+    echo "frames:$tmp/frames-split.txt"
+    echo "core:close_pane"
+    echo "wait:0.5"
+    echo "frames:$tmp/frames.txt"
+    echo "ctrl:c"
+    echo "wait:0.5"
+    echo "quit"
+  } | "$here/smoke.sh" - 2> "$tmp/close.log" || { cat "$tmp/close.log" >&2; fail "closing panes under output: the run failed"; }
+  cat "$tmp/close.log" >&2
+  [[ $(wc -l < "$tmp/frames-split.txt") -eq 2 && $(wc -l < "$tmp/frames.txt") -eq 1 ]] \
+    || fail "closing panes under output: expected 2 panes, then 1: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt")"
+  awk '{ if ($4 != $6 || $6 == "0x0") bad = 1 } END { exit bad }' "$tmp/frames-split.txt" "$tmp/frames.txt" \
+    || fail "a pane shows a frame of another size than its view: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt" | tr '\n' ';')"
+  ! grep -q 'frame skipped' "$tmp/close.log" || fail "a frame was skipped for want of a drawable"
+  ! grep -q 'main thread blocked' "$tmp/close.log" || fail "the main thread was blocked while panes closed"
+  ! grep -q 'closing pane .* took' "$tmp/close.log" || fail "closing a pane made the main thread wait"
+  echo "checks: closing panes under output ok ($(grep -c 'main thread was busy' "$tmp/close.log" || true) slow main thread turns)"
+}
 
 # A pinned pane (pin_pane) has one view, and it is in the tab on screen: after pinning, in a
 # new tab, after core and native tab switches, while another pane is zoomed, with the focus
 # moving in and out of it. Unpinning puts it back into the tab's own panes.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main pinned-pane
+check_pinned_pane() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:split:down
 wait:0.5
 core:pin_pane
@@ -135,28 +198,31 @@ layout:$tmp/pin.txt
 notifications:$tmp/log.txt
 quit
 STEPS
-# Every state: "pinned pane2 in tab <shown> selected <on screen> frame x,y WxH of ...".
-pins=$(grep -c '^  pinned pane2 ' "$tmp/pin.txt" || true)
-[[ $pins -eq 7 ]] || fail "pinned pane missing from a state ($pins of 7): $(cat "$tmp/pin.txt")"
-awk '/^  pinned/ { split($10, size, "x"); if ($5 != $7 || size[1] < 100 || size[2] < 50) bad = 1 } END { exit bad }' \
-  "$tmp/pin.txt" || fail "pinned pane not in the tab on screen, or without a size: $(cat "$tmp/pin.txt")"
-state() { block "$tmp/pin.txt" "$1"; }
-[[ $(grep '^  pinned' "$tmp/pin.txt" | awk '{ printf "%s ", $5 }') == "1 2 1 2 1 1 1 " ]] \
-  || fail "pinned pane did not follow the tab switches: $(cat "$tmp/pin.txt")"
-state 6 | grep -q 'focus pane2 responder pane2' || fail "focus did not move into the pinned pane: $(state 6)"
-state 7 | grep -q 'focus pane4 responder pane4 zoomed \["pane4"' || fail "zoom did not keep the pinned pane: $(state 7)"
-state 8 | grep -q 'panes \["pane1+pane4+pane2"' || fail "unpinning did not put the pane back: $(state 8)"
-state 8 | grep -q pinned && fail "still pinned after unpinning: $(state 8)"
-# The native tab click moved the view at once, not only when the core answered.
-[[ $(tail -1 "$tmp/log.txt") == "pinned pane2 to tab 1 (native tab)" ]] \
-  || fail "native tab click did not take the pinned pane along: $(cat "$tmp/log.txt")"
-echo "checks: pinned pane ok"
+  # Every state: "pinned pane2 in tab <shown> selected <on screen> frame x,y WxH of ...".
+  pins=$(grep -c '^  pinned pane2 ' "$tmp/pin.txt" || true)
+  [[ $pins -eq 7 ]] || fail "pinned pane missing from a state ($pins of 7): $(cat "$tmp/pin.txt")"
+  awk '/^  pinned/ { split($10, size, "x"); if ($5 != $7 || size[1] < 100 || size[2] < 50) bad = 1 } END { exit bad }' \
+    "$tmp/pin.txt" || fail "pinned pane not in the tab on screen, or without a size: $(cat "$tmp/pin.txt")"
+  state() { block "$tmp/pin.txt" "$1"; }
+  [[ $(grep '^  pinned' "$tmp/pin.txt" | awk '{ printf "%s ", $5 }') == "1 2 1 2 1 1 1 " ]] \
+    || fail "pinned pane did not follow the tab switches: $(cat "$tmp/pin.txt")"
+  state 6 | grep -q 'focus pane2 responder pane2' || fail "focus did not move into the pinned pane: $(state 6)"
+  state 7 | grep -q 'focus pane4 responder pane4 zoomed \["pane4"' || fail "zoom did not keep the pinned pane: $(state 7)"
+  state 8 | grep -q 'panes \["pane1+pane4+pane2"' || fail "unpinning did not put the pane back: $(state 8)"
+  state 8 | grep -q pinned && fail "still pinned after unpinning: $(state 8)"
+  # The native tab click moved the view at once, not only when the core answered.
+  [[ $(tail -1 "$tmp/log.txt") == "pinned pane2 to tab 1 (native tab)" ]] \
+    || fail "native tab click did not take the pinned pane along: $(cat "$tmp/log.txt")"
+  echo "checks: pinned pane ok"
+}
 
 # Split a bottom-docked pane. Both terminal views must occupy distinct rectangles in
 # the selected native tab, with both pin buttons lit, before and after a tab switch.
-rm -rf "$KUKKA_STATE_DIR"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main pinned-split
+check_pinned_split() {
+  rm -rf "$KUKKA_STATE_DIR"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:split:down
 wait:0.4
 bar:pin
@@ -173,29 +239,32 @@ wait:0.5
 layout:$tmp/pin-split.txt
 quit
 STEPS
-awk '/^ +Split Right( |$)/ { count++; if (/disabled/) bad = 1 } END { exit !(count == 2 && !bad) }' \
-  "$tmp/pin-split-menu.txt" || fail "Split Right unavailable in Shell or context menu"
-for state in 1 2; do
-  tab=$((3 - state))
-  block "$tmp/pin-split.txt" "$state" | awk -v tab="$tab" '
-    $1 == "pinned" && ($2 == "pane2" || $2 == "pane4") {
-      split($9, pos, ","); split($10, size, "x")
-      if ($5 != tab || $7 != tab || size[1] < 100 || size[2] < 50) bad = 1
-      x[$2] = pos[1]; y[$2] = pos[2]; width[$2] = size[1]
-    }
-    ($1 == "pane2" || $1 == "pane4") && $8 == "on" { lit[$1] = 1 }
-    END {
-      exit !(length(x) == 2 && length(lit) == 2 && !bad &&
-             y["pane2"] == y["pane4"] && x["pane4"] >= x["pane2"] + width["pane2"])
-    }' || fail "pinned split in tab $tab: $(block "$tmp/pin-split.txt" "$state")"
-done
-echo "checks: pinned split ok"
+  awk '/^ +Split Right( |$)/ { count++; if (/disabled/) bad = 1 } END { exit !(count == 2 && !bad) }' \
+    "$tmp/pin-split-menu.txt" || fail "Split Right unavailable in Shell or context menu"
+  for state in 1 2; do
+    tab=$((3 - state))
+    block "$tmp/pin-split.txt" "$state" | awk -v tab="$tab" '
+      $1 == "pinned" && ($2 == "pane2" || $2 == "pane4") {
+        split($9, pos, ","); split($10, size, "x")
+        if ($5 != tab || $7 != tab || size[1] < 100 || size[2] < 50) bad = 1
+        x[$2] = pos[1]; y[$2] = pos[2]; width[$2] = size[1]
+      }
+      ($1 == "pane2" || $1 == "pane4") && $8 == "on" { lit[$1] = 1 }
+      END {
+        exit !(length(x) == 2 && length(lit) == 2 && !bad &&
+               y["pane2"] == y["pane4"] && x["pane4"] >= x["pane2"] + width["pane2"])
+      }' || fail "pinned split in tab $tab: $(block "$tmp/pin-split.txt" "$state")"
+  done
+  echo "checks: pinned split ok"
+}
 
 # Pinning, unpinning and swapping leave the keyboard focus where it was (core and first
 # responder), whether the pane that moves has it or not; clicks still move it both ways.
-rm -rf "$KUKKA_STATE_DIR"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main pinned-focus
+check_pinned_focus() {
+  rm -rf "$KUKKA_STATE_DIR"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:split:right
 wait:0.5
 core:pin_pane
@@ -229,26 +298,34 @@ wait:0.3
 layout:$tmp/pin-focus.txt
 quit
 STEPS
-focus() { block "$tmp/pin-focus.txt" "$1" | grep -o 'focus pane[0-9]* responder pane[0-9]*' | head -1; }
-# State: what happened just before it, and where the focus must be.
-for want in "1 pinned the focused pane: 2" "2 clicked the tab's pane: 1" "3 unpinned another pane: 1" \
-            "4 pinned another pane: 3" "5 swapped the focused pane in: 3" "6 clicked the tab's pane: 1" \
-            "7 clicked the pinned pane: 3"; do
-  state=${want%% *} pane=${want##* } what=${want#* }
-  [[ $(focus "$state") == "focus pane$pane responder pane$pane" ]] \
-    || fail "focus after ${what%:*} is not on pane$pane: $(block "$tmp/pin-focus.txt" "$state")"
-done
-[[ $(cat "$tmp/typed-pinned.txt" 2>/dev/null) == 2 && $(cat "$tmp/typed-swapped.txt" 2>/dev/null) == 3 ]] \
-  || fail "typing after pinning went elsewhere: $(cat "$tmp"/typed-*.txt 2>/dev/null | tr '\n' ' ')"
-echo "checks: pinned focus ok"
+  focus() { block "$tmp/pin-focus.txt" "$1" | grep -o 'focus pane[0-9]* responder pane[0-9]*' | head -1; }
+  # State: what happened just before it, and where the focus must be.
+  for want in "1 pinned the focused pane: 2" "2 clicked the tab's pane: 1" "3 unpinned another pane: 1" \
+              "4 pinned another pane: 3" "5 swapped the focused pane in: 3" "6 clicked the tab's pane: 1" \
+              "7 clicked the pinned pane: 3"; do
+    state=${want%% *} pane=${want##* } what=${want#* }
+    [[ $(focus "$state") == "focus pane$pane responder pane$pane" ]] \
+      || fail "focus after ${what%:*} is not on pane$pane: $(block "$tmp/pin-focus.txt" "$state")"
+  done
+  [[ $(cat "$tmp/typed-pinned.txt" 2>/dev/null) == 2 && $(cat "$tmp/typed-swapped.txt" 2>/dev/null) == 3 ]] \
+    || fail "typing after pinning went elsewhere: $(cat "$tmp"/typed-*.txt 2>/dev/null | tr '\n' ' ')"
+  echo "checks: pinned focus ok"
+}
+
+# A pane's line of $tmp/bars.txt: "  pane1 frame x,y WxH bar <h> pin <on|off|none> terminal x,y WxH grid CxR title ...".
+pane() { block "$tmp/bars.txt" "$1" | awk -v p="$2" -v f="$3" '$1 == p { print $f }'; }
+bars() { block "$tmp/bars.txt" "$1" | awk '$5 == "bar" { printf "%s:%s:%s ", $1, $6, $8 }'; }
+rows() { pane "$1" "$2" 13 | cut -dx -f2; }
 
 # Pane title bars (window.pane_title_bars, "split" by default): a bar on every pane while
 # more than one is on screen, inside the pane's frame, so the terminal and its grid are
 # that much lower; the pin button pins and unpins; dragging a bar onto another pane moves
 # the pane to the nearest side (other windows included), never onto itself or the pinned pane.
-rm -rf "$KUKKA_STATE_DIR" # not the windows the check before left (session restore)
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main title-bars
+check_title_bars() {
+  rm -rf "$KUKKA_STATE_DIR" # not the windows the check before left (session restore)
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 layout:$tmp/bars.txt
 core:split:right
 wait:0.6
@@ -302,107 +379,119 @@ layout:$tmp/bars.txt
 notifications:$tmp/log.txt
 quit
 STEPS
-# A pane's line: "  pane1 frame x,y WxH bar <h> pin <on|off|none> terminal x,y WxH grid CxR title ...".
-pane() { block "$tmp/bars.txt" "$1" | awk -v p="$2" -v f="$3" '$1 == p { print $f }'; }
-bars() { block "$tmp/bars.txt" "$1" | awk '$5 == "bar" { printf "%s:%s:%s ", $1, $6, $8 }'; }
-rows() { pane "$1" "$2" 13 | cut -dx -f2; }
-[[ $(bars 1) == "pane1:0:none " ]] || fail "a single pane has a title bar: $(block "$tmp/bars.txt" 1)"
-[[ $(bars 2) == "pane1:22:off pane2:22:off " ]] || fail "split panes without title bars: $(block "$tmp/bars.txt" 2)"
-[[ $(pane 2 pane1 10) == "0,22" && $(rows 2 pane1) -lt $(rows 1 pane1) ]] \
-  || fail "the title bar is not taken from the terminal's grid: $(block "$tmp/bars.txt" 2)"
-block "$tmp/bars.txt" 2 | grep -q 'pane2 .* title "hello bar"' || fail "title bar without the pane's title: $(block "$tmp/bars.txt" 2)"
-[[ $(bars 3) == "pane1:22:off pane2:22:on " ]] || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
-block "$tmp/bars.txt" 3 | grep -q '^  pinned pane2 ' || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
-[[ $(grep -c 'Show Pane in All Tabs.* (on)' "$tmp/menu.txt") -eq 2 ]] \
-  || fail "View and context menus do not check Show Pane in All Tabs: $(grep 'All Tabs' "$tmp/menu.txt")"
-# pane3 dropped on each side of pane1: left, right, above, below.
-[[ $(pane 4 pane3 3) == "0,0" && $(pane 4 pane1 3) == *",0" && $(pane 4 pane1 3) != "0,0" ]] || fail "drop left: $(block "$tmp/bars.txt" 4)"
-[[ $(pane 5 pane1 3) == "0,0" && $(pane 5 pane3 3) == *",0" && $(pane 5 pane3 3) != "0,0" ]] || fail "drop right: $(block "$tmp/bars.txt" 5)"
-[[ $(pane 6 pane3 3) == "0,0" && $(pane 6 pane1 3) == "0,"* && $(pane 6 pane1 3) != "0,0" ]] || fail "drop above: $(block "$tmp/bars.txt" 6)"
-[[ $(pane 7 pane1 3) == "0,0" && $(pane 7 pane3 3) == "0,"* && $(pane 7 pane3 3) != "0,0" ]] || fail "drop below: $(block "$tmp/bars.txt" 7)"
-grep -q '^bar: pane3 on pane3 rejected' "$tmp/log.txt" || fail "a pane can be dropped on itself: $(cat "$tmp/log.txt")"
-grep -q '^bar: pane3 on pane2 rejected' "$tmp/log.txt" || fail "a pane can be dropped on the pinned pane: $(cat "$tmp/log.txt")"
-# Zoomed next to the pinned pane the bars stay; zoomed alone (unpinned) they go.
-[[ $(bars 8) == "pane3:22:off pane2:22:on " ]] || fail "zoom next to a pinned pane: $(block "$tmp/bars.txt" 8)"
-[[ $(bars 9) == "pane2:0:none " ]] || fail "a zoomed pane has a title bar: $(block "$tmp/bars.txt" 9)"
-# The new window's pane went above pane1, and its window closed.
-[[ $(block "$tmp/bars.txt" 10 | grep -c '^window') -eq 1 && $(pane 10 pane4 3) == "0,0" && $(pane 10 pane1 3) == "0,"* ]] \
-  || fail "drop from another window: $(block "$tmp/bars.txt" 10)"
-echo "checks: pane title bars ok"
+  [[ $(bars 1) == "pane1:0:none " ]] || fail "a single pane has a title bar: $(block "$tmp/bars.txt" 1)"
+  [[ $(bars 2) == "pane1:22:off pane2:22:off " ]] || fail "split panes without title bars: $(block "$tmp/bars.txt" 2)"
+  [[ $(pane 2 pane1 10) == "0,22" && $(rows 2 pane1) -lt $(rows 1 pane1) ]] \
+    || fail "the title bar is not taken from the terminal's grid: $(block "$tmp/bars.txt" 2)"
+  block "$tmp/bars.txt" 2 | grep -q 'pane2 .* title "hello bar"' || fail "title bar without the pane's title: $(block "$tmp/bars.txt" 2)"
+  [[ $(bars 3) == "pane1:22:off pane2:22:on " ]] || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
+  block "$tmp/bars.txt" 3 | grep -q '^  pinned pane2 ' || fail "pin button did not pin: $(block "$tmp/bars.txt" 3)"
+  [[ $(grep -c 'Show Pane in All Tabs.* (on)' "$tmp/menu.txt") -eq 2 ]] \
+    || fail "View and context menus do not check Show Pane in All Tabs: $(grep 'All Tabs' "$tmp/menu.txt")"
+  # pane3 dropped on each side of pane1: left, right, above, below.
+  [[ $(pane 4 pane3 3) == "0,0" && $(pane 4 pane1 3) == *",0" && $(pane 4 pane1 3) != "0,0" ]] || fail "drop left: $(block "$tmp/bars.txt" 4)"
+  [[ $(pane 5 pane1 3) == "0,0" && $(pane 5 pane3 3) == *",0" && $(pane 5 pane3 3) != "0,0" ]] || fail "drop right: $(block "$tmp/bars.txt" 5)"
+  [[ $(pane 6 pane3 3) == "0,0" && $(pane 6 pane1 3) == "0,"* && $(pane 6 pane1 3) != "0,0" ]] || fail "drop above: $(block "$tmp/bars.txt" 6)"
+  [[ $(pane 7 pane1 3) == "0,0" && $(pane 7 pane3 3) == "0,"* && $(pane 7 pane3 3) != "0,0" ]] || fail "drop below: $(block "$tmp/bars.txt" 7)"
+  grep -q '^bar: pane3 on pane3 rejected' "$tmp/log.txt" || fail "a pane can be dropped on itself: $(cat "$tmp/log.txt")"
+  grep -q '^bar: pane3 on pane2 rejected' "$tmp/log.txt" || fail "a pane can be dropped on the pinned pane: $(cat "$tmp/log.txt")"
+  # Zoomed next to the pinned pane the bars stay; zoomed alone (unpinned) they go.
+  [[ $(bars 8) == "pane3:22:off pane2:22:on " ]] || fail "zoom next to a pinned pane: $(block "$tmp/bars.txt" 8)"
+  [[ $(bars 9) == "pane2:0:none " ]] || fail "a zoomed pane has a title bar: $(block "$tmp/bars.txt" 9)"
+  # The new window's pane went above pane1, and its window closed.
+  [[ $(block "$tmp/bars.txt" 10 | grep -c '^window') -eq 1 && $(pane 10 pane4 3) == "0,0" && $(pane 10 pane1 3) == "0,"* ]] \
+    || fail "drop from another window: $(block "$tmp/bars.txt" 10)"
+  echo "checks: pane title bars ok"
+}
 
 # pane_title_bars = "always": a single pane has the bar too, and a new window is that much
-# taller, so its grid is the configured one.
-want=$(pane 1 pane1 13)
-printf '[window]\npane_title_bars = "always"\n' > "$KUKKA_CONFIG"
-rm -rf "$KUKKA_STATE_DIR"
-"$here/smoke.sh" - <<STEPS
-wait:1
+# taller, so its grid is the configured one (the grid of a single pane in title-bars).
+check main title-bars-always title-bars
+check_title_bars_always() {
+  want=$(pane 1 pane1 13)
+  printf '[window]\npane_title_bars = "always"\n' > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 layout:$tmp/always.txt
 quit
 STEPS
-: > "$KUKKA_CONFIG"
-block "$tmp/always.txt" 1 | grep -q "pane1 .* bar 22 pin off .* grid $want " \
-  || fail "always: no title bar, or the window does not fit the grid $want: $(cat "$tmp/always.txt")"
-echo "checks: pane title bars always ok"
+  : > "$KUKKA_CONFIG"
+  block "$tmp/always.txt" 1 | grep -q "pane1 .* bar 22 pin off .* grid $want " \
+    || fail "always: no title bar, or the window does not fit the grid $want: $(cat "$tmp/always.txt")"
+  echo "checks: pane title bars always ok"
+}
 
-rm -rf "$KUKKA_STATE_DIR" # not the windows the pane checks left (session restore)
 # Two notifications of a pane in a tab that is not selected go when the pane comes into
 # view (ADR 0002): smoke runs log each post and each removal. A smoke run never makes a
 # window key, so corefocus gives the window the keyboard focus in the core.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main notifications-go
+check_notifications_go() {
+  rm -rf "$KUKKA_STATE_DIR" # not the windows the pane checks left (session restore)
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
 enter
 core:new_tab
-wait:2.5
+until:log:: two
 core:select_tab:1
 corefocus
 wait:0.5
 notifications:$tmp/notify.txt
 quit
 STEPS
-[[ $(grep -Ec ': (one|two)$' "$tmp/notify.txt") == 2 ]] || fail "two notifications were not posted: $(cat "$tmp/notify.txt")"
-[[ $(grep -c '^withdraw pane-notification-' "$tmp/notify.txt") == 2 ]] \
-  || fail "the notifications of the pane did not go: $(cat "$tmp/notify.txt")"
-echo "checks: notifications go ok"
+  [[ $(grep -Ec ': (one|two)$' "$tmp/notify.txt") == 2 ]] || fail "two notifications were not posted: $(cat "$tmp/notify.txt")"
+  [[ $(grep -c '^withdraw pane-notification-' "$tmp/notify.txt") == 2 ]] \
+    || fail "the notifications of the pane did not go: $(cat "$tmp/notify.txt")"
+  echo "checks: notifications go ok"
+}
 
-export KUKKA_STATE_DIR=$tmp/state-notify-close
 # The pane closes: its notifications go too, with no focus on the pane at all.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main notifications-go-with-pane
+check_notifications_go_with_pane() {
+  export KUKKA_STATE_DIR=$tmp/state-notify-close
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'; sleep 1; exit
 enter
 core:new_tab
-wait:4
+until:logs:2:withdraw pane-notification-
 notifications:$tmp/notify-close.txt
 quit
 STEPS
-[[ $(grep -c '^withdraw pane-notification-' "$tmp/notify-close.txt") == 2 ]] \
-  || fail "the notifications of a closed pane did not go: $(cat "$tmp/notify-close.txt")"
-echo "checks: notifications go with the pane ok"
+  [[ $(grep -c '^withdraw pane-notification-' "$tmp/notify-close.txt") == 2 ]] \
+    || fail "the notifications of a closed pane did not go: $(cat "$tmp/notify-close.txt")"
+  echo "checks: notifications go with the pane ok"
+}
 
-export KUKKA_STATE_DIR=$tmp/state-notify-quit
 # The app ends: the ids that the core still has go, none before.
-"$here/smoke.sh" - 2> "$tmp/notify-quit.err" <<STEPS
-wait:1
+check main notifications-go-at-quit
+check_notifications_go_at_quit() {
+  export KUKKA_STATE_DIR=$tmp/state-notify-quit
+  "$here/smoke.sh" - 2> "$tmp/notify-quit.err" <<STEPS
+until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
 enter
 core:new_tab
-wait:2.5
+until:log:: two
 notifications:$tmp/notify-quit.txt
 quit
 STEPS
-grep -q '^pane1: .*: two$' "$tmp/notify-quit.txt" || fail "no notification before quit: $(cat "$tmp/notify-quit.txt")"
-! grep -q '^withdraw' "$tmp/notify-quit.txt" || fail "a notification went before quit: $(cat "$tmp/notify-quit.txt")"
-[[ $(grep -c 'kukka smoke: withdraw pane-notification-' "$tmp/notify-quit.err") == 2 ]] \
-  || fail "the notifications did not go at quit: $(cat "$tmp/notify-quit.err")"
-echo "checks: notifications go at quit ok"
+  grep -q '^pane1: .*: two$' "$tmp/notify-quit.txt" || fail "no notification before quit: $(cat "$tmp/notify-quit.txt")"
+  ! grep -q '^withdraw' "$tmp/notify-quit.txt" || fail "a notification went before quit: $(cat "$tmp/notify-quit.txt")"
+  [[ $(grep -c 'kukka smoke: withdraw pane-notification-' "$tmp/notify-quit.err") == 2 ]] \
+    || fail "the notifications did not go at quit: $(cat "$tmp/notify-quit.err")"
+  echo "checks: notifications go at quit ok"
+}
 
-export KUKKA_STATE_DIR=$tmp/state-notify-find
 # A pane in view posts nothing, also while the find field has the focus (the pane stays the
 # focused pane of the core).
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main notifications-in-view
+check_notifications_in_view() {
+  export KUKKA_STATE_DIR=$tmp/state-notify-find
+  # wait:2.5: nothing may be posted, so there is nothing to wait for but time.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 corefocus
 find:zzz
 type:sleep 1; printf '\033]9;seen\007'
@@ -411,15 +500,19 @@ wait:2.5
 notifications:$tmp/notify-find.txt
 quit
 STEPS
-! grep -q 'seen$' "$tmp/notify-find.txt" || fail "a pane in view posted: $(cat "$tmp/notify-find.txt")"
-echo "checks: no notification for a pane in view ok"
+  ! grep -q 'seen$' "$tmp/notify-find.txt" || fail "a pane in view posted: $(cat "$tmp/notify-find.txt")"
+  echo "checks: no notification for a pane in view ok"
+}
 
-export KUKKA_STATE_DIR=$tmp/state-notify-hotkeyclick
 # A click on the notification of a pane in the hidden hotkey window shows that window.
-cp "$KUKKA_CONFIG" "$tmp/config-before-hotkey.toml"
-printf '[hotkey]\nshortcut = "ctrl+grave"\n' > "$KUKKA_CONFIG"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main notification-hotkey-click
+check_notification_hotkey_click() {
+  export KUKKA_STATE_DIR=$tmp/state-notify-hotkeyclick
+  cp "$KUKKA_CONFIG" "$tmp/config-before-hotkey.toml"
+  printf '[hotkey]\nshortcut = "ctrl+grave"\n' > "$KUKKA_CONFIG"
+  # The waits after hotkey and reveal let the panel slide.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 hotkey
 wait:1.2
 type:sleep 2; printf '\033]9;from panel\007'
@@ -428,32 +521,32 @@ wait:0.3
 hotkey:hide
 wait:1.5
 windows:$tmp/hotkey-hidden.txt
-wait:2
+until:log:: from panel
 notifications:$tmp/notify-hotkey.txt
 reveal:hotkey
 wait:1.5
 windows:$tmp/hotkey-shown.txt
 quit
 STEPS
-cp "$tmp/config-before-hotkey.toml" "$KUKKA_CONFIG"
-grep -q '^pane[0-9]*: .*: from panel$' "$tmp/notify-hotkey.txt" \
-  || fail "the hotkey window pane did not post: $(cat "$tmp/notify-hotkey.txt")"
-grep 'HotkeyPanel' "$tmp/hotkey-hidden.txt" | grep -q 'visible false' \
-  || fail "the hotkey window was not hidden: $(cat "$tmp/hotkey-hidden.txt")"
-grep 'HotkeyPanel' "$tmp/hotkey-shown.txt" | grep -q 'visible true' \
-  || fail "the click did not show the hotkey window: $(cat "$tmp/hotkey-shown.txt")"
-echo "checks: click on a hotkey window notification ok"
-export KUKKA_STATE_DIR=$tmp/state
-
-# The `windows:` line of a panel, by its window controller's class.
-panel() { grep "controller $1 " "$tmp/windows.txt" || true; }
+  cp "$tmp/config-before-hotkey.toml" "$KUKKA_CONFIG"
+  grep -q '^pane[0-9]*: .*: from panel$' "$tmp/notify-hotkey.txt" \
+    || fail "the hotkey window pane did not post: $(cat "$tmp/notify-hotkey.txt")"
+  grep 'HotkeyPanel' "$tmp/hotkey-hidden.txt" | grep -q 'visible false' \
+    || fail "the hotkey window was not hidden: $(cat "$tmp/hotkey-hidden.txt")"
+  grep 'HotkeyPanel' "$tmp/hotkey-shown.txt" | grep -q 'visible true' \
+    || fail "the click did not show the hotkey window: $(cat "$tmp/hotkey-shown.txt")"
+  echo "checks: click on a hotkey window notification ok"
+  export KUKKA_STATE_DIR=$tmp/state
+}
 
 # Escape in the empty search field closes Find in All Panes. A regression check only: it
 # also passes without the search field's onKeyPress(.escape), because the field editor then
 # sends cancelOperation: and the closable panel clicks its own close button (seen in the
 # VM). It fails only if Escape stops closing the panel at all.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main escape-find-all-empty
+check_escape_find_all_empty() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 findall:
 wait:0.5
 escape
@@ -461,9 +554,10 @@ wait:0.5
 windows:$tmp/windows.txt
 quit
 STEPS
-panel GlobalFindController | grep -q 'visible false' \
-  || fail "escape did not close the empty find in all panes: $(panel GlobalFindController)"
-echo "checks: escape closes empty find in all panes ok"
+  panel GlobalFindController | grep -q 'visible false' \
+    || fail "escape did not close the empty find in all panes: $(panel GlobalFindController)"
+  echo "checks: escape closes empty find in all panes ok"
+}
 
 # Escape with a pattern closes the panel and ends every search. The searches are read from
 # the core (`searches:`, what the panes draw their highlights from), not from snapshots: a
@@ -471,8 +565,10 @@ echo "checks: escape closes empty find in all panes ok"
 # frame behind the pane for seconds (seen: highlights the pane had rendered missing from a
 # snapshot, and highlights it had removed still in snapshots 4 s later). Like the check
 # above, a regression check only.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main escape-find-all
+check_escape_find_all() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:echo needle-one
 enter
 wait:0.5
@@ -485,17 +581,20 @@ windows:$tmp/windows.txt
 searches:$tmp/searches.txt
 quit
 STEPS
-panel GlobalFindController | grep -q 'visible false' \
-  || fail "escape did not close find in all panes: $(panel GlobalFindController)"
-grep -Eq '^pane [0-9]+ matches [1-9]' "$tmp/searching.txt" \
-  || fail "find in all panes found no match: $(cat "$tmp/searching.txt" 2>/dev/null || echo no searches: output)"
-[[ -f $tmp/searches.txt && ! -s $tmp/searches.txt ]] \
-  || fail "escape left searches in the panes: $(cat "$tmp/searches.txt" 2>/dev/null || echo no searches: output)"
-echo "checks: escape closes find in all panes and ends the search ok"
+  panel GlobalFindController | grep -q 'visible false' \
+    || fail "escape did not close find in all panes: $(panel GlobalFindController)"
+  grep -Eq '^pane [0-9]+ matches [1-9]' "$tmp/searching.txt" \
+    || fail "find in all panes found no match: $(cat "$tmp/searching.txt" 2>/dev/null || echo no searches: output)"
+  [[ -f $tmp/searches.txt && ! -s $tmp/searches.txt ]] \
+    || fail "escape left searches in the panes: $(cat "$tmp/searches.txt" 2>/dev/null || echo no searches: output)"
+  echo "checks: escape closes find in all panes and ends the search ok"
+}
 
 # Escape still closes the command palette.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main escape-palette
+check_escape_palette() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 palette:new
 wait:0.5
 escape
@@ -503,101 +602,111 @@ wait:0.5
 windows:$tmp/windows.txt
 quit
 STEPS
-panel CommandPaletteController | grep -q 'visible false' \
-  || fail "escape did not close the command palette: $(panel CommandPaletteController)"
-echo "checks: escape closes the command palette ok"
+  panel CommandPaletteController | grep -q 'visible false' \
+    || fail "escape did not close the command palette: $(panel CommandPaletteController)"
+  echo "checks: escape closes the command palette ok"
+}
 
 # Escape in a pane still goes to the program (cat -v echoes ESC as ^[) and shows no panel.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main escape-pane
+check_escape_pane() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:clear; cat -v
 enter
 wait:0.5
 escape
 enter
-wait:0.5
+until:text:^[
 ax:$tmp/ax.txt
 windows:$tmp/windows.txt
 ctrl:c
 quit
 STEPS
-screen | grep -q '^\^\[ *$' || fail "escape did not reach the pane: $(screen | tr '\n' ' ')"
-if grep -E 'controller (GlobalFind|CommandPalette)Controller ' "$tmp/windows.txt" | grep -q 'visible true'; then
-  fail "escape in a pane showed a panel: $(cat "$tmp/windows.txt")"
-fi
-echo "checks: escape in a pane ok"
+  screen | grep -q '^\^\[ *$' || fail "escape did not reach the pane: $(screen | tr '\n' ' ')"
+  if grep -E 'controller (GlobalFind|CommandPalette)Controller ' "$tmp/windows.txt" | grep -q 'visible true'; then
+    fail "escape in a pane showed a panel: $(cat "$tmp/windows.txt")"
+  fi
+  echo "checks: escape in a pane ok"
+}
 
 # Find in All Panes keeps its shortcut, Cmd+Shift+F (18: the shift and command bits of the
 # modifier mask, as `menu:` writes them).
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main find-all-shortcut
+check_find_all_shortcut() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 menu:$tmp/menu.txt
 quit
 STEPS
-grep -q '^ *Find in All Panes \[18:"f"\]' "$tmp/menu.txt" \
-  || fail "find in all panes is not cmd+shift+f: $(grep 'Find in All Panes' "$tmp/menu.txt" || true)"
-echo "checks: find in all panes shortcut ok"
+  grep -q '^ *Find in All Panes \[18:"f"\]' "$tmp/menu.txt" \
+    || fail "find in all panes is not cmd+shift+f: $(grep 'Find in All Panes' "$tmp/menu.txt" || true)"
+  echo "checks: find in all panes shortcut ok"
+}
 
 # --- Settings, session restore and `terminal.command` (issue 7) ---
 
-# The windows of the layout file (`layout:` appends a block per call).
-layout_windows() { grep -c '^window ' "$1" || true; }
-
 # The hotkey panel is not saved with the session: only the window with two tabs comes back.
-export KUKKA_STATE_DIR=$tmp/state-hotkey
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main hotkey-not-restored
+check_hotkey_not_restored() {
+  export KUKKA_STATE_DIR=$tmp/state-hotkey
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:new_tab
-wait:0.8
+until:panes:2
 hotkey
-wait:1
+until:panes:3
 layout:$tmp/hotkey-before.txt
 quit
 STEPS
-"$here/smoke.sh" - <<STEPS
-wait:1.5
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 layout:$tmp/hotkey-after.txt
 quit
 STEPS
-[[ $(layout_windows "$tmp/hotkey-before.txt") == 2 ]] \
-  || fail "the hotkey panel did not open a core window: $(cat "$tmp/hotkey-before.txt")"
-[[ $(layout_windows "$tmp/hotkey-after.txt") == 1 ]] \
-  || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
-grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/hotkey-after.txt" \
-  || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
-echo "checks: hotkey panel not restored ok"
+  [[ $(layout_windows "$tmp/hotkey-before.txt") == 2 ]] \
+    || fail "the hotkey panel did not open a core window: $(cat "$tmp/hotkey-before.txt")"
+  [[ $(layout_windows "$tmp/hotkey-after.txt") == 1 ]] \
+    || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
+  grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/hotkey-after.txt" \
+    || fail "restore did not bring back only the window with two tabs: $(cat "$tmp/hotkey-after.txt")"
+  echo "checks: hotkey panel not restored ok"
+}
 
 # A window closed before quitting does not come back: the next launch opens a new window.
-export KUKKA_STATE_DIR=$tmp/state-closed
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main closed-window-not-restored
+check_closed_window_not_restored() {
+  export KUKKA_STATE_DIR=$tmp/state-closed
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:new_tab
-wait:0.8
+until:panes:2
 core:close_window
-wait:0.8
+until:windows:0
 quit
 STEPS
-"$here/smoke.sh" - <<STEPS
-wait:1.5
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 layout:$tmp/closed-after.txt
 quit
 STEPS
-[[ $(layout_windows "$tmp/closed-after.txt") == 1 ]] \
-  || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
-grep -q 'core tabs \[[0-9]*\]' "$tmp/closed-after.txt" \
-  || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
-echo "checks: closed window not restored ok"
-export KUKKA_STATE_DIR=$tmp/state
-
-# The three lines of one option in an `options:` file.
-option() { grep -A2 "^option $2 " "$1"; }
+  [[ $(layout_windows "$tmp/closed-after.txt") == 1 ]] \
+    || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
+  grep -q 'core tabs \[[0-9]*\]' "$tmp/closed-after.txt" \
+    || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
+  echo "checks: closed window not restored ok"
+  export KUKKA_STATE_DIR=$tmp/state
+}
 
 # Settings without profiles: General is the first tab, "Default profile" offers only None
 # and its note sends the user to the Profiles page; the editor chooser lists the editors of
 # every Mac.
-: > "$KUKKA_CONFIG"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main settings-no-profiles
+check_settings_no_profiles() {
+  : > "$KUKKA_CONFIG"
+  # wait:1.5: until the app reloaded the changed file.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:
 wait:0.5
 options:$tmp/general.txt
@@ -607,19 +716,22 @@ wait:1.5
 options:$tmp/general-late.txt
 quit
 STEPS
-grep -q '^tabs: General, ' "$tmp/general.txt" || fail "General is not the first Settings tab: $(head -1 "$tmp/general.txt")"
-option "$tmp/general.txt" default_profile | grep -qx '  choices: None' \
-  || fail "no profiles: the chooser is not only None: $(option "$tmp/general.txt" default_profile)"
-option "$tmp/general.txt" default_profile | grep -qF 'Create one on the Profiles page' \
-  || fail "no profiles: the note does not send to the Profiles page: $(option "$tmp/general.txt" default_profile)"
-grep '^editors: ' "$tmp/general.txt" | grep -q 'Vim.*Nano' || fail "editors: $(grep '^editors: ' "$tmp/general.txt")"
-option "$tmp/general-late.txt" default_profile | grep -qx '  choices: None, late' \
-  || fail "a profile added to the file did not show: $(option "$tmp/general-late.txt" default_profile)"
-echo "checks: settings without profiles ok"
+  grep -q '^tabs: General, ' "$tmp/general.txt" || fail "General is not the first Settings tab: $(head -1 "$tmp/general.txt")"
+  option "$tmp/general.txt" default_profile | grep -qx '  choices: None' \
+    || fail "no profiles: the chooser is not only None: $(option "$tmp/general.txt" default_profile)"
+  option "$tmp/general.txt" default_profile | grep -qF 'Create one on the Profiles page' \
+    || fail "no profiles: the note does not send to the Profiles page: $(option "$tmp/general.txt" default_profile)"
+  grep '^editors: ' "$tmp/general.txt" | grep -q 'Vim.*Nano' || fail "editors: $(grep '^editors: ' "$tmp/general.txt")"
+  option "$tmp/general-late.txt" default_profile | grep -qx '  choices: None, late' \
+    || fail "a profile added to the file did not show: $(option "$tmp/general-late.txt" default_profile)"
+  echo "checks: settings without profiles ok"
+}
 
 # Profile choosers with profiles: the value of the file is selected; a profile is written,
 # None removes the key. The same chooser is on the Hotkey Window tab.
-cat > "$KUKKA_CONFIG" <<TOML
+check main profile-choosers
+check_profile_choosers() {
+  cat > "$KUKKA_CONFIG" <<TOML
 default_profile = "work"
 
 [hotkey]
@@ -629,8 +741,8 @@ profile = "home"
 
 [profiles.work]
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:
 wait:0.5
 options:$tmp/profiles.txt
@@ -646,28 +758,31 @@ setconfig:default_profile=
 wait:0.5
 quit
 STEPS
-option "$tmp/profiles.txt" default_profile | grep -q 'value "work" missing false' \
-  || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
-option "$tmp/profiles.txt" default_profile | grep -qx '  choices: None, home, work' \
-  || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
-option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -q 'value "home" missing false' \
-  || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
-option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -qx '  choices: None, home, work' \
-  || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
-grep -qx 'default_profile = "home"' "$tmp/profiles-home.toml" \
-  || fail "selecting home did not write it: $(cat "$tmp/profiles-home.toml")"
-if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
-echo "checks: profile choosers ok"
+  option "$tmp/profiles.txt" default_profile | grep -q 'value "work" missing false' \
+    || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
+  option "$tmp/profiles.txt" default_profile | grep -qx '  choices: None, home, work' \
+    || fail "default_profile chooser: $(option "$tmp/profiles.txt" default_profile)"
+  option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -q 'value "home" missing false' \
+    || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
+  option "$tmp/profiles-hotkey.txt" hotkey.profile | grep -qx '  choices: None, home, work' \
+    || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
+  grep -qx 'default_profile = "home"' "$tmp/profiles-home.toml" \
+    || fail "selecting home did not write it: $(cat "$tmp/profiles-home.toml")"
+  if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+  echo "checks: profile choosers ok"
+}
 
 # The Profiles page lists the profiles and the fields of the selected one; a field is
 # written into the profile's table, and empty removes it again.
-cat > "$KUKKA_CONFIG" <<TOML
+check main profiles-page
+check_profiles_page() {
+  cat > "$KUKKA_CONFIG" <<TOML
 [profiles.home]
 
 [profiles.work]
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:profiles
 wait:0.5
 options:$tmp/profiles-page.txt
@@ -680,17 +795,20 @@ setconfig:profiles.home.font_size=
 wait:0.5
 quit
 STEPS
-grep -q '^tabs: .*Terminal, Profiles, ' "$tmp/profiles-page.txt" || fail "no Profiles tab after Terminal: $(head -1 "$tmp/profiles-page.txt")"
-grep -qx 'profiles: home, work' "$tmp/profiles-page.txt" || fail "Profiles page: $(grep '^profiles' "$tmp/profiles-page.txt")"
-grep -q '^option profiles.home.font_size ' "$tmp/profiles-page.txt" || fail "no fields of home: $(cat "$tmp/profiles-page.txt")"
-grep -qx 'font_size = 16.0' "$tmp/profiles-page.toml" || fail "the field was not written: $(cat "$tmp/profiles-page.toml")"
-if grep -q 'font_size' "$KUKKA_CONFIG"; then fail "an empty field was not removed: $(cat "$KUKKA_CONFIG")"; fi
-echo "checks: profiles page ok"
+  grep -q '^tabs: .*Terminal, Profiles, ' "$tmp/profiles-page.txt" || fail "no Profiles tab after Terminal: $(head -1 "$tmp/profiles-page.txt")"
+  grep -qx 'profiles: home, work' "$tmp/profiles-page.txt" || fail "Profiles page: $(grep '^profiles' "$tmp/profiles-page.txt")"
+  grep -q '^option profiles.home.font_size ' "$tmp/profiles-page.txt" || fail "no fields of home: $(cat "$tmp/profiles-page.txt")"
+  grep -qx 'font_size = 16.0' "$tmp/profiles-page.toml" || fail "the field was not written: $(cat "$tmp/profiles-page.toml")"
+  if grep -q 'font_size' "$KUKKA_CONFIG"; then fail "an empty field was not removed: $(cat "$KUKKA_CONFIG")"; fi
+  echo "checks: profiles page ok"
+}
 
 # The profile submenus of the Shell menu list the profiles of the config each time they open,
 # cut a long name, and open a window with the profile.
-long=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
-cat > "$KUKKA_CONFIG" <<TOML
+check main profile-menus
+check_profile_menus() {
+  long=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+  cat > "$KUKKA_CONFIG" <<TOML
 [profiles.home]
 
 [profiles.'R&D']
@@ -700,39 +818,42 @@ badge = "RD"
 
 [profiles.$long]
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 menu:$tmp/profile-menu.txt
 menuitem:Shell>New Tab with Profile>R&D
-wait:1
+until:windows:2
 layout:$tmp/profile-tab.txt
 menuitem:Shell>New Window with Profile>home
-wait:1
+until:windows:3
 layout:$tmp/profile-window.txt
 quit
 STEPS
-for name in home 'R&D' my_work 'Manage Profiles'; do
-  [[ $(grep -c "^ *$name" "$tmp/profile-menu.txt") -ge 2 || $name == 'Manage Profiles' ]] || fail "profile menu lacks $name: $(cat "$tmp/profile-menu.txt")"
-done
-[[ $(grep -c '^ *Manage Profiles' "$tmp/profile-menu.txt") -eq 2 ]] || fail "profile menus: $(cat "$tmp/profile-menu.txt")"
-grep -q "^ *${long:0:39}…$" "$tmp/profile-menu.txt" || fail "long name not cut: $(cat "$tmp/profile-menu.txt")"
-grep -q "$long\$" "$tmp/profile-menu.txt" && fail "long name not cut"
-# No window is key in a smoke run, so the tab item opens a window, as it does with no window.
-[[ $(grep -c '^window' "$tmp/profile-tab.txt") -eq 2 && $(grep -c '^window' "$tmp/profile-window.txt") -eq 3 ]] \
-  || fail "profile items did not open windows: $(cat "$tmp/profile-tab.txt" "$tmp/profile-window.txt")"
-echo "checks: profile menus ok"
+  for name in home 'R&D' my_work 'Manage Profiles'; do
+    [[ $(grep -c "^ *$name" "$tmp/profile-menu.txt") -ge 2 || $name == 'Manage Profiles' ]] || fail "profile menu lacks $name: $(cat "$tmp/profile-menu.txt")"
+  done
+  [[ $(grep -c '^ *Manage Profiles' "$tmp/profile-menu.txt") -eq 2 ]] || fail "profile menus: $(cat "$tmp/profile-menu.txt")"
+  grep -q "^ *${long:0:39}…$" "$tmp/profile-menu.txt" || fail "long name not cut: $(cat "$tmp/profile-menu.txt")"
+  grep -q "$long\$" "$tmp/profile-menu.txt" && fail "long name not cut"
+  # No window is key in a smoke run, so the tab item opens a window, as it does with no window.
+  [[ $(grep -c '^window' "$tmp/profile-tab.txt") -eq 2 && $(grep -c '^window' "$tmp/profile-window.txt") -eq 3 ]] \
+    || fail "profile items did not open windows: $(cat "$tmp/profile-tab.txt" "$tmp/profile-window.txt")"
+  echo "checks: profile menus ok"
+}
 
 # A profile that does not exist: the banner shows, the chooser has it as "(Missing)", and
 # None removes the key and the banner. A hotkey that has no key on a US layout: Settings
 # says why it does not work.
-cat > "$KUKKA_CONFIG" <<TOML
+check main missing-profile
+check_missing_profile() {
+  cat > "$KUKKA_CONFIG" <<TOML
 default_profile = "Petrus"
 
 [hotkey]
 shortcut = "ctrl+§"
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:
 wait:0.5
 options:$tmp/missing.txt
@@ -742,103 +863,119 @@ wait:0.8
 problem:$tmp/missing-fixed.txt
 quit
 STEPS
-option "$tmp/missing.txt" default_profile | grep -q 'value "Petrus" missing true' \
-  || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
-option "$tmp/missing.txt" default_profile | grep -qx '  choices: None, Petrus (Missing)' \
-  || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
-grep -q '^problem: .*Petrus' "$tmp/missing-problem.txt" || fail "no banner for the missing profile: $(cat "$tmp/missing-problem.txt")"
-grep -q '^problem: nil' "$tmp/missing-fixed.txt" || fail "the banner stayed after None: $(cat "$tmp/missing-fixed.txt")"
-if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
-grep -q '^hotkey problem: ctrl+§ is not a key that macOS can register' "$tmp/missing.txt" \
-  || fail "no hotkey problem for ctrl+§: $(grep '^hotkey problem' "$tmp/missing.txt")"
-echo "checks: missing profile and hotkey problem ok"
+  option "$tmp/missing.txt" default_profile | grep -q 'value "Petrus" missing true' \
+    || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
+  option "$tmp/missing.txt" default_profile | grep -qx '  choices: None, Petrus (Missing)' \
+    || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
+  grep -q '^problem: .*Petrus' "$tmp/missing-problem.txt" || fail "no banner for the missing profile: $(cat "$tmp/missing-problem.txt")"
+  grep -q '^problem: nil' "$tmp/missing-fixed.txt" || fail "the banner stayed after None: $(cat "$tmp/missing-fixed.txt")"
+  if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+  grep -q '^hotkey problem: ctrl+§ is not a key that macOS can register' "$tmp/missing.txt" \
+    || fail "no hotkey problem for ctrl+§: $(grep '^hotkey problem' "$tmp/missing.txt")"
+  echo "checks: missing profile and hotkey problem ok"
+}
 
 # A `terminal.command` that cannot start: the pane runs the login shell and the banner
 # says why.
-cat > "$KUKKA_CONFIG" <<TOML
+check main bad-command
+check_bad_command() {
+  cat > "$KUKKA_CONFIG" <<TOML
 [terminal]
 command = ["/no/such/program"]
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1.5
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:clear; echo "sum:\$((40+2))"
 enter
-wait:0.5
+until:text:sum:42
 ax:$tmp/ax.txt
 problem:$tmp/command-problem.txt
 quit
 STEPS
-screen | grep -q 'sum:42' || fail "no shell with a bad terminal.command: $(screen | tr '\n' ' ')"
-grep -q '^problem: .*/no/such/program' "$tmp/command-problem.txt" \
-  || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
-grep -q '^banners: \[true' "$tmp/command-problem.txt" \
-  || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
-echo "checks: bad terminal.command ok"
+  screen | grep -q 'sum:42' || fail "no shell with a bad terminal.command: $(screen | tr '\n' ' ')"
+  grep -q '^problem: .*/no/such/program' "$tmp/command-problem.txt" \
+    || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
+  grep -q '^banners: \[true' "$tmp/command-problem.txt" \
+    || fail "no banner for the bad terminal.command: $(cat "$tmp/command-problem.txt")"
+  echo "checks: bad terminal.command ok"
+}
 
 # A `terminal.command` that ends right after it started (sh reads the argument as a script
 # file and ends with 127): the window stays, the pane runs the login shell, and the banner
 # names the command.
-cat > "$KUKKA_CONFIG" <<TOML
+check main command-ends-at-once
+check_command_ends_at_once() {
+  cat > "$KUKKA_CONFIG" <<TOML
 [terminal]
 command = ["/bin/sh", "echo toinen"]
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1.5
+  "$here/smoke.sh" - <<STEPS
+until:text:This pane runs your login shell instead.
 type:clear; echo "sum:\$((40+2))"
 enter
-wait:0.5
+until:text:sum:42
 ax:$tmp/ax.txt
 problem:$tmp/quick-problem.txt
 quit
 STEPS
-screen | grep -q 'sum:42' || fail "no shell after a command that ends at once: $(screen | tr '\n' ' ')"
-grep -q '^problem: .*ended right after it started (exit status 127' "$tmp/quick-problem.txt" \
-  || fail "no banner for a command that ends at once: $(cat "$tmp/quick-problem.txt")"
-echo "checks: command that ends at once ok"
+  screen | grep -q 'sum:42' || fail "no shell after a command that ends at once: $(screen | tr '\n' ' ')"
+  grep -q '^problem: .*ended right after it started (exit status 127' "$tmp/quick-problem.txt" \
+    || fail "no banner for a command that ends at once: $(cat "$tmp/quick-problem.txt")"
+  echo "checks: command that ends at once ok"
+}
 
 # A command that is only in the `PATH` of `terminal.env` starts.
-mkdir "$tmp/bin"
-printf '#!/bin/sh\nKUKKA_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/kukka-check-shell"
-chmod +x "$tmp/bin/kukka-check-shell"
-cat > "$KUKKA_CONFIG" <<TOML
+check main command-env-path
+check_command_env_path() {
+  mkdir -p "$tmp/bin"
+  printf '#!/bin/sh\nKUKKA_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/kukka-check-shell"
+  chmod +x "$tmp/bin/kukka-check-shell"
+  cat > "$KUKKA_CONFIG" <<TOML
 [terminal]
 command = ["kukka-check-shell"]
 env = { PATH = "$tmp/bin:/usr/bin:/bin" }
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1.5
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:clear; echo "\$KUKKA_CHECK:\$((40+2))"
 enter
-wait:0.5
+until:text:via-env:42
 ax:$tmp/ax.txt
 problem:$tmp/env-problem.txt
 quit
 STEPS
-screen | grep -q 'via-env:42' || fail "the command in terminal.env's PATH did not start: $(screen | tr '\n' ' ')"
-grep -q '^problem: nil' "$tmp/env-problem.txt" || fail "banner with a command in terminal.env's PATH: $(cat "$tmp/env-problem.txt")"
-echo "checks: command through terminal.env ok"
+  screen | grep -q 'via-env:42' || fail "the command in terminal.env's PATH did not start: $(screen | tr '\n' ' ')"
+  grep -q '^problem: nil' "$tmp/env-problem.txt" || fail "banner with a command in terminal.env's PATH: $(cat "$tmp/env-problem.txt")"
+  echo "checks: command through terminal.env ok"
+}
 
 # "Open Config File" runs `links.editor` when it is set (here a copy stands in for an editor).
-cat > "$KUKKA_CONFIG" <<TOML
+check main open-config-editor
+check_open_config_editor() {
+  cat > "$KUKKA_CONFIG" <<TOML
 [links]
 editor = "/bin/cp {path} $tmp/opened.toml"
 TOML
-"$here/smoke.sh" - <<STEPS
-wait:1
+  rm -f "$tmp/opened.toml"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 core:open_config
-wait:1
+waitfile:$tmp/opened.toml
 quit
 STEPS
-cmp -s "$KUKKA_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
-echo "checks: open config with links.editor ok"
+  cmp -s "$KUKKA_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
+  echo "checks: open config with links.editor ok"
+}
 
 # The editor chooser through its controls ("Choose…" without the Open panel): Vim writes its
 # command and editor_in_terminal, System Default removes both, a command that cannot run is
 # not written, and a chosen /usr/bin/vim gives Vim's arguments.
-vim_args="'+call cursor({line},{column})' {path}"
-: > "$KUKKA_CONFIG"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main editor-chooser
+check_editor_chooser() {
+  vim_args="'+call cursor({line},{column})' {path}"
+  : > "$KUKKA_CONFIG"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:links
 wait:0.5
 pick:Vim
@@ -862,17 +999,20 @@ choose:/usr/bin/vim
 wait:0.5
 quit
 STEPS
-grep -qxF "editor = \"vim $vim_args\"" "$tmp/editor-vim.toml" && grep -qx 'editor_in_terminal = true' "$tmp/editor-vim.toml" \
-  || fail "selecting Vim: $(cat "$tmp/editor-vim.toml")"
-if grep -q '^editor' "$tmp/editor-default.toml"; then fail "System Default kept: $(cat "$tmp/editor-default.toml")"; fi
-if grep -q '^editor' "$tmp/editor-nosuch.toml"; then fail "a missing program was written: $(cat "$tmp/editor-nosuch.toml")"; fi
-grep -qxF "editor = \"/usr/bin/vim $vim_args\"" "$KUKKA_CONFIG" || fail "choosing /usr/bin/vim: $(cat "$KUKKA_CONFIG")"
-echo "checks: editor chooser ok"
+  grep -qxF "editor = \"vim $vim_args\"" "$tmp/editor-vim.toml" && grep -qx 'editor_in_terminal = true' "$tmp/editor-vim.toml" \
+    || fail "selecting Vim: $(cat "$tmp/editor-vim.toml")"
+  if grep -q '^editor' "$tmp/editor-default.toml"; then fail "System Default kept: $(cat "$tmp/editor-default.toml")"; fi
+  if grep -q '^editor' "$tmp/editor-nosuch.toml"; then fail "a missing program was written: $(cat "$tmp/editor-nosuch.toml")"; fi
+  grep -qxF "editor = \"/usr/bin/vim $vim_args\"" "$KUKKA_CONFIG" || fail "choosing /usr/bin/vim: $(cat "$KUKKA_CONFIG")"
+  echo "checks: editor chooser ok"
+}
 
 # The shortcut recorder: keys are written, Escape cancels, Delete turns the hotkey off.
-: > "$KUKKA_CONFIG"
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main shortcut-recorder
+check_shortcut_recorder() {
+  : > "$KUKKA_CONFIG"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 settings:hotkey
 wait:0.5
 record:ctrl+alt+k
@@ -886,19 +1026,22 @@ record:backspace
 wait:0.5
 quit
 STEPS
-grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctrl+alt+k: $(cat "$tmp/recorder-k.toml")"
-grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
-echo "checks: shortcut recorder ok"
+  grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctrl+alt+k: $(cat "$tmp/recorder-k.toml")"
+  grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
+  echo "checks: shortcut recorder ok"
+}
 
 # The find bar is an overlay that the core knows about (ADR 0003). On a first screen without
 # scrollback a match under the bar cannot scroll clear: the bar turns translucent (0.35).
 # The match sits in the right half, under the bar; `need%s le` keeps the typed command
 # line from matching.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main findbar-translucent
+check_findbar_translucent() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:printf "%*sneed%s\\n" \$((COLUMNS-8)) '' le
 enter
-wait:0.5
+until:text:needle
 find:needle
 wait:0.8
 core:find_next
@@ -906,15 +1049,19 @@ wait:0.8
 findbar:$tmp/find-first.txt
 quit
 STEPS
-grep -qx 'alpha 0.35' "$tmp/find-first.txt" && grep -qx 'covered true' "$tmp/find-first.txt" \
-  || fail "a match under the bar on the first screen did not make it translucent: $(cat "$tmp/find-first.txt")"
-echo "checks: find bar translucent over a match on the first screen ok"
+  grep -qx 'alpha 0.35' "$tmp/find-first.txt" && grep -qx 'covered true' "$tmp/find-first.txt" \
+    || fail "a match under the bar on the first screen did not make it translucent: $(cat "$tmp/find-first.txt")"
+  echo "checks: find bar translucent over a match on the first screen ok"
+}
 
 # With scrollback the core scrolls a match under the bar clear of it: the bar stays opaque.
 # A scroll by a core action (not the wheel) then moves the match under the bar (translucent)
 # and on out of it (opaque): the pane's frames re-check it, whatever scrolled.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main findbar-scroll
+check_findbar_scroll() {
+  # wait:2: until the 300 lines are out; the last looks like the others.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 type:for i in \$(seq 300); do printf "%*sneed%s\\n" \$((COLUMNS-8)) '' le; done
 enter
 wait:2
@@ -932,32 +1079,98 @@ wait:0.5
 findbar:$tmp/find-scroll-past.txt
 quit
 STEPS
-grep -qx 'alpha 1.0' "$tmp/find-scroll.txt" && grep -qx 'covered false' "$tmp/find-scroll.txt" \
-  || fail "a match under the bar with scrollback was not scrolled clear: $(cat "$tmp/find-scroll.txt")"
-grep -qx 'alpha 0.35' "$tmp/find-scroll-under.txt" \
-  || fail "a scroll by a core action that put the match under the bar did not make it translucent: $(cat "$tmp/find-scroll-under.txt")"
-grep -qx 'alpha 1.0' "$tmp/find-scroll-past.txt" \
-  || fail "a scroll by a core action that moved the match clear did not make the bar opaque: $(cat "$tmp/find-scroll-past.txt")"
-echo "checks: find bar match scrolls clear, any scroll re-checks ok"
+  grep -qx 'alpha 1.0' "$tmp/find-scroll.txt" && grep -qx 'covered false' "$tmp/find-scroll.txt" \
+    || fail "a match under the bar with scrollback was not scrolled clear: $(cat "$tmp/find-scroll.txt")"
+  grep -qx 'alpha 0.35' "$tmp/find-scroll-under.txt" \
+    || fail "a scroll by a core action that put the match under the bar did not make it translucent: $(cat "$tmp/find-scroll-under.txt")"
+  grep -qx 'alpha 1.0' "$tmp/find-scroll-past.txt" \
+    || fail "a scroll by a core action that moved the match clear did not make the bar opaque: $(cat "$tmp/find-scroll-past.txt")"
+  echo "checks: find bar match scrolls clear, any scroll re-checks ok"
+}
 
 # A narrow pane gets a narrower bar that hides Match Case and Regular Expression first.
-"$here/smoke.sh" - <<STEPS
-wait:1
+check main findbar-narrow
+check_findbar_narrow() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
 find:x
 resize:360x300
 wait:1
 findbar:$tmp/find-narrow.txt
 quit
 STEPS
-grep -q '^controls count,navigation,close$' "$tmp/find-narrow.txt" \
-  || fail "a narrow pane did not drop Match Case and Regular Expression: $(cat "$tmp/find-narrow.txt")"
-echo "checks: find bar narrow layout ok"
+  grep -q '^controls count,navigation,close$' "$tmp/find-narrow.txt" \
+    || fail "a narrow pane did not drop Match Case and Regular Expression: $(cat "$tmp/find-narrow.txt")"
+  echo "checks: find bar narrow layout ok"
+}
 
-# The checks of the settings round 2 (issue 8).
+# The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
+# Problems page (issue 10), and the editors of triggers, link rules, shortcuts and environment
+# variables (issue 13).
 source "$here/checks-round2.sh"
-
-# The config problems: banner, fixes, the Problems page (issue 10).
 source "$here/checks-problems.sh"
-
-# The editors of triggers, link rules, shortcuts and environment variables (issue 13).
 source "$here/checks-editors.sh"
+
+# --- The runner -------------------------------------------------------------------------
+
+# Its variables start with __: the checks set globals of their own (name, state, want ...).
+
+__list_only=
+if [[ ${1:-} == --list ]]; then __list_only=1; shift; fi
+
+# " name name ... ": the checks to run (all without arguments), then what they need.
+__selected=" "
+for __want in "$@"; do
+  __found=
+  for __entry in "${CHECKS[@]}"; do
+    read -r __group __name __needs <<<"$__entry"
+    [[ $__want == "$__name" || $__want == "$__group" ]] || continue
+    __found=1
+    __selected+="$__name "
+  done
+  [[ -n $__found ]] || { echo "checks: no check or group '$__want'; checks.sh --list names them" >&2; exit 2; }
+done
+for __entry in "${CHECKS[@]}"; do
+  read -r __group __name __needs <<<"$__entry"
+  if (($# == 0)); then __selected+="$__name "; fi
+  [[ $__needs == - || $__selected != *" $__name "* ]] || __selected+="$__needs "
+done
+
+if [[ -n $__list_only ]]; then
+  for __entry in "${CHECKS[@]}"; do
+    read -r __group __name __needs <<<"$__entry"
+    [[ $__selected == *" $__name "* ]] || continue
+    if [[ $__needs == - ]]; then echo "$__name ($__group)"; else echo "$__name ($__group, needs $__needs)"; fi
+  done
+  exit 0
+fi
+source "$here/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
+
+tmp=$(mktemp -d)
+__current=
+__on_exit() {
+  local status=$?
+  # A failed check can leave a driver or a file watcher waiting for the app that is gone
+  # (`until [[ -e $tmp/... ]]`): it would hold the VM's SSH session open until its time limit.
+  local jobs
+  jobs=$(jobs -p)
+  [[ -z $jobs ]] || kill $jobs 2>/dev/null || true
+  rm -rf "$tmp"
+  [[ $status == 0 || -z $__current ]] || echo "checks: FAILED in $__current (status $status)" >&2
+}
+trap __on_exit EXIT
+export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
+: > "$KUKKA_CONFIG"
+
+__count=0
+for __entry in "${CHECKS[@]}"; do
+  read -r __group __name __needs <<<"$__entry"
+  [[ $__selected == *" $__name "* ]] || continue
+  __current=$__name
+  __start=$SECONDS
+  "check_${__name//-/_}"
+  echo "checks: [$__name] $((SECONDS - __start)) s"
+  __count=$((__count + 1))
+done
+__current=
+echo "checks: $__count passed in $SECONDS s"
