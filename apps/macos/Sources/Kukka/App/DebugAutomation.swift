@@ -11,6 +11,16 @@ import KukkaCore
 ///   type:<text>         key events for each character, typed literally
 ///   enter               press Return
 ///   ctrl:<letter>       a control key through the real key path (ctrl:c interrupts)
+///   key:<chord>         a shortcut pressed and released (key:cmd+shift+i; cmd, shift, alt,
+///                       ctrl and a letter or digit), sent the way AppKit sends a key
+///                       equivalent: the focused view first, then the menu bar's item with
+///                       that shortcut, else the view's keyDown. The log (notifications:)
+///                       gets "key <chord> press: <who took it>"
+///   hold:<chord>        the same held down: the press, then three key repeats
+///   chooser:<path>      the broadcast chooser a held shortcut opened, as text (rows, checked
+///                       "(on)", "(disabled)"); empty when none is open. Smoke runs keep the
+///                       menu instead of opening it
+///   choose:<title>      pick the chooser's row whose title contains this
 ///   ime:<text>          set IME marked text (preedit), as an input method would
 ///   commit:<text>       commit IME text (insertText), ending the composition
 ///   drag:<x1>,<y1>,<x2>,<y2>  left-drag in the focused pane (view points, top-left)
@@ -259,6 +269,25 @@ enum DebugAutomation {
             type("\n")
         case "ctrl":
             ctrl(arg)
+        case "key":
+            shortcut(arg, repeats: 0)
+        case "hold":
+            shortcut(arg, repeats: 3)
+        case "chooser":
+            // The rows as the menu has them (not validated again, as `menu:` does).
+            let rows = (windows.smokeChooser?.items ?? []).map { item in
+                item.isSeparatorItem ? "---"
+                    : item.title + (item.isEnabled ? "" : " (disabled)") + (item.state == .on ? " (on)" : "")
+            }
+            try? rows.map { $0 + "\n" }.joined().write(toFile: arg, atomically: true, encoding: .utf8)
+        case "choose":
+            guard let menu = windows.smokeChooser,
+                  let index = menu.items.firstIndex(where: { $0.title.contains(arg) }) else {
+                windows.smokeLog("choose: no row \(arg)")
+                break
+            }
+            windows.smokeChooser = nil
+            menu.performActionForItem(at: index)
         case "ime":
             focusedView?.setMarkedText(arg, selectedRange: NSRange(location: arg.utf16.count, length: 0),
                                        replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -656,12 +685,68 @@ enum DebugAutomation {
     }
 
     /// Control plus a letter, with the letter's US-layout keycode as a keyboard sends it.
+    /// Virtual key codes of the ANSI letters and digits.
+    private static let keyCodes: [Character: UInt16] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
+        "m": 46, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+    ]
+
+    /// `key:` and `hold:`: a shortcut as key events, each offered as AppKit offers a key
+    /// equivalent: to the focused view (`performKeyEquivalent`), then to the menu bar's item
+    /// with that shortcut, else to the view as a plain key. No window is key in a smoke run,
+    /// so the menu's action is sent to the focused pane's view, where the responder chain of
+    /// a key window would take it. The log tells who took each event: `held` (a view took
+    /// it as a key equivalent: the core swallowed a repeat), `menu <title>` or `view`.
+    private static func shortcut(_ chord: String, repeats: Int) {
+        let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
+        let parts = chord.lowercased().split(separator: "+").map(String.init)
+        var flags: NSEvent.ModifierFlags = []
+        for name in parts.dropLast() { flags.formUnion(names[name] ?? []) }
+        guard let view = focusedView, let window = view.window, let key = parts.last, key.count == 1,
+              let ch = key.first, let code = keyCodes[ch] else {
+            NSLog("kukka debug: bad shortcut \(chord)")
+            return
+        }
+        func send(_ type: NSEvent.EventType, isRepeat: Bool) {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: flags.contains(.shift) ? key.uppercased() : key, isARepeat: isRepeat,
+                keyCode: code) else { return }
+            let what = "key \(chord) \(type == .keyUp ? "release" : isRepeat ? "repeat" : "press")"
+            if type == .keyUp {
+                window.sendEvent(event)
+            } else if window.performKeyEquivalent(with: event) {
+                windows.smokeLog("\(what): held")
+            } else if let item = menuItem(NSApp.mainMenu, key: key, flags: flags) {
+                windows.smokeLog("\(what): menu \(item.title)")
+                if item.action == #selector(TerminalView.performCoreAction(_:)), view.validateMenuItem(item) {
+                    view.performCoreAction(item)
+                }
+            } else {
+                windows.smokeLog("\(what): view")
+                window.sendEvent(event)
+            }
+        }
+        send(.keyDown, isRepeat: false)
+        for _ in 0..<repeats { send(.keyDown, isRepeat: true) }
+        // AppKit delivers no key-up while Command is down.
+        if !flags.contains(.command) { send(.keyUp, isRepeat: false) }
+    }
+
+    /// The menu item with this key equivalent, as the menu bar would find it.
+    private static func menuItem(_ menu: NSMenu?, key: String, flags: NSEvent.ModifierFlags) -> NSMenuItem? {
+        for item in menu?.items ?? [] {
+            if !item.isHidden, item.keyEquivalent == key, item.keyEquivalentModifierMask == flags { return item }
+            if let found = menuItem(item.submenu, key: key, flags: flags) { return found }
+        }
+        return nil
+    }
+
     private static func ctrl(_ letter: String) {
-        let codes: [Character: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8,
-                                          "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
-                                          "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46]
-        guard let window = targetWindow, let ch = letter.lowercased().first, let code = codes[ch],
-              let ascii = ch.asciiValue else { return }
+        guard let window = targetWindow, let ch = letter.lowercased().first, let code = keyCodes[ch],
+              let ascii = ch.asciiValue, ch.isLetter else { return }
         let control = String(UnicodeScalar(ascii - 96))
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(

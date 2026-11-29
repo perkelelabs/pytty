@@ -102,6 +102,14 @@ extension TerminalView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, window?.firstResponder === self else { return false }
+        // A held shortcut that acts once per press (select a tab, a toggle) stops here: the
+        // menu bar would run it again on every repeat and flash its title each time. The
+        // core says which shortcuts those are, and does what holding one means (the
+        // broadcast shortcut asks for its chooser).
+        if event.isARepeat {
+            var e = coreEvent(event, action: KUKKA_KEY_ACTION_REPEAT)
+            if kukka_app_key_held(core.handle, pane.raw, &e) { return true }
+        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch event.charactersIgnoringModifiers {
         case "\r" where flags.contains(.control):
@@ -120,17 +128,23 @@ extension TerminalView {
         }
     }
 
-    private func sendKey(_ event: NSEvent, action: KukkaKeyAction, text: String?, composing: Bool = false) {
-        let text = keyText(text)
+    /// The key of `event` for the core, without the text it types.
+    private func coreEvent(_ event: NSEvent, action: KukkaKeyAction) -> KukkaKeyEvent {
         var e = KukkaKeyEvent()
         e.action = action
         e.keycode = event.keyCode
         e.mods = event.modifierFlags.kukkaMods
+        e.unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
+        return e
+    }
+
+    private func sendKey(_ event: NSEvent, action: KukkaKeyAction, text: String?, composing: Bool = false) {
+        let text = keyText(text)
+        var e = coreEvent(event, action: action)
         // Only shift and option can be used up by the layout to produce text.
         if text != nil {
             e.consumed_mods = event.modifierFlags.intersection([.shift, .option]).kukkaMods
         }
-        e.unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
         e.composing = composing
         if let text {
             text.withCString { ptr in

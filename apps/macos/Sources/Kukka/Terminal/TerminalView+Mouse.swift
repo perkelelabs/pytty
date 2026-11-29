@@ -117,4 +117,31 @@ extension TerminalView {
         }
         return menu
     }
+
+    /// The broadcast chooser (the broadcast shortcut held down, `KUKKA_UI_BROADCAST_CHOOSER`):
+    /// which rows, their titles, check marks and enabled state are the core's; picking one
+    /// performs it on this pane.
+    func broadcastChooser() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for choice in core.broadcastChoices(pane) {
+            guard let choice else {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = NSMenuItem(title: choice.title, action: #selector(performCoreAction(_:)), keyEquivalent: "")
+            item.representedObject = choice.id
+            item.target = self
+            item.state = choice.checked ? .on : .off
+            item.isEnabled = choice.enabled
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    /// Where the chooser opens: under the text cursor, or mid-pane before the first frame.
+    var chooserOrigin: NSPoint {
+        guard let m = metrics else { return NSPoint(x: bounds.midX, y: bounds.midY) }
+        return NSPoint(x: Double(m.cursor_x) / scale, y: Double(m.cursor_y + m.cell_height) / scale)
+    }
 }

@@ -370,6 +370,11 @@ typedef enum {
    */
   KUKKA_UI_CONFIRM_CLOSE,
   /**
+   * A menu at `pane` of what `kukka_app_broadcast_choices` lists (the broadcast shortcut
+   * is held down); perform the pick on the pane.
+   */
+  KUKKA_UI_BROADCAST_CHOOSER,
+  /**
    * Something newer than this library knows.
    */
   KUKKA_UI_OTHER,
@@ -1076,6 +1081,20 @@ bool kukka_app_window_blur(KukkaApp *app);
 void kukka_app_actions(KukkaApp *app, uint64_t pane, KukkaActionCallback callback, void *userdata);
 
 /**
+ * Calls `callback` for every row of the broadcast chooser of `pane`, top to bottom
+ * (`KUKKA_UI_BROADCAST_CHOOSER`): actions with their titles and their state for the pane
+ * (`checked`: in effect now). A row with a NULL `id` is a separator. Show them as a menu
+ * and perform the pick on the pane (`kukka_app_perform`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_broadcast_choices(KukkaApp *app,
+                                 uint64_t pane,
+                                 KukkaActionCallback callback,
+                                 void *userdata);
+
+/**
  * Enabled / checked state of one action for `pane` (menu validation).
  *
  * # Safety
@@ -1465,6 +1484,17 @@ bool kukka_app_import_iterm2_apply(KukkaApp *app, char **error);
  * `app` is a live `KukkaApp` (main thread); `event` is valid.
  */
 bool kukka_app_key(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
+
+/**
+ * Offer a repeat of a held key before the menu bar runs it as a shortcut. True: the key is
+ * bound to an action that acts once per press (select a tab, a toggle; the core's
+ * `Action::repeats`) and the core did what a held key does (the broadcast shortcut asks
+ * for its chooser); swallow the event. False: let the menu or `kukka_app_key` have it.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `event` is valid.
+ */
+bool kukka_app_key_held(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
 
 /**
  * Whether the key is bound to an action (it should not go to the IME).

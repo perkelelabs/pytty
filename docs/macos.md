@@ -174,6 +174,16 @@ config. The Swift side mirrors it and does platform work only:
   `performKeyEquivalent`. Command shortcuts go to the menu first; whatever it does not claim
   arrives in keyDown, where the core may still bind it (second chords such as cmd+shift+=).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
+- **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
+  bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
+  highlighted each time, blinking for as long as the key was down. `performKeyEquivalent`
+  of the focused terminal view therefore offers each repeat (`isARepeat`) to the core first
+  (`kukka_app_key_held`) and swallows it when the core says the shortcut acts once per
+  press, so the menu never sees it: nothing runs again and nothing highlights. Which
+  shortcuts repeat is the core's list ([core-api.md](core-api.md#held-shortcuts));
+  scrolling, moving a divider and the like still repeat through the menu. With the
+  keyboard focus in the find bar or another text field the terminal view is not asked and
+  repeats behave as AppKit has them.
 - **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
   and the renderer draws it over the grid in the terminal font; the candidate window is
   placed with `firstRect` from the cursor rectangle (`kukka_surface_metrics`).
@@ -214,8 +224,17 @@ config. The Swift side mirrors it and does platform work only:
   window. The views then have exactly tmux's sizes, so the core never resizes tmux after a
   split (zsh would print its `%` mark). Dividers stay draggable (`set_split_ratio`, which
   tmux turns into `resize-pane`). With padding wider than a cell the ratio layout is used.
-- **Menus for core modes.** Edit > Broadcast Input (All Panes in Window / in Tab / This
-  Pane / Off, checked from `kukka_app_action_state`; the renderer stripes receiving panes),
+- **Broadcast input.** Edit > Broadcast Input lists the core's actions (On, which carries
+  the shortcut; All Panes in Tab, Also Other Tabs of Window, Also Pinned Panes, All Panes
+  in Window / in All Windows, This Pane, Only From This Pane, Off), checked from
+  `kukka_app_action_state`; the renderer stripes receiving panes. Holding the shortcut
+  (shift+cmd+I) opens the chooser: the core sends `KUKKA_UI_BROADCAST_CHOOSER` for the pane
+  on the first key repeat, `TerminalWindows` builds an `NSMenu` from
+  `kukka_app_broadcast_choices` (rows, titles, check marks and enabled state are the
+  core's; `TerminalView.broadcastChooser`) and pops it up under the pane's text cursor;
+  the pick performs that action on the pane. It opens after the current batch of core
+  events (a menu runs its own event loop). Smoke runs keep the menu instead of opening it.
+- **Menus for core modes.**
   View > Copy Mode (keyboard selection) and View > Show Timestamps. Menu items for actions
   the core does not know yet are hidden, so the menu can name an action before it lands.
 - **Find bar** (`FindBar.swift`, `TerminalView+Find.swift`). cmd+f (core `find` ->
@@ -462,7 +481,16 @@ tabs next to the native tab order, where a pinned pane's view is, and for each p
 screen its frame, title bar, pin button, terminal frame, grid and title), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
+`palette:<query>` (snapshots capture the palette), `key:<chord>` (a shortcut such as
+`cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
+a letter or digit; each event is offered as AppKit offers a key equivalent, to the focused
+view's `performKeyEquivalent`, then to the menu bar's item with that shortcut, else to the
+view's `keyDown`, and the log of `notifications:` gets `key <chord> press: menu <title>`,
+`... repeat: held` (a view swallowed it) or `... : view`; no window is key in a smoke run,
+so the step finds the menu item itself and sends its action to the focused pane's view),
+`hold:<chord>` (the same held down: the press and three key repeats), `chooser:<txt>` (the
+broadcast chooser a held shortcut asked for, in the format of `menu:`; empty when none),
+`choose:<title>` (pick the chooser row whose title contains this), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config

@@ -237,6 +237,31 @@ final class Core {
         return result
     }
 
+    /// A row of the broadcast chooser: an action with its state for the pane.
+    struct BroadcastChoice {
+        var id: String
+        var title: String
+        var enabled: Bool
+        var checked: Bool
+    }
+
+    /// What the broadcast chooser offers at `pane`, top to bottom (`KUKKA_UI_BROADCAST_CHOOSER`);
+    /// nil is a separator.
+    func broadcastChoices(_ pane: PaneID) -> [BroadcastChoice?] {
+        var result: [BroadcastChoice?] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_broadcast_choices(handle, pane.raw, { userdata, info in
+                guard let userdata, let i = info?.pointee else { return }
+                let choice = i.id.map {
+                    BroadcastChoice(id: String(cString: $0), title: String(cString: i.title),
+                                    enabled: i.enabled, checked: i.checked)
+                }
+                userdata.assumingMemoryBound(to: [BroadcastChoice?].self).pointee.append(choice)
+            }, sink)
+        }
+        return result
+    }
+
     // MARK: Input, clipboard, selection
 
     func paste(_ text: String, pane: PaneID) -> KukkaPasteOutcome {
