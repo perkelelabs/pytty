@@ -3017,7 +3017,10 @@ mod tests {
     fn a_frame_waits_for_a_held_repaint() {
         let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
         assert!(!shared.frame_held(false));
-        assert!(shared.frame_held(true), "held before the start of the hold is recorded");
+        assert!(
+            shared.frame_held(true),
+            "held before the start of the hold is recorded"
+        );
         process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None);
         assert!(shared.frame_held(shared.vt.lock().render_held()));
         // As a frame that found the hold leaves it.
@@ -3025,10 +3028,16 @@ mod tests {
         shared.dirty_notified.store(false, Ordering::SeqCst);
         process_output(&shared, b" done\x1b[?2026l", None);
         assert!(!shared.frame_held(shared.vt.lock().render_held()));
-        assert!(shared.render_dirty.load(Ordering::SeqCst), "the finished repaint is drawn");
+        assert!(
+            shared.render_dirty.load(Ordering::SeqCst),
+            "the finished repaint is drawn"
+        );
         process_output(&shared, b"\x1b[?2026h", None);
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
-        assert!(!shared.frame_held(true), "a hold that timed out is drawn anyway");
+        assert!(
+            !shared.frame_held(true),
+            "a hold that timed out is drawn anyway"
+        );
     }
 
     #[test]

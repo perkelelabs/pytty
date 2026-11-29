@@ -354,12 +354,21 @@ fn reports_and_holds_synchronized_output() {
     let mut vt = Vt::new(80, 24).unwrap();
     vt.feed(b"\x1b[>0q\x1b[?2026$p");
     let replies = String::from_utf8(vt.take_replies()).unwrap();
-    assert!(replies.contains("\x1bP>|kukka"), "XTVERSION, asked first by Claude Code: {replies:?}");
-    assert!(replies.contains("\x1b[?2026;2$y"), "mode 2026 is known and reset: {replies:?}");
+    assert!(
+        replies.contains("\x1bP>|kukka"),
+        "XTVERSION, asked first by Claude Code: {replies:?}"
+    );
+    assert!(
+        replies.contains("\x1b[?2026;2$y"),
+        "mode 2026 is known and reset: {replies:?}"
+    );
     assert!(!vt.render_held());
 
     vt.feed(b"\x1b[?2026h\x1b[2J\x1b[3J\x1b[Hhalf");
-    assert!(vt.render_held(), "rendering is held while the program repaints");
+    assert!(
+        vt.render_held(),
+        "rendering is held while the program repaints"
+    );
     vt.feed(b"\x1b[?2026$p");
     let replies = String::from_utf8(vt.take_replies()).unwrap();
     assert!(replies.contains("\x1b[?2026;1$y"), "{replies:?}");
