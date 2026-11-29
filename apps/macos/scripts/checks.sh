@@ -562,6 +562,79 @@ STEPS
   echo "checks: pane title bars always ok"
 }
 
+# Programs outlive the app (`[restore] processes`, on by default): the pty daemon owns the
+# terminals. A shell with a program waiting for input survives a quit (`quit:keep`, as the
+# user quits; a plain `quit` ends the programs so that runs leave none behind); the next
+# run with the same state directory shows the same shell with its screen, and the program
+# answers. Closing a pane still ends its program, and after the last quit neither the
+# daemon nor a shell is left.
+check main programs-outlive-app
+check_programs_outlive_app() {
+  rm -rf "$KUKKA_STATE_DIR"
+  daemons() { pgrep -f "kukka-ptyd --ptyd --socket $KUKKA_STATE_DIR/" || true; }
+  # The waits after typed lines: their output holds no text that the typed line does not
+  # (the pids aside), or there is none (sleep), so nothing on the screen marks the moment.
+  # wait:1.5 after close_pane: until the daemon ended the pane's program, which the app
+  # does not show.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+type:clear; echo "shell=\$\$"; sh -c 'echo "inner=\$\$"; read word; echo "got-\$word-\$PPID"'
+enter
+wait:1
+ax:$tmp/ax.txt
+quit:keep
+STEPS
+  shell=$(screen | sed -n 's/^shell=\([0-9][0-9]*\).*/\1/p' | head -1)
+  inner=$(screen | sed -n 's/^inner=\([0-9][0-9]*\).*/\1/p' | head -1)
+  [[ -n $shell && -n $inner ]] || fail "processes: the shell did not report its pids: $(screen | tr '\n' ' ')"
+  kill -0 "$shell" 2>/dev/null || fail "processes: the shell ($shell) ended with the app"
+  kill -0 "$inner" 2>/dev/null || fail "processes: the program ($inner) ended with the app"
+  [[ -n $(daemons) ]] || fail "processes: no pty daemon serves $KUKKA_STATE_DIR"
+  grep -q '^process = ' "$KUKKA_STATE_DIR/kukka/session.toml" \
+    || fail "processes: the saved session names no daemon session: $(cat "$KUKKA_STATE_DIR/kukka/session.toml")"
+  if ls "$KUKKA_STATE_DIR"/kukka/*.snapshot >/dev/null 2>&1; then fail "processes: the screen was written to disk"; fi
+  "$here/smoke.sh" - <<STEPS
+until:text:inner=
+ax:$tmp/ax-restored.txt
+type:again
+enter
+until:text:got-again-
+type:echo "now=\$\$"
+enter
+wait:0.8
+ax:$tmp/ax.txt
+core:split:right
+until:panes:2
+type:sleep 4321
+enter
+wait:0.8
+core:close_pane
+wait:1.5
+type:echo "sleeps-\$(pgrep -f 'sleep 4321' | wc -l | tr -d ' ')-left"
+enter
+wait:0.8
+ax:$tmp/ax-closed.txt
+notifications:$tmp/log.txt
+quit
+STEPS
+  restored=$(sed -n '/^value:/,$p' "$tmp/ax-restored.txt")
+  grep -q "^shell=$shell" <<<"$restored" && grep -q "^inner=$inner" <<<"$restored" \
+    || fail "processes: the screen did not come back: $(tr '\n' ' ' <<<"$restored")"
+  screen | grep -q "^got-again-$shell" || fail "processes: the program did not carry on: $(screen | tr '\n' ' ')"
+  screen | grep -q "^now=$shell" || fail "processes: the pane is not attached to shell $shell: $(screen | tr '\n' ' ')"
+  grep -q 'Close this pane? sleep is still running' "$tmp/log.txt" \
+    || fail "processes: closing the pane did not ask about sleep: $(cat "$tmp/log.txt")"
+  sed -n '/^value:/,$p' "$tmp/ax-closed.txt" | grep -q '^sleeps-0-left' \
+    || fail "processes: closing the pane did not end its program: $(tr '\n' ' ' < "$tmp/ax-closed.txt")"
+  for _ in $(seq 50); do
+    if [[ -z $(daemons) ]] && ! kill -0 "$shell" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  if kill -0 "$shell" 2>/dev/null; then fail "processes: the shell ($shell) outlived quit"; fi
+  [[ -z $(daemons) ]] || fail "processes: a pty daemon was left behind: $(daemons | tr '\n' ' ')"
+  echo "checks: programs outlive the app ok (shell $shell)"
+}
+
 # Two notifications of a pane in a tab that is not selected go when the pane comes into
 # view (ADR 0002): smoke runs log each post and each removal. A smoke run never makes a
 # window key, so corefocus gives the window the keyboard focus in the core.

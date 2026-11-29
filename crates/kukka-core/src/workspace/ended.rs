@@ -24,7 +24,7 @@ use std::time::Duration;
 use kukka_pty::ExitStatus;
 use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
 
-use super::{Broadcast, PaneId, Result, SpawnOptions, WindowId, Workspace};
+use super::{Broadcast, PaneId, PaneStart, Result, SpawnOptions, WindowId, Workspace};
 use crate::action::{Key, KeyChord};
 use crate::session::SessionConfig;
 
@@ -303,7 +303,8 @@ impl Workspace {
         };
         let (window, size, contents) = (p.window, p.session.pane_size(), p.session.snapshot());
         let (badge, timestamps) = (p.badge.clone(), p.timestamps);
-        let new = self.spawn_pane_with_contents(window, size, None, spawn, contents.as_deref())?;
+        let start = PaneStart::below(contents.as_deref());
+        let new = self.spawn_pane_with(window, size, None, spawn, start)?;
         if let Some(p) = self.panes.get_mut(&new) {
             p.badge = badge;
             p.timestamps = timestamps;

@@ -10,7 +10,9 @@ app="${KUKKA_APP:-${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux}"
 source "$(dirname "$0")/session.sh"
 
 # The app gets a session bus of its own, except under GNOME Shell: there it shares the
-# shell's bus, as on a GNOME desktop (the GNOME Shell extension talks to kukka on it).
+# shell's bus, as on a GNOME desktop (the GNOME Shell extension talks to kukka on it). The
+# Flatpak test sets KUKKA_SHELL_BUS too: launches that share a desktop session share its
+# Flatpak session helper, which runs what the app starts on the host.
 with_bus() {
     if [[ -n "${KUKKA_SHELL_BUS:-}" ]]; then
         DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" "$@"
@@ -21,7 +23,7 @@ with_bus() {
 
 if [[ -n "${KUKKA_FLATPAK:-}" ]]; then
     # The installed Flatpak: its environment and writable paths have to be passed in.
-    KUKKA_SCREENSHOT="$out" timeout 120 dbus-run-session -- flatpak run \
+    KUKKA_SCREENSHOT="$out" with_bus timeout 120 flatpak run \
         --filesystem="$(dirname "$out")" --env=KUKKA_SCREENSHOT="$out" \
         --env=KUKKA_DEBUG_SCRIPT="${KUKKA_DEBUG_SCRIPT:-}" --env=GTK_A11Y="$GTK_A11Y" dev.kukka.Kukka
 else

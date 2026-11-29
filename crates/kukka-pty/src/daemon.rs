@@ -1,0 +1,432 @@
+//! Sessions that outlive the app (macOS and Linux).
+//!
+//! The daemon `kukka-ptyd` opens the PTYs and is the parent of the programs in them; the
+//! app is its client ([`Daemon`]) and gets each terminal's master descriptor, so it reads
+//! and writes the terminal as directly as one of its own. When the app goes away (quit,
+//! crash, update) the sessions run on: the daemon reads each terminal into a bounded
+//! buffer, so no program waits for a reader, and the next app attaches to them again
+//! ([`Daemon::attach`]). The protocol and the daemon's sessions are [`crate::remote`]'s,
+//! shared with the Flatpak host agent.
+//!
+//! The daemon listens on `ptyd-v<major>.sock` in the app's private state directory (the
+//! directory 0700, the socket 0600, and both sides check that the other is the same
+//! user). The protocol's major version is in the name: a daemon that an incompatible
+//! build left running is not found, and keeps serving the sessions it has until they end.
+//! It is started on demand with `posix_spawn` in its own session, and exits when its last
+//! session ended and no client is connected.
+
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::remote::{Client, Link, PROTOCOL_MAJOR, Server};
+use crate::{Command, Pty, PtySize, SessionId, unix};
+
+/// How long a daemon that was just started may take to listen.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a daemon without sessions waits for its first client.
+const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A daemon can be on its way out while a client connects: try again that often.
+const CONNECT_ATTEMPTS: u32 = 6;
+/// The pause after the first failed attempt, doubled after each one (0.3 s in all): a
+/// daemon on its way out still holds the lock, so one started meanwhile gives way to it.
+const CONNECT_PAUSE: Duration = Duration::from_millis(20);
+const LOG_FILE: &str = "ptyd.log";
+
+/// A connection to the daemon. Cheap to clone; the connection closes with the last clone
+/// and the last terminal that came from it. Sessions still attached then run on in the
+/// daemon (see [`Daemon::end_sessions`]).
+#[derive(Clone)]
+pub struct Daemon(Arc<Client>);
+
+impl std::fmt::Debug for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Daemon").field("pid", &self.pid()).finish()
+    }
+}
+
+/// A session attached to again.
+pub struct Attached {
+    /// The terminal. Its reader returns what the program wrote while nobody was attached
+    /// before anything newer.
+    pub pty: Pty,
+    /// The terminal's contents as the client that detached saw them
+    /// ([`crate::Child::detach`]); `None` when that client went away without saying (a
+    /// crash).
+    pub snapshot: Option<Vec<u8>>,
+    /// The size the terminal has.
+    pub size: PtySize,
+    /// More was written meanwhile than the daemon keeps: the oldest of it is missing.
+    pub truncated: bool,
+}
+
+impl Daemon {
+    /// Where the daemon for the state directory `dir` listens.
+    pub fn socket_path(dir: &Path) -> PathBuf {
+        dir.join(format!("ptyd-v{PROTOCOL_MAJOR}.sock"))
+    }
+
+    /// Connect to the daemon serving the private directory `dir`, starting `program`
+    /// (`kukka-ptyd`) first when none runs. The daemon's errors go to `ptyd.log` in `dir`.
+    pub fn connect(dir: &Path, program: &Path) -> io::Result<Self> {
+        let mut failure = None;
+        for attempt in 0..CONNECT_ATTEMPTS {
+            if attempt > 1 {
+                std::thread::sleep(CONNECT_PAUSE * 2u32.pow(attempt - 2));
+            }
+            match Self::connect_running(dir) {
+                Ok(Some(daemon)) => {
+                    warn_about_other_versions(dir);
+                    return Ok(daemon);
+                }
+                Ok(None) => {}
+                Err(err) => failure = Some(err),
+            }
+            start(dir, program)?;
+        }
+        Err(failure.unwrap_or_else(|| {
+            io::Error::other(format!("{} did not start listening", program.display()))
+        }))
+    }
+
+    /// Connect to the daemon serving `dir` if one runs.
+    pub fn connect_running(dir: &Path) -> io::Result<Option<Self>> {
+        let socket = match UnixStream::connect(Self::socket_path(dir)) {
+            Ok(socket) => socket,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        check_peer(&socket)?;
+        let link = Link {
+            socket,
+            // From a Flatpak sandbox the daemon is on the host: other process ids, and the
+            // host's environment for the programs.
+            local: !in_sandbox(),
+            persistent: true,
+            process: None,
+        };
+        Ok(Some(Self(Client::connect(link)?)))
+    }
+
+    /// Spawn `command` on a new terminal of the given size, as a session of the daemon.
+    /// The program gets this process's environment with the command's changes. `tag` is
+    /// kept with the session and comes back from [`Daemon::sessions`]: what the client
+    /// needs to know a session by before it attaches (kukka: the pane the program was
+    /// started for, which its environment names).
+    pub fn spawn(&self, command: &Command, size: PtySize, tag: u64) -> io::Result<Pty> {
+        self.0.spawn(command, size, tag)
+    }
+
+    /// Take over a session nobody is attached to.
+    pub fn attach(&self, id: SessionId) -> io::Result<Attached> {
+        let parts = self.0.attach(id.0)?;
+        Ok(Attached {
+            pty: parts.pty,
+            snapshot: parts.snapshot,
+            size: parts.size,
+            truncated: parts.truncated,
+        })
+    }
+
+    /// The sessions nobody is attached to, each with the tag it was spawned with.
+    pub fn sessions(&self) -> io::Result<Vec<(SessionId, u64)>> {
+        let sessions = self.0.sessions()?.into_iter();
+        Ok(sessions.map(|(id, tag)| (SessionId(id), tag)).collect())
+    }
+
+    /// Hang up a session nobody is attached to.
+    pub fn hangup(&self, id: SessionId) -> io::Result<()> {
+        self.0.hangup(id.0)
+    }
+
+    /// Hang up every session this connection is attached to: before leaving on purpose.
+    /// Sessions of a connection that just closes run on.
+    pub fn end_sessions(&self) -> io::Result<()> {
+        self.0.end_all()
+    }
+
+    /// The connection is up (the daemon runs).
+    pub fn is_connected(&self) -> bool {
+        self.0.connected()
+    }
+
+    /// The daemon's process id.
+    pub fn pid(&self) -> u32 {
+        self.0.agent_pid()
+    }
+}
+
+/// Only the same user is talked to.
+fn check_peer(socket: &UnixStream) -> io::Result<()> {
+    let me = rustix::process::geteuid().as_raw();
+    let peer = peer_uid(socket)?;
+    if peer == me {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("the other end of the pty daemon's socket is user {peer}, not {me}"),
+    ))
+}
+
+/// `SO_PEERCRED` itself: rustix's `socket_peercred` fails (with errno 0) when the peer's
+/// pid is 0, which is what a Flatpak sandbox sees of the daemon on the host (another pid
+/// namespace). Only the user matters here.
+#[cfg(target_os = "linux")]
+fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: a valid socket, and `cred` is writable for the `len` bytes passed.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(socket: &UnixStream) -> io::Result<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a valid socket and two valid out pointers.
+    if unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+/// A daemon of another protocol version still runs for `dir`: say so once, because its
+/// sessions are not coming back in this app.
+fn warn_about_other_versions(dir: &Path) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let ours = Daemon::socket_path(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let other = name.starts_with("ptyd-v") && name.ends_with(".sock") && path != ours;
+        if other && UnixStream::connect(&path).is_ok() {
+            WARNED.call_once(|| {
+                log::warn!(
+                    "{} belongs to a pty daemon of another protocol version (this one is \
+                     {PROTOCOL_MAJOR}): the programs it runs are not restored, and it exits \
+                     when they end",
+                    path.display()
+                );
+            });
+        }
+    }
+}
+
+/// Inside a Flatpak sandbox the daemon runs on the host, as a mode of the host agent.
+fn in_sandbox() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::flatpak::in_sandbox();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
+fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
+    let (ready, report) = io::pipe()?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut argv: Vec<OsString> = vec![
+        program.into(),
+        // Selects the daemon in a program with other modes (the Flatpak host agent).
+        "--ptyd".into(),
+        "--socket".into(),
+        Daemon::socket_path(dir).into(),
+    ];
+    #[cfg(target_os = "macos")]
+    if let Some(helper) = unix::ctty_helper() {
+        argv.extend(["--ctty-helper".into(), helper.into()]);
+    }
+    unix::spawn_service(&argv, report.as_raw_fd(), &dir.join(LOG_FILE))
+        .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", program.display())))?;
+    Ok(ready)
+}
+
+/// Start the daemon and wait until it listens (or gave up because another one does).
+fn start(dir: &Path, program: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut ready = match in_sandbox() {
+        true => {
+            crate::flatpak::start_daemon_on_host(&Daemon::socket_path(dir), &dir.join(LOG_FILE))?
+        }
+        false => start_here(dir, program)?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut ready = start_here(dir, program)?;
+
+    // The daemon writes a line once it listens; the pipe closes when it exits before that
+    // (another daemon got there first, or it failed and said why in its log).
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut byte = [0u8; 1];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{} did not start in time", program.display()),
+            ));
+        }
+        let mut poll = libc::pollfd {
+            fd: ready.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, which outlives the call.
+        if unsafe { libc::poll(&mut poll, 1, left.as_millis().min(1000) as i32) } <= 0 {
+            continue;
+        }
+        match ready.read(&mut byte) {
+            Ok(0) => return Ok(()),
+            Ok(_) if byte[0] == b'\n' => return Ok(()),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+// ---- the daemon itself -------------------------------------------------------------------
+
+/// The daemon's main: `kukka-ptyd --socket PATH [--ctty-helper PATH]`. Serves `PATH` until
+/// its last session ended and no client is connected; returns at once when another daemon
+/// already serves it.
+pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
+    let mut args = args.into_iter();
+    let mut socket = None;
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| io::Error::other(format!("{} takes a value", arg.to_string_lossy())))
+        };
+        match arg.to_str() {
+            Some("--socket") => socket = Some(PathBuf::from(value()?)),
+            #[cfg(target_os = "macos")]
+            Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
+            // An argument of a newer app: this daemon does without.
+            _ => {}
+        }
+    }
+    let socket = socket
+        .ok_or_else(|| io::Error::other("usage: kukka-ptyd --socket PATH [--ctty-helper PATH]"))?;
+    let dir = socket.parent().unwrap_or(Path::new("/"));
+    check_private(dir)?;
+
+    // One daemon per socket: the lock is held for as long as this process lives.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(socket.with_extension("lock"))?;
+    match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
+        Err(err) => return Err(err.into()),
+    }
+
+    // Out of the control group of whoever started this (the app's unit, or the Flatpak
+    // session helper's, which systemd stops with the graphical session) into a scope of
+    // its own, which nothing stops but the user manager's own end.
+    #[cfg(target_os = "linux")]
+    if systemd() {
+        crate::scope::enter_scope(Path::new("kukka-ptyd"));
+    }
+
+    // The terminal sessions it serves are not its own: nothing hangs it up.
+    // SAFETY: ignoring a signal has no preconditions.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+
+    // Left by a daemon that was killed: the lock says nobody listens there.
+    let _ = std::fs::remove_file(&socket);
+    // Never open to others, not even between bind and chmod. The mask is put back: the
+    // programs started here get the user's.
+    // SAFETY: umask has no preconditions; no other thread runs yet.
+    let mask = unsafe { libc::umask(0o077) };
+    let listener = UnixListener::bind(&socket);
+    // SAFETY: as above.
+    unsafe { libc::umask(mask) };
+    let listener = listener?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+
+    // Tell whoever started this that it listens, then let go of their pipe.
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(b"ready\n").and_then(|()| stdout.flush());
+    rustix::stdio::dup2_stdout(std::fs::File::options().write(true).open("/dev/null")?)?;
+
+    // On a systemd host each program gets a scope of its own, through this binary's
+    // `--scope-exec` mode (`crate::scope`).
+    #[cfg(target_os = "linux")]
+    let launcher = systemd().then(|| PathBuf::from("/proc/self/exe"));
+    #[cfg(not(target_os = "linux"))]
+    let launcher = None;
+    let path = socket.clone();
+    let server = Server::new(true, launcher, move || {
+        let _ = std::fs::remove_file(&path);
+        std::process::exit(0);
+    });
+    let waiting = server.clone();
+    std::thread::Builder::new()
+        .name("kukka-ptyd-idle".into())
+        .spawn(move || {
+            std::thread::sleep(FIRST_CLIENT_TIMEOUT);
+            waiting.check_idle();
+        })?;
+    for stream in listener.incoming() {
+        match stream.and_then(|stream| check_peer(&stream).map(|()| stream)) {
+            Ok(stream) => {
+                if let Err(err) = server.accept(stream) {
+                    eprintln!("kukka-ptyd: cannot serve a client: {err}");
+                }
+            }
+            Err(err) => eprintln!("kukka-ptyd: refused a connection: {err}"),
+        }
+    }
+    Ok(())
+}
+
+/// The host runs systemd: there is a user manager to ask for scopes.
+#[cfg(target_os = "linux")]
+fn systemd() -> bool {
+    Path::new("/run/systemd/system").exists()
+}
+
+/// The socket belongs in a directory only this user can enter.
+fn check_private(dir: &Path) -> io::Result<()> {
+    let meta = std::fs::metadata(dir)?;
+    let me = rustix::process::geteuid().as_raw();
+    if meta.is_dir() && meta.uid() == me && meta.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{} is not a private directory (0700, yours)", dir.display()),
+    ))
+}

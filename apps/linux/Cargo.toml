@@ -34,7 +34,7 @@ libc = "0.2.191"
 gdk4-x11 = { version = "0.11.5", features = ["xlib"] }
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
-# binary as `kukka`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
+# binary as `kukka`, the pty daemon as `/usr/libexec/kukka-ptyd`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
 # metainfo, hicolor icons (PNGs rendered from the SVG by the package step) and the licenses.
 # Shell-integration scripts are compiled into the binary. Runtime dependencies are found
 # automatically from the binary's shared libraries (find-requires / dpkg-shlibdeps).
@@ -44,6 +44,7 @@ summary = "Fast terminal with tabs, splits and a quick terminal"
 url = "https://github.com/matti/kukka"
 assets = [
     { source = "target/release/kukka-linux", dest = "/usr/bin/kukka", mode = "755" },
+    { source = "target/release/kukka-ptyd", dest = "/usr/libexec/kukka-ptyd", mode = "755" },
     { source = "apps/linux/data/dev.kukka.Kukka.desktop", dest = "/usr/share/applications/dev.kukka.Kukka.desktop", mode = "644" },
     { source = "apps/linux/data/dev.kukka.Kukka.service", dest = "/usr/share/dbus-1/services/dev.kukka.Kukka.service", mode = "644" },
     { source = "apps/linux/data/dev.kukka.Kukka.metainfo.xml", dest = "/usr/share/metainfo/dev.kukka.Kukka.metainfo.xml", mode = "644" },
@@ -76,6 +77,7 @@ section = "x11"
 priority = "optional"
 assets = [
     ["target/release/kukka-linux", "usr/bin/kukka", "755"],
+    ["target/release/kukka-ptyd", "usr/libexec/kukka-ptyd", "755"],
     ["data/dev.kukka.Kukka.desktop", "usr/share/applications/", "644"],
     ["data/dev.kukka.Kukka.service", "usr/share/dbus-1/services/", "644"],
     ["data/dev.kukka.Kukka.metainfo.xml", "usr/share/metainfo/", "644"],

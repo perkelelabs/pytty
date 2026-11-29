@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds crates/kukka-ffi into apps/macos/Frameworks/KukkaCore.xcframework, regenerates
 # crates/kukka-ffi/include/kukka.h with cbindgen, and builds the `kukka` CLI (crates/kukka-cli)
-# into target/macos/xcframework/<config>/kukka for bundle.sh.
+# and the pty daemon (crates/kukka-ptyd) into target/macos/xcframework/<config>/ for bundle.sh.
 #   build-core.sh            debug, native arch only (fast iteration)
 #   build-core.sh release    release, universal arm64 + x86_64
 #   build-core.sh bench      release, native arch only (benchmarks)
@@ -23,11 +23,12 @@ case $config in
   *) echo "usage: $0 [debug|release|bench|local]" >&2; exit 2 ;;
 esac
 
-libs=() clis=()
+libs=() clis=() ptyds=()
 for target in "${targets[@]}"; do
-  cargo build --manifest-path "$repo/Cargo.toml" -p kukka-ffi -p kukka-cli --target "$target" ${flags[@]+"${flags[@]}"}
+  cargo build --manifest-path "$repo/Cargo.toml" -p kukka-ffi -p kukka-cli -p kukka-ptyd --target "$target" ${flags[@]+"${flags[@]}"}
   libs+=("$CARGO_TARGET_DIR/$target/$profile/libkukka_ffi.a")
   clis+=("$CARGO_TARGET_DIR/$target/$profile/kukka-cli")
+  ptyds+=("$CARGO_TARGET_DIR/$target/$profile/kukka-ptyd")
 done
 
 cbindgen --quiet --config "$ffi/cbindgen.toml" --crate kukka-ffi --output "$ffi/include/kukka.h" "$ffi"
@@ -37,6 +38,7 @@ xcf=$pkg/Frameworks/KukkaCore.xcframework
 mkdir -p "$stage" "$pkg/Frameworks"
 lipo -create "${libs[@]}" -output "$stage/libkukka.a"
 lipo -create "${clis[@]}" -output "$stage/kukka"
+lipo -create "${ptyds[@]}" -output "$stage/kukka-ptyd"
 rm -rf "$xcf"
 xcodebuild -create-xcframework -library "$stage/libkukka.a" -headers "$ffi/include" -output "$xcf" >/dev/null
 echo "$xcf"

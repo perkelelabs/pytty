@@ -69,6 +69,7 @@
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
+//! | `keep-programs` | Anywhere in the script: quitting leaves the programs running in the pty daemon as for a user (`[restore] processes`). Without it a scripted run ends them when it quits |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
@@ -136,6 +137,11 @@ pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
             }
             let (win, script, screenshot) = (win.clone(), script.clone(), screenshot.clone());
             glib::spawn_future_local(async move {
+                // A scripted run leaves no programs behind in the pty daemon unless it
+                // says so.
+                if !script.lines().any(|line| line.trim() == "keep-programs") {
+                    with_ws(|ws| ws.end_programs_on_quit());
+                }
                 run(&win, &script, screenshot.as_deref()).await;
                 if let Some(path) = screenshot {
                     shot(&win, &path).await;
@@ -641,6 +647,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 t.commit_text(arg);
             }),
             "exec" => exec(arg).await,
+            // Read before the run starts (`install`).
+            "keep-programs" => {}
             "stats" => {
                 if let Err(err) = std::fs::write(arg, frame_stats()) {
                     eprintln!("KUKKA_DEBUG_SCRIPT: stats {arg}: {err}");

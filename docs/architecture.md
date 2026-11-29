@@ -24,7 +24,8 @@ frontend. Decisions below were researched on 2026-10-19 (versions pinned at that
 
 ```
 crates/
-  kukka-pty      PTY: Unix (rustix posix_openpt + posix_spawn), Windows ConPTY (sideloaded conpty.dll, kernel32 fallback)
+  kukka-pty      PTY: Unix (rustix posix_openpt + posix_spawn), Windows ConPTY (sideloaded conpty.dll, kernel32 fallback);
+                 terminals owned by another process (the pty daemon, the Flatpak host agent)
   kukka-vt       Thin safe wrapper over libghostty-vt behind our own `Vt` API (swappable engine)
   kukka-core     Workspace (windows, tabs, splits, actions), sessions and IO threads, frame
                  building, keybindings, config with hot reload, themes, search, shell
@@ -37,6 +38,8 @@ crates/
   kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
   kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
+  kukka-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
+                 outlive the app (`[restore] processes`); see "The pty daemon" below
   kukka-host-agent  Flatpak only: runs terminals on the host (static musl, ADR 0018; see docs/linux.md)
 third_party/
   libghostty-vt-sys  Vendored fork of the libghostty-rs -sys crate: Ghostty pin, MSVC cross-build patch
@@ -84,6 +87,77 @@ Per terminal session:
 - **Rendering** happens on the frontend's vsync (CVDisplayLink / CADisplayLink, DComp,
   GdkFrameClock): lock, take a cheap snapshot of dirty rows, unlock, render outside the lock.
 - Synchronized output (DECSET 2026) and frame throttling live in the core.
+
+## The pty daemon
+
+With `[restore] processes` (default on, macOS and Linux) the programs in the panes outlive
+the app: a quit, a crash or an update of the app does not end them, and the next launch
+shows them again. No tmux in between. The model is iTerm2's session restoration.
+
+- **Who owns what.** `kukka-ptyd` opens every PTY and is the parent of the program in it.
+  The app is its client: it asks for a terminal over a Unix socket and gets the PTY master
+  descriptor back (`SCM_RIGHTS`), then reads, writes and resizes the terminal directly.
+  Throughput and latency are those of a terminal the app opened itself; the daemon is not
+  in the data path while an app is attached.
+- **One protocol, two agents.** `kukka-pty`'s `remote` module holds the protocol, its
+  client and the agent's side. The Flatpak host agent (`kukka-host-agent`) serves one client
+  over a socket pair and hangs everything up when it leaves; the daemon (`daemon` module,
+  `kukka-ptyd` binary) listens on a socket and keeps sessions. Frames are a `u32` length
+  and a payload of tag, request number and fields, all little-endian.
+- **Detached.** When the app goes away the daemon reads each terminal into a ring of the
+  last 4 MiB, so a program never blocks on a terminal nobody reads. The next app attaches:
+  it gets the descriptor again and the buffered output, which its reader returns before
+  anything newer.
+- **Screen state.** On a clean quit the app stops reading each terminal, takes the engine
+  snapshot (screen, scrollback, modes) and hands it to the daemon with the detach. The
+  daemon keeps it in memory only, never on disk, and returns it on attach; the app restores
+  it and then parses the buffered output. After a crash there is no snapshot: the app
+  attaches anyway, shows the buffered output and changes the terminal's size and back, so
+  full-screen programs repaint (SIGWINCH).
+- **What ends a program.** Closing its pane, tab or window (a hang-up, as always),
+  `quit_and_end_programs`, a quit for the panes that are not saved (the hotkey window,
+  `restore.skip`; the quit question names them), or turning `processes` off (sessions left from before are ended
+  at the next launch). A client that says goodbye (`EndAll`, sent on every clean quit after
+  the detaches) ends the sessions it still holds; one that just disappears leaves them
+  running. Sessions that no saved pane names come back as tabs at the next launch, so
+  nothing runs on unseen.
+- **Where and who.** The socket is `ptyd-v<major>.sock` in the private state directory
+  (0700; the socket 0600), and both ends check that the peer is the same user
+  (`getpeereid` / `SO_PEERCRED`). A lock file next to it (`flock`) makes it one daemon per
+  directory. Its errors go to `ptyd.log` there.
+- **Lifetime.** The app starts it on demand with `posix_spawn` in its own session
+  (`POSIX_SPAWN_SETSID`, no controlling terminal, `/` as directory, SIGHUP ignored), and it
+  tells the app through a pipe when it listens. It exits when its last session ended and
+  no client is connected (and after 10 s if no client ever came). A daemon that dies takes
+  no program with it while an app is attached (the app holds the terminals too), but the
+  exit statuses are lost: panes then close when their program's process is gone.
+- **Versions.** A daemon started by an older build keeps serving after the app is
+  updated. A connection starts with a hello carrying the protocol version; within a major
+  version both sides tolerate unknown messages (an unknown request is answered with a
+  failure, an unknown reply dropped) and extra fields (1.1 added `FindProgram`, the
+  Flatpak's check of a command on the host; a 1.0 agent fails it, and the check says that
+  it did not run). An incompatible change bumps the
+  major version, which is in the socket's name: the old daemon is then simply not found, a
+  new one starts next to it, and the old one's programs keep running unseen until they end
+  (logged once; they are not restored).
+- **Environment.** A program gets the environment of the app that asked for it, sent with
+  the request, not the daemon's (which may be days older). Its login shell is that
+  environment's `SHELL`.
+- **Flatpak.** The daemon runs on the host, not in the sandbox: it is the host agent's
+  `--ptyd` mode (the Flatpak has that one static binary for the host), started with
+  `flatpak-spawn --host` without `--watch-bus`. Its socket is in the app's state directory
+  under `~/.var/app`, a path that is the same on the host and in the sandbox. The sandboxed
+  app is then a client "from elsewhere", as with the host agent: process ids are the host's,
+  so the foreground process comes from the daemon, and programs get the host's environment
+  with the command's changes.
+- **systemd.** On a systemd host the daemon moves itself into a transient scope of its own
+  when it starts, and starts every program through its `--scope-exec` launcher, which puts
+  the program in a scope of its own (`kukka-spawn-<uuid>.scope` in
+  `app-dev.kukka.Kukka.slice`, no `PartOf=`; `kukka-pty`'s `scope` module, shared with the
+  host agent). Neither is in the control group of the app's unit or of the Flatpak session
+  helper, so stopping those does not touch them. See [linux.md](linux.md) for what that
+  means at quit, crash and logout.
+- **Not on Windows** (ConPTY): programs end with the app there.
 
 ## Surface hosting
 

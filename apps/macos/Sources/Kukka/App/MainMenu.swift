@@ -33,6 +33,7 @@ enum MainMenu {
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
             action("quit", title: "Quit \(appName)"),
+            action("quit_and_end_programs"),
         ]))
 
         main.addItem(submenu("Shell", [

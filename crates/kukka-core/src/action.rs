@@ -135,7 +135,11 @@ pub enum Action {
     CopyMode,
     /// Show when each row was written (toggles).
     ToggleTimestamps,
+    /// Quit. With `[restore] processes` the programs in the panes keep running for the next
+    /// launch.
     Quit,
+    /// Quit and end the programs in every pane, also with `[restore] processes`.
+    QuitAndEndPrograms,
     /// Removes a default binding in the config file.
     Unbind,
 }
@@ -298,6 +302,11 @@ impl Action {
             "Stop Broadcasting Input",
         ),
         ("quit", Action::Quit, "Quit"),
+        (
+            "quit_and_end_programs",
+            Action::QuitAndEndPrograms,
+            "Quit and End Programs",
+        ),
         ("unbind", Action::Unbind, "Unbind"),
     ];
 
@@ -381,6 +390,7 @@ impl Action {
             Action::FindGlobally,
             Action::ToggleHotkeyWindow,
             Action::Quit,
+            Action::QuitAndEndPrograms,
         ]);
         all
     }

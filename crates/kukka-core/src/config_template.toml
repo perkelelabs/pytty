@@ -145,6 +145,7 @@
 # enabled = true              # reopen last session's windows, tabs and splits
 # contents = false            # with each terminal's screen and scrollback (state dir)
 # skip = ["top"]              # foreground program names to omit when saving panes
+# processes = true            # programs keep running across quit, crash and update (macOS, Linux)
 
 # [profiles.work]
 # command = ["/bin/bash", "-l"]

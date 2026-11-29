@@ -656,6 +656,12 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 ## Not done yet
 
+- Programs do not outlive the app: `[restore] processes` has no effect on Windows, and
+  quitting ends the programs in the panes as before (`quit_and_end_programs` is the same
+  as `quit` here). The pty daemon (`kukka-ptyd`, [architecture](architecture.md#the-pty-daemon))
+  passes PTY master descriptors over a Unix socket; a ConPTY belongs to the process that
+  created it, so a Windows daemon would have to stay in the data path or hand over the
+  pseudo console's pipes, which is not built.
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
   another window or onto a tab; a context menu on the bar.

@@ -1737,6 +1737,7 @@ dependencies = [
  "kukka-text",
  "kukka-vt",
  "libc",
+ "log",
  "memchr",
  "notify-debouncer-mini",
  "parking_lot",
@@ -1819,9 +1820,19 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "libc",
+ "log",
  "parking_lot",
  "rustix",
  "windows",
+]
+
+[[package]]
+name = "kukka-ptyd"
+version = "0.1.0"
+dependencies = [
+ "kukka-core",
+ "kukka-pty",
+ "libc",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@
 mod broadcast;
 mod command_check;
 mod ended;
+mod processes;
 mod restore;
 mod tmux;
 
@@ -157,7 +158,9 @@ pub struct SpawnOptions {
 }
 
 pub use broadcast::Broadcast;
-pub use restore::{SavedNode, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir};
+pub use restore::{
+    SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
+};
 pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
@@ -345,6 +348,22 @@ struct Window {
     broadcast: Option<Broadcast>,
 }
 
+impl Window {
+    /// A new window, not focused, at the place and in the state the frontend gives it.
+    fn new(id: WindowId, layout: WindowLayout, font_size: f32) -> Self {
+        Self {
+            tab_dragging: false,
+            id,
+            layout,
+            font_size,
+            focused: false,
+            frame: None,
+            state: WindowState::Normal,
+            broadcast: None,
+        }
+    }
+}
+
 /// A window's position and size in the frontend's units (points), saved with the session.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowFrame {
@@ -423,6 +442,27 @@ pub struct Workspace {
     /// A program that ends sooner than this after its start ended at once
     /// ([`ended::QUICK_EXIT`]; tests change it).
     quick_exit: std::time::Duration,
+    /// The daemon that programs outlive the app in (`[restore] processes`).
+    processes: processes::Processes,
+}
+
+/// How a new pane's terminal starts.
+#[derive(Clone, Copy)]
+enum PaneStart<'a> {
+    /// A new program on an empty terminal.
+    Fresh,
+    /// A new program below the contents of a snapshot (restoring).
+    Below(&'a [u8]),
+    /// The program of a daemon session, carrying on (restoring), in a pane with the id
+    /// the program knows it by when that is free.
+    Attach(kukka_pty::SessionId, PaneId),
+}
+
+impl<'a> PaneStart<'a> {
+    /// A new program, below `contents` when there are any.
+    fn below(contents: Option<&'a [u8]>) -> Self {
+        contents.map_or(Self::Fresh, Self::Below)
+    }
 }
 
 impl Workspace {
@@ -460,6 +500,7 @@ impl Workspace {
             broadcast_all: false,
             broadcast_source: None,
             broadcast_press: None,
+            processes: processes::Processes::default(),
             command_problems: Default::default(),
             config_failure: None,
             watch_failure: None,
@@ -987,14 +1028,8 @@ impl Workspace {
         let window = WindowId::new();
         let pane = self.spawn_pane(window, size, None, spawn)?;
         self.windows.push(Window {
-            tab_dragging: false,
-            id: window,
-            layout: WindowLayout::new(pane),
-            font_size: self.config.font.size,
             focused: true,
-            frame: None,
-            state: WindowState::Normal,
-            broadcast: None,
+            ..Window::new(window, WindowLayout::new(pane), self.config.font.size)
         });
         self.sync_broadcast(window);
         // A new window is taken to be the key one until the frontend says otherwise.
@@ -1341,14 +1376,8 @@ impl Workspace {
             None => {
                 let id = WindowId::new();
                 self.windows.push(Window {
-                    tab_dragging: false,
-                    id,
-                    layout: WindowLayout::from_tab(moved),
-                    font_size,
                     focused: true,
-                    frame: None,
-                    state: WindowState::Normal,
-                    broadcast: None,
+                    ..Window::new(id, WindowLayout::from_tab(moved), font_size)
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
                 id
@@ -1809,10 +1838,16 @@ impl Workspace {
                 })
                 .map(PaneScope::Tab),
             Action::CloseWindow => Some(PaneScope::Window(window)),
-            Action::Quit => Some(PaneScope::All),
+            Action::Quit | Action::QuitAndEndPrograms => Some(PaneScope::All),
             _ => None,
         };
         let busy = match scope {
+            // Quitting ends only the programs that do not run on in the daemon.
+            Some(scope) if action == Action::Quit => {
+                let mut busy = self.busy_panes(scope);
+                busy.retain(|&pane| !self.outlives_quit(pane));
+                busy
+            }
             Some(scope) => self.busy_panes(scope),
             None => self
                 .session(target)
@@ -1868,7 +1903,12 @@ impl Workspace {
                     self.close_window(window);
                 }
             }
-            Action::Quit => self.push(WorkspaceEvent::Quit),
+            Action::Quit | Action::QuitAndEndPrograms => {
+                if action == Action::QuitAndEndPrograms {
+                    self.end_programs_on_quit();
+                }
+                self.push(WorkspaceEvent::Quit);
+            }
             _ => {}
         }
     }
@@ -2066,7 +2106,11 @@ impl Workspace {
                 self.change_layout(window, |layout| layout.split(target, dir, pane));
             }
             Action::PinPane => return self.set_pane_pinned(target, None),
-            Action::ClosePane | Action::CloseTab | Action::CloseWindow | Action::Quit => {
+            Action::ClosePane
+            | Action::CloseTab
+            | Action::CloseWindow
+            | Action::Quit
+            | Action::QuitAndEndPrograms => {
                 if !self.ask_before_closing(action, target, window) {
                     self.close(action, target);
                 }
@@ -2477,19 +2521,25 @@ impl Workspace {
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
     ) -> Result<PaneId> {
-        self.spawn_pane_with_contents(window, size, cwd_from, spawn, None)
+        self.spawn_pane_with(window, size, cwd_from, spawn, PaneStart::Fresh)
     }
 
-    /// [`Workspace::spawn_pane`] with terminal contents from a snapshot (restoring).
-    fn spawn_pane_with_contents(
+    /// [`Workspace::spawn_pane`] with a say in how the terminal starts (restoring).
+    fn spawn_pane_with(
         &mut self,
         window: WindowId,
         size: GridSize,
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
-        contents: Option<&[u8]>,
+        start: PaneStart<'_>,
     ) -> Result<PaneId> {
-        let pane = PaneId::new();
+        let pane = match start {
+            // `KUKKA_PANE` in the program's environment stays true.
+            PaneStart::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => {
+                pane
+            }
+            _ => PaneId::new(),
+        };
         // The tabs and splits of the hotkey window use its profile.
         let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
             .then(|| self.config.hotkey.profile.clone())
@@ -2518,13 +2568,18 @@ impl Workspace {
         config.env.extend(self.session_env.iter().cloned());
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
-        let session = match self.start_session(config.clone(), wakeup.clone(), contents) {
+        config.daemon = self.process_daemon();
+        config.daemon_tag = pane.get();
+        let attach = matches!(start, PaneStart::Attach(..));
+        let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
-            Err(Error::Spawn(err)) if spawn.command.is_none() && !config.command.is_empty() => {
+            Err(Error::Spawn(err))
+                if !attach && spawn.command.is_none() && !config.command.is_empty() =>
+            {
                 self.command_failed(profile, &config.command[0], &err);
                 config.command.clear();
-                self.start_session(config.clone(), wakeup, contents)?
+                self.start_session(config.clone(), wakeup, start)?
             }
             result => result?,
         };
@@ -2532,7 +2587,8 @@ impl Workspace {
         // a window that is not key draws the hollow cursor.
         session.focus(false);
         let session = Arc::new(session);
-        let start = ended::Start::new(spawn, &config);
+        // How the program started, unless it is one that started before this app did.
+        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
         self.panes.insert(
             pane,
             Pane {
@@ -2543,7 +2599,7 @@ impl Workspace {
                 badge: None,
                 timestamps: None,
                 tmux: None,
-                start: Some(start),
+                start: origin,
             },
         );
         self.refresh_badge(pane);
@@ -2551,18 +2607,18 @@ impl Workspace {
         Ok(pane)
     }
 
-    /// Start a session of `config` with automatic shell integration, below `contents` when
-    /// restoring.
+    /// Start a session of `config` with automatic shell integration, as `start` says.
     fn start_session(
         &self,
         mut config: crate::session::SessionConfig,
         wakeup: crate::session::Wakeup,
-        contents: Option<&[u8]>,
+        start: PaneStart<'_>,
     ) -> Result<Session> {
         self.config.prepare_shell_integration(&mut config);
-        match contents {
-            Some(contents) => Session::spawn_restored(config, wakeup, contents),
-            None => Session::spawn(config, wakeup),
+        match start {
+            PaneStart::Fresh => Session::spawn(config, wakeup),
+            PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
+            PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
         }
     }
 

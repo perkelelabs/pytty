@@ -93,7 +93,7 @@ $1"; }
 start=$(date +%s)
 status=0
 case $cmd in
-  build) guest "cargo build -p kukka-linux $(qargs "$@")" || status=$? ;;
+  build) guest "cargo build -p kukka-linux -p kukka-ptyd $(qargs "$@")" || status=$? ;;
   test) guest "cargo test --workspace $(qargs "$@") && desktop-file-validate apps/linux/data/*.desktop" || status=$? ;;
   run) guest "$*" || status=$? ;;
   smoke)
@@ -105,7 +105,7 @@ case $cmd in
     [[ $scheme == light ]] && adw=prefer-light
     # The desktop entry gives the portals and the shell an app id (dev.kukka.Kukka); the
     # scope name app-<id>-<n> is how xdg-desktop-portal identifies a host app.
-    guest "cargo build -p kukka-linux 2>&1 | tail -3
+    guest "cargo build -p kukka-linux -p kukka-ptyd 2>&1 | tail -3
       mkdir -p ~/.local/share/applications ~/.local/bin && ln -sf \$CARGO_TARGET_DIR/debug/kukka-linux ~/.local/bin/kukka
       sed \"s|^Exec=kukka|Exec=\$HOME/.local/bin/kukka|\" apps/linux/data/dev.kukka.Kukka.desktop > ~/.local/share/applications/dev.kukka.Kukka.desktop
       rm -rf /tmp/kukka-vm-shots && mkdir -p /tmp/kukka-vm-shots

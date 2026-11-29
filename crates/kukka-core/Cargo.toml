@@ -15,6 +15,7 @@ kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
 kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
 kukka-text = { version = "0.1.0", path = "../kukka-text" }
 kukka-vt = { version = "0.1.0", path = "../kukka-vt" }
+log = "0.4"
 memchr = "2.8.3"
 notify-debouncer-mini = "0.7.0"
 parking_lot = "0.12.5"

@@ -121,7 +121,10 @@ import KukkaCore
 ///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
 ///                       Open panel is skipped and returns the path
 ///   hotkey              toggle the hotkey window
-///   quit
+///   quit             quit and end the programs in the panes (`quit_and_end_programs`), so
+///                       a run leaves none behind
+///   quit:keep           quit as the user does (`quit`): with `[restore] processes` the
+///                       programs keep running for the next run with the same state directory
 enum DebugAutomation {
     static func runIfRequested() {
         guard let script = ProcessInfo.processInfo.environment["KUKKA_DEBUG_SCRIPT"] else { return }
@@ -763,6 +766,9 @@ enum DebugAutomation {
         case "target":
             aimAtHotkeyWindow = arg == "hotkey"
         case "quit":
+            // A run leaves nothing behind unless it says so: the programs in the panes end
+            // with it, whatever `[restore] processes` says.
+            AppDelegate.shared.endProgramsOnQuit = arg != "keep"
             // AppKit refuses to terminate while a sheet is open.
             for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
             NSApp.terminate(nil)

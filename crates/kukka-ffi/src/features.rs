@@ -813,7 +813,7 @@ pub unsafe extern "C" fn kukka_app_close_request(
     let action = match r.action {
         Action::CloseTab => KukkaCloseAction::Tab,
         Action::CloseWindow => KukkaCloseAction::Window,
-        Action::Quit => KukkaCloseAction::Quit,
+        Action::Quit | Action::QuitAndEndPrograms => KukkaCloseAction::Quit,
         _ => KukkaCloseAction::Pane,
     };
     let mut names: Vec<String> = Vec::new();

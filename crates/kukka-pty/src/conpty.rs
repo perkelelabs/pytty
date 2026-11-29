@@ -199,7 +199,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     }
 
     Ok(Pty {
-        reader: PtyReader(File::from(output_read)),
+        reader: PtyReader::new(File::from(output_read)),
         writer: PtyWriter(File::from(input_write)),
         master: PtyMaster(Master(console.clone())),
         child: crate::Child(Child {

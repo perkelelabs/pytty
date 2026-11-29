@@ -1,0 +1,10 @@
+# Second launch: the same shell with its screen (processes-relaunch.png shows shell= and
+# inner= from the first launch), and the program answers with its parent's pid, the shell's.
+# Each check prints "processes-relaunch-check <what>: ok|FAIL". This run ends the programs
+# when it quits: nothing stays behind.
+expect-windows 1
+check-text screen inner=
+type again\n
+check-text program got-again-
+type echo "now=$$"\n
+check-text shell now=

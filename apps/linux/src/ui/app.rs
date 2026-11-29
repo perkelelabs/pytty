@@ -262,6 +262,10 @@ impl KukkaApplication {
             });
         });
         let (mut ws, diagnostics) = Workspace::load(None, notifier);
+        // Programs outlive the app in the daemon installed next to it (`[restore] processes`).
+        if let Some(daemon) = Workspace::find_process_daemon() {
+            ws.enable_process_daemon(daemon);
+        }
         match kukka_ipc::Server::start(&mut ws) {
             Ok(server) => {
                 let _ = self.imp().ipc.set(server);
@@ -879,7 +883,9 @@ impl KukkaApplication {
             return;
         };
         let (heading, consequence, verb) = match action {
-            kukka_core::Action::Quit => ("Quit kukka?", "Quitting stops", "_Quit"),
+            kukka_core::Action::Quit | kukka_core::Action::QuitAndEndPrograms => {
+                ("Quit kukka?", "Quitting stops", "_Quit")
+            }
             kukka_core::Action::CloseWindow => {
                 ("Close Window?", "Closing the window stops", "_Close")
             }

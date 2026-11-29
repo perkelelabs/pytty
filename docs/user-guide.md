@@ -613,6 +613,17 @@ It does not save what was on screen unless you turn on
 it on disk is your choice. Restored state lives in a directory only your user can read
 (`~/.local/state/kukka`, `%LOCALAPPDATA%\kukka` on Windows), never in the config file.
 
+On macOS and Linux the programs in your panes also keep running when you quit kukka, when
+it crashes and when you update it (`restore.processes`, on by default): the next launch
+shows the same shells and programs where they were, with their screens. A small helper
+(`kukka-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+print in memory, never on disk, and exits when the last program has ended. Closing a
+pane, tab or window ends its programs as always. To quit and end everything, use Quit and
+End Programs (`quit_and_end_programs`); to always end programs with the app, set
+`restore.processes = false`. Restarting the computer ends them, and so does logging out
+on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
+manager keeps running: run `loginctl enable-linger` once if you want that.
+
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default
 (`clipboard.osc52_write`). kukka asks before it pastes text with line breaks into a

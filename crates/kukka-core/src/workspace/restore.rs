@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
+use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction, Platform};
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
@@ -49,9 +49,16 @@ pub struct SavedPinned {
     pub edge: String,
     /// Its share of the window towards that edge.
     pub share: f32,
-    /// Split group in pre-order. Single-pane docks use the original leaf fields below.
+    /// Split group in pre-order. A single-pane dock has none: it is `pane`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<SavedNode>,
+    #[serde(flatten)]
+    pub pane: SavedPane,
+}
+
+/// What is saved of a pane's terminal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +66,18 @@ pub struct SavedPinned {
     /// The snapshot file with the terminal's contents, next to `session.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<String>,
+    /// The daemon session the pane's program was left running in (`[restore] processes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+}
+
+/// What a save takes along.
+#[derive(Clone, Copy, Default)]
+struct Saving {
+    /// Each terminal's screen and scrollback, in snapshot files.
+    contents: bool,
+    /// The programs: left running in the daemon, for the next launch to attach to.
+    processes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,13 +97,8 @@ pub enum SavedNode {
     Pane {
         #[serde(default)]
         focused: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<PathBuf>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
-        /// The snapshot file with the terminal's contents, next to `session.toml`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        contents: Option<String>,
+        #[serde(flatten)]
+        pane: SavedPane,
     },
     Split {
         /// Side by side (`true`) or stacked.
@@ -135,24 +149,40 @@ impl Workspace {
     /// [`Workspace::restore_on_launch`], with each terminal's contents when
     /// `[restore] contents`. With `[restore] enabled` off, a saved session is removed
     /// instead, so an old one cannot come back when it is turned on again.
+    ///
+    /// With `[restore] processes` (and a daemon, [`Workspace::enable_process_daemon`]) the
+    /// saved panes' programs are left running for the next launch to attach to; their
+    /// sessions here are over. Every other program in the daemon is hung up, and so are
+    /// all of them after [`crate::Action::QuitAndEndPrograms`]. Call it once, on the way
+    /// out.
     pub fn save_on_quit(&self) -> io::Result<()> {
         self.save_to(default_state_dir().as_deref())
     }
 
     pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
-        match dir {
-            Some(dir) if self.config().restore.enabled => self.restore_session(dir),
-            _ => Ok(Vec::new()),
-        }
+        self.find_detached_sessions();
+        let mut opened = match dir {
+            Some(dir) if self.config().restore.enabled => self.restore_session(dir)?,
+            _ => Vec::new(),
+        };
+        self.adopt_detached_sessions(&mut opened);
+        Ok(opened)
     }
 
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
-        let Some(dir) = dir else {
-            return Ok(());
-        };
+        let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
+        self.end_attached_sessions();
+        saved
+    }
+
+    fn save_or_forget(&self, dir: &Path) -> io::Result<()> {
         let restore = &self.config().restore;
         if restore.enabled {
-            return self.save_session(dir, restore.contents);
+            let saving = Saving {
+                contents: restore.contents,
+                processes: self.keeps_programs() && !self.processes.end_on_quit,
+            };
+            return self.save(dir, saving);
         }
         match std::fs::remove_file(dir.join(STATE_FILE)) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
@@ -166,6 +196,14 @@ impl Workspace {
     /// `contents` each terminal's screen and scrollback. With no window open, the last
     /// window that the user closed is saved (see [`Workspace::close_window`]).
     pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
+        let saving = Saving {
+            contents,
+            ..Saving::default()
+        };
+        self.save(dir, saving)
+    }
+
+    fn save(&self, dir: &Path, saving: Saving) -> io::Result<()> {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
@@ -173,23 +211,23 @@ impl Workspace {
             .windows
             .iter()
             .filter(|window| self.is_saved(window))
-            .filter_map(|window| self.save_window(window, contents, &mut snapshots))
+            .filter_map(|window| self.save_window(window, saving, &mut snapshots))
             .collect();
         if windows.is_empty()
             && let Some(closed) = &self.closed_window
         {
             let mut window = closed.window.clone();
-            if contents {
+            if saving.contents {
                 snapshots.clone_from(&closed.snapshots);
             } else {
                 let pinned = window.pinned.as_mut().map(|pinned| {
-                    pinned.contents = None;
+                    pinned.pane.contents = None;
                     &mut pinned.nodes
                 });
                 let tabs = window.tabs.iter_mut().map(|tab| &mut tab.nodes);
                 for node in tabs.chain(pinned).flatten() {
-                    if let SavedNode::Pane { contents, .. } = node {
-                        *contents = None;
+                    if let SavedNode::Pane { pane, .. } = node {
+                        pane.contents = None;
                     }
                 }
             }
@@ -210,9 +248,20 @@ impl Workspace {
         remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
     }
 
+    /// A pane `[restore] skip` leaves out of the saved session: its foreground program is
+    /// one of the names.
+    pub(super) fn skipped_on_save(&self, pane: PaneId) -> bool {
+        let skip = &self.config.restore.skip;
+        !skip.is_empty()
+            && self
+                .session(pane)
+                .and_then(|session| session.foreground_process())
+                .is_some_and(|process| skip.iter().any(|name| program_matches(name, &process.name)))
+    }
+
     /// Whether `window` is saved with the session: not the hotkey window, and with a tab
     /// of its own (tmux's tabs are its own to bring back: attach again) or a pinned pane.
-    fn is_saved(&self, window: &Window) -> bool {
+    pub(super) fn is_saved(&self, window: &Window) -> bool {
         Some(window.id) != self.hotkey_window
             && (window.layout.pinned().is_some()
                 || window
@@ -238,10 +287,15 @@ impl Workspace {
             return;
         }
         let restore = &self.config.restore;
+        // Closing a window ends its programs: only the contents can come back.
+        let saving = Saving {
+            contents: restore.contents,
+            processes: false,
+        };
         let closed = (restore.enabled && self.platform != Platform::MacOs)
             .then(|| {
                 let mut snapshots = Vec::new();
-                let window = self.save_window(closing, restore.contents, &mut snapshots)?;
+                let window = self.save_window(closing, saving, &mut snapshots)?;
                 Some(ClosedWindow { window, snapshots })
             })
             .flatten();
@@ -278,19 +332,10 @@ impl Workspace {
     fn save_window(
         &self,
         window: &Window,
-        contents: bool,
+        saving: Saving,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> Option<SavedWindow> {
-        let skip = &self.config.restore.skip;
-        let keep = |pane| {
-            skip.is_empty()
-                || !self
-                    .session(pane)
-                    .and_then(|session| session.foreground_process())
-                    .is_some_and(|process| {
-                        skip.iter().any(|name| program_matches(name, &process.name))
-                    })
-        };
+        let keep = |pane| !self.skipped_on_save(pane);
         let active = window.layout.tabs().get(window.layout.active_index())?.id();
         let mut tabs = Vec::new();
         let mut active_tab = 0;
@@ -307,7 +352,7 @@ impl Workspace {
             };
             let mut nodes = Vec::new();
             save_tree(&root, &mut nodes, &mut |pane| {
-                self.save_pane(pane, tab.focused() == pane, contents, snapshots)
+                self.save_pane(pane, tab.focused() == pane, saving, snapshots)
             });
             tabs.push(SavedTab {
                 title: tab.title.clone(),
@@ -321,7 +366,7 @@ impl Workspace {
         {
             let mut nodes = Vec::new();
             let mut save_pane =
-                |pane| self.save_pane(pane, pin.selected == pane, contents, snapshots);
+                |pane| self.save_pane(pane, pin.selected == pane, saving, snapshots);
             if tabs.is_empty() {
                 // As when closing the last tab, the surviving pinned group becomes a tab.
                 save_tree(&root, &mut nodes, &mut save_pane);
@@ -331,20 +376,18 @@ impl Workspace {
                     nodes,
                 });
             } else {
-                let (cwd, profile, contents) = match &root {
-                    Node::Pane(pane) => self.save_pane_state(*pane, contents, snapshots),
+                let pane = match &root {
+                    Node::Pane(pane) => self.save_pane_state(*pane, saving, snapshots),
                     Node::Split { .. } => {
                         save_tree(&root, &mut nodes, &mut save_pane);
-                        (None, None, None)
+                        SavedPane::default()
                     }
                 };
                 pinned = Some(SavedPinned {
                     edge: pin.edge.name().to_owned(),
                     share: pin.share,
                     nodes,
-                    cwd,
-                    profile,
-                    contents,
+                    pane,
                 });
             }
         }
@@ -365,29 +408,36 @@ impl Workspace {
         &self,
         pane: PaneId,
         focused: bool,
-        contents: bool,
+        saving: Saving,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> SavedNode {
-        let (cwd, profile, contents) = self.save_pane_state(pane, contents, snapshots);
         SavedNode::Pane {
             focused,
-            cwd,
-            profile,
-            contents,
+            pane: self.save_pane_state(pane, saving, snapshots),
         }
     }
 
-    /// A pane's directory, profile and (with `contents`) the name of its snapshot, which is
-    /// added to `snapshots`.
+    /// A pane's directory and profile, with `saving.contents` the name of its snapshot,
+    /// which is added to `snapshots`, and with `saving.processes` the daemon session its
+    /// program is left running in from here on.
     fn save_pane_state(
         &self,
         pane: PaneId,
-        contents: bool,
+        saving: Saving,
         snapshots: &mut Vec<(String, Vec<u8>)>,
-    ) -> (Option<PathBuf>, Option<String>, Option<String>) {
+    ) -> SavedPane {
         let state = self.panes.get(&pane);
         let session = state.map(|p| &p.session);
-        let contents = contents
+        // Before the program is let go: its directory is asked of the terminal.
+        let cwd = session.and_then(|s| s.working_directory());
+        let process = saving
+            .processes
+            .then(|| session?.detach())
+            .flatten()
+            .map(|id| id.to_string());
+        // After it: with everything the program wrote up to there.
+        let contents = saving
+            .contents
             .then(|| session?.snapshot())
             .flatten()
             .map(|bytes| {
@@ -395,30 +445,45 @@ impl Workspace {
                 snapshots.push((name.clone(), bytes));
                 name
             });
-        (
-            session.and_then(|s| s.working_directory()),
-            state.and_then(|p| p.profile.clone()),
+        SavedPane {
+            cwd,
+            profile: state.and_then(|p| p.profile.clone()),
             contents,
-        )
+            process,
+        }
     }
 
-    /// Start a saved pane: its profile's shell in its directory, below its contents.
+    /// Bring a saved pane back: attached to its program when that was left running in the
+    /// daemon and still is, else its profile's shell in its directory, below its contents.
     fn restore_pane(
         &mut self,
         window: WindowId,
         size: GridSize,
         dir: &Path,
-        (cwd, profile, contents): (Option<PathBuf>, Option<String>, Option<String>),
+        saved: SavedPane,
     ) -> Result<PaneId> {
         let spawn = SpawnOptions {
-            cwd: cwd.filter(|cwd| cwd.is_dir()),
+            cwd: saved.cwd.filter(|cwd| cwd.is_dir()),
             command: None,
-            profile,
+            profile: saved.profile,
         };
-        let snapshot = contents
+        let session = saved.process.and_then(|id| id.parse().ok());
+        let waiting = session.and_then(|id| Some((id, self.claim_detached(id)?)));
+        if let Some((id, known_as)) = waiting {
+            let start = PaneStart::Attach(id, known_as);
+            match self.spawn_pane_with(window, size, None, &spawn, start) {
+                Ok(pane) => return Ok(pane),
+                Err(err) => log::warn!("session {id} could not be shown again: {err}"),
+            }
+        } else if let Some(id) = session {
+            log::info!("session {id} is gone: its pane starts a new shell");
+        }
+        let snapshot = saved
+            .contents
             .filter(|name| is_snapshot_name(name))
             .and_then(|name| std::fs::read(dir.join(name)).ok());
-        self.spawn_pane_with_contents(window, size, None, &spawn, snapshot.as_deref())
+        let start = PaneStart::below(snapshot.as_deref());
+        self.spawn_pane_with(window, size, None, &spawn, start)
     }
 
     /// Open the windows saved in `dir` and return them; none when nothing was saved or the
@@ -460,9 +525,7 @@ impl Workspace {
                 if nodes.is_empty() {
                     nodes.push(SavedNode::Pane {
                         focused: true,
-                        cwd: saved.cwd,
-                        profile: saved.profile,
-                        contents: saved.contents,
+                        pane: saved.pane,
                     });
                 }
                 let mut focused = None;
@@ -477,14 +540,9 @@ impl Workspace {
                 }
             }
             self.windows.push(Window {
-                tab_dragging: false,
-                id,
-                layout,
-                font_size: window.font_size,
-                focused: false,
                 frame: window.frame,
                 state: window.state,
-                broadcast: None,
+                ..Window::new(id, layout, window.font_size)
             });
             self.sync_broadcast(id);
             self.push(WorkspaceEvent::WindowOpened(id));
@@ -507,11 +565,9 @@ impl Workspace {
             None => None,
             Some(SavedNode::Pane {
                 focused: is_focused,
-                cwd,
-                profile,
-                contents,
+                pane,
             }) => {
-                let pane = self.restore_pane(window, size, dir, (cwd, profile, contents))?;
+                let pane = self.restore_pane(window, size, dir, pane)?;
                 if is_focused {
                     *focused = Some(pane);
                 }
@@ -679,9 +735,10 @@ mod tests {
                     edge: "down".into(),
                     share: 0.25,
                     nodes: Vec::new(),
-                    cwd: Some("/var".into()),
-                    profile: None,
-                    contents: None,
+                    pane: SavedPane {
+                        cwd: Some("/var".into()),
+                        ..SavedPane::default()
+                    },
                 }),
                 tabs: vec![SavedTab {
                     title: None,
@@ -693,15 +750,19 @@ mod tests {
                         },
                         SavedNode::Pane {
                             focused: true,
-                            cwd: Some("/tmp".into()),
-                            profile: None,
-                            contents: Some("pane-0.snapshot".into()),
+                            pane: SavedPane {
+                                cwd: Some("/tmp".into()),
+                                contents: Some("pane-0.snapshot".into()),
+                                process: Some("00c0ffee00c0ffee".into()),
+                                ..SavedPane::default()
+                            },
                         },
                         SavedNode::Pane {
                             focused: false,
-                            cwd: None,
-                            profile: Some("work".into()),
-                            contents: None,
+                            pane: SavedPane {
+                                profile: Some("work".into()),
+                                ..SavedPane::default()
+                            },
                         },
                     ],
                 }],
@@ -709,6 +770,9 @@ mod tests {
         };
         let text = toml::to_string(&saved).unwrap();
         assert!(text.contains("kind = \"split\""), "{text}");
+        // A pane's fields stay where they always were: beside its kind.
+        assert!(text.contains("cwd = \"/tmp\""), "{text}");
+        assert!(text.contains("process = \"00c0ffee00c0ffee\""), "{text}");
         assert_eq!(toml::from_str::<SavedSession>(&text).unwrap(), saved);
     }
 

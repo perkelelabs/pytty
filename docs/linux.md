@@ -451,6 +451,25 @@ of the core), also not on "Other" or in search.
   current scale (the renderer gets a new scale at once, not at the next frame) and rounds
   the padding to device pixels as the renderer does, so a new window holds exactly
   `window.columns` x `window.rows` at any scale (Mutter at 1, 1.25, 1.5, 1.75 and 2).
+  checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
+  clients no position); otherwise it opens a new window. Window size changes go to
+  `set_window_frame`; `shutdown` calls `save_on_quit()`.
+- **Programs outlive the app** (`[restore] processes`, default on; the model is in
+  [architecture](architecture.md#the-pty-daemon)): at startup the app enables the pty
+  daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
+  executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
+  `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
+  the next launch attaches to them. Closing the last window with its close button brings
+  the window back at the next launch as Quit does, but ends its programs, as closing any
+  window does; Quit (the app menu, the dock's Quit, a session end) keeps them. The quick
+  terminal is not saved, so quitting ends its programs (and asks first when one is busy). The
+  daemon's socket, lock and log are in the state
+  directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
+  `quit_and_end_programs` is in the command palette and can be bound. Without the daemon
+  binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
+  (`KUKKA_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
+  `keep-programs` step. In the Flatpak the daemon is the host agent's `--ptyd` mode on the
+  host (below, "The pty daemon and systemd").
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.
@@ -1287,10 +1306,63 @@ for the slice can limit all Kukka panes.
   group of the session helper, as before. A pane never fails because of the scope.
 - Without `loginctl enable-linger`, the user manager stops after the last session ends, and
   the scopes stop with it.
-- Native packages (deb, rpm) do not use the launcher.
+- Native packages (deb, rpm) use the launcher only through the pty daemon (next section).
 
 The tests are in `crates/kukka-host-agent/tests/`: one without a user manager (the
 fallback), and one with a user manager (the scope), which skips itself in Docker.
+
+### The pty daemon and systemd
+
+With `[restore] processes` the programs of the panes belong to the pty daemon
+([architecture](architecture.md#the-pty-daemon)), in the native packages and in the
+Flatpak. Where they live decides what a quit, a crash and a logout do to them:
+
+| | Native (deb, rpm, build tree) | Flatpak |
+|---|---|---|
+| The daemon is | `/usr/libexec/kukka-ptyd` | `<app-path>/libexec/kukka-host-agent --ptyd`, on the host |
+| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus` |
+| Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...dev.kukka.Kukka@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
+| Socket | `~/.local/state/kukka/ptyd-v1.sock` | `~/.var/app/dev.kukka.Kukka/.local/state/kukka/ptyd-v1.sock` (the same path in the sandbox) |
+
+Both starting places are wrong for something that must outlive the app: systemd kills what
+is left in a service's control group when the service stops (a D-Bus activated kukka is
+one, and so is the session helper, which is `PartOf=graphical-session.target` and stops at
+logout). So on a systemd host (`/run/systemd/system` exists):
+
+- **The daemon** asks the user manager for a transient scope holding itself
+  (`kukka-spawn-<uuid>.scope`, description "Kukka terminal: kukka-ptyd", in
+  `app-dev.kukka.Kukka.slice`) before it listens, and waits at most 500 ms for it.
+- **Each program** starts through the daemon's `--scope-exec` launcher (the same code as
+  the host agent's, `kukka-pty`'s `scope` module), which gets a `kukka-spawn-<uuid>.scope`
+  of its own in the same slice and then execs the program. One scope per pane also means
+  `systemd-oomd` ends one pane, not all of them, and one drop-in for the slice limits them
+  all.
+- The scopes have no `PartOf=`. If the user manager does not answer, the daemon or the
+  program stays in the control group it started in; nothing fails because of a scope.
+
+What then happens to a pane's program:
+
+| Event | The program |
+|---|---|
+| Quit (`quit`) | keeps running in its scope; the next launch attaches to it |
+| `quit_and_end_programs`, closing its pane | is hung up |
+| The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
+| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same |
+| Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
+| Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
+
+This was decided deliberately: a program in the daemon follows the rule the Flatpak's pane
+scopes already set for a detached tmux server (it survives the logout when linger is on),
+and it now applies to the pane's shell too, which is the point of `processes`. The native
+packages get the same protection as the Flatpak. A daemon without linger does not survive
+the user manager; kukka does not turn linger on for the user.
+
+Tested: the launcher's argument form (`kukka-pty`), the launcher itself without a user
+manager and, where one answers, the scope it lands in
+(`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
+daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
+`docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
+first one's shell. Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
@@ -1466,6 +1538,8 @@ scripts/linux.sh screenshot busy-quit        # quit with two programs -> one con
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
+                                             # on; "processes-relaunch-check <what>: ok|FAIL"
 scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
                                              # full-screen program (no times); prints
                                              # "timestamps-check <name>: ok|FAIL"
@@ -1596,7 +1670,9 @@ focused pane's texture as PNG), `expect-windows <n>`,
 `close-window` (the close button; saves the final screenshot first), `close-all` (every
 window asked to close at once, as the GNOME dock's "Quit" does), `window-state
 maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
-`check-size` / `check-grid` (print `<name>-check <what>: ok|FAIL`), `shot <name>`. A
+`check-size` / `check-grid` (print `<name>-check <what>: ok|FAIL`), `shot <name>`,
+`keep-programs` (quitting leaves the programs running in the pty daemon; without it a
+scripted run ends them). A
 `<name>.steps2` file runs a second launch in the same container (session restore); its line
 `# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
 `<name>-relaunch2`... Screenshots wait until no pane has a
@@ -1657,3 +1733,12 @@ tab, and a window resize with reflow.
   reads the login shell from `/etc/passwd` only, so a user from LDAP, SSSD or
   systemd-homed gets `/bin/sh` (ADR 0018). Set `terminal.command` to use another shell.
   Not tested.
+- The pty daemon's systemd scopes and its Flatpak path (`flatpak-spawn --host` to the
+  agent's `--ptyd` mode, the socket under `~/.var/app`) have not been run on a real
+  systemd host with a logout; the container has no user manager. See "The pty daemon and
+  systemd" for what is tested.
+- Of the native build, the GUI run that shows programs outliving the app
+  (`scripts/linux.sh screenshot processes`) prints its checks but does not fail on them,
+  as the other presets; the daemon and the core's use of it are asserted by `cargo test`
+  (`crates/kukka-ptyd/tests`). The Flatpak install test (`docker/flatpak-test.sh`) fails
+  when the program of the first launch does not answer in the second.

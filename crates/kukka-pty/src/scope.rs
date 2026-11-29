@@ -1,5 +1,6 @@
 //! `kukka-host-agent --scope-exec PROGRAM ARGV0 [ARG...]`: the launcher that puts a pane
-//! program in its own transient systemd scope.
+//! program in its own transient systemd scope. `kukka-ptyd` has the same mode, and enters
+//! a scope of its own the same way ([`enter_scope`]).
 //!
 //! In the Flatpak, every program that the agent starts is in the control group of
 //! `flatpak-session-helper.service`, which systemd stops at logout, with all its
@@ -93,7 +94,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 
 /// Moves this process into a new scope, waiting at most [`WAIT`]. On any failure the
 /// process stays where it is.
-fn enter_scope(program: &Path) {
+pub fn enter_scope(program: &Path) {
     let Ok(uuid) = std::fs::read_to_string("/proc/sys/kernel/random/uuid") else {
         return;
     };

@@ -30,6 +30,12 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   saving: a surviving split expands into the empty space, empty tabs and windows
   disappear, and a pinned group left alone in a window becomes a regular tab. If the
   active tab is omitted, the next surviving tab in manual order is selected, or the last one
+- Programs outlive the app (`restore.processes`, on by default; macOS and Linux): quitting,
+  a crash or an update leaves the programs in the panes running in a small daemon
+  (`kukka-ptyd`), and the next launch shows them again with their screens, without tmux.
+  Closing a pane, tab or window ends its programs as always; `quit_and_end_programs` quits
+  and ends them all. On Linux, also in the Flatpak, the daemon and each program run in
+  systemd scopes of their own. Windows ends programs with the app.
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating
