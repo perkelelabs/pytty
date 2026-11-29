@@ -18,11 +18,19 @@ const PTYD: &str = env!("CARGO_BIN_EXE_kukka-ptyd");
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 fn wait_until(what: &str, done: impl Fn() -> bool) {
+    assert!(eventually(done), "{what}");
+}
+
+/// Whether `done` holds within [`TIMEOUT`].
+fn eventually(done: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + TIMEOUT;
     while !done() {
-        assert!(Instant::now() < deadline, "{what}");
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
+    true
 }
 
 fn alive(pid: u32) -> bool {
@@ -225,7 +233,11 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     assert!(alive(shell));
     let mut ws = launch(&state, |config| config.restore.processes = false);
     let windows = ws.restore_on_launch().unwrap();
-    wait_until("a program ran on with programs not kept", || !alive(shell));
+    if !eventually(|| !alive(shell)) {
+        let daemon = kukka_pty::Daemon::connect_running(&state);
+        let sessions = daemon.as_ref().map(|d| d.as_ref().map(|d| d.sessions()));
+        panic!("a program ran on with programs not kept: the daemon has {sessions:?}");
+    }
     // Its pane is restored with a new shell, which is the app's own child again.
     let pane = ws.focused_pane(windows[0]).unwrap();
     assert!(ws.session(pane).unwrap().daemon_session().is_none());

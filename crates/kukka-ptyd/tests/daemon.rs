@@ -340,8 +340,11 @@ fn detached_output_is_bounded_and_never_blocks_the_program() {
     assert!(attached.truncated);
     let mut output = Output::of(attached.pty.reader);
     let text = output.wait_for("the-end");
-    assert!(text.len() <= 4 << 20, "{} bytes kept", text.len());
-    assert!(text.len() > 3 << 20, "only {} bytes kept", text.len());
+    // What the daemon kept ends with the line; the shell's next prompt may come after it,
+    // in the same read.
+    let kept = text.find("the-end").unwrap() + "the-end".len();
+    assert!(kept <= 4 << 20, "{kept} bytes kept");
+    assert!(kept > 3 << 20, "only {kept} bytes kept");
     daemon.end_sessions().unwrap();
 }
 

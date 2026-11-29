@@ -493,12 +493,15 @@ config. The Swift side mirrors it and does platform work only:
   path it was given, which the new bundle has too. The daemon's socket, lock and log
   (`ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`) are in the state directory. At logout
   launchd ends the daemon with the session; panes then come back with new shells.
-  **TCC attribution has not been verified**: a program started by the app inherits the
-  app as the process responsible for its privacy requests, and the daemon and its programs
-  are started that way, but what the system attributes them to once that app has quit (the
-  usual state after a restart of the app) was not tested. If prompts then name
-  `kukka-ptyd` or are denied, the daemon needs the app's usage strings or a different
-  launch (see the open questions in the change that added it).
+  **Privacy prompts (TCC)**: the system holds a process responsible for the privacy requests
+  of the processes it starts. In the VM (2026-11-29, the app launched through
+  LaunchServices) `sudo launchctl procinfo` gives `responsible path =
+  .../Kukka.app/Contents/MacOS/Kukka` for the daemon, for a shell it started for the first
+  app, for that shell after the app quit and started again, and for a shell it started for
+  the second app. A prompt itself was not observed: no TCC request showed in the log of the
+  VM, so which name a prompt shows and whether the grant of Kukka applies are unverified.
+  If prompts name `kukka-ptyd` or are denied, the daemon needs the app's usage strings or a
+  different launch.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
   right after the core is created, so every session gets `KUKKA_SOCKET`; requests run in the
   event poll. `kukka toggle-hotkey-window` and `kukka notify` arrive as

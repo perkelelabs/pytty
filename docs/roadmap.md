@@ -25,5 +25,5 @@ Each milestone ends with every platform building and the verification in
 ## M4: P2 and polish
 - Programs outlive the app (`restore.processes`, the pty daemon `kukka-ptyd`): done on
   macOS and Linux, the Flatpak included. Known gaps: Windows (ConPTY; programs end with
-  the app), and on macOS the attribution of privacy prompts
-  (TCC) for programs in the daemon after the app that started it has quit is unverified
+  the app), and on macOS a privacy prompt (TCC) of a program in the daemon was not observed
+  (the responsible process is Kukka, see docs/macos.md)
