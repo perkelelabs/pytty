@@ -17,8 +17,8 @@ done
 desktop-file-validate "$data/dev.kukka.Kukka.desktop"
 appstreamcli validate --no-net --explain "$data/dev.kukka.Kukka.metainfo.xml"
 
-cargo build --release -p kukka-linux
-strip -s "$CARGO_TARGET_DIR/release/kukka-linux"
+cargo build --release -p kukka-linux -p kukka-ptyd
+strip -s "$CARGO_TARGET_DIR/release/kukka-linux" "$CARGO_TARGET_DIR/release/kukka-ptyd"
 
 case "$kind" in
     rpm) cargo generate-rpm -p apps/linux -o "$out/" ;;

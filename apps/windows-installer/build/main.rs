@@ -27,7 +27,12 @@ use std::{env, fs};
 const ICON_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
 fn main() {
-    for path in ["build", "resources", "src/payload/format.rs", "src/payload/pack.rs"] {
+    for path in [
+        "build",
+        "resources",
+        "src/payload/format.rs",
+        "src/payload/pack.rs",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-changed=../windows/build/icon.rs");
@@ -69,7 +74,10 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
     let entries = fs::read_dir(dir).unwrap_or_else(|err| panic!("{}: {err}", dir.display()));
     for entry in entries {
         let entry = entry.expect("read stage entry");
-        let name = entry.file_name().into_string().expect("stage file names are UTF-8");
+        let name = entry
+            .file_name()
+            .into_string()
+            .expect("stage file names are UTF-8");
         let path = format!("{prefix}{name}");
         if entry.file_type().expect("stage entry type").is_dir() {
             collect(&entry.path(), &format!("{path}/"), files);

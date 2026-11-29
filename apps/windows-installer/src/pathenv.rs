@@ -80,7 +80,10 @@ mod tests {
     #[test]
     fn appends_at_the_end() {
         assert_eq!(add("").as_deref(), Some(BIN));
-        assert_eq!(add(r"C:\a;%USERPROFILE%\b").unwrap(), format!(r"C:\a;%USERPROFILE%\b;{BIN}"));
+        assert_eq!(
+            add(r"C:\a;%USERPROFILE%\b").unwrap(),
+            format!(r"C:\a;%USERPROFILE%\b;{BIN}")
+        );
         assert_eq!(add(r"C:\a;").unwrap(), format!(r"C:\a;{BIN}"));
     }
 
@@ -101,8 +104,14 @@ mod tests {
     fn removes_only_kukka() {
         assert_eq!(remove(&format!(r"C:\a;{BIN};C:\b")).unwrap(), r"C:\a;C:\b");
         assert_eq!(remove(BIN).unwrap(), "");
-        assert_eq!(remove(&format!(r"C:\a;;{BIN}\;%USERPROFILE%\x;")).unwrap(), r"C:\a;;%USERPROFILE%\x;");
-        assert_eq!(remove(r"C:\a;%LOCALAPPDATA%\Programs\kukka\bin").unwrap(), r"C:\a");
+        assert_eq!(
+            remove(&format!(r"C:\a;;{BIN}\;%USERPROFILE%\x;")).unwrap(),
+            r"C:\a;;%USERPROFILE%\x;"
+        );
+        assert_eq!(
+            remove(r"C:\a;%LOCALAPPDATA%\Programs\kukka\bin").unwrap(),
+            r"C:\a"
+        );
         assert_eq!(remove(r"C:\a;C:\kukka\bin"), None);
         assert_eq!(remove(""), None);
         // Every copy goes (a second install over a hand-added entry).
@@ -111,7 +120,12 @@ mod tests {
 
     #[test]
     fn add_then_remove_restores_the_text() {
-        for original in ["", r"C:\a", r"C:\a;;%USERPROFILE%\b", r"%USERPROFILE%\x;C:\y"] {
+        for original in [
+            "",
+            r"C:\a",
+            r"C:\a;;%USERPROFILE%\b",
+            r"%USERPROFILE%\x;C:\y",
+        ] {
             let added = add(original).unwrap();
             assert_eq!(remove(&added).unwrap(), original, "{original:?}");
         }
@@ -121,8 +135,14 @@ mod tests {
     fn moving_the_install_replaces_its_entry() {
         let old = r"C:\old\kukka\bin";
         let path = format!(r"C:\a;{old};C:\b");
-        assert_eq!(with_entry(&path, BIN, &[old], &expand).unwrap(), format!(r"C:\a;C:\b;{BIN}"));
+        assert_eq!(
+            with_entry(&path, BIN, &[old], &expand).unwrap(),
+            format!(r"C:\a;C:\b;{BIN}")
+        );
         // Upgrading in place: the stale folder is the new one, so nothing changes.
-        assert_eq!(with_entry(&format!(r"C:\a;{BIN}"), BIN, &[BIN], &expand), None);
+        assert_eq!(
+            with_entry(&format!(r"C:\a;{BIN}"), BIN, &[BIN], &expand),
+            None
+        );
     }
 }

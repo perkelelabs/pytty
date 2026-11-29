@@ -19,22 +19,47 @@ thread_local! {
 }
 
 pub fn present(win: &KukkaWindow) {
-    let entry = gtk::SearchEntry::builder().placeholder_text("Find in all panes").hexpand(true).build();
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-    let status = gtk::Label::builder().css_classes(["dim-label"]).wrap(true).build();
-    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    let entry = gtk::SearchEntry::builder()
+        .placeholder_text("Find in all panes")
+        .hexpand(true)
+        .build();
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    let status = gtk::Label::builder()
+        .css_classes(["dim-label"])
+        .wrap(true)
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .build();
     content.append(&status);
     content.append(&list);
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&adw::Clamp::builder().maximum_size(560).margin_top(6).margin_bottom(12).margin_start(12).margin_end(12).child(&content).build())
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(560)
+                .margin_top(6)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .child(&content)
+                .build(),
+        )
         .build();
     let dialog = super::palette::search_dialog("Find in All Panes", &entry, &scrolled);
     OPEN.with(|open| open.replace(Some((list.downgrade(), status.downgrade()))));
 
     entry.connect_search_changed(|entry| {
-        let query = SearchQuery { pattern: entry.text().into(), regex: false, case: SearchCase::Smart };
+        let query = SearchQuery {
+            pattern: entry.text().into(),
+            regex: false,
+            case: SearchCase::Smart,
+        };
         match with_ws(|ws| ws.search_all(&query)) {
             Ok(results) => show(&results, &query.pattern),
             Err(err) => set_status(&err.to_string()),
@@ -67,14 +92,21 @@ pub fn refresh() {
 
 fn set_status(text: &str) {
     OPEN.with(|open| {
-        if let Some(label) = open.borrow().as_ref().and_then(|(_, label)| label.upgrade()) {
+        if let Some(label) = open
+            .borrow()
+            .as_ref()
+            .and_then(|(_, label)| label.upgrade())
+        {
             label.set_label(text);
         }
     });
 }
 
 fn show(results: &[PaneMatches], pattern: &str) {
-    let Some(list) = OPEN.with(|open| open.borrow().as_ref().and_then(|(list, _)| list.upgrade())) else { return };
+    let Some(list) = OPEN.with(|open| open.borrow().as_ref().and_then(|(list, _)| list.upgrade()))
+    else {
+        return;
+    };
     list.remove_all();
     let with_matches: Vec<&PaneMatches> = results.iter().filter(|r| r.match_count > 0).collect();
     let total: usize = with_matches.iter().map(|r| r.match_count).sum();
@@ -83,27 +115,39 @@ fn show(results: &[PaneMatches], pattern: &str) {
         (0, _) if pattern.is_empty() && results.is_empty() => String::new(),
         (0, true) => "Searching\u{2026}".to_owned(),
         (0, false) => "No matches".to_owned(),
-        (n, _) => format!("{n} matches in {} panes{}", with_matches.len(), if searching { ", searching\u{2026}" } else { "" }),
+        (n, _) => format!(
+            "{n} matches in {} panes{}",
+            with_matches.len(),
+            if searching { ", searching\u{2026}" } else { "" }
+        ),
     });
     for result in with_matches {
         let title = with_ws(|ws| ws.pane_title(result.pane));
-        let subtitle = result.first_match_preview.as_ref().map_or_else(String::new, |p| {
-            let (before, rest) = p.text.split_at(p.range.start.min(p.text.len()));
-            let (hit, after) = rest.split_at((p.range.end - p.range.start).min(rest.len()));
-            format!(
-                "{}<b>{}</b>{}",
-                glib::markup_escape_text(before),
-                glib::markup_escape_text(hit),
-                glib::markup_escape_text(after)
-            )
-        });
+        let subtitle = result
+            .first_match_preview
+            .as_ref()
+            .map_or_else(String::new, |p| {
+                let (before, rest) = p.text.split_at(p.range.start.min(p.text.len()));
+                let (hit, after) = rest.split_at((p.range.end - p.range.start).min(rest.len()));
+                format!(
+                    "{}<b>{}</b>{}",
+                    glib::markup_escape_text(before),
+                    glib::markup_escape_text(hit),
+                    glib::markup_escape_text(after)
+                )
+            });
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&title))
             .subtitle(subtitle)
             .activatable(true)
             .name(result.pane.get().to_string())
             .build();
-        row.add_suffix(&gtk::Label::builder().label(result.match_count.to_string()).css_classes(["dim-label", "numeric"]).build());
+        row.add_suffix(
+            &gtk::Label::builder()
+                .label(result.match_count.to_string())
+                .css_classes(["dim-label", "numeric"])
+                .build(),
+        );
         list.append(&row);
     }
 }

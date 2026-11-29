@@ -20,7 +20,9 @@ pub fn foreign<'a, 'b>(
 /// A Windows path compared the way Windows compares them: case-insensitive, either slash,
 /// no trailing separator.
 fn norm(path: &str) -> String {
-    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    path.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 /// Whether two Windows paths name the same file or folder.
@@ -44,10 +46,22 @@ mod tests {
     #[test]
     fn inside_means_below_the_folder() {
         let dir = r"C:\Users\u\AppData\Local\Programs\kukka";
-        assert!(is_inside(dir, r"C:\Users\u\AppData\Local\Programs\kukka\kukka.exe"));
-        assert!(is_inside(&format!(r"{dir}\"), r"c:\users\U\appdata\local\programs\KUKKA\bin\kukka.exe"));
-        assert!(is_inside(dir, "C:/Users/u/AppData/Local/Programs/kukka/OpenConsole.exe"));
-        assert!(!is_inside(dir, r"C:\Users\u\AppData\Local\Programs\kukka2\kukka.exe"));
+        assert!(is_inside(
+            dir,
+            r"C:\Users\u\AppData\Local\Programs\kukka\kukka.exe"
+        ));
+        assert!(is_inside(
+            &format!(r"{dir}\"),
+            r"c:\users\U\appdata\local\programs\KUKKA\bin\kukka.exe"
+        ));
+        assert!(is_inside(
+            dir,
+            "C:/Users/u/AppData/Local/Programs/kukka/OpenConsole.exe"
+        ));
+        assert!(!is_inside(
+            dir,
+            r"C:\Users\u\AppData\Local\Programs\kukka2\kukka.exe"
+        ));
         assert!(!is_inside(dir, r"C:\Users\u\AppData\Local\Programs\kukka"));
         assert!(!is_inside(dir, r"C:\Windows\System32\cmd.exe"));
         assert!(!is_inside("", r"C:\x"));
@@ -57,11 +71,19 @@ mod tests {
 
     #[test]
     fn keeps_what_setup_did_not_install() {
-        let found: Vec<String> = ["kukka.exe", "BIN/Kukka.exe", "notes.txt", "bin/extra.cmd", "old.dll"]
-            .map(String::from)
-            .to_vec();
+        let found: Vec<String> = [
+            "kukka.exe",
+            "BIN/Kukka.exe",
+            "notes.txt",
+            "bin/extra.cmd",
+            "old.dll",
+        ]
+        .map(String::from)
+        .to_vec();
         // `old.dll` came with the previous version (its recorded list), so it is ours too.
-        let ours = ["kukka.exe", "bin/kukka.exe"].into_iter().chain(["old.dll"]);
+        let ours = ["kukka.exe", "bin/kukka.exe"]
+            .into_iter()
+            .chain(["old.dll"]);
         assert_eq!(foreign(&found, ours), ["notes.txt", "bin/extra.cmd"]);
     }
 }

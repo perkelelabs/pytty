@@ -83,9 +83,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// and then sends QUIT (Dock menu, logout and the menu all end up here).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !windows.quitting, let pane = windows.anyPane else { return .terminateNow }
-        core.perform("quit", pane: pane)
+        core.perform(endProgramsOnQuit ? "quit_and_end_programs" : "quit", pane: pane)
+        endProgramsOnQuit = false
         return .terminateCancel
     }
+
+    /// The next quit ends the programs in the panes even with `[restore] processes`
+    /// (Quit and End Programs without a terminal in the responder chain; automation's `quit`).
+    var endProgramsOnQuit = false
 
     func applicationWillTerminate(_ notification: Notification) {
         core.saveOnQuit()
@@ -181,6 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
         case "import_settings": iTerm2Import.show()
         case "quit": NSApp.terminate(nil)
+        case "quit_and_end_programs":
+            endProgramsOnQuit = true
+            NSApp.terminate(nil)
         default: break
         }
     }
@@ -303,7 +311,7 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(performCoreAction(_:)):
             let id = item.representedObject as? String ?? ""
             if id == "import_settings" { return Core.iTerm2Available }
-            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit"].contains(id)
+            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit", "quit_and_end_programs"].contains(id)
         default:
             return true
         }

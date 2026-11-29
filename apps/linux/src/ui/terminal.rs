@@ -14,8 +14,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use kukka_core::{
-    ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseOutcome,
-    MouseShape, PaneId, Session,
+    ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent,
+    MouseOutcome, MouseShape, PaneId, Session,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -176,7 +176,15 @@ mod imp {
                 None => snapshot.append_color(&background, &bounds),
             }
             if !self.active.get() && self.dim.get() > 0.0 {
-                snapshot.append_color(&gdk::RGBA::new(background.red(), background.green(), background.blue(), self.dim.get()), &bounds);
+                snapshot.append_color(
+                    &gdk::RGBA::new(
+                        background.red(),
+                        background.green(),
+                        background.blue(),
+                        self.dim.get(),
+                    ),
+                    &bounds,
+                );
             }
         }
     }
@@ -185,10 +193,16 @@ mod imp {
     impl AccessibleTextImpl for TerminalWidget {
         fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
             let text = self.a11y_text.borrow();
-            Some(glib::Bytes::from(a11y_text::slice(&text, start, end).as_bytes()))
+            Some(glib::Bytes::from(
+                a11y_text::slice(&text, start, end).as_bytes(),
+            ))
         }
 
-        fn contents_at(&self, offset: u32, granularity: gtk::AccessibleTextGranularity) -> Option<(u32, u32, glib::Bytes)> {
+        fn contents_at(
+            &self,
+            offset: u32,
+            granularity: gtk::AccessibleTextGranularity,
+        ) -> Option<(u32, u32, glib::Bytes)> {
             let granularity = match granularity {
                 gtk::AccessibleTextGranularity::Character => Granularity::Character,
                 gtk::AccessibleTextGranularity::Word => Granularity::Word,
@@ -196,7 +210,11 @@ mod imp {
             };
             let text = self.a11y_text.borrow();
             let (start, end) = a11y_text::boundaries(&text, offset, granularity);
-            Some((start, end, glib::Bytes::from(a11y_text::slice(&text, start, end).as_bytes())))
+            Some((
+                start,
+                end,
+                glib::Bytes::from(a11y_text::slice(&text, start, end).as_bytes()),
+            ))
         }
 
         fn caret_position(&self) -> u32 {
@@ -206,12 +224,17 @@ mod imp {
         fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
             self.a11y_selection
                 .get()
-                .map(|(start, end)| gtk::AccessibleTextRange::new(start as usize, (end - start) as usize))
+                .map(|(start, end)| {
+                    gtk::AccessibleTextRange::new(start as usize, (end - start) as usize)
+                })
                 .into_iter()
                 .collect()
         }
 
-        fn attributes(&self, _offset: u32) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
+        fn attributes(
+            &self,
+            _offset: u32,
+        ) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
             Vec::new()
         }
 
@@ -236,7 +259,12 @@ glib::wrapper! {
 }
 
 fn rgba(c: kukka_core::frame_types::Rgb, alpha: f32) -> gdk::RGBA {
-    gdk::RGBA::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, alpha)
+    gdk::RGBA::new(
+        f32::from(c.r) / 255.0,
+        f32::from(c.g) / 255.0,
+        f32::from(c.b) / 255.0,
+        alpha,
+    )
 }
 
 /// GTK cursor name for the pointer shape the core asks for.
@@ -302,7 +330,8 @@ impl TerminalWidget {
             term.imp().tick.borrow_mut().take();
             // A panic must not unwind into GTK (that aborts the whole app): contain it to
             // this pane. The default hook has already printed the message.
-            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.render_frame()));
+            let rendered =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.render_frame()));
             if rendered.is_err() {
                 term.recover_renderer();
             }
@@ -331,7 +360,9 @@ impl TerminalWidget {
 
     /// Text currently on screen, rows joined with newlines (accessibility, tests).
     pub fn screen_text(&self) -> String {
-        self.session().map(|s| s.accessibility_text().text).unwrap_or_default()
+        self.session()
+            .map(|s| s.accessibility_text().text)
+            .unwrap_or_default()
     }
 
     /// Tells assistive technologies what changed on screen, at most every
@@ -353,7 +384,9 @@ impl TerminalWidget {
     fn update_a11y(&self) {
         let imp = self.imp();
         imp.a11y_scheduled.set(false);
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let a11y = session.accessibility_text();
         let (text, caret) = (a11y.text, a11y.cursor.map(|c| c as u32));
         let selection = a11y.selection.map(|r| (r.start as u32, r.end as u32));
@@ -431,13 +464,18 @@ impl TerminalWidget {
     /// modifier were `held`.
     pub fn hover_cell(&self, col: u16, row: u16, held: bool) {
         let ((cw, ch), padding) = (self.cell_size_logical(), self.padding_logical());
-        self.imp().pointer.set((padding + (f64::from(col) + 0.5) * cw, padding + (f64::from(row) + 0.5) * ch));
+        self.imp().pointer.set((
+            padding + (f64::from(col) + 0.5) * cw,
+            padding + (f64::from(row) + 0.5) * ch,
+        ));
         self.update_hover(held);
     }
 
     /// Ctrl-click on a cell: opens the link there. Returns whether there was one.
     pub fn click_link(&self, col: u16, row: u16) -> bool {
-        let Some(pane) = self.pane() else { return false };
+        let Some(pane) = self.pane() else {
+            return false;
+        };
         with_ws(|ws| ws.open_link(pane, Some(kukka_core::CellPoint { col, row })))
     }
 
@@ -446,10 +484,23 @@ impl TerminalWidget {
         (self.cell_size_logical(), self.padding_logical())
     }
 
-    pub fn send_mouse(&self, action: MouseAction, button: Option<MouseButton>, x: f64, y: f64, state: gdk::ModifierType) -> Option<MouseOutcome> {
+    pub fn send_mouse(
+        &self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        x: f64,
+        y: f64,
+        state: gdk::ModifierType,
+    ) -> Option<MouseOutcome> {
         let pane = self.pane()?;
         let scale = self.imp().scale.get();
-        let event = MouseEvent { action, button, mods: keys::mods(state), x: (x * scale) as f32, y: (y * scale) as f32 };
+        let event = MouseEvent {
+            action,
+            button,
+            mods: keys::mods(state),
+            x: (x * scale) as f32,
+            y: (y * scale) as f32,
+        };
         match with_ws(|ws| ws.mouse(pane, &event)) {
             Ok(outcome) => Some(outcome),
             Err(err) => {
@@ -475,7 +526,11 @@ impl TerminalWidget {
     fn cell_size_logical(&self) -> (f64, f64) {
         let imp = self.imp();
         let scale = imp.scale.get();
-        let (cw, ch) = imp.renderer.borrow().as_ref().map_or((8, 16), PaneRenderer::cell_size);
+        let (cw, ch) = imp
+            .renderer
+            .borrow()
+            .as_ref()
+            .map_or((8, 16), PaneRenderer::cell_size);
         (f64::from(cw) / scale, f64::from(ch) / scale)
     }
 
@@ -487,7 +542,10 @@ impl TerminalWidget {
         imp.renderer_failures.set(failures);
         imp.renderer.replace(None);
         if failures > MAX_RENDERER_FAILURES {
-            glib::g_critical!("kukka", "pane renderer failed {failures} times; this pane stops drawing");
+            glib::g_critical!(
+                "kukka",
+                "pane renderer failed {failures} times; this pane stops drawing"
+            );
             return;
         }
         glib::g_critical!("kukka", "pane renderer failed; starting a new one");
@@ -500,7 +558,15 @@ impl TerminalWidget {
         let font = self.font_config();
         match PaneRenderer::new((1, 1), self.imp().scale.get() as f32, font) {
             Ok(renderer) => {
-                glib::g_debug!("kukka", "pane renderer: {}", if renderer.is_dmabuf() { "dmabuf" } else { "offscreen" });
+                glib::g_debug!(
+                    "kukka",
+                    "pane renderer: {}",
+                    if renderer.is_dmabuf() {
+                        "dmabuf"
+                    } else {
+                        "offscreen"
+                    }
+                );
                 self.imp().renderer.replace(Some(renderer));
             }
             Err(err) => glib::g_critical!("kukka", "cannot create a renderer: {err}"),
@@ -510,7 +576,10 @@ impl TerminalWidget {
     /// Recomputes the device-pixel size from the allocation and the surface scale.
     fn update_size(&self) {
         let imp = self.imp();
-        let scale = self.native().and_then(|n| n.surface()).map_or(f64::from(self.scale_factor()), |s| s.scale());
+        let scale = self
+            .native()
+            .and_then(|n| n.surface())
+            .map_or(f64::from(self.scale_factor()), |s| s.scale());
         let px = |v: i32| (f64::from(v) * scale).round().max(1.0) as u32;
         let size = (px(self.width()), px(self.height()));
         if size != imp.size_px.get() || scale != imp.scale.get() {
@@ -523,7 +592,9 @@ impl TerminalWidget {
 
     /// The frame tick: render, then let the rest of the UI catch up with what changed.
     fn render_frame(&self) {
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let start = std::time::Instant::now();
         let changed = self.render(&session);
         if changed {
@@ -549,7 +620,9 @@ impl TerminalWidget {
             return false;
         }
         let mut renderer = imp.renderer.borrow_mut();
-        let Some(renderer) = renderer.as_mut() else { return false };
+        let Some(renderer) = renderer.as_mut() else {
+            return false;
+        };
         let scale = imp.scale.get() as f32;
         if imp.needs_resize.take() {
             let padding = self.padding_logical() as f32;
@@ -559,7 +632,14 @@ impl TerminalWidget {
             let (cols, rows) = renderer.grid_size_for((width, height));
             let (cell_width, cell_height) = renderer.cell_size();
             let pad = (padding * scale).round() as u32;
-            let grid = GridSize { cols, rows, cell_width, cell_height, padding_x: pad, padding_y: pad };
+            let grid = GridSize {
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+                padding_x: pad,
+                padding_y: pad,
+            };
             if let Err(err) = session.resize(grid) {
                 glib::g_warning!("kukka", "resize: {err}");
             }
@@ -623,7 +703,11 @@ impl TerminalWidget {
     }
 
     fn im(&self) -> gtk::IMMulticontext {
-        self.imp().im.borrow().clone().expect("set up in constructed")
+        self.imp()
+            .im
+            .borrow()
+            .clone()
+            .expect("set up in constructed")
     }
 
     fn setup_input_method(&self) {
@@ -662,8 +746,18 @@ impl TerminalWidget {
         self.imp().im.replace(Some(im));
     }
 
-    fn on_key(&self, controller: &gtk::EventControllerKey, keyval: gdk::Key, pressed: bool) -> glib::Propagation {
-        let (Some(pane), Some(event)) = (self.pane(), controller.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok())) else {
+    fn on_key(
+        &self,
+        controller: &gtk::EventControllerKey,
+        keyval: gdk::Key,
+        pressed: bool,
+    ) -> glib::Propagation {
+        let (Some(pane), Some(event)) = (
+            self.pane(),
+            controller
+                .current_event()
+                .and_then(|e| e.downcast::<gdk::KeyEvent>().ok()),
+        ) else {
             return glib::Propagation::Proceed;
         };
         let imp = self.imp();
@@ -725,14 +819,19 @@ impl TerminalWidget {
         let (x, y) = event.position()?;
         let native = self.native()?;
         let (sx, sy) = native.surface_transform();
-        let point = native.compute_point(self, &graphene::Point::new((x - sx) as f32, (y - sy) as f32))?;
+        let point = native.compute_point(
+            self,
+            &graphene::Point::new((x - sx) as f32, (y - sy) as f32),
+        )?;
         Some((f64::from(point.x()), f64::from(point.y())))
     }
 
     /// Underlines the link under the pointer while the link modifier (Ctrl) is held, and
     /// shows the pointer shape the core asks for (a hand over links, else OSC 22).
     fn update_hover(&self, held: bool) {
-        let (Some(pane), Some(session)) = (self.pane(), self.session()) else { return };
+        let (Some(pane), Some(session)) = (self.pane(), self.session()) else {
+            return;
+        };
         let (x, y) = self.imp().pointer.get();
         let scale = self.imp().scale.get();
         let cell = held.then(|| session.cell_at((x * scale) as f32, (y * scale) as f32));
@@ -754,7 +853,11 @@ impl TerminalWidget {
 
     fn on_pointer(&self, event: &gdk::Event) -> glib::Propagation {
         let imp = self.imp();
-        let button = || event.downcast_ref::<gdk::ButtonEvent>().and_then(|b| mouse_button(b.button()));
+        let button = || {
+            event
+                .downcast_ref::<gdk::ButtonEvent>()
+                .and_then(|b| mouse_button(b.button()))
+        };
         let (action, button) = match event.event_type() {
             gdk::EventType::ButtonPress => (MouseAction::Press, button()),
             gdk::EventType::ButtonRelease => (MouseAction::Release, button()),
@@ -793,7 +896,9 @@ impl TerminalWidget {
             MouseAction::Motion => {}
         }
         let outcome = self.send_mouse(action, button, x, y, event.modifier_state());
-        if let (Some(MouseOutcome::Ignored), MouseAction::Press, Some(pane)) = (outcome, action, self.pane()) {
+        if let (Some(MouseOutcome::Ignored), MouseAction::Press, Some(pane)) =
+            (outcome, action, self.pane())
+        {
             match button {
                 Some(MouseButton::Right) => self.popup_context_menu(x, y),
                 Some(MouseButton::Middle) => {
@@ -897,7 +1002,12 @@ impl TerminalWidget {
                     let paths: Vec<String> = files
                         .files()
                         .iter()
-                        .map(|f| f.path().map_or_else(|| f.uri().to_string(), |p| p.to_string_lossy().into_owned()))
+                        .map(|f| {
+                            f.path().map_or_else(
+                                || f.uri().to_string(),
+                                |p| p.to_string_lossy().into_owned(),
+                            )
+                        })
                         .collect();
                     shell::quote_paths(paths.iter().map(String::as_str))
                 } else if let Ok(text) = value.get::<String>() {
@@ -960,11 +1070,17 @@ impl TerminalWidget {
     /// its candidate window.
     fn update_im_cursor(&self) {
         let frame = self.imp().frame.borrow();
-        let at = frame.preedit.as_ref().map(|p| (p.col, p.row)).or(frame.cursor.map(|c| (c.col, c.row)));
+        let at = frame
+            .preedit
+            .as_ref()
+            .map(|p| (p.col, p.row))
+            .or(frame.cursor.map(|c| (c.col, c.row)));
         let Some((col, row)) = at else { return };
         let ((cw, ch), padding) = (self.cell_size_logical(), self.padding_logical());
         let x = padding + f64::from(col) * cw;
         let y = padding + f64::from(row) * ch;
-        self.im().set_cursor_location(&gdk::Rectangle::new(x as i32, y as i32, cw as i32, ch as i32));
+        self.im().set_cursor_location(&gdk::Rectangle::new(
+            x as i32, y as i32, cw as i32, ch as i32,
+        ));
     }
 }

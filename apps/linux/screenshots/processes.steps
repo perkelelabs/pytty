@@ -1,0 +1,5 @@
+# First launch: a shell with a program waiting for input. Quitting leaves both running in
+# the pty daemon ([restore] processes), because the script asks for it.
+keep-programs
+type clear; echo "shell=$$"; sh -c 'echo "inner=$$"; read word; echo "got-$word-$PPID"'\n
+expect inner=

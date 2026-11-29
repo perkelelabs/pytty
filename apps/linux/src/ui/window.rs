@@ -9,7 +9,10 @@ use std::cell::{Cell, OnceCell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus, TabId, TabSnapshot, WindowId};
+use kukka_core::{
+    Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus,
+    TabId, TabSnapshot, WindowId,
+};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pinned::PinnedSplit;
@@ -70,13 +73,17 @@ glib::wrapper! {
 
 /// The two children of the outer split occupy contiguous pre-order ranges.
 fn subtrees<'a>(tab: &'a TabSnapshot, pinned: &[PaneId]) -> (&'a [LayoutNode], &'a [LayoutNode]) {
-    if !pinned.is_empty() && let LayoutNodeKind::Split { second, .. } = tab.nodes[0].kind {
+    if !pinned.is_empty()
+        && let LayoutNodeKind::Split { second, .. } = tab.nodes[0].kind
+    {
         let (first, second) = tab.nodes[1..].split_at(second as usize - 1);
         let first_pane = first.iter().find_map(|n| match n.kind {
             LayoutNodeKind::Pane(pane) => Some(pane),
             _ => None,
         });
-        if first_pane == pinned.first().copied() { return (second, first); }
+        if first_pane == pinned.first().copied() {
+            return (second, first);
+        }
         return (first, second);
     }
     (&tab.nodes, &[])
@@ -92,7 +99,10 @@ impl KukkaWindow {
     /// A window the core does not know yet: the target of a tab drag-out. It adopts the core
     /// window that `move_tab_to` creates when the page lands (see `on_page_attached`).
     pub fn new_pending(app: &KukkaApplication) -> Self {
-        let win: Self = glib::Object::builder().property("application", app).property("title", "kukka").build();
+        let win: Self = glib::Object::builder()
+            .property("application", app)
+            .property("title", "kukka")
+            .build();
         win.build_ui();
         win.setup_actions();
         // The close button is the `close_window` action: the core closes the window (asking
@@ -121,7 +131,12 @@ impl KukkaWindow {
         let track = |win: &Self| {
             if let Some(id) = win.id() {
                 let (width, height) = win.default_size();
-                let frame = kukka_core::workspace::WindowFrame { x: 0.0, y: 0.0, width: width.into(), height: height.into() };
+                let frame = kukka_core::workspace::WindowFrame {
+                    x: 0.0,
+                    y: 0.0,
+                    width: width.into(),
+                    height: height.into(),
+                };
                 with_ws(|ws| ws.set_window_frame(id, frame));
             }
         };
@@ -163,13 +178,24 @@ impl KukkaWindow {
     }
 
     pub fn toast(&self, message: &str) {
-        self.imp().toasts.get().expect("built").add_toast(adw::Toast::new(message));
+        self.imp()
+            .toasts
+            .get()
+            .expect("built")
+            .add_toast(adw::Toast::new(message));
     }
 
     /// Every pane view of the window: the tabs' and the pinned pane's.
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.tab_contents().iter().flat_map(TabContent::terminals)
-            .chain(self.pinned_split().group().into_iter().flat_map(TabContent::terminals))
+        self.tab_contents()
+            .iter()
+            .flat_map(TabContent::terminals)
+            .chain(
+                self.pinned_split()
+                    .group()
+                    .into_iter()
+                    .flat_map(TabContent::terminals),
+            )
             .collect()
     }
 
@@ -177,7 +203,10 @@ impl KukkaWindow {
     pub fn focused_terminal(&self) -> Option<TerminalWidget> {
         let pane = self.focused_pane()?;
         let pinned = self.pinned_split();
-        pinned.group().and_then(|group| group.terminal(pane)).or_else(|| self.tab_contents().iter().find_map(|t| t.terminal(pane)))
+        pinned
+            .group()
+            .and_then(|group| group.terminal(pane))
+            .or_else(|| self.tab_contents().iter().find_map(|t| t.terminal(pane)))
     }
 
     /// Moves keyboard focus to the core's focused pane.
@@ -195,7 +224,9 @@ impl KukkaWindow {
 
     /// The window's pinned pane, as shown.
     pub fn pinned_panes(&self) -> Vec<PaneId> {
-        self.id().map(|window| with_ws(|ws| ws.pinned_panes(window))).unwrap_or_default()
+        self.id()
+            .map(|window| with_ws(|ws| ws.pinned_panes(window)))
+            .unwrap_or_default()
     }
 
     pub fn tab_view(&self) -> &adw::TabView {
@@ -204,21 +235,36 @@ impl KukkaWindow {
 
     fn pages(&self) -> Vec<adw::TabPage> {
         let pages = self.tab_view().pages();
-        (0..pages.n_items()).filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>()).collect()
+        (0..pages.n_items())
+            .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
+            .collect()
     }
 
     fn tab_contents(&self) -> Vec<TabContent> {
-        self.pages().iter().filter_map(|p| p.child().downcast().ok()).collect()
+        self.pages()
+            .iter()
+            .filter_map(|p| p.child().downcast().ok())
+            .collect()
     }
 
     fn page_of(&self, tab: TabId) -> Option<adw::TabPage> {
-        self.pages().into_iter().find(|p| p.child().downcast::<TabContent>().ok().and_then(|c| c.tab()) == Some(tab))
+        self.pages().into_iter().find(|p| {
+            p.child()
+                .downcast::<TabContent>()
+                .ok()
+                .and_then(|c| c.tab())
+                == Some(tab)
+        })
     }
 
     /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
     pub fn sync(&self) {
-        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
-        let Some(active) = snapshot.tabs.get(snapshot.active_tab) else { return };
+        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else {
+            return;
+        };
+        let Some(active) = snapshot.tabs.get(snapshot.active_tab) else {
+            return;
+        };
         let imp = self.imp();
         let view = self.tab_view();
         imp.syncing.set(true);
@@ -228,12 +274,16 @@ impl KukkaWindow {
             _ => None,
         };
         let group = self.pinned_split().sync(snapshot.id, outer);
-        let mut spare: Vec<_> = group.terminals().iter()
+        let mut spare: Vec<_> = group
+            .terminals()
+            .iter()
             .filter_map(TerminalWidget::pane)
             .filter(|pane| !snapshot.pinned.contains(pane))
             .filter_map(|pane| group.take_pane(pane))
             .collect();
-        for view in &spare { view.detach(); }
+        for view in &spare {
+            view.detach();
+        }
         let tabs = self.tab_contents();
         let mut lost_panes = Vec::new();
         for tab in &tabs {
@@ -246,7 +296,9 @@ impl KukkaWindow {
         }
         group.sync(active, nodes, true, &mut spare);
         for (index, tab) in snapshot.tabs.iter().enumerate() {
-            let page = self.page_of(tab.id).unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
+            let page = self
+                .page_of(tab.id)
+                .unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
             if view.page_position(&page) != index as i32 {
                 view.reorder_page(&page, index as i32);
             }
@@ -254,18 +306,28 @@ impl KukkaWindow {
             // A tab that gained or lost panes shows the status of the ones it has now.
             if let Ok(content) = page.child().downcast::<TabContent>() {
                 let (own, _) = subtrees(tab, &snapshot.pinned);
-                if content.sync(tab, own, !snapshot.pinned.is_empty(), &mut spare) || lost_panes.contains(&Some(tab.id)) {
+                if content.sync(tab, own, !snapshot.pinned.is_empty(), &mut spare)
+                    || lost_panes.contains(&Some(tab.id))
+                {
                     self.refresh_page_status(&page);
                 }
             }
         }
         for page in self.pages() {
-            let tab = page.child().downcast::<TabContent>().ok().and_then(|c| c.tab());
+            let tab = page
+                .child()
+                .downcast::<TabContent>()
+                .ok()
+                .and_then(|c| c.tab());
             if !snapshot.tabs.iter().any(|t| Some(t.id) == tab) {
                 view.close_page(&page);
             }
         }
-        if let Some(page) = snapshot.tabs.get(snapshot.active_tab).and_then(|t| self.page_of(t.id)) {
+        if let Some(page) = snapshot
+            .tabs
+            .get(snapshot.active_tab)
+            .and_then(|t| self.page_of(t.id))
+        {
             view.set_selected_page(&page);
         }
         imp.syncing.set(false);
@@ -276,7 +338,12 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move || {
-                if !win.imp().find_bar.get().is_some_and(gtk::SearchBar::is_search_mode) {
+                if !win
+                    .imp()
+                    .find_bar
+                    .get()
+                    .is_some_and(gtk::SearchBar::is_search_mode)
+                {
                     win.focus_terminal();
                 }
             }
@@ -286,7 +353,9 @@ impl KukkaWindow {
     /// Check marks and sensitivity of the toggle menu items (`menus::TOGGLES`), from the
     /// core's state for the focused pane.
     fn sync_toggles(&self) {
-        let Some(pane) = self.focused_pane() else { return };
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
         let states: Vec<(bool, bool)> = with_ws(|ws| {
             menus::TOGGLES
                 .iter()
@@ -298,7 +367,10 @@ impl KukkaWindow {
                 .collect()
         });
         for (id, (enabled, checked)) in menus::TOGGLES.iter().zip(states) {
-            if let Some(action) = self.lookup_action(&menus::toggle_action(id)).and_downcast::<gio::SimpleAction>() {
+            if let Some(action) = self
+                .lookup_action(&menus::toggle_action(id))
+                .and_downcast::<gio::SimpleAction>()
+            {
                 action.set_enabled(enabled);
                 action.set_state(&checked.to_variant());
             }
@@ -308,9 +380,15 @@ impl KukkaWindow {
     /// Tab titles follow the focused pane's terminal title (or a user-set title); pane title
     /// bars show their own pane's.
     pub fn sync_titles(&self) {
-        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else { return };
-        self.tab_contents().iter().for_each(TabContent::refresh_titles);
-        if let Some(group) = self.pinned_split().group() { group.refresh_titles(); }
+        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else {
+            return;
+        };
+        self.tab_contents()
+            .iter()
+            .for_each(TabContent::refresh_titles);
+        if let Some(group) = self.pinned_split().group() {
+            group.refresh_titles();
+        }
         for tab in &snapshot.tabs {
             if let Some(page) = self.page_of(tab.id) {
                 page.set_title(&tab.title);
@@ -318,14 +396,23 @@ impl KukkaWindow {
         }
         if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
             self.set_title(Some(&active.title));
-            self.imp().title.get().expect("built").set_title(&active.title);
+            self.imp()
+                .title
+                .get()
+                .expect("built")
+                .set_title(&active.title);
         }
     }
 
     /// `pane`'s status changed: its tab shows it. The pinned pane is in no tab (and always
     /// in view), so it marks none.
     pub fn refresh_pane_status(&self, pane: PaneId) {
-        let page = self.pages().into_iter().find(|p| p.child().downcast::<TabContent>().ok().is_some_and(|c| c.terminal(pane).is_some()));
+        let page = self.pages().into_iter().find(|p| {
+            p.child()
+                .downcast::<TabContent>()
+                .ok()
+                .is_some_and(|c| c.terminal(pane).is_some())
+        });
         if let Some(page) = page {
             self.refresh_page_status(&page);
         }
@@ -336,23 +423,56 @@ impl KukkaWindow {
     /// not selected.
     fn refresh_page_status(&self, page: &adw::TabPage) {
         use kukka_core::{ProgramState, Progress};
-        let Ok(content) = page.child().downcast::<TabContent>() else { return };
-        let panes: Vec<PaneId> = content.terminals().iter().filter_map(TerminalWidget::pane).collect();
-        let statuses: Vec<kukka_core::PaneStatus> =
-            with_ws(|ws| panes.iter().filter_map(|p| ws.session(*p).map(|s| s.status())).collect());
+        let Ok(content) = page.child().downcast::<TabContent>() else {
+            return;
+        };
+        let panes: Vec<PaneId> = content
+            .terminals()
+            .iter()
+            .filter_map(TerminalWidget::pane)
+            .collect();
+        let statuses: Vec<kukka_core::PaneStatus> = with_ws(|ws| {
+            panes
+                .iter()
+                .filter_map(|p| ws.session(*p).map(|s| s.status()))
+                .collect()
+        });
         // (rank, icon, spinner, tooltip): lower rank is more urgent.
         let mut best: Option<(u8, Option<&str>, bool, String)> = None;
         for status in &statuses {
             let describe = |r: &kukka_core::ProgramRecord, fallback: &str| {
-                let parts: Vec<&str> = [r.app.as_deref(), r.title.as_deref(), r.msg.as_deref()].into_iter().flatten().collect();
-                if parts.is_empty() { fallback.to_owned() } else { parts.join(": ") }
+                let parts: Vec<&str> = [r.app.as_deref(), r.title.as_deref(), r.msg.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                if parts.is_empty() {
+                    fallback.to_owned()
+                } else {
+                    parts.join(": ")
+                }
             };
             let candidate = match (status.attention(), status.progress) {
-                (Some(r), _) if r.state == ProgramState::Blocked => Some((0, Some("dialog-question-symbolic"), false, describe(r, "Waiting for you"))),
-                (Some(r), _) if r.state == ProgramState::Error => Some((1, Some("dialog-error-symbolic"), false, describe(r, "Failed"))),
-                (_, Some(Progress::Error(_))) => Some((1, Some("dialog-error-symbolic"), false, "Failed".to_owned())),
-                (Some(r), _) if r.state == ProgramState::Done => Some((2, Some("emblem-ok-symbolic"), false, describe(r, "Done"))),
-                (Some(r), _) if r.state == ProgramState::Working => Some((3, None, true, describe(r, "Working"))),
+                (Some(r), _) if r.state == ProgramState::Blocked => Some((
+                    0,
+                    Some("dialog-question-symbolic"),
+                    false,
+                    describe(r, "Waiting for you"),
+                )),
+                (Some(r), _) if r.state == ProgramState::Error => Some((
+                    1,
+                    Some("dialog-error-symbolic"),
+                    false,
+                    describe(r, "Failed"),
+                )),
+                (_, Some(Progress::Error(_))) => {
+                    Some((1, Some("dialog-error-symbolic"), false, "Failed".to_owned()))
+                }
+                (Some(r), _) if r.state == ProgramState::Done => {
+                    Some((2, Some("emblem-ok-symbolic"), false, describe(r, "Done")))
+                }
+                (Some(r), _) if r.state == ProgramState::Working => {
+                    Some((3, None, true, describe(r, "Working")))
+                }
                 (_, Some(Progress::Set(n))) => Some((3, None, true, format!("{n}%"))),
                 (_, Some(Progress::Indeterminate)) => Some((3, None, true, String::new())),
                 _ => None,
@@ -394,9 +514,14 @@ impl KukkaWindow {
     pub fn config_changed(&self) {
         let imp = self.imp();
         self.apply_opacity();
-        imp.menu_button.get().expect("built").set_menu_model(Some(&menus::primary()));
+        imp.menu_button
+            .get()
+            .expect("built")
+            .set_menu_model(Some(&menus::primary()));
         self.tab_view().set_menu_model(Some(&menus::tab_context()));
-        self.terminals().iter().for_each(TerminalWidget::config_changed);
+        self.terminals()
+            .iter()
+            .for_each(TerminalWidget::config_changed);
     }
 
     pub fn show_find(&self, pane: PaneId) {
@@ -409,7 +534,11 @@ impl KukkaWindow {
     pub fn update_find(&self, status: &SearchStatus) {
         let label = match (status.total_matches, status.selected) {
             (0, _) => "No matches".to_owned(),
-            (total, Some(selected)) => format!("{} of {total}{}", selected + 1, if status.truncated { "+" } else { "" }),
+            (total, Some(selected)) => format!(
+                "{} of {total}{}",
+                selected + 1,
+                if status.truncated { "+" } else { "" }
+            ),
             (total, None) => format!("{total} matches"),
         };
         self.set_find_label(&label, false);
@@ -451,12 +580,22 @@ impl KukkaWindow {
     /// Runs the find bar's query (pattern, regex and case toggles) on the searched pane.
     fn search(&self) {
         let imp = self.imp();
-        let Some(pane) = imp.find_pane.get().or_else(|| self.focused_pane()) else { return };
+        let Some(pane) = imp.find_pane.get().or_else(|| self.focused_pane()) else {
+            return;
+        };
         let active = imp.find_bar.get().expect("built").is_search_mode();
         let query = SearchQuery {
-            pattern: if active { imp.find_entry.get().expect("built").text().into() } else { String::new() },
+            pattern: if active {
+                imp.find_entry.get().expect("built").text().into()
+            } else {
+                String::new()
+            },
             regex: imp.find_regex.get().expect("built").is_active(),
-            case: if imp.find_case.get().expect("built").is_active() { SearchCase::Sensitive } else { SearchCase::Smart },
+            case: if imp.find_case.get().expect("built").is_active() {
+                SearchCase::Sensitive
+            } else {
+                SearchCase::Smart
+            },
         };
         match with_ws(|ws| ws.search_query(pane, &query)) {
             Ok(status) if !query.pattern.is_empty() => self.update_find(&status),
@@ -491,12 +630,26 @@ impl KukkaWindow {
             .tooltip_text("Main Menu")
             .build();
         header.pack_end(&menu_button);
-        header.pack_end(&adw::TabButton::builder().view(&tab_view).action_name("win.tab-overview").build());
+        header.pack_end(
+            &adw::TabButton::builder()
+                .view(&tab_view)
+                .action_name("win.tab-overview")
+                .build(),
+        );
 
-        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+        let tab_bar = adw::TabBar::builder()
+            .view(&tab_view)
+            .autohide(true)
+            .build();
         // A pane dragged by its title bar over a tab selects that tab, to be dropped on a pane there.
-        tab_bar.setup_extra_drop_target(gtk::gdk::DragAction::MOVE, &[super::pane::PaneDrag::static_type()]);
-        let banner = adw::Banner::builder().button_label("Open Configuration").use_markup(false).build();
+        tab_bar.setup_extra_drop_target(
+            gtk::gdk::DragAction::MOVE,
+            &[super::pane::PaneDrag::static_type()],
+        );
+        let banner = adw::Banner::builder()
+            .button_label("Open Configuration")
+            .use_markup(false)
+            .build();
         banner.set_action_name(Some("win.do"));
         banner.set_action_target_value(Some(&"open_config".to_variant()));
         let find_bar = self.build_find_bar();
@@ -511,14 +664,20 @@ impl KukkaWindow {
         toolbar.add_top_bar(&find_bar);
         toolbar.set_content(Some(&toasts));
 
-        let overview = adw::TabOverview::builder().view(&tab_view).child(&toolbar).enable_new_tab(true).build();
+        let overview = adw::TabOverview::builder()
+            .view(&tab_view)
+            .child(&toolbar)
+            .enable_new_tab(true)
+            .build();
         overview.connect_create_tab(glib::clone!(
             #[weak(rename_to = win)]
             self,
             #[upgrade_or_panic]
             move |_| {
                 win.perform("new_tab", win.focused_pane());
-                win.tab_view().selected_page().expect("the core selected the new tab")
+                win.tab_view()
+                    .selected_page()
+                    .expect("the core selected the new tab")
             }
         ));
         self.set_content(Some(&overview));
@@ -531,8 +690,11 @@ impl KukkaWindow {
                 if let Some(page) = view.selected_page() {
                     page.set_needs_attention(false);
                 }
-                let (Some(id), Some(tab)) = (win.id(), view.selected_page().and_then(|p| p.child().downcast::<TabContent>().ok()))
-                else {
+                let (Some(id), Some(tab)) = (
+                    win.id(),
+                    view.selected_page()
+                        .and_then(|p| p.child().downcast::<TabContent>().ok()),
+                ) else {
                     return;
                 };
                 if !win.imp().syncing.get()
@@ -555,7 +717,11 @@ impl KukkaWindow {
                     // `close_tab` in the core (which asks first when programs still run); the
                     // next sync removes the page.
                     view.close_page_finish(page, false);
-                    let pane = page.child().downcast::<TabContent>().ok().and_then(|c| c.focused_pane());
+                    let pane = page
+                        .child()
+                        .downcast::<TabContent>()
+                        .ok()
+                        .and_then(|c| c.focused_pane());
                     glib::idle_add_local_once(glib::clone!(
                         #[weak]
                         win,
@@ -603,12 +769,17 @@ impl KukkaWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |ctl, _, _, _| {
-                let (Some(event), Some(pane)) = (ctl.current_event().and_then(|e| e.downcast::<gtk::gdk::KeyEvent>().ok()), win.focused_pane())
-                else {
+                let (Some(event), Some(pane)) = (
+                    ctl.current_event()
+                        .and_then(|e| e.downcast::<gtk::gdk::KeyEvent>().ok()),
+                    win.focused_pane(),
+                ) else {
                     return glib::Propagation::Proceed;
                 };
                 let key = keys::key_event(&event, KeyAction::Press);
-                if with_ws(|ws| ws.lookup_key(&key)).is_some() && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false) {
+                if with_ws(|ws| ws.lookup_key(&key)).is_some()
+                    && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false)
+                {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -629,10 +800,20 @@ impl KukkaWindow {
 
     fn build_find_bar(&self) -> gtk::SearchBar {
         let imp = self.imp();
-        let entry = gtk::SearchEntry::builder().hexpand(true).placeholder_text("Find in terminal").build();
-        let status = gtk::Label::builder().css_classes(["dim-label", "numeric"]).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let entry = gtk::SearchEntry::builder()
+            .hexpand(true)
+            .placeholder_text("Find in terminal")
+            .build();
+        let status = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
         let toggle = |label: &str, tooltip: &str| {
-            let button = gtk::ToggleButton::builder().label(label).tooltip_text(tooltip).css_classes(["flat", "monospace"]).build();
+            let button = gtk::ToggleButton::builder()
+                .label(label)
+                .tooltip_text(tooltip)
+                .css_classes(["flat", "monospace"])
+                .build();
             button.connect_toggled(glib::clone!(
                 #[weak(rename_to = win)]
                 self,
@@ -709,19 +890,27 @@ impl KukkaWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, event| {
-                let primary = event.downcast_ref::<gdk::ButtonEvent>().is_some_and(|b| b.button() == 1);
+                let primary = event
+                    .downcast_ref::<gdk::ButtonEvent>()
+                    .is_some_and(|b| b.button() == 1);
                 match event.event_type() {
                     gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease if !primary => {}
                     gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
-                        let on_tab = event.position()
+                        let on_tab = event
+                            .position()
                             .and_then(|(x, y)| win.pick(x, y, gtk::PickFlags::DEFAULT))
-                            .is_some_and(|widget| widget.is_ancestor(&bar) || widget == *bar.upcast_ref::<gtk::Widget>());
+                            .is_some_and(|widget| {
+                                widget.is_ancestor(&bar)
+                                    || widget == *bar.upcast_ref::<gtk::Widget>()
+                            });
                         if overview.is_open() || on_tab {
                             win.set_tab_dragging(true);
                         }
                     }
-                    gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd
-                    | gdk::EventType::TouchCancel | gdk::EventType::GrabBroken => win.finish_tab_gesture(),
+                    gdk::EventType::ButtonRelease
+                    | gdk::EventType::TouchEnd
+                    | gdk::EventType::TouchCancel
+                    | gdk::EventType::GrabBroken => win.finish_tab_gesture(),
                     _ => {}
                 }
                 glib::Propagation::Proceed
@@ -742,7 +931,9 @@ impl KukkaWindow {
     }
 
     fn set_tab_dragging(&self, dragging: bool) {
-        if let Some(id) = self.id() && self.imp().tab_dragging.replace(dragging) != dragging {
+        if let Some(id) = self.id()
+            && self.imp().tab_dragging.replace(dragging) != dragging
+        {
             with_ws(|ws| ws.set_tab_dragging(id, dragging));
         }
     }
@@ -781,7 +972,9 @@ impl KukkaWindow {
             return;
         }
         let Some(tab) = tab_of(page) else { return };
-        let Some(app) = KukkaApplication::get() else { return };
+        let Some(app) = KukkaApplication::get() else {
+            return;
+        };
         match self.id() {
             Some(id) => {
                 with_ws(|ws| ws.move_tab_to(tab, Some(id), position.max(0) as usize));
@@ -798,7 +991,9 @@ impl KukkaWindow {
 
     /// Moves a tab into a new window, keeping its page and pane views.
     fn move_to_new_window(&self, page: &adw::TabPage) {
-        let Some(app) = KukkaApplication::get() else { return };
+        let Some(app) = KukkaApplication::get() else {
+            return;
+        };
         let target = KukkaWindow::new_pending(&app);
         target.present();
         self.tab_view().transfer_page(page, target.tab_view(), 0);
@@ -815,7 +1010,10 @@ impl KukkaWindow {
         let string = Some(glib::VariantTy::STRING);
         // Stateful twins of `win.do` for toggles, so their menu items show a check mark.
         self.add_action_entries(menus::TOGGLES.iter().map(|id| {
-            Entry::builder(&menus::toggle_action(id)).state(false.to_variant()).activate(move |win: &Self, _, _| win.perform(id, None)).build()
+            Entry::builder(&menus::toggle_action(id))
+                .state(false.to_variant())
+                .activate(move |win: &Self, _, _| win.perform(id, None))
+                .build()
         }));
         self.add_action_entries([
             Entry::builder("do")
@@ -829,8 +1027,15 @@ impl KukkaWindow {
             Entry::builder("tab-do")
                 .parameter_type(string)
                 .activate(|win: &Self, _, param| {
-                    let page = win.imp().menu_page.borrow().clone().or_else(|| win.tab_view().selected_page());
-                    let pane = page.and_then(|p| p.child().downcast::<TabContent>().ok()).and_then(|c| c.focused_pane());
+                    let page = win
+                        .imp()
+                        .menu_page
+                        .borrow()
+                        .clone()
+                        .or_else(|| win.tab_view().selected_page());
+                    let pane = page
+                        .and_then(|p| p.child().downcast::<TabContent>().ok())
+                        .and_then(|c| c.focused_pane());
                     if let Some(id) = param.and_then(|p| p.str()) {
                         win.perform(id, pane);
                     }
@@ -838,7 +1043,12 @@ impl KukkaWindow {
                 .build(),
             Entry::builder("tab-move-new")
                 .activate(|win: &Self, _, _| {
-                    let page = win.imp().menu_page.borrow().clone().or_else(|| win.tab_view().selected_page());
+                    let page = win
+                        .imp()
+                        .menu_page
+                        .borrow()
+                        .clone()
+                        .or_else(|| win.tab_view().selected_page());
                     if let Some(page) = page {
                         win.move_to_new_window(&page);
                     }

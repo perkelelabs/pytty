@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE};
+use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
@@ -17,7 +18,6 @@ use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetCurrentProcess, OpenProcessToken,
     PROCESS_INFORMATION, STARTUPINFOW,
 };
-use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSCoerceToCanonicalValue};
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT,
@@ -110,7 +110,11 @@ pub fn launch(app: &Path) -> Result<()> {
     // outlive the calls.
     unsafe {
         let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token)?;
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            &mut token,
+        )?;
         let mut env: *mut c_void = std::ptr::null_mut();
         let made = CreateEnvironmentBlock(&mut env, Some(token), false);
         let _ = CloseHandle(token);
@@ -144,7 +148,14 @@ pub fn launch(app: &Path) -> Result<()> {
 pub fn open(url: &str) {
     // SAFETY: NUL-terminated strings for the duration of the call.
     unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -165,7 +176,8 @@ mod tests {
 
         // SAFETY: COM calls on interfaces created here.
         unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
             link.cast::<IPersistFile>()
                 .unwrap()
                 .Load(&HSTRING::from(lnk.as_os_str()), STGM_READ)
@@ -173,7 +185,10 @@ mod tests {
             let mut path = [0u16; 1024];
             link.GetPath(&mut path, std::ptr::null_mut(), 0).unwrap();
             let len = path.iter().position(|&c| c == 0).unwrap();
-            assert_eq!(String::from_utf16_lossy(&path[..len]), target.display().to_string());
+            assert_eq!(
+                String::from_utf16_lossy(&path[..len]),
+                target.display().to_string()
+            );
             let id = link
                 .cast::<IPropertyStore>()
                 .unwrap()
@@ -188,6 +203,10 @@ mod tests {
         let local = local_app_data().unwrap();
         assert!(local.is_dir(), "{}", local.display());
         let lnk = shortcut_path().unwrap();
-        assert!(lnk.ends_with(r"Start Menu\Programs\kukka.lnk"), "{}", lnk.display());
+        assert!(
+            lnk.ends_with(r"Start Menu\Programs\kukka.lnk"),
+            "{}",
+            lnk.display()
+        );
     }
 }

@@ -67,6 +67,10 @@ arches=(-arch "$(uname -m)")
 [[ $config == release ]] && arches=(-arch arm64 -arch x86_64)
 clang -O2 "${arches[@]}" -mmacosx-version-min=14.0 -o "$app/Contents/Helpers/kukka-ctty-exec" \
   "$repo/crates/kukka-pty/helper/ctty_exec.c"
+# The daemon that owns the terminals and outlives the app (`[restore] processes`), built by
+# build-core.sh; the core finds it here (Workspace::find_process_daemon).
+ptyd=${CARGO_TARGET_DIR:-$repo/target/macos}/xcframework/$config/kukka-ptyd
+if [[ -f $ptyd ]]; then cp "$ptyd" "$app/Contents/Helpers/kukka-ptyd"; fi
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
@@ -77,6 +81,9 @@ sign=(codesign --force --sign "${KUKKA_SIGN_IDENTITY:--}")
 if [[ -n ${KUKKA_SIGN_IDENTITY:-} ]]; then sign+=(--timestamp); else sign+=(--timestamp=none); fi
 # Nested code is signed first, then the app around it.
 "${sign[@]}" --identifier dev.kukka.ctty-exec "$app/Contents/Helpers/kukka-ctty-exec"
+if [[ -f $app/Contents/Helpers/kukka-ptyd ]]; then
+  "${sign[@]}" --identifier dev.kukka.ptyd "$app/Contents/Helpers/kukka-ptyd"
+fi
 if [[ -f $app/Contents/Resources/bin/kukka ]]; then
   "${sign[@]}" "$app/Contents/Resources/bin/kukka"
 fi

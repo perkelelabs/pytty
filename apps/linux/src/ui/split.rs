@@ -34,7 +34,12 @@ pub struct Divider {
 
 impl Divider {
     /// `rect` is the divider's rectangle in `parent`'s last allocation.
-    pub fn new<P: IsA<gtk::Widget>>(parent: &P, split: SplitId, axis: Axis, rect: impl Fn(&P) -> Option<DividerRect> + 'static) -> Self {
+    pub fn new<P: IsA<gtk::Widget>>(
+        parent: &P,
+        split: SplitId,
+        axis: Axis,
+        rect: impl Fn(&P) -> Option<DividerRect> + 'static,
+    ) -> Self {
         let (line_orientation, cursor) = match axis {
             Axis::Horizontal => (gtk::Orientation::Vertical, "col-resize"),
             Axis::Vertical => (gtk::Orientation::Horizontal, "row-resize"),
@@ -57,7 +62,9 @@ impl Divider {
             #[strong]
             start,
             move |_, x, y| {
-                let point = weak.upgrade().and_then(|parent| grip.compute_point(&parent, &graphene::Point::new(x as f32, y as f32)));
+                let point = weak.upgrade().and_then(|parent| {
+                    grip.compute_point(&parent, &graphene::Point::new(x as f32, y as f32))
+                });
                 if let Some(p) = point {
                     start.set((f64::from(p.x()), f64::from(p.y())));
                 }

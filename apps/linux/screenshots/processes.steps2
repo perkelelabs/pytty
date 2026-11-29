@@ -1,0 +1,9 @@
+# Second launch: the same shell with its screen (processes-relaunch.png shows shell= and
+# inner= from the first launch), and the program answers with its parent's pid, the shell's.
+# This run ends the programs when it quits: nothing stays behind.
+expect-windows 1
+expect inner=
+type again\n
+expect got-again-
+type echo "now=$$"\n
+expect now=

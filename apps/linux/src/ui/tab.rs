@@ -8,7 +8,10 @@ use std::collections::HashMap;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use kukka_core::{Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot, WindowId};
+use kukka_core::{
+    Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot,
+    WindowId,
+};
 
 use super::app::with_ws;
 use super::pane::PaneView;
@@ -47,10 +50,13 @@ mod imp {
     impl WidgetImpl for TabContent {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             // A new window has one pane: its natural size (the configured grid) sizes the window.
-            self.panes.borrow().values().fold((0, 0, -1, -1), |(min, nat, ..), pane| {
-                let (m, n) = pane.measure(orientation, for_size);
-                (min.max(m), nat.max(n), -1, -1)
-            })
+            self.panes
+                .borrow()
+                .values()
+                .fold((0, 0, -1, -1), |(min, nat, ..), pane| {
+                    let (m, n) = pane.measure(orientation, for_size);
+                    (min.max(m), nat.max(n), -1, -1)
+                })
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -58,7 +64,9 @@ mod imp {
             let Some(rects) = with_ws(|ws| match self.pinned_window.get() {
                 Some(window) => ws.pinned_group_rects(window, area, GAP),
                 None => ws.tab_rects(self.tab.get()?, area, GAP),
-            }) else { return };
+            }) else {
+                return;
+            };
             for (id, pane) in self.panes.borrow().iter() {
                 pane.place(rects.panes.iter().find(|r| r.pane == *id).map(|r| r.rect));
             }
@@ -98,16 +106,29 @@ impl TabContent {
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.imp().panes.borrow().values().map(|p| p.terminal().clone()).collect()
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .map(|p| p.terminal().clone())
+            .collect()
     }
 
     pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
-        self.imp().panes.borrow().get(&pane).map(|p| p.terminal().clone())
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .map(|p| p.terminal().clone())
     }
 
     /// A pane's program changed its title: the title bars show it.
     pub fn refresh_titles(&self) {
-        self.imp().panes.borrow().values().for_each(PaneView::refresh_title);
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .for_each(PaneView::refresh_title);
     }
 
     /// Hands over the view of a pane that leaves this tab for the window's pinned place.
@@ -116,7 +137,13 @@ impl TabContent {
     }
 
     /// Reconcile one subtree. A pane moving between the tab and the dock brings its view.
-    pub fn sync(&self, tab: &TabSnapshot, own: &[LayoutNode], multi: bool, spare: &mut Vec<PaneView>) -> bool {
+    pub fn sync(
+        &self,
+        tab: &TabSnapshot,
+        own: &[LayoutNode],
+        multi: bool,
+        spare: &mut Vec<PaneView>,
+    ) -> bool {
         let imp = self.imp();
         let ids: Vec<PaneId> = own
             .iter()
@@ -164,7 +191,14 @@ impl TabContent {
         for (split, axis) in splits {
             if !imp.dividers.borrow().iter().any(|d| d.split() == split) {
                 let divider = Divider::new(self, split, axis, move |tab: &Self| {
-                    tab.imp().rects.borrow().as_ref()?.dividers.iter().find(|d| d.split == split).copied()
+                    tab.imp()
+                        .rects
+                        .borrow()
+                        .as_ref()?
+                        .dividers
+                        .iter()
+                        .find(|d| d.split == split)
+                        .copied()
                 });
                 imp.dividers.borrow_mut().push(divider);
             }
