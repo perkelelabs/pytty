@@ -4,7 +4,7 @@
 
 use gtk::gio;
 use gtk::prelude::*;
-use kukka_core::{Action, KeyChord};
+use kukka_core::{Action, KeyChord, PaneId};
 
 use super::app::with_ws;
 use super::keys;
@@ -84,6 +84,37 @@ fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
         menu.append_item(&item);
     }
     menu
+}
+
+/// The action group prefix of the broadcast chooser's rows.
+pub const CHOOSER_GROUP: &str = "chooser";
+
+/// The broadcast chooser of `pane` as the core lists it (`Workspace::broadcast_choices`):
+/// the menu and the actions behind its rows. A row is a stateful action, so it shows the
+/// core's check mark; activating it performs the core action on the pane.
+pub fn broadcast_chooser(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
+    let choices = with_ws(|ws| ws.broadcast_choices(pane));
+    let actions = gio::SimpleActionGroup::new();
+    let mut sections = vec![gio::Menu::new()];
+    for (row, choice) in choices.into_iter().enumerate() {
+        let Some(info) = choice else {
+            sections.push(gio::Menu::new());
+            continue;
+        };
+        let name = format!("row{row}");
+        let action = gio::SimpleAction::new_stateful(&name, None, &info.checked.to_variant());
+        action.set_enabled(info.enabled);
+        action.connect_activate(move |_, _| {
+            if let Some(app) = super::app::KukkaApplication::get() {
+                app.perform(&info.id, Some(pane));
+            }
+        });
+        actions.add_action(&action);
+        if let Some(section) = sections.last() {
+            section.append(Some(&info.title), Some(&format!("{CHOOSER_GROUP}.{name}")));
+        }
+    }
+    (menu(&sections), actions)
 }
 
 fn menu(sections: &[gio::Menu]) -> gio::Menu {

@@ -1599,6 +1599,60 @@ impl Window {
                 .is_some_and(|p| p.hwnd() == hwnd)
     }
 
+    // ---- broadcast chooser -------------------------------------------------------------------
+
+    /// `AppUi::BroadcastChooser` (the broadcast shortcut is held down): the core's choices
+    /// as a popup menu under the text cursor. Rows, titles, check marks and grayed state
+    /// are the core's; the pick is performed on `pane`.
+    pub fn show_broadcast_chooser(self: &Rc<Self>, pane: PaneId) {
+        let choices = self.app.ws().broadcast_choices(pane);
+        let mut at = match self.state.borrow().cursor_rect() {
+            Some(cursor) => POINT {
+                x: cursor.left,
+                y: cursor.bottom,
+            },
+            None => POINT::default(),
+        };
+        // SAFETY: menu calls on a menu of our own, for our own window, on the UI thread.
+        let picked = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut at);
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            for (row, choice) in choices.iter().enumerate() {
+                let _ = match choice {
+                    Some(info) => {
+                        let mut flags = MF_STRING;
+                        if info.checked {
+                            flags |= MF_CHECKED;
+                        }
+                        if !info.enabled {
+                            flags |= MF_GRAYED;
+                        }
+                        AppendMenuW(menu, flags, row + 1, pcwstr(&wide(&info.title)))
+                    }
+                    None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+                };
+            }
+            // The menu runs its own message loop until a row is picked or it is dismissed.
+            let picked = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                at.x,
+                at.y,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            picked.0 as usize
+        };
+        let choice = picked.checked_sub(1).and_then(|row| choices.get(row));
+        if let Some(Some(info)) = choice {
+            self.perform(&info.id, Some(pane));
+        }
+    }
+
     // ---- command palette, shortcuts, Find in All Panes ---------------------------------------
 
     pub fn show_palette(self: &Rc<Self>, mode: PaletteMode) {

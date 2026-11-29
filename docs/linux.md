@@ -202,6 +202,14 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
   accelerators; a window-level key controller does the same lookup when focus is outside a
   terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
+  Key repeats of a held shortcut go to the core as `Repeat`, and the core performs the
+  action again only when it is one that repeats
+  ([core-api.md](core-api.md#held-shortcuts)).
+- **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit
+  `AppUi::BroadcastChooser(pane)`: the terminal shows `broadcast_choices(pane)` as a
+  `GtkPopoverMenu` at the text cursor (`menus::broadcast_chooser`). Each row is a stateful
+  action of a group of its own, so it shows the core's check mark and enabled state; the
+  pick performs that core action on the pane.
 - **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
   `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
   event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
