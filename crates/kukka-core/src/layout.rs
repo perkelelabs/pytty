@@ -17,8 +17,18 @@ macro_rules! define_id {
         impl $name {
             /// A new id, unique within the process. Never zero.
             pub fn new() -> Self {
+                Self(Self::next().fetch_add(1, Ordering::Relaxed))
+            }
+
+            fn next() -> &'static AtomicU64 {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
-                Self(NEXT.fetch_add(1, Ordering::Relaxed))
+                &NEXT
+            }
+
+            /// Keep [`Self::new`] from ever returning `raw` or a lower id: ids from an
+            /// earlier run that are about to be used again ([`Self::from_raw`]).
+            pub fn reserve(raw: u64) {
+                Self::next().fetch_max(raw.saturating_add(1), Ordering::Relaxed);
             }
 
             /// The raw value, for FFI and logs.

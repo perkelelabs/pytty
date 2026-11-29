@@ -118,7 +118,5 @@ pub(crate) unsafe fn fail(error: *mut *mut c_char, message: &str) -> bool {
 
 /// Logs a failed core call; the C API reports failure as false / 0 / NULL.
 pub(crate) fn log_err<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) -> Option<T> {
-    result
-        .map_err(|err| log::error!("{what}: {err}"))
-        .ok()
+    result.map_err(|err| log::error!("{what}: {err}")).ok()
 }

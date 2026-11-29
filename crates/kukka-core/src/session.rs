@@ -63,6 +63,8 @@ const PARSER_LINGER: Duration = Duration::from_secs(10);
 const WHEEL_LINES: isize = 3;
 /// How long the exit report waits for the child's remaining output.
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long leaving a daemon session waits for the reader to parse what it has read.
+const DETACH_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a tmux client that was asked to detach has before it is hung up.
 const DETACH_GRACE: Duration = Duration::from_secs(3);
 
@@ -111,6 +113,13 @@ pub struct SessionConfig {
     pub timestamps: bool,
     /// Regexes matched against output, with actions ([`crate::triggers`]).
     pub triggers: Arc<[crate::config::Trigger]>,
+    /// Run the program as a session of this daemon, so it can outlive the app
+    /// ([`Session::detach`], [`Session::attach`]); `None` runs it as a child of the app.
+    /// When the daemon cannot start it, it runs as a child of the app after all.
+    pub daemon: Option<kukka_pty::Daemon>,
+    /// What the daemon keeps with the session for the app that shows it next
+    /// ([`kukka_pty::Daemon::sessions`]): the pane id the program was told (`KUKKA_PANE`).
+    pub daemon_tag: u64,
 }
 
 impl Default for SessionConfig {
@@ -137,6 +146,8 @@ impl Default for SessionConfig {
             visual_bell: false,
             timestamps: false,
             triggers: Arc::from(Vec::new()),
+            daemon: None,
+            daemon_tag: 0,
         }
     }
 }
@@ -853,8 +864,64 @@ impl Session {
         for (key, value) in &config.env {
             command = command.env(key, value);
         }
-        let pty = kukka_pty::spawn(&command, pty_size(size))?;
+        let through_daemon = config.daemon.as_ref().and_then(|daemon| {
+            let spawned = daemon.spawn(&command, pty_size(size), config.daemon_tag);
+            spawned
+                .inspect_err(|err| {
+                    log::warn!("the pty daemon could not start the program ({err}); it runs in the app and ends with it");
+                })
+                .ok()
+        });
+        let pty = match through_daemon {
+            Some(pty) => pty,
+            None => kukka_pty::spawn(&command, pty_size(size))?,
+        };
+        Self::on_pty(config, wakeup, vt, pty)
+    }
 
+    /// Show a session of `config.daemon` that runs without an app again (restoring after a
+    /// restart): its program carries on where it was. The terminal has the contents the
+    /// app that left gave the daemon ([`Session::detach`]), then what the program wrote
+    /// meanwhile, and keeps the size it had (`config.size` only gives the cell size).
+    /// After a crash there are no contents: the program is asked to redraw. Fails when the
+    /// daemon does not have the session (any more) or it is attached elsewhere.
+    pub fn attach(
+        mut config: SessionConfig,
+        wakeup: Wakeup,
+        id: kukka_pty::SessionId,
+    ) -> Result<Self> {
+        let Some(daemon) = &config.daemon else {
+            return Err(std::io::Error::other("no pty daemon to attach to").into());
+        };
+        let attached = daemon.attach(id)?;
+        let size = attached.size;
+        config.size = GridSize {
+            cols: size.cols,
+            rows: size.rows,
+            ..config.size
+        };
+        let restored = attached.snapshot.is_some();
+        let vt = configured_vt(&config, attached.snapshot.as_deref())?;
+        if attached.truncated {
+            log::info!(
+                "session {id} wrote more while detached than the daemon keeps; the oldest of it is missing"
+            );
+        }
+        let session = Self::on_pty(config, wakeup, vt, attached.pty)?;
+        if !restored && let Program::Pty { master, .. } = &session.program {
+            // Nothing to show of what was on screen: a size change and back makes
+            // full-screen programs repaint (SIGWINCH).
+            let nudged = PtySize {
+                rows: if size.rows > 1 { size.rows - 1 } else { 2 },
+                ..size
+            };
+            let _ = master.resize(nudged).and_then(|()| master.resize(size));
+        }
+        Ok(session)
+    }
+
+    /// A session around a terminal with its program running.
+    fn on_pty(config: SessionConfig, wakeup: Wakeup, vt: Vt, pty: kukka_pty::Pty) -> Result<Self> {
         let shared = configured_shared(vt, wakeup, &config);
         let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
@@ -1910,6 +1977,44 @@ impl Session {
                 let _ = child.hangup();
             }
         });
+    }
+
+    /// The daemon session the program runs in ([`SessionConfig::daemon`]) while it can be
+    /// left running there ([`Session::detach`]): not once the program ended, and not a
+    /// tmux client in control mode, whose windows are tmux's to keep.
+    pub fn daemon_session(&self) -> Option<kukka_pty::SessionId> {
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        let leavable = child.exit_status().is_none() && self.tmux_gateway().is_none();
+        child.session().filter(|_| leavable)
+    }
+
+    /// Leave the program running in its daemon session and give the session up (quitting
+    /// with `[restore] processes`): the daemon gets the terminal's contents, to hand to
+    /// the [`Session::attach`] that shows the session next, and reads the terminal from
+    /// now on. This session is over afterwards: it reads and notifies no more, and hanging
+    /// it up or dropping it leaves the program alone. Returns the session to attach to,
+    /// `None` when the program does not run in one or the daemon did not take it (it is
+    /// then hung up as usual).
+    pub fn detach(&self) -> Option<kukka_pty::SessionId> {
+        let id = self.daemon_session()?;
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        // The reader parses what it has read and stops; what the program writes from here
+        // on stays in the terminal for the daemon.
+        child.stop_reading();
+        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+        *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
+        match child.detach(self.snapshot()) {
+            Ok(()) => Some(id),
+            Err(err) => {
+                log::warn!("session {id} could not be left running ({err}); it ends with the app");
+                None
+            }
+        }
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the

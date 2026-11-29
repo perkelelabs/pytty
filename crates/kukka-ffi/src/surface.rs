@@ -496,7 +496,8 @@ mod tests {
         let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
         // Never drawn into: no draw runs in this test.
         let mut layer = 0u8;
-        let surface = unsafe { kukka_surface_new(app, pane, (&raw mut layer).cast(), 800, 600, 2.0) };
+        let surface =
+            unsafe { kukka_surface_new(app, pane, (&raw mut layer).cast(), 800, 600, 2.0) };
         assert!(!surface.is_null());
 
         let draw = unsafe { &*surface }.lock();
@@ -515,14 +516,21 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("resize, redraw, reload_font and metrics return while a draw holds its lock");
         main.join().unwrap();
-        assert_eq!((metrics.frame_width, metrics.frame_height), (0, 0), "no frame presented yet");
+        assert_eq!(
+            (metrics.frame_width, metrics.frame_height),
+            (0, 0),
+            "no frame presented yet"
+        );
         drop(draw);
 
         // The next draw takes over what was asked for meanwhile.
         let mut inner = unsafe { &*surface }.lock();
         (inner.stale, inner.force) = (false, false);
         inner.adopt(&mut unsafe { &*surface }.wanted());
-        assert_eq!((inner.size, inner.stale, inner.force), ((1000, 700), true, true));
+        assert_eq!(
+            (inner.size, inner.stale, inner.force),
+            ((1000, 700), true, true)
+        );
         inner.stale = false;
         inner.adopt(&mut unsafe { &*surface }.wanted());
         assert!(!inner.stale, "a change is adopted once");

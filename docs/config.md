@@ -210,6 +210,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 |---|---|---|---|
 | `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config). |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
+| `processes` | bool | `true` | Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). A small daemon (`kukka-ptyd`) owns the terminals and outlives the app; while no app runs it keeps the end of each program's output (4 MiB) and, after a quit, each screen and scrollback, in memory only. Closing a pane, tab or window ends its programs as always; `quit_and_end_programs` quits and ends them all. Off: programs end with the app. |
 | `skip` | list of strings | `[]` | Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept. |
 
 ## `[shell_integration]` Shell Integration
