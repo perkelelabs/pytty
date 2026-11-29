@@ -122,23 +122,6 @@ fn main() {
 /// shared and static artifacts plus pkg-config files in `share/pkgconfig/`.
 fn build_vendored(link_mode: LinkMode, target: &str) {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set"));
-    let host = env::var("HOST").expect("HOST must be set");
-
-    // Locate ghostty source: env override > fetch into OUT_DIR.
-    let ghostty_dir = match env::var("GHOSTTY_SOURCE_DIR") {
-        Ok(dir) => {
-            let p = PathBuf::from(dir);
-            assert!(
-                p.join("build.zig").exists(),
-                "GHOSTTY_SOURCE_DIR does not contain build.zig: {}",
-                p.display()
-            );
-            p
-        }
-        Err(_) => fetch_ghostty(&out_dir),
-    };
-
-    // Build libghostty-vt via zig.
     let install_prefix = out_dir.join("ghostty-install");
     // Tell the gen-bindings tool, a binary of this crate, which headers
     // this exact build installed. Cargo keeps one build output per feature
@@ -148,130 +131,23 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
         "cargo:rustc-env=LIBGHOSTTY_VT_SYS_INCLUDE_DIR={}",
         install_prefix.join("include").display()
     );
-    let zig_cache_dir = out_dir.join("zig-cache");
-    let zig_global_cache_dir = out_dir.join("zig-global-cache");
 
-    let optimize = zig_optimize_mode();
-    let cpu = env::var("LIBGHOSTTY_VT_SYS_CPU").unwrap_or_else(|_| "baseline".to_owned());
-    assert!(
-        !cpu.is_empty(),
-        "LIBGHOSTTY_VT_SYS_CPU must not be empty when set"
-    );
-
-    // iOS builds go through ghostty's emit-xcframework path instead of a flat
-    // `-Dtarget=<ios> --sysroot=<sdk>` invocation. The flat build breaks down
-    // for iOS: a generic target baseline can't compile simdutf's always_inline
-    // NEON intrinsics, and `--sysroot` applies globally so it leaks into the
-    // native codegen tools ghostty runs mid-build. The xcframework path runs
-    // host-native and configures each Apple platform itself, so we build that
-    // and pull out the library we need afterwards.
-    let ios_platform = ios_xcframework_platform(target);
-    if ios_platform.is_some() {
-        // Ghostty only emits the xcframework when zig itself runs on macOS
-        // (it shells out to xcodebuild). Without this check a Linux cross
-        // build would silently produce a host-native library and then fail on
-        // a confusing missing-xcframework assertion after the full build.
-        assert!(
-            host.contains("apple-darwin"),
-            "building for {target} requires a macOS host with Xcode and the iOS SDK \
-             (ghostty's emit-xcframework path runs host-native); host is {host}"
-        );
-        // The xcframework contains only static archives, and the flat layout
-        // below is populated from one of them. Fail up front instead of
-        // letting the shared-library search fail with a misleading message.
-        assert!(
-            matches!(link_mode, LinkMode::Static),
-            "building for {target} supports static linking only; \
-             disable the link-dynamic feature"
-        );
-    }
-
-    let mut build = Command::new("zig");
-    build
-        .arg("build")
-        .arg("-Demit-lib-vt=true")
-        .arg(format!("-Doptimize={optimize}"))
-        // Cargo artifacts may run on older CPUs than the build host. Without
-        // an explicit CPU model, Zig may emit host-specific instructions that
-        // make distributed binaries fail with an illegal instruction. Users
-        // building for a known machine can explicitly request `native` or a
-        // named Zig CPU model through LIBGHOSTTY_VT_SYS_CPU.
-        //
-        // For iOS builds this only affects the host-native flat artifacts:
-        // ghostty resolves its own per-platform targets for the xcframework
-        // slices, so -Dcpu does not leak into them.
-        .arg(format!("-Dcpu={cpu}"))
-        .arg(if ios_platform.is_some() {
-            "-Demit-xcframework=true"
-        } else {
-            "-Demit-xcframework=false"
-        })
-        .arg("-Dapp-runtime=none")
-        .arg("--prefix")
-        .arg(&install_prefix)
-        .arg("--cache-dir")
-        .arg(&zig_cache_dir)
-        .current_dir(&ghostty_dir);
-
-    // Package managers can provide Ghostty's Zig package cache ahead of time
-    // and ask Zig to resolve packages from that immutable store path instead
-    // of fetching during this Cargo build script.
-    if let Ok(dir) = env::var("GHOSTTY_ZIG_SYSTEM_DIR") {
-        assert!(
-            !dir.is_empty(),
-            "GHOSTTY_ZIG_SYSTEM_DIR must not be empty when set"
-        );
-        let zig_system_dir = PathBuf::from(dir);
-        assert!(
-            zig_system_dir.exists(),
-            "GHOSTTY_ZIG_SYSTEM_DIR does not exist: {}",
-            zig_system_dir.display()
-        );
-        build
-            .arg("--system")
-            .arg(&zig_system_dir)
-            .arg("--global-cache-dir")
-            .arg(&zig_global_cache_dir);
-    }
-
-    // kukka: Zig ships no MSVC CRT, so a cross build for windows-msvc needs the
-    // CRT and Windows SDK from elsewhere (cargo-xwin's cache). The Ghostty patch
-    // in patches/ applies this libc file to msvc compile steps only.
-    let msvc = target.ends_with("windows-msvc");
-    if msvc && !host.contains("windows") {
-        build.env("GHOSTTY_MSVC_LIBC", write_msvc_libc_file(&out_dir, target));
-    }
-
-    // Pass -Dtarget for non-iOS cross targets; native builds let zig
-    // auto-detect the host. iOS builds run host-native inside the xcframework
-    // emit, so they must not pass -Dtarget or a global --sysroot.
-    // kukka: always pass it for windows-msvc. Zig's native Windows target is the
-    // GNU ABI, whose static library does not link into an MSVC binary.
-    if (target != host || msvc) && ios_platform.is_none() {
-        let zig_target = zig_target(target);
-        build.arg(format!("-Dtarget={zig_target}"));
-    }
-
-    run(build, "zig build");
-
-    // The emit also installs host-native flat artifacts; replace them with the
-    // iOS library so the link emission below picks up the right arch.
-    if let Some(platform) = ios_platform {
-        extract_xcframework_lib(&install_prefix, platform);
+    // kukka: the installed library is shared by every target directory through a
+    // per-user cache (see `artifact_cache_root`), so a new worktree, profile or
+    // `cargo clean` copies it instead of running the whole zig build again.
+    let build = ZigBuild::new(link_mode, target, &out_dir);
+    match artifact_cache_root() {
+        Some(root) => {
+            let entry = cached_dir(&root, &build.cache_key(), |dir| build.run(dir));
+            replace_dir_with_copy(&entry, &install_prefix);
+        }
+        None => build.run(&install_prefix),
     }
 
     let lib_dir = install_prefix.join("lib");
     let include_dir = install_prefix.join("include");
-    // kukka: `zig ar` writes host-format (BSD) archives on a macOS host, and rustc
-    // warns when a COFF target links one. Rewrite the archive as COFF.
-    if target.contains("windows")
-        && !host.contains("windows")
-        && matches!(link_mode, LinkMode::Static)
-    {
-        rewrite_archive_as_coff(&lib_dir.join(WINDOWS_STATIC_LIB_FILE));
-    }
     let search_dirs = library_search_dirs(target, &install_prefix);
-    if ios_platform.is_none() {
+    if build.ios_platform.is_none() {
         warn_unused_xcframework(&lib_dir);
     }
 
@@ -310,6 +186,354 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
         LinkMode::Static => emit_static_link_lib(target),
     }
     emit_include_metadata(&[include_dir]);
+}
+
+/// One vendored zig build of libghostty-vt: everything that decides its output.
+struct ZigBuild<'a> {
+    link_mode: LinkMode,
+    target: &'a str,
+    host: String,
+    out_dir: &'a Path,
+    optimize: &'static str,
+    cpu: String,
+    ios_platform: Option<&'static str>,
+    /// kukka: the `zig libc` file of an MSVC cross build (see `write_msvc_libc_file`).
+    msvc_libc: Option<PathBuf>,
+}
+
+impl<'a> ZigBuild<'a> {
+    fn new(link_mode: LinkMode, target: &'a str, out_dir: &'a Path) -> Self {
+        let host = env::var("HOST").expect("HOST must be set");
+        let optimize = zig_optimize_mode();
+        let cpu = env::var("LIBGHOSTTY_VT_SYS_CPU").unwrap_or_else(|_| "baseline".to_owned());
+        assert!(
+            !cpu.is_empty(),
+            "LIBGHOSTTY_VT_SYS_CPU must not be empty when set"
+        );
+
+        // iOS builds go through ghostty's emit-xcframework path instead of a flat
+        // `-Dtarget=<ios> --sysroot=<sdk>` invocation. The flat build breaks down
+        // for iOS: a generic target baseline can't compile simdutf's always_inline
+        // NEON intrinsics, and `--sysroot` applies globally so it leaks into the
+        // native codegen tools ghostty runs mid-build. The xcframework path runs
+        // host-native and configures each Apple platform itself, so we build that
+        // and pull out the library we need afterwards.
+        let ios_platform = ios_xcframework_platform(target);
+        if ios_platform.is_some() {
+            // Ghostty only emits the xcframework when zig itself runs on macOS
+            // (it shells out to xcodebuild). Without this check a Linux cross
+            // build would silently produce a host-native library and then fail on
+            // a confusing missing-xcframework assertion after the full build.
+            assert!(
+                host.contains("apple-darwin"),
+                "building for {target} requires a macOS host with Xcode and the iOS SDK \
+                 (ghostty's emit-xcframework path runs host-native); host is {host}"
+            );
+            // The xcframework contains only static archives, and the flat layout
+            // below is populated from one of them. Fail up front instead of
+            // letting the shared-library search fail with a misleading message.
+            assert!(
+                matches!(link_mode, LinkMode::Static),
+                "building for {target} supports static linking only; \
+                 disable the link-dynamic feature"
+            );
+        }
+
+        // kukka: Zig ships no MSVC CRT, so a cross build for windows-msvc needs the
+        // CRT and Windows SDK from elsewhere (cargo-xwin's cache). The Ghostty patch
+        // in patches/ applies this libc file to msvc compile steps only.
+        let msvc_libc = (target.ends_with("windows-msvc") && !host.contains("windows"))
+            .then(|| write_msvc_libc_file(out_dir, target));
+
+        Self {
+            link_mode,
+            target,
+            host,
+            out_dir,
+            optimize,
+            cpu,
+            ios_platform,
+            msvc_libc,
+        }
+    }
+
+    /// The zig build command, installing into `install_prefix`.
+    fn command(&self, ghostty_dir: &Path, install_prefix: &Path) -> Command {
+        let mut build = Command::new("zig");
+        build
+            .arg("build")
+            .arg("-Demit-lib-vt=true")
+            .arg(format!("-Doptimize={}", self.optimize))
+            // Cargo artifacts may run on older CPUs than the build host. Without
+            // an explicit CPU model, Zig may emit host-specific instructions that
+            // make distributed binaries fail with an illegal instruction. Users
+            // building for a known machine can explicitly request `native` or a
+            // named Zig CPU model through LIBGHOSTTY_VT_SYS_CPU.
+            //
+            // For iOS builds this only affects the host-native flat artifacts:
+            // ghostty resolves its own per-platform targets for the xcframework
+            // slices, so -Dcpu does not leak into them.
+            .arg(format!("-Dcpu={}", self.cpu))
+            .arg(if self.ios_platform.is_some() {
+                "-Demit-xcframework=true"
+            } else {
+                "-Demit-xcframework=false"
+            })
+            .arg("-Dapp-runtime=none")
+            .arg("--prefix")
+            .arg(install_prefix)
+            .arg("--cache-dir")
+            .arg(self.out_dir.join("zig-cache"))
+            .current_dir(ghostty_dir);
+
+        // Package managers can provide Ghostty's Zig package cache ahead of time
+        // and ask Zig to resolve packages from that immutable store path instead
+        // of fetching during this Cargo build script.
+        if let Some(zig_system_dir) = zig_system_dir() {
+            build
+                .arg("--system")
+                .arg(&zig_system_dir)
+                .arg("--global-cache-dir")
+                .arg(self.out_dir.join("zig-global-cache"));
+        }
+
+        if let Some(libc) = &self.msvc_libc {
+            build.env("GHOSTTY_MSVC_LIBC", libc);
+        }
+
+        // Pass -Dtarget for non-iOS cross targets; native builds let zig
+        // auto-detect the host. iOS builds run host-native inside the xcframework
+        // emit, so they must not pass -Dtarget or a global --sysroot.
+        // kukka: always pass it for windows-msvc. Zig's native Windows target is the
+        // GNU ABI, whose static library does not link into an MSVC binary.
+        let msvc = self.target.ends_with("windows-msvc");
+        if (self.target != self.host || msvc) && self.ios_platform.is_none() {
+            build.arg(format!("-Dtarget={}", zig_target(self.target)));
+        }
+        build
+    }
+
+    /// Fetches Ghostty (or uses GHOSTTY_SOURCE_DIR) and builds and installs
+    /// libghostty-vt into `install_prefix`, in its final form.
+    fn run(&self, install_prefix: &Path) {
+        // Locate ghostty source: env override > fetch into OUT_DIR.
+        let ghostty_dir = match env::var("GHOSTTY_SOURCE_DIR") {
+            Ok(dir) => {
+                let p = PathBuf::from(dir);
+                assert!(
+                    p.join("build.zig").exists(),
+                    "GHOSTTY_SOURCE_DIR does not contain build.zig: {}",
+                    p.display()
+                );
+                p
+            }
+            Err(_) => fetch_ghostty(self.out_dir),
+        };
+
+        run(self.command(&ghostty_dir, install_prefix), "zig build");
+
+        // The emit also installs host-native flat artifacts; replace them with the
+        // iOS library so the link emission picks up the right arch.
+        if let Some(platform) = self.ios_platform {
+            extract_xcframework_lib(install_prefix, platform);
+        }
+
+        // kukka: `zig ar` writes host-format (BSD) archives on a macOS host, and rustc
+        // warns when a COFF target links one. Rewrite the archive as COFF.
+        if self.target.contains("windows")
+            && !self.host.contains("windows")
+            && matches!(self.link_mode, LinkMode::Static)
+        {
+            rewrite_archive_as_coff(&install_prefix.join("lib").join(WINDOWS_STATIC_LIB_FILE));
+        }
+    }
+
+    /// kukka: everything the installed library depends on, as text: the Ghostty pin
+    /// and patches, this build script, Zig (its version, the native target it
+    /// detects with the OS and libc versions, and the environment it reads), the
+    /// zig build arguments and the environment of the Apple SDKs. Any change makes
+    /// a new cache entry.
+    fn cache_key(&self) -> String {
+        let mut key = format!(
+            "libghostty-vt-sys {}\nghostty {GHOSTTY_COMMIT}\n",
+            env::var("CARGO_PKG_VERSION").unwrap_or_default()
+        );
+        for (path, text) in read_patches() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            key.push_str(&format!(
+                "patch {name} fnv {:016x}\n",
+                fnv1a(text.as_bytes())
+            ));
+        }
+        key.push_str(&format!(
+            "build.rs fnv {:016x}\n",
+            fnv1a(include_bytes!("build.rs"))
+        ));
+        // The command line without the paths of this target directory.
+        let command = self.command(Path::new("<source>"), Path::new("<prefix>"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .filter(|arg| !arg.starts_with(&*self.out_dir.to_string_lossy()))
+            .collect();
+        key.push_str(&format!(
+            "target {}\nhost {}\nlink {}\nargs {}\n",
+            self.target,
+            self.host,
+            self.link_mode.artifact_kind(),
+            args.join(" ")
+        ));
+        if let Some(libc) = &self.msvc_libc {
+            let text = std::fs::read_to_string(libc).unwrap_or_default();
+            key.push_str(&format!("msvc libc\n{text}"));
+            if let Some(manifest) = msvc_sysroot_manifest(&msvc_sysroot(self.target)) {
+                key.push_str(&format!("msvc sysroot {manifest}\n"));
+            }
+        }
+        for var in CACHE_KEY_ENV {
+            if let Some(value) = env::var_os(var) {
+                key.push_str(&format!("env {var}={}\n", value.to_string_lossy()));
+            }
+        }
+        // `zig env` names the Zig version, its lib dir, the native target with the
+        // OS and libc versions it detects, and the environment variables it reads.
+        let zig_env = Command::new("zig")
+            .arg("env")
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap_or_else(|error| panic!("failed to execute zig env: {error}"));
+        assert!(
+            zig_env.status.success(),
+            "zig env failed with status {}",
+            zig_env.status
+        );
+        key.push_str("zig env\n");
+        key.push_str(&String::from_utf8_lossy(&zig_env.stdout));
+        key
+    }
+}
+
+/// kukka: environment variables that change the zig build's output without
+/// showing in `zig env` (the Apple SDK and deployment targets).
+const CACHE_KEY_ENV: &[&str] = &[
+    "MACOSX_DEPLOYMENT_TARGET",
+    "IPHONEOS_DEPLOYMENT_TARGET",
+    "SDKROOT",
+    "DEVELOPER_DIR",
+];
+
+/// The pre-fetched `zig build --system` directory of GHOSTTY_ZIG_SYSTEM_DIR.
+fn zig_system_dir() -> Option<PathBuf> {
+    let dir = env::var("GHOSTTY_ZIG_SYSTEM_DIR").ok()?;
+    assert!(
+        !dir.is_empty(),
+        "GHOSTTY_ZIG_SYSTEM_DIR must not be empty when set"
+    );
+    let zig_system_dir = PathBuf::from(dir);
+    assert!(
+        zig_system_dir.exists(),
+        "GHOSTTY_ZIG_SYSTEM_DIR does not exist: {}",
+        zig_system_dir.display()
+    );
+    Some(zig_system_dir)
+}
+
+/// kukka: the per-user cache of built libraries: `KUKKA_GHOSTTY_CACHE`, else
+/// `kukka/ghostty` in the user's cache directory (`~/Library/Caches` on macOS,
+/// `%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere).
+/// `None` (build into OUT_DIR as upstream does) when KUKKA_GHOSTTY_CACHE is
+/// `off` or empty, when GHOSTTY_SOURCE_DIR points at a checkout that may change
+/// under the same key, and when no cache directory is known.
+fn artifact_cache_root() -> Option<PathBuf> {
+    println!("cargo:rerun-if-env-changed=KUKKA_GHOSTTY_CACHE");
+    for var in CACHE_KEY_ENV {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    if env::var_os("GHOSTTY_SOURCE_DIR").is_some() {
+        return None;
+    }
+    if let Some(dir) = env::var_os("KUKKA_GHOSTTY_CACHE") {
+        return (!dir.is_empty() && dir != "off").then(|| PathBuf::from(dir));
+    }
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let cache = if cfg!(target_os = "macos") {
+        home.map(|home| home.join("Library/Caches"))
+    } else if cfg!(windows) {
+        env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|home| home.join(".cache")))
+    };
+    cache.map(|cache| cache.join("kukka").join("ghostty"))
+}
+
+/// kukka: the directory of `key` in the cache `root`, made by `make` on a miss.
+///
+/// An entry is `<root>/<fnv of key>/` with the full key in `key.txt`, so a hit
+/// needs the exact key, not only its hash. It is made in a temporary directory
+/// and renamed into place, so an entry that exists is complete; builds in other
+/// target directories that need the same entry wait on its lock file instead of
+/// running the same zig build at the same time.
+fn cached_dir(root: &Path, key: &str, make: impl FnOnce(&Path)) -> PathBuf {
+    const KEY_FILE: &str = "key.txt";
+    let name = format!("{:016x}", fnv1a(key.as_bytes()));
+    let entry = root.join(&name);
+    let is_hit = || std::fs::read_to_string(entry.join(KEY_FILE)).is_ok_and(|k| k == key);
+    if is_hit() {
+        return entry;
+    }
+
+    std::fs::create_dir_all(root)
+        .unwrap_or_else(|error| panic!("failed to create {}: {error}", root.display()));
+    let lock_path = root.join(format!("{name}.lock"));
+    let lock = std::fs::File::create(&lock_path)
+        .unwrap_or_else(|error| panic!("failed to create {}: {error}", lock_path.display()));
+    if lock.try_lock().is_err() {
+        eprintln!("waiting for another build of {}", entry.display());
+        lock.lock()
+            .unwrap_or_else(|error| panic!("failed to lock {}: {error}", lock_path.display()));
+    }
+    if is_hit() {
+        return entry;
+    }
+
+    // Under the lock nobody else writes these; a crashed build may have left them.
+    let tmp = root.join(format!("{name}.tmp"));
+    for dir in [&tmp, &entry] {
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)
+                .unwrap_or_else(|error| panic!("failed to remove {}: {error}", dir.display()));
+        }
+    }
+    make(&tmp);
+    std::fs::write(tmp.join(KEY_FILE), key)
+        .unwrap_or_else(|error| panic!("failed to write {}: {error}", tmp.display()));
+    std::fs::rename(&tmp, &entry).unwrap_or_else(|error| {
+        panic!(
+            "failed to rename {} -> {}: {error}",
+            tmp.display(),
+            entry.display()
+        )
+    });
+    entry
+}
+
+/// Replaces `dst` with a copy of `src`. A copy, not a link: the target
+/// directory stays usable when the cache is cleared.
+fn replace_dir_with_copy(src: &Path, dst: &Path) {
+    if dst.exists() {
+        std::fs::remove_dir_all(dst)
+            .unwrap_or_else(|error| panic!("failed to remove {}: {error}", dst.display()));
+    }
+    copy_dir_all(src, dst);
+}
+
+/// 64-bit FNV-1a: stable across Rust releases, unlike `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Emit the link directive for the static archive.
@@ -728,4 +952,11 @@ fn rewrite_archive_as_coff(path: &Path) {
             path.display()
         )
     });
+}
+
+/// kukka: what cargo-xwin downloaded into an MSVC sysroot (its `DONE` file lists
+/// the CRT and SDK packages with their versions), as a hash.
+fn msvc_sysroot_manifest(root: &Path) -> Option<String> {
+    let done = std::fs::read(root.join("DONE")).ok()?;
+    Some(format!("{:016x}", fnv1a(&done)))
 }

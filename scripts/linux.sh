@@ -17,7 +17,8 @@
 #   scripts/linux.sh bench                    release build, performance phases (docs/performance.md)
 #                                             -> build/linux/bench/<time>/results.txt
 #
-# The repo is bind-mounted at /src; cargo registry, target dir and zig cache live in named
+# The repo is bind-mounted at /src; cargo registry, target dir, zig cache and the built
+# libghostty-vt (third_party/libghostty-vt-sys, shared by every target volume) live in named
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
 set -euo pipefail
 
@@ -62,6 +63,7 @@ run() {
         -v kukka-cargo-git:/usr/local/cargo/git \
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
+        -v kukka-ghostty-cache:/root/.cache/kukka \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
         -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e KUKKA_LAYOUT -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \

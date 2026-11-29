@@ -81,9 +81,25 @@ to the command and the table in step 1.
 
 `kukka-pty`, `kukka-vt` and `kukka-core` build and test on every platform. The first build
 of `kukka-vt` fetches the pinned Ghostty commit with git and builds libghostty-vt with Zig
-(about a minute; cached per target dir afterwards). The Zig optimize mode follows the cargo
-profile's opt-level, so dev builds get an optimized engine. Use your own target dir per
-platform so builds do not invalidate each other.
+(about a minute on macOS, ten in the Linux container under load). The Zig optimize mode
+follows the cargo profile's opt-level, so dev builds get an optimized engine. Use your own
+target dir per platform so builds do not invalidate each other.
+
+The built library is cached per user, outside the target dirs, so a new worktree, profile,
+target dir or `cargo clean` copies it in about a second instead of building it again
+(measured: 45 s cold, 1.2 s from the cache on macOS; 53 s and 1.4 s for the Windows cross
+build; 11 min and 7 s in the Linux container). The cache is `$KUKKA_GHOSTTY_CACHE`, else
+`~/Library/Caches/kukka/ghostty` (macOS), `%LOCALAPPDATA%\kukka\ghostty` (Windows) or
+`$XDG_CACHE_HOME/kukka/ghostty` / `~/.cache/kukka/ghostty`; the Linux container keeps it in
+the volume `kukka-ghostty-cache`, shared by all its target volumes. An entry is keyed by
+everything that changes the library: the Ghostty pin, the patches, the build script, the
+target, host, link mode and zig build arguments (optimize mode, CPU), `zig env` (Zig's
+version, the native OS and libc versions it detects and the environment it reads), the
+deployment target and SDK variables and, for MSVC cross builds, the libc file and
+cargo-xwin's package list. A miss builds into the target dir as before and publishes the
+result with a rename; builds of the same entry in other worktrees wait for it on a lock file.
+`KUKKA_GHOSTTY_CACHE=off` builds without the cache, and so does `GHOSTTY_SOURCE_DIR`. The
+cache only grows by one entry per new key (13 MB each); delete it any time.
 
 | Task | Command |
 |---|---|
@@ -208,7 +224,8 @@ the user's OK.
 
 `bundle.sh` runs `build-core.sh` first: cargo builds `kukka-ffi` into `target/macos`, then
 cbindgen regenerates `crates/kukka-ffi/include/kukka.h`. The first release build cross-builds
-libghostty-vt with Zig for x86_64 and takes a few minutes; after that builds are incremental.
+libghostty-vt with Zig for x86_64 and takes a few minutes, once per user (see the cache in
+[Core crates](#core-crates)); after that builds are incremental.
 `KUKKA_SKIP_CORE=1` reuses the existing xcframework (when the Rust crates are mid-change).
 Output goes to `target/macos/app/<config>/Kukka.app` (override with `KUKKA_APP_DIR`). The
 bundle is signed ad-hoc with the hardened runtime and `Resources/Kukka.entitlements`; set
@@ -221,7 +238,7 @@ Everything Linux runs in Docker image `kukka-linux:dev` built from `docker/linux
 (`fedora:44`: GTK 4.22, libadwaita 1.9, Rust stable via rustup, Zig 0.16.0, lavapipe Vulkan,
 Mesa EGL, weston). `scripts/linux.sh` rebuilds the image when the Dockerfile changes (cached
 otherwise), bind-mounts the repo at `/src` and keeps the cargo registry, target dir
-(`/target`) and Zig cache in named volumes `kukka-*`, so builds are incremental and nothing is
+(`/target`), Zig cache and built libghostty-vt in named volumes `kukka-*`, so builds are incremental and nothing is
 written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev/udmabuf` and
 `/dev/dma_heap/system` (present in the colima VM) so lavapipe can export dmabufs;
 `KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. `KUKKA_GPU=1`

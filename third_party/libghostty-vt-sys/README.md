@@ -16,6 +16,10 @@ and wired in with `[patch]` in the workspace root. Differences from upstream, al
   included: Zig's native Windows target is the GNU ABI, whose static library cannot link
   into an MSVC binary.
 - The Zig optimize mode follows `OPT_LEVEL` instead of `DEBUG`.
+- The installed library is cached per user outside the target dir (`KUKKA_GHOSTTY_CACHE`,
+  default `kukka/ghostty` in the user's cache directory; `off` disables it), keyed by
+  everything that changes its output (`ZigBuild::cache_key`), and copied into `OUT_DIR` on a
+  hit. `GHOSTTY_SOURCE_DIR` builds bypass it. See docs/building.md (Core crates).
 - When bumping the pin: update `GHOSTTY_COMMIT`, regenerate `src/bindings.rs` with the
   `gen-bindings` tool, re-check the patches and bump the `libghostty-vt` git rev in
   `crates/kukka-vt/Cargo.toml` to the matching libghostty-rs commit.

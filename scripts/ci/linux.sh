@@ -51,12 +51,12 @@ step_image() {
 
 # scripts/linux.sh's named volumes as binds of runner directories: the cargo registry and git
 # checkouts where rust-cache looks (~/.cargo), the target dirs under target/, the Zig cache
-# (Ghostty's packages) in ~/.cache/zig.
+# (Ghostty's packages) in ~/.cache/zig, the built libghostty-vt in ~/.cache/kukka.
 volumes() {
   local volume dir
   for volume in kukka-cargo-registry="$HOME/.cargo/registry" kukka-cargo-git="$HOME/.cargo/git" \
     kukka-target="$ROOT/target/linux" kukka-target-deb="$ROOT/target/linux-deb" \
-    kukka-zig-cache="$HOME/.cache/zig"; do
+    kukka-zig-cache="$HOME/.cache/zig" kukka-ghostty-cache="$HOME/.cache/kukka"; do
     dir=${volume#*=}
     mkdir -p "$dir"
     docker volume create --driver local --opt type=none --opt o=bind --opt "device=$dir" "${volume%%=*}" >/dev/null
@@ -159,7 +159,7 @@ step_disk() {
 # Files the containers wrote are root's; the cache steps after the job run as the runner user.
 step_finish() {
   on_ci || return 0
-  sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo" "$HOME/.cache/zig" "$ROOT/target" "$ROOT/build" 2>/dev/null || true
+  sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo" "$HOME/.cache/zig" "$HOME/.cache/kukka" "$ROOT/target" "$ROOT/build" 2>/dev/null || true
   df -h / | tail -1
 }
 
