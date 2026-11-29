@@ -31,7 +31,12 @@ pub(super) fn draw(c: char, canvas: &mut Canvas) -> bool {
         0x1FB3C..=0x1FB67 => {
             let points: Vec<_> = WEDGES[(cp - 0x1FB3C) as usize]
                 .iter()
-                .map(|&(x, y)| (fraction(w, x as i32, 2) as f32, fraction(h, y as i32, 3) as f32))
+                .map(|&(x, y)| {
+                    (
+                        fraction(w, x as i32, 2) as f32,
+                        fraction(h, y as i32, 3) as f32,
+                    )
+                })
                 .collect();
             canvas.polygon(&points);
         }

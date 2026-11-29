@@ -8,7 +8,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
-use kukka_frame::{Badge, BadgePosition, CellRect, Frame, ImageData, Overlay, OverlayKind, Rgb, RowTimestamp, Timestamps};
+use kukka_frame::{
+    Badge, BadgePosition, CellRect, Frame, ImageData, Overlay, OverlayKind, Rgb, RowTimestamp,
+    Timestamps,
+};
 
 use crate::backend::{AtlasKind, AtlasStore, Backend, DrawList, ErrorScope, Quad};
 use crate::{Image, RenderError, Renderer, SurfaceTarget, support};
@@ -186,7 +189,14 @@ const COLS: u16 = 200;
 const ROWS: u16 = 60;
 
 fn renderer() -> Renderer {
-    Renderer::with_backend(SurfaceTarget::Offscreen, (3200, 1920), 2.0, support::test_font(), Box::new(Sink)).unwrap()
+    Renderer::with_backend(
+        SurfaceTarget::Offscreen,
+        (3200, 1920),
+        2.0,
+        support::test_font(),
+        Box::new(Sink),
+    )
+    .unwrap()
 }
 
 /// Renders `frames` frames that `step` prepares, after as many to warm up (caches, scratch
@@ -194,7 +204,10 @@ fn renderer() -> Renderer {
 fn steady(frame: &mut Frame, frames: u32, step: impl Fn(&mut Frame, u32)) -> u64 {
     let mut renderer = renderer();
     // The first frame fills the row caches: the counter sees that.
-    assert!(allocations(|| renderer.render(frame).unwrap()) > 0, "allocations are counted");
+    assert!(
+        allocations(|| renderer.render(frame).unwrap()) > 0,
+        "allocations are counted"
+    );
     for i in 0..frames {
         step(frame, i);
         renderer.render(frame).unwrap();
@@ -219,7 +232,9 @@ fn scrolling_allocates_nothing() {
 
 #[test]
 fn new_content_allocates_nothing() {
-    let screens: Vec<_> = (1..=4u16).map(|seed| support::busy_rows(COLS, ROWS, seed)).collect();
+    let screens: Vec<_> = (1..=4u16)
+        .map(|seed| support::busy_rows(COLS, ROWS, seed))
+        .collect();
     let mut frame = support::busy_scene(COLS, ROWS);
     let n = steady(&mut frame, 40, |frame, i| {
         frame.rows.clone_from(&screens[i as usize % screens.len()]);
@@ -231,15 +246,54 @@ fn new_content_allocates_nothing() {
 #[test]
 fn typing_with_overlays_timestamps_and_a_badge_allocates_nothing() {
     let mut frame = support::busy_scene(COLS, ROWS);
-    frame.badge = Some(Badge { text: "build\nm5".into(), color: Rgb::WHITE, alpha: 0.5, position: BadgePosition::TopRight });
+    frame.badge = Some(Badge {
+        text: "build\nm5".into(),
+        color: Rgb::WHITE,
+        alpha: 0.5,
+        position: BadgePosition::TopRight,
+    });
     frame.timestamps = Some(Timestamps {
         color: Rgb::new(0x80, 0x80, 0x80),
-        rows: (0..ROWS).map(|row| RowTimestamp { row, text: format!("14:03:{:02}", row / 3).into() }).collect(),
+        rows: (0..ROWS)
+            .map(|row| RowTimestamp {
+                row,
+                text: format!("14:03:{:02}", row / 3).into(),
+            })
+            .collect(),
     });
     frame.overlays = vec![
-        Overlay { kind: OverlayKind::SearchMatch, rect: CellRect { col: 3, row: 4, cols: 6, rows: 1 }, color: Rgb::new(0xf0, 0xc6, 0x74) },
-        Overlay { kind: OverlayKind::CursorGuide, rect: CellRect { col: 0, row: ROWS - 1, cols: COLS, rows: 1 }, color: Rgb::WHITE },
-        Overlay { kind: OverlayKind::PromptMark { success: Some(true) }, rect: CellRect { col: 0, row: 7, cols: 1, rows: 1 }, color: Rgb::WHITE },
+        Overlay {
+            kind: OverlayKind::SearchMatch,
+            rect: CellRect {
+                col: 3,
+                row: 4,
+                cols: 6,
+                rows: 1,
+            },
+            color: Rgb::new(0xf0, 0xc6, 0x74),
+        },
+        Overlay {
+            kind: OverlayKind::CursorGuide,
+            rect: CellRect {
+                col: 0,
+                row: ROWS - 1,
+                cols: COLS,
+                rows: 1,
+            },
+            color: Rgb::WHITE,
+        },
+        Overlay {
+            kind: OverlayKind::PromptMark {
+                success: Some(true),
+            },
+            rect: CellRect {
+                col: 0,
+                row: 7,
+                cols: 1,
+                rows: 1,
+            },
+            color: Rgb::WHITE,
+        },
     ];
     // A row at a time changes between two versions (shaping text never seen allocates its
     // cache entry, which is not the steady state).

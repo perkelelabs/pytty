@@ -22,7 +22,12 @@ use kukka_render::{FontConfig, Renderer, SurfaceTarget};
 /// A shell's first screen: a prompt with the cursor after it in a 120x40 window.
 fn prompt_frame() -> Frame {
     let mut b = support::FrameBuilder::new(120, 40);
-    let col = b.put_fg(0, 0, "Last login: Fri Nov  6 09:12:44 on ttys004", support::theme::FG);
+    let col = b.put_fg(
+        0,
+        0,
+        "Last login: Fri Nov  6 09:12:44 on ttys004",
+        support::theme::FG,
+    );
     let _ = col;
     let col = b.put_fg(1, 0, "matti@m5 ~/dev/kukka % ", support::theme::GREEN);
     b.cursor(col, 1, kukka_frame::CursorShape::Block);
@@ -45,7 +50,9 @@ impl Layer {
 
     fn target(&self) -> SurfaceTarget {
         // SAFETY: the layer outlives the renderers (dropped at the end of `main`).
-        SurfaceTarget::MetalLayer(unsafe { kukka_render::MetalLayer::new(std::ptr::NonNull::from(&*self.0).cast()) })
+        SurfaceTarget::MetalLayer(unsafe {
+            kukka_render::MetalLayer::new(std::ptr::NonNull::from(&*self.0).cast())
+        })
     }
 }
 
@@ -88,7 +95,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if warm {
         let t = Instant::now();
         kukka_render::warm_up(&font, scale).wait();
-        println!("warm-up (concurrent with creating the window): {}", ms(t.elapsed()));
+        println!(
+            "warm-up (concurrent with creating the window): {}",
+            ms(t.elapsed())
+        );
     }
 
     let t = Instant::now();
@@ -100,7 +110,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(kukka_text::Fonts::new(&font, scale)?);
     let fonts_again = t.elapsed();
 
-    let size = (u32::from(frame.cols) * cw, u32::from(frame.row_count()) * ch);
+    let size = (
+        u32::from(frame.cols) * cw,
+        u32::from(frame.row_count()) * ch,
+    );
     let layers = [Layer::new(size, scale), Layer::new(size, scale)];
     let mut times = Vec::new();
     let mut renderers = Vec::new();
@@ -114,9 +127,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderers.push(renderer);
     }
     let total = started.elapsed();
-    println!("fonts: first {} (system font scan + faces), again {}", ms(fonts_first), ms(fonts_again));
+    println!(
+        "fonts: first {} (system font scan + faces), again {}",
+        ms(fonts_first),
+        ms(fonts_again)
+    );
     for (pane, (created, first)) in times.iter().enumerate() {
-        println!("pane {}: Renderer::new {}, first frame {}", pane + 1, ms(*created), ms(*first));
+        println!(
+            "pane {}: Renderer::new {}, first frame {}",
+            pane + 1,
+            ms(*created),
+            ms(*first)
+        );
     }
     println!("process to second pane's first frame: {}", ms(total));
     Ok(())

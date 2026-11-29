@@ -53,14 +53,22 @@ impl Gpu {
     /// The shared device for `target`, plus its window surface if it has one. A device that
     /// cannot present to the surface is not reused. Creating one holds the registry, so
     /// renderers asking meanwhile (or while [`Gpu::warm_up`] creates it) wait for it.
-    pub fn for_target(target: &SurfaceTarget) -> Result<(Arc<Gpu>, Option<wgpu::Surface<'static>>), RenderError> {
+    pub fn for_target(
+        target: &SurfaceTarget,
+    ) -> Result<(Arc<Gpu>, Option<wgpu::Surface<'static>>), RenderError> {
         let backends = backends_for(target);
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|(_, gpu)| gpu.upgrade().is_some_and(|gpu| !gpu.is_lost()));
-        let existing = shared.iter().find(|(b, _)| *b == backends).and_then(|(_, gpu)| gpu.upgrade());
+        let existing = shared
+            .iter()
+            .find(|(b, _)| *b == backends)
+            .and_then(|(_, gpu)| gpu.upgrade());
         if let Some(gpu) = existing {
             let surface = super::output::create_surface(&gpu.instance, target)?;
-            if surface.as_ref().is_none_or(|s| gpu.adapter.is_surface_supported(s)) {
+            if surface
+                .as_ref()
+                .is_none_or(|s| gpu.adapter.is_surface_supported(s))
+            {
                 return Ok((gpu, surface));
             }
         }
@@ -79,7 +87,11 @@ impl Gpu {
     pub fn window() -> Result<Arc<Gpu>, RenderError> {
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|(_, gpu)| gpu.upgrade().is_some_and(|gpu| !gpu.is_lost()));
-        if let Some(gpu) = shared.iter().find(|(b, _)| *b == WINDOW_BACKENDS).and_then(|(_, gpu)| gpu.upgrade()) {
+        if let Some(gpu) = shared
+            .iter()
+            .find(|(b, _)| *b == WINDOW_BACKENDS)
+            .and_then(|(_, gpu)| gpu.upgrade())
+        {
             return Ok(gpu);
         }
         let gpu = Gpu::create(instance(WINDOW_BACKENDS), None)?;
@@ -96,7 +108,10 @@ impl Gpu {
     }
 
     /// A new device on the adapter `instance` picks for `surface`.
-    fn create(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Arc<Gpu>, RenderError> {
+    fn create(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Arc<Gpu>, RenderError> {
         let started = std::time::Instant::now();
         let adapter = request_adapter(&instance, surface)?;
         let info = adapter.get_info();
@@ -115,7 +130,9 @@ impl Gpu {
         }))
         .map_err(|e| RenderError::Device(e.to_string()))?;
         // wgpu panics on errors nobody captures; frames capture theirs (`error_scope`).
-        device.on_uncaptured_error(Arc::new(|error| log::error!("GPU error outside a frame: {error}")));
+        device.on_uncaptured_error(Arc::new(|error| {
+            log::error!("GPU error outside a frame: {error}")
+        }));
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         device.set_device_lost_callback(move |reason, message| {
@@ -141,7 +158,8 @@ impl Gpu {
 
     /// Layouts, samplers and the transparent texel, shared by the renderers on this device.
     pub fn resources(&self) -> &DeviceResources {
-        self.resources.get_or_init(|| DeviceResources::new(&self.device, &self.queue))
+        self.resources
+            .get_or_init(|| DeviceResources::new(&self.device, &self.queue))
     }
 
     /// The pipelines rendering to `format` (see [`DeviceResources::pipelines`]).
@@ -153,7 +171,9 @@ impl Gpu {
 impl Gpu {
     /// Held while configuring a surface, submitting, presenting or waiting on the queue.
     pub fn lock_queue(&self) -> MutexGuard<'_, ()> {
-        self.queue_lock.lock().unwrap_or_else(PoisonError::into_inner)
+        self.queue_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn is_lost(&self) -> bool {
@@ -163,12 +183,16 @@ impl Gpu {
     /// The image a renderer uploaded as `id` from the pixels at `source`, if still in use.
     pub fn shared_image(&self, id: u64, source: usize) -> Option<Arc<GpuImage>> {
         let images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
-        images.get(&id).and_then(Weak::upgrade).filter(|image| image.source == source)
+        images
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .filter(|image| image.source == source)
     }
 
     /// Mipmap generation for images in [`super::IMAGE_FORMAT`], set up on first use.
     pub fn mipmapper(&self) -> &Mipmapper {
-        self.mipmapper.get_or_init(|| Mipmapper::new(&self.device, super::IMAGE_FORMAT))
+        self.mipmapper
+            .get_or_init(|| Mipmapper::new(&self.device, super::IMAGE_FORMAT))
     }
 
     /// Offers `image` to the other renderers.
@@ -205,7 +229,10 @@ fn instance(backends: wgpu::Backends) -> wgpu::Instance {
 }
 
 /// The adapter renderers use: low power, able to present to `surface` if there is one.
-fn request_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, RenderError> {
+fn request_adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, RenderError> {
     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         force_fallback_adapter: false,

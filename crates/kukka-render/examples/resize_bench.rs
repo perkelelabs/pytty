@@ -33,11 +33,17 @@ fn report(name: &str, mut samples: Vec<Duration>) {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let at = |q: f64| ms(samples[((samples.len() - 1) as f64 * q).round() as usize]);
     let mean = ms(samples.iter().sum::<Duration>()) / samples.len() as f64;
-    println!("{name}: mean {mean:.2} ms, p50 {:.2}, p95 {:.2}, max {:.2} ms", at(0.5), at(0.95), at(1.0));
+    println!(
+        "{name}: mean {mean:.2} ms, p50 {:.2}, p95 {:.2}, max {:.2} ms",
+        at(0.5),
+        at(0.95),
+        at(1.0)
+    );
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut from, mut to, mut steps, mut transaction, mut offscreen) = ((2560, 1440), (5120, 2880), 120u32, false, false);
+    let (mut from, mut to, mut steps, mut transaction, mut offscreen) =
+        ((2560, 1440), (5120, 2880), 120u32, false, false);
     let mut sizes = 0;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -52,7 +58,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let scale = 2.0;
     let surface = Surface::new(from, scale, transaction);
-    let target = if offscreen { SurfaceTarget::Offscreen } else { surface.target() };
+    let target = if offscreen {
+        SurfaceTarget::Offscreen
+    } else {
+        surface.target()
+    };
     let mut renderer = Renderer::new(target, from, scale, FontConfig::default())?;
     renderer.set_padding(Padding::uniform(8.0));
     let frame_for = |renderer: &Renderer, (w, h): (u32, u32)| {
@@ -65,7 +75,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (mut wall, mut cpu) = (Vec::new(), Vec::new());
     for i in 1..=steps {
-        let t = |a: u32, b: u32| a + ((b as f64 - a as f64) * f64::from(i) / f64::from(steps)).round() as u32;
+        let t = |a: u32, b: u32| {
+            a + ((b as f64 - a as f64) * f64::from(i) / f64::from(steps)).round() as u32
+        };
         let px = (t(from.0, to.0), t(from.1, to.1));
         let frame = frame_for(&renderer, px);
         let (started, thread) = (Instant::now(), cpu_time::ThreadTime::now());
@@ -83,12 +95,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         to.0,
         to.1,
         if offscreen { ", offscreen" } else { "" },
-        if transaction { ", presented with the transaction" } else { "" }
+        if transaction {
+            ", presented with the transaction"
+        } else {
+            ""
+        }
     );
     report("  resize + render, wall", wall);
     report("  resize + render, CPU", cpu);
     let memory = renderer.gpu_memory();
-    println!("  GPU memory at the end: pane {:.1} MB, shared atlas {:.1} MB", memory.pane as f64 / 1e6, memory.shared_atlas as f64 / 1e6);
+    println!(
+        "  GPU memory at the end: pane {:.1} MB, shared atlas {:.1} MB",
+        memory.pane as f64 / 1e6,
+        memory.shared_atlas as f64 / 1e6
+    );
     Ok(())
 }
 
@@ -108,13 +128,18 @@ impl Surface {
 
     fn resize(&self, (w, h): (u32, u32), scale: f32) {
         use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-        let bounds = CGSize::new(f64::from(w) / f64::from(scale), f64::from(h) / f64::from(scale));
+        let bounds = CGSize::new(
+            f64::from(w) / f64::from(scale),
+            f64::from(h) / f64::from(scale),
+        );
         self.0.setBounds(CGRect::new(CGPoint::ZERO, bounds));
     }
 
     fn target(&self) -> SurfaceTarget {
         // SAFETY: the layer outlives the renderer (dropped after it at the end of `main`).
-        SurfaceTarget::MetalLayer(unsafe { kukka_render::MetalLayer::new(std::ptr::NonNull::from(&*self.0).cast()) })
+        SurfaceTarget::MetalLayer(unsafe {
+            kukka_render::MetalLayer::new(std::ptr::NonNull::from(&*self.0).cast())
+        })
     }
 }
 

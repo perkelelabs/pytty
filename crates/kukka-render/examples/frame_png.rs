@@ -76,9 +76,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let padding = 8.0;
     renderer.set_padding(Padding::uniform(padding));
     let (cw, ch) = renderer.cell_size();
-    let frame = scene(&scene_name, (cw, ch)).ok_or_else(|| format!("unknown scene {scene_name}"))?;
+    let frame =
+        scene(&scene_name, (cw, ch)).ok_or_else(|| format!("unknown scene {scene_name}"))?;
     let pad = (padding * scale).round() as u32 * 2;
-    let size = (frame.cols as u32 * cw + pad, frame.row_count() as u32 * ch + pad);
+    let size = (
+        frame.cols as u32 * cw + pad,
+        frame.row_count() as u32 * ch + pad,
+    );
     renderer.resize(size.0, size.1, scale)?;
     let started = Instant::now();
     renderer.render(&frame)?;
@@ -128,8 +132,15 @@ static ALLOCATOR: Counting = Counting;
 
 /// CPU time of `render` (building and submitting; waits for a GPU that fell behind do not
 /// count): mean, median and 99th percentile, and the heap allocations per frame.
-fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Box<dyn std::error::Error>> {
-    let time = |renderer: &mut Renderer, frame: &mut Frame, step: &dyn Fn(&mut Frame, u32)| -> Result<String, Box<dyn std::error::Error>> {
+fn run_bench(
+    renderer: &mut Renderer,
+    mut frame: Frame,
+    n: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let time = |renderer: &mut Renderer,
+                frame: &mut Frame,
+                step: &dyn Fn(&mut Frame, u32)|
+     -> Result<String, Box<dyn std::error::Error>> {
         let mut times = Vec::with_capacity(n as usize);
         let mut allocations = 0;
         for i in 0..n {
@@ -143,11 +154,17 @@ fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Bo
         times.sort();
         let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
         let per_frame = allocations as f64 / f64::from(n);
-        Ok(format!("mean {mean:.2?}, p50 {:.2?}, p99 {:.2?}, {per_frame:.0} allocations", at(0.5), at(0.99)))
+        Ok(format!(
+            "mean {mean:.2?}, p50 {:.2?}, p99 {:.2?}, {per_frame:.0} allocations",
+            at(0.5),
+            at(0.99)
+        ))
     };
     let mut rows = frame.rows.clone();
     // Every row has new content: rows of ten other screens of code, in turn.
-    let fresh: Vec<_> = (1..=10u16).flat_map(|seed| support::busy_rows(frame.cols, frame.row_count(), seed)).collect();
+    let fresh: Vec<_> = (1..=10u16)
+        .flat_map(|seed| support::busy_rows(frame.cols, frame.row_count(), seed))
+        .collect();
     let full = time(renderer, &mut frame, &|f, i| {
         f.full_redraw = true;
         let screen = (i as usize % 10) * f.rows.len();
@@ -157,7 +174,11 @@ fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Bo
         }
     })?;
     let memory = renderer.gpu_memory();
-    let burst = format!("pane {:.1} MB, shared atlas {:.1} MB", memory.pane as f64 / 1e6, memory.shared_atlas as f64 / 1e6);
+    let burst = format!(
+        "pane {:.1} MB, shared atlas {:.1} MB",
+        memory.pane as f64 / 1e6,
+        memory.shared_atlas as f64 / 1e6
+    );
     frame.rows.clone_from(&rows);
     // Output scrolling up by a line: every row moves, one is new. The core reports a scroll
     // as a full redraw.
@@ -165,7 +186,9 @@ fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Bo
         f.full_redraw = true;
         f.rows.rotate_left(1);
         let last = f.rows.len() - 1;
-        f.rows[last].cells.clone_from(&fresh[(i as usize * 13) % fresh.len()].cells);
+        f.rows[last]
+            .cells
+            .clone_from(&fresh[(i as usize * 13) % fresh.len()].cells);
         f.rows.iter_mut().for_each(|r| r.dirty = true);
     })?;
     rows.clone_from(&frame.rows);
@@ -184,7 +207,9 @@ fn run_bench(renderer: &mut Renderer, mut frame: Frame, n: u32) -> Result<(), Bo
         }
     })?;
     println!("render CPU time per frame ({n} frames each):");
-    println!("  full redraw    {full}\n  scroll         {scroll}\n  one dirty row  {one_row}\n  cursor move    {cursor}");
+    println!(
+        "  full redraw    {full}\n  scroll         {scroll}\n  one dirty row  {one_row}\n  cursor move    {cursor}"
+    );
     let memory = renderer.gpu_memory();
     println!(
         "GPU memory after the full redraws: {burst}; after the small frames: pane {:.1} MB, shared atlas {:.1} MB",

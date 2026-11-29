@@ -17,10 +17,10 @@ mod shape;
 mod sprite;
 
 use collection::FaceSet;
-use icons::{GlyphBox, IconMetrics};
 pub use config::{DEFAULT_FAMILIES, FontConfig, PX_PER_PT};
 pub use face::FaceId;
 pub use icons::symbol_cols;
+use icons::{GlyphBox, IconMetrics};
 pub use metrics::CellMetrics;
 use platform::PlatformRasterizer;
 pub use raster::{BitmapFormat, GlyphBitmap, TextContrast, unpremultiply};
@@ -57,7 +57,12 @@ pub enum FontStyle {
 }
 
 impl FontStyle {
-    pub const ALL: [FontStyle; 4] = [FontStyle::Regular, FontStyle::Bold, FontStyle::Italic, FontStyle::BoldItalic];
+    pub const ALL: [FontStyle; 4] = [
+        FontStyle::Regular,
+        FontStyle::Bold,
+        FontStyle::Italic,
+        FontStyle::BoldItalic,
+    ];
 
     pub fn new(bold: bool, italic: bool) -> Self {
         match (bold, italic) {
@@ -102,7 +107,16 @@ impl Fonts {
         let icon_metrics = IconMetrics::new(&face_metrics, &metrics);
         let shaper = Shaper::new(&config.features);
         let thicken = config.thickens();
-        Ok(Self { config: config.clone(), size, metrics, icon_metrics, thicken, faces, rasterizer, shaper })
+        Ok(Self {
+            config: config.clone(),
+            size,
+            metrics,
+            icon_metrics,
+            thicken,
+            faces,
+            rasterizer,
+            shaper,
+        })
     }
 
     pub fn config(&self) -> &FontConfig {
@@ -126,10 +140,21 @@ impl Fonts {
 
     /// [`shape`](Self::shape) for cells as they come; allocates nothing when the run is
     /// cached.
-    pub fn shape_cells<'a>(&mut self, face: FaceId, cells: impl Iterator<Item = RunCell<'a>> + Clone) -> &[ShapedGlyph] {
+    pub fn shape_cells<'a>(
+        &mut self,
+        face: FaceId,
+        cells: impl Iterator<Item = RunCell<'a>> + Clone,
+    ) -> &[ShapedGlyph] {
         let fallback = !self.faces.is_primary(face);
         let width = self.metrics.cell_width;
-        self.shaper.shape(face, &mut self.faces.faces[face.index()], cells, self.size, width, fallback)
+        self.shaper.shape(
+            face,
+            &mut self.faces.faces[face.index()],
+            cells,
+            self.size,
+            width,
+            fallback,
+        )
     }
 
     /// Rasterizes `glyph` of `face`, fitted to its cells by `fit` (from [`ShapedGlyph::fit`]):
@@ -141,14 +166,23 @@ impl Fonts {
         let color = face.is_color_glyph(glyph, self.size);
         let options = RasterOptions::new(color, self.thicken);
         let m = self.metrics;
-        if let Some(Fit { rule: Some(rule), room, .. }) = fit
+        if let Some(Fit {
+            rule: Some(rule),
+            room,
+            ..
+        }) = fit
             && !color
         {
             // The rule maps the glyph's ink box to its place in the cells: draw it scaled to
             // that size (stretched horizontally if need be), from a pen that puts it there.
             let [x0, y0, x1, y1] = face.glyph_bounds(glyph, self.size)?.map(f64::from);
             let baseline = (m.cell_height - m.baseline) as f64;
-            let ink = GlyphBox { width: x1 - x0, height: y1 - y0, x: x0, y: y0 + baseline };
+            let ink = GlyphBox {
+                width: x1 - x0,
+                height: y1 - y0,
+                x: x0,
+                y: y0 + baseline,
+            };
             let target = icons::rule(rule).constrain(ink, &self.icon_metrics, room);
             let (sx, sy) = (target.width / ink.width, target.height / ink.height);
             let pen = [target.x - x0 * sx, target.y - y0 * sy - baseline];
@@ -158,20 +192,31 @@ impl Fonts {
                 offset: [(pen[0] - whole[0]) as f32, (pen[1] - whole[1]) as f32],
                 ..options
             };
-            let mut bitmap = self.rasterizer.rasterize(&face.raster, glyph, self.size * sy as f32, options)?;
+            let mut bitmap =
+                self.rasterizer
+                    .rasterize(&face.raster, glyph, self.size * sy as f32, options)?;
             bitmap.left += whole[0] as i32;
             bitmap.top += whole[1] as i32;
             return Some(bitmap);
         }
-        let bitmap = self.rasterizer.rasterize(&face.raster, glyph, self.size, options)?;
-        let Some(Fit { cols, room, .. }) = fit else { return Some(bitmap) };
-        let (span, room, height) = ((m.cell_width * cols as u32) as f32, (m.cell_width * room as u32) as f32, m.cell_height as f32);
+        let bitmap = self
+            .rasterizer
+            .rasterize(&face.raster, glyph, self.size, options)?;
+        let Some(Fit { cols, room, .. }) = fit else {
+            return Some(bitmap);
+        };
+        let (span, room, height) = (
+            (m.cell_width * cols as u32) as f32,
+            (m.cell_width * room as u32) as f32,
+            m.cell_height as f32,
+        );
         let mut scale = room / bitmap.width as f32;
         if color {
             scale = scale.min(height / bitmap.height as f32);
         }
         let mut bitmap = if scale < 1.0 {
-            self.rasterizer.rasterize(&face.raster, glyph, self.size * scale, options)?
+            self.rasterizer
+                .rasterize(&face.raster, glyph, self.size * scale, options)?
         } else {
             bitmap
         };
@@ -202,14 +247,21 @@ impl Fonts {
     /// Family name of a face, as its font names it (typographic family, else family).
     pub fn face_family(&self, face: FaceId) -> Option<String> {
         let font = self.faces.faces.get(face.index())?.font_ref();
-        [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME]
-            .into_iter()
-            .find_map(|id| face::font_name(&font, id))
+        [
+            skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME,
+            skrifa::string::StringId::FAMILY_NAME,
+        ]
+        .into_iter()
+        .find_map(|id| face::font_name(&font, id))
     }
 
     /// Whether `c` is drawn as a sprite with this configuration.
     pub fn sprite_for_char(&self, c: char) -> Option<Sprite> {
-        if self.config.builtin_sprites { Sprite::for_char(c) } else { None }
+        if self.config.builtin_sprites {
+            Sprite::for_char(c)
+        } else {
+            None
+        }
     }
 }
 
@@ -228,7 +280,9 @@ mod tests {
                 y += a * (bitmap.top as f32 - row as f32 - 0.5);
             }
         }
-        let inked = (0..bitmap.width).filter(|&c| (0..bitmap.height).any(|r| bitmap.data[(r * bitmap.width + c) as usize] > 0));
+        let inked = (0..bitmap.width).filter(|&c| {
+            (0..bitmap.height).any(|r| bitmap.data[(r * bitmap.width + c) as usize] > 0)
+        });
         (x / sum, y / sum, inked.count() as u32)
     }
 
@@ -237,7 +291,10 @@ mod tests {
         use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
         use windows::core::s;
         // SAFETY: looks up an export of a module every process has loaded.
-        unsafe { GetModuleHandleA(s!("ntdll.dll")).is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some()) }
+        unsafe {
+            GetModuleHandleA(s!("ntdll.dll"))
+                .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+        }
     }
 
     #[cfg(not(windows))]
@@ -261,7 +318,11 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         for name in ["SFMono-Regular", ".SFNSMono-BoldItalic"] {
-            assert_eq!(family_for_postscript_name(name).as_deref(), Some("SF Mono"), "{name}");
+            assert_eq!(
+                family_for_postscript_name(name).as_deref(),
+                Some("SF Mono"),
+                "{name}"
+            );
         }
     }
 
@@ -269,28 +330,58 @@ mod tests {
     fn rasterizers_move_and_stretch_alike() {
         let config = FontConfig {
             families: vec!["JetBrains Mono".into()],
-            font_files: vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/fonts")],
+            font_files: vec![
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/fonts"),
+            ],
             size: 24.0,
             ..FontConfig::default()
         };
         let mut fonts = Fonts::new(&config, 1.0).unwrap();
         let face = fonts.face_for("O", FontStyle::Regular);
-        let glyph = fonts.shape(face, &[RunCell { text: "O", wide: false }])[0].glyph;
+        let glyph = fonts.shape(
+            face,
+            &[RunCell {
+                text: "O",
+                wide: false,
+            }],
+        )[0]
+        .glyph;
         let face = &fonts.faces.faces[face.index()];
         let mut draw = |x_scale, offset| {
-            let options = RasterOptions { x_scale, offset, ..RasterOptions::new(false, false) };
-            centroid(&fonts.rasterizer.rasterize(&face.raster, glyph, fonts.size, options).unwrap())
+            let options = RasterOptions {
+                x_scale,
+                offset,
+                ..RasterOptions::new(false, false)
+            };
+            centroid(
+                &fonts
+                    .rasterizer
+                    .rasterize(&face.raster, glyph, fonts.size, options)
+                    .unwrap(),
+            )
         };
         let (x, y, width) = draw(1.0, [0.0, 0.0]);
         let (right, _, _) = draw(1.0, [0.5, 0.0]);
         let (_, up, _) = draw(1.0, [0.0, 0.5]);
         // Wine's DirectWrite ignores fractional glyph origins; Windows' honours them.
         if !under_wine() {
-            assert!((right - x - 0.5).abs() < 0.15, "offset x moves right by 0.5: {x} -> {right}");
-            assert!((up - y - 0.5).abs() < 0.15, "offset y moves up by 0.5: {y} -> {up}");
+            assert!(
+                (right - x - 0.5).abs() < 0.15,
+                "offset x moves right by 0.5: {x} -> {right}"
+            );
+            assert!(
+                (up - y - 0.5).abs() < 0.15,
+                "offset y moves up by 0.5: {y} -> {up}"
+            );
         }
         let (wide_x, _, wide) = draw(2.0, [0.0, 0.0]);
-        assert!((wide as f32 / width as f32 - 2.0).abs() < 0.15, "x_scale 2 doubles the ink: {width} -> {wide}");
-        assert!((wide_x / x - 2.0).abs() < 0.1, "stretched from the pen: {x} -> {wide_x}");
+        assert!(
+            (wide as f32 / width as f32 - 2.0).abs() < 0.15,
+            "x_scale 2 doubles the ink: {width} -> {wide}"
+        );
+        assert!(
+            (wide_x / x - 2.0).abs() < 0.1,
+            "stretched from the pen: {x} -> {wide_x}"
+        );
     }
 }

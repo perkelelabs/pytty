@@ -16,7 +16,11 @@ pub(super) fn draw(c: char, canvas: &mut Canvas, m: &CellMetrics) -> bool {
         0xE0B2 => canvas.polygon(&[tr, (0.0, h / 2.0), br]),
         0xE0B1 | 0xE0B3 => {
             // Thin chevrons: inset by half a stroke so the stroke stays inside the cell.
-            let (from, tip) = if cp == 0xE0B1 { (0.0, w - t / 2.0) } else { (w, t / 2.0) };
+            let (from, tip) = if cp == 0xE0B1 {
+                (0.0, w - t / 2.0)
+            } else {
+                (w, t / 2.0)
+            };
             let mut pb = PathBuilder::new();
             pb.move_to(from, 0.0);
             pb.line_to(tip, h / 2.0);
@@ -51,8 +55,22 @@ fn half_circle(canvas: &mut Canvas, cp: u32, t: f32) {
     let k = 0.552_284_8;
     let mut pb = PathBuilder::new();
     pb.move_to(x0, cy - ry);
-    pb.cubic_to(x0 + dir * rx * k, cy - ry, x0 + dir * rx, cy - ry * k, x0 + dir * rx, cy);
-    pb.cubic_to(x0 + dir * rx, cy + ry * k, x0 + dir * rx * k, cy + ry, x0, cy + ry);
+    pb.cubic_to(
+        x0 + dir * rx * k,
+        cy - ry,
+        x0 + dir * rx,
+        cy - ry * k,
+        x0 + dir * rx,
+        cy,
+    );
+    pb.cubic_to(
+        x0 + dir * rx,
+        cy + ry * k,
+        x0 + dir * rx * k,
+        cy + ry,
+        x0,
+        cy + ry,
+    );
     if solid {
         pb.close();
     }

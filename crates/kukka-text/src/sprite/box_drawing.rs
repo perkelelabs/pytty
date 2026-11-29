@@ -96,7 +96,11 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
     let up_bottom = if left == Heavy || right == Heavy {
         h_heavy_bottom
     } else if left != right || down == up {
-        if left == Double || right == Double { h_double_bottom } else { h_light_bottom }
+        if left == Double || right == Double {
+            h_double_bottom
+        } else {
+            h_light_bottom
+        }
     } else if left == None && right == None {
         h_light_bottom
     } else {
@@ -105,7 +109,11 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
     let down_top = if left == Heavy || right == Heavy {
         h_heavy_top
     } else if left != right || up == down {
-        if left == Double || right == Double { h_double_top } else { h_light_top }
+        if left == Double || right == Double {
+            h_double_top
+        } else {
+            h_light_top
+        }
     } else if left == None && right == None {
         h_light_top
     } else {
@@ -115,7 +123,11 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
     let left_right = if up == Heavy || down == Heavy {
         v_heavy_right
     } else if up != down || left == right {
-        if up == Double || down == Double { v_double_right } else { v_light_right }
+        if up == Double || down == Double {
+            v_double_right
+        } else {
+            v_light_right
+        }
     } else if up == None && down == None {
         v_light_right
     } else {
@@ -124,7 +136,11 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
     let right_left = if up == Heavy || down == Heavy {
         v_heavy_left
     } else if up != down || right == left {
-        if up == Double || down == Double { v_double_left } else { v_light_left }
+        if up == Double || down == Double {
+            v_double_left
+        } else {
+            v_light_left
+        }
     } else if up == None && down == None {
         v_light_left
     } else {
@@ -136,8 +152,16 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
         Light => canvas.rect(v_light_left, 0, v_light_right, up_bottom),
         Heavy => canvas.rect(v_heavy_left, 0, v_heavy_right, up_bottom),
         Double => {
-            let left_bottom = if left == Double { h_light_top } else { up_bottom };
-            let right_bottom = if right == Double { h_light_top } else { up_bottom };
+            let left_bottom = if left == Double {
+                h_light_top
+            } else {
+                up_bottom
+            };
+            let right_bottom = if right == Double {
+                h_light_top
+            } else {
+                up_bottom
+            };
             canvas.rect(v_double_left, 0, v_light_left, left_bottom);
             canvas.rect(v_light_right, 0, v_double_right, right_bottom);
         }
@@ -147,8 +171,16 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
         Light => canvas.rect(right_left, h_light_top, width, h_light_bottom),
         Heavy => canvas.rect(right_left, h_heavy_top, width, h_heavy_bottom),
         Double => {
-            let top_left = if up == Double { v_light_right } else { right_left };
-            let bottom_left = if down == Double { v_light_right } else { right_left };
+            let top_left = if up == Double {
+                v_light_right
+            } else {
+                right_left
+            };
+            let bottom_left = if down == Double {
+                v_light_right
+            } else {
+                right_left
+            };
             canvas.rect(top_left, h_double_top, width, h_light_top);
             canvas.rect(bottom_left, h_light_bottom, width, h_double_bottom);
         }
@@ -158,8 +190,16 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
         Light => canvas.rect(v_light_left, down_top, v_light_right, height),
         Heavy => canvas.rect(v_heavy_left, down_top, v_heavy_right, height),
         Double => {
-            let left_top = if left == Double { h_light_bottom } else { down_top };
-            let right_top = if right == Double { h_light_bottom } else { down_top };
+            let left_top = if left == Double {
+                h_light_bottom
+            } else {
+                down_top
+            };
+            let right_top = if right == Double {
+                h_light_bottom
+            } else {
+                down_top
+            };
             canvas.rect(v_double_left, left_top, v_light_left, height);
             canvas.rect(v_light_right, right_top, v_double_right, height);
         }
@@ -169,8 +209,16 @@ fn lines(canvas: &mut Canvas, [up, right, down, left]: [Weight; 4], light: i32) 
         Light => canvas.rect(0, h_light_top, left_right, h_light_bottom),
         Heavy => canvas.rect(0, h_heavy_top, left_right, h_heavy_bottom),
         Double => {
-            let top_right = if up == Double { v_light_left } else { left_right };
-            let bottom_right = if down == Double { v_light_left } else { left_right };
+            let top_right = if up == Double {
+                v_light_left
+            } else {
+                left_right
+            };
+            let bottom_right = if down == Double {
+                v_light_left
+            } else {
+                left_right
+            };
             canvas.rect(0, h_double_top, top_right, h_light_top);
             canvas.rect(0, h_light_bottom, bottom_right, h_double_bottom);
         }
@@ -230,15 +278,22 @@ fn arc(canvas: &mut Canvas, cp: u32, light: i32) {
     let k = r * 0.552_284_8;
     // (vertical edge y, horizontal edge x, vertical direction, horizontal direction)
     let (vy, hx, dy, dx) = match cp {
-        0x256D => (h, w, 1.0, 1.0),     // down and right
-        0x256E => (h, 0.0, 1.0, -1.0),  // down and left
+        0x256D => (h, w, 1.0, 1.0),       // down and right
+        0x256E => (h, 0.0, 1.0, -1.0),    // down and left
         0x256F => (0.0, 0.0, -1.0, -1.0), // up and left
-        _ => (0.0, w, -1.0, 1.0),       // up and right
+        _ => (0.0, w, -1.0, 1.0),         // up and right
     };
     let mut pb = PathBuilder::new();
     pb.move_to(cx, vy);
     pb.line_to(cx, cy + dy * r);
-    pb.cubic_to(cx, cy + dy * (r - k), cx + dx * (r - k), cy, cx + dx * r, cy);
+    pb.cubic_to(
+        cx,
+        cy + dy * (r - k),
+        cx + dx * (r - k),
+        cy,
+        cx + dx * r,
+        cy,
+    );
     pb.line_to(hx, cy);
     if let Some(path) = pb.finish() {
         canvas.stroke(&path, t);

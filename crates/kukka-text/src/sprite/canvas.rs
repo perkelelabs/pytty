@@ -60,7 +60,8 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, path: &Path) {
-        self.mask.fill_path(path, FillRule::Winding, true, Transform::identity());
+        self.mask
+            .fill_path(path, FillRule::Winding, true, Transform::identity());
     }
 
     /// Strokes `path` with butt caps and round joins.

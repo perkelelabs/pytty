@@ -7,29 +7,39 @@ mod fallback;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DeviceContext7, ID2D1Factory, ID2D1SvgGlyphStyle,
+    D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1DeviceContext7, ID2D1Factory, ID2D1SvgGlyphStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FACE_TYPE,
-    DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE,
-    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFactory6, IDWriteFontFace,
-    IDWriteFontFile, IDWriteInMemoryFontFileLoader,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE,
+    DWRITE_FONT_FACE_TYPE, DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS,
+    DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_OBLIQUE, DWRITE_GLYPH_OFFSET,
+    DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+    IDWriteFactory5, IDWriteFactory6, IDWriteFontFace, IDWriteFontFile,
+    IDWriteInMemoryFontFileLoader,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapCacheOnLoad,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::core::{BOOL, HSTRING, Interface};
 use windows_numerics::Vector2;
 
 use crate::Error;
-use crate::raster::{BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, TextContrast, unpremultiply};
+use crate::raster::{
+    BitmapFormat, FaceSource, GlyphBitmap, RasterOptions, Rasterizer, TextContrast, unpremultiply,
+};
 use contrast::system_contrast;
 pub(crate) use fallback::{DirectWriteFallback, family_files, family_for_postscript_name};
 
@@ -60,9 +70,15 @@ impl Rasterizer for DirectWriteRasterizer {
     type Face = DirectWriteFace;
 
     fn new() -> Result<Self, Error> {
-        let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.map_err(platform)?;
+        let factory: IDWriteFactory2 =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.map_err(platform)?;
         let contrast = system_contrast(&factory);
-        Ok(Self { factory, memory_loader: None, color: None, contrast })
+        Ok(Self {
+            factory,
+            memory_loader: None,
+            color: None,
+            contrast,
+        })
     }
 
     fn text_contrast(&self) -> TextContrast {
@@ -90,19 +106,35 @@ impl Rasterizer for DirectWriteRasterizer {
                 let mut file_type = DWRITE_FONT_FILE_TYPE::default();
                 let mut face_type = DWRITE_FONT_FACE_TYPE::default();
                 let mut faces = 0;
-                unsafe { file.Analyze(&mut supported, &mut file_type, Some(&mut face_type), &mut faces) }
-                    .map_err(platform)?;
+                unsafe {
+                    file.Analyze(
+                        &mut supported,
+                        &mut file_type,
+                        Some(&mut face_type),
+                        &mut faces,
+                    )
+                }
+                .map_err(platform)?;
                 if !supported.as_bool() {
                     return Err(Error::InvalidFont);
                 }
-                unsafe { self.factory.CreateFontFace(face_type, &[Some(file)], source.index, simulations) }
-                    .map_err(platform)?
+                unsafe {
+                    self.factory
+                        .CreateFontFace(face_type, &[Some(file)], source.index, simulations)
+                }
+                .map_err(platform)?
             }
         };
         Ok(DirectWriteFace { face })
     }
 
-    fn rasterize(&mut self, face: &DirectWriteFace, glyph: u32, size: f32, options: RasterOptions) -> Option<GlyphBitmap> {
+    fn rasterize(
+        &mut self,
+        face: &DirectWriteFace,
+        glyph: u32,
+        size: f32,
+        options: RasterOptions,
+    ) -> Option<GlyphBitmap> {
         let index = u16::try_from(glyph).ok()?;
         let advance = 0.0f32;
         let offset = DWRITE_GLYPH_OFFSET::default();
@@ -118,9 +150,13 @@ impl Rasterizer for DirectWriteRasterizer {
         };
         let color = if options.color {
             if self.color.is_none() {
-                self.color = ColorTarget::new().inspect_err(|e| log::warn!("colour glyphs unavailable: {e}")).ok();
+                self.color = ColorTarget::new()
+                    .inspect_err(|e| log::warn!("colour glyphs unavailable: {e}"))
+                    .ok();
             }
-            self.color.as_ref().and_then(|target| target.draw(&run, size))
+            self.color
+                .as_ref()
+                .and_then(|target| target.draw(&run, size))
         } else {
             None
         };
@@ -148,7 +184,10 @@ impl DirectWriteRasterizer {
                 value,
             })
             .collect();
-        unsafe { resource.CreateFontFace(simulations, &axes) }.ok()?.cast().ok()
+        unsafe { resource.CreateFontFace(simulations, &axes) }
+            .ok()?
+            .cast()
+            .ok()
     }
 
     fn font_file(&mut self, source: &FaceSource<'_>) -> Result<IDWriteFontFile, Error> {
@@ -182,7 +221,11 @@ impl DirectWriteRasterizer {
 
     /// Grayscale coverage from `CreateGlyphRunAnalysis`.
     fn coverage(&self, run: &DWRITE_GLYPH_RUN, options: RasterOptions) -> Option<GlyphBitmap> {
-        let stretch = DWRITE_MATRIX { m11: options.x_scale, m22: 1.0, ..Default::default() };
+        let stretch = DWRITE_MATRIX {
+            m11: options.x_scale,
+            m22: 1.0,
+            ..Default::default()
+        };
         let analysis = unsafe {
             self.factory.CreateGlyphRunAnalysis(
                 run,
@@ -203,7 +246,8 @@ impl DirectWriteRasterizer {
             return None;
         }
         let mut data = vec![0u8; (width * height) as usize];
-        unsafe { analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut data) }.ok()?;
+        unsafe { analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut data) }
+            .ok()?;
         Some(GlyphBitmap {
             width: width as u32,
             height: height as u32,
@@ -226,7 +270,8 @@ impl ColorTarget {
         // WIC needs COM on this thread; an existing apartment of either kind is fine.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
-        let wic = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
+        let wic =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
         Ok(Self { d2d, wic })
     }
 
@@ -236,8 +281,19 @@ impl ColorTarget {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // Room for any glyph of the em size, pen on a baseline well inside.
         let dim = (size * 2.0).ceil() as u32 + 4;
-        let origin = Vector2 { X: (size * 0.25).ceil() + 2.0, Y: (size * 1.4).ceil() + 2.0 };
-        let bitmap = unsafe { self.wic.CreateBitmap(dim, dim, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad) }.ok()?;
+        let origin = Vector2 {
+            X: (size * 0.25).ceil() + 2.0,
+            Y: (size * 1.4).ceil() + 2.0,
+        };
+        let bitmap = unsafe {
+            self.wic.CreateBitmap(
+                dim,
+                dim,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )
+        }
+        .ok()?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -252,7 +308,12 @@ impl ColorTarget {
         let target = unsafe { self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props) }.ok()?;
         // Windows 11: draws COLR v0/v1, sbix, CBDT and SVG glyphs.
         let context: ID2D1DeviceContext7 = target.cast().ok()?;
-        let black = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        let black = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let brush = unsafe { target.CreateSolidColorBrush(&black, None) }.ok()?;
         unsafe {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -281,13 +342,20 @@ impl ColorTarget {
 fn trim_bgra(bgra: &[u8], dim: u32, origin: Vector2) -> Option<GlyphBitmap> {
     let dim = dim as usize;
     let alpha = |x: usize, y: usize| bgra[(y * dim + x) * 4 + 3];
-    let rows: Vec<usize> = (0..dim).filter(|&y| (0..dim).any(|x| alpha(x, y) != 0)).collect();
+    let rows: Vec<usize> = (0..dim)
+        .filter(|&y| (0..dim).any(|x| alpha(x, y) != 0))
+        .collect();
     let (top, bottom) = (*rows.first()?, *rows.last()? + 1);
-    let cols: Vec<usize> = (0..dim).filter(|&x| (top..bottom).any(|y| alpha(x, y) != 0)).collect();
+    let cols: Vec<usize> = (0..dim)
+        .filter(|&x| (top..bottom).any(|y| alpha(x, y) != 0))
+        .collect();
     let (left, right) = (*cols.first()?, *cols.last()? + 1);
     let mut data = Vec::with_capacity((right - left) * (bottom - top) * 4);
     for y in top..bottom {
-        for px in bgra[(y * dim + left) * 4..(y * dim + right) * 4].as_chunks::<4>().0 {
+        for px in bgra[(y * dim + left) * 4..(y * dim + right) * 4]
+            .as_chunks::<4>()
+            .0
+        {
             data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
     }

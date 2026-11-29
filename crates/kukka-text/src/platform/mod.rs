@@ -16,8 +16,8 @@ pub(crate) use coretext::{
 mod directwrite;
 #[cfg(windows)]
 pub(crate) use directwrite::{
-    DirectWriteFallback as PlatformFallback, DirectWriteRasterizer as PlatformRasterizer, family_files,
-    family_for_postscript_name,
+    DirectWriteFallback as PlatformFallback, DirectWriteRasterizer as PlatformRasterizer,
+    family_files, family_for_postscript_name,
 };
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -26,7 +26,9 @@ mod fontconfig;
 mod swash;
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) use {
-    fontconfig::{FontconfigFallback as PlatformFallback, family_files, family_for_postscript_name},
+    fontconfig::{
+        FontconfigFallback as PlatformFallback, family_files, family_for_postscript_name,
+    },
     swash::SwashRasterizer as PlatformRasterizer,
 };
 
@@ -64,11 +66,20 @@ pub(crate) struct FallbackBase<'a> {
     /// Family of the regular primary face.
     pub family: &'a str,
     /// The style's primary face: its data, file and index in the file.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "other platforms go by family name"))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "other platforms go by family name")
+    )]
     pub data: &'a [u8],
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "other platforms go by family name"))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "other platforms go by family name")
+    )]
     pub path: Option<&'a Path>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "other platforms go by family name"))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "other platforms go by family name")
+    )]
     pub index: u32,
 }
 
@@ -78,5 +89,11 @@ pub(crate) trait SystemFallback: Sized {
 
     /// A font for `text` (one grapheme cluster) in `style`, preferring colour fonts for
     /// [`Presentation::Emoji`] and monochrome ones for [`Presentation::Text`].
-    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, base: &FallbackBase<'_>) -> Option<FontLocation>;
+    fn find(
+        &mut self,
+        text: &str,
+        style: FontStyle,
+        presentation: Presentation,
+        base: &FallbackBase<'_>,
+    ) -> Option<FontLocation>;
 }

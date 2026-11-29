@@ -1,14 +1,17 @@
 //! COLR colour glyphs (v0 layers and v1 paint graphs) painted with tiny-skia through
 //! skrifa's `ColorPainter`. swash only draws COLRv0, and Noto Color Emoji ships only COLRv1.
 
-use skrifa::color::{Brush, ColorPainter, ColorStop, CompositeMode, Extend, Transform as ColrTransform};
+use skrifa::color::{
+    Brush, ColorPainter, ColorStop, CompositeMode, Extend, Transform as ColrTransform,
+};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::types::BoundingBox;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use tiny_skia::{
-    BlendMode, Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap,
-    PixmapPaint, Point, RadialGradient, Rect, Shader, SpreadMode, SweepGradient, Transform,
+    BlendMode, Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader, SpreadMode,
+    SweepGradient, Transform,
 };
 
 use crate::raster::{BitmapFormat, GlyphBitmap, unpremultiply};
@@ -18,7 +21,13 @@ const FOREGROUND: u16 = 0xFFFF;
 
 /// Paints COLR glyph `glyph` at `size` px, sheared by `skew` (synthetic italic). `None`
 /// when the glyph has no colour data or paints nothing.
-pub(crate) fn paint(font: &FontRef<'_>, location: LocationRef<'_>, glyph: u32, size: f32, skew: f32) -> Option<GlyphBitmap> {
+pub(crate) fn paint(
+    font: &FontRef<'_>,
+    location: LocationRef<'_>,
+    glyph: u32,
+    size: f32,
+    skew: f32,
+) -> Option<GlyphBitmap> {
     let id = GlyphId::new(glyph);
     let color_glyph = font.color_glyphs().get(id)?;
     let metrics = font.metrics(Size::new(size), location);
@@ -43,7 +52,11 @@ pub(crate) fn paint(font: &FontRef<'_>, location: LocationRef<'_>, glyph: u32, s
     let scale = size / metrics.units_per_em.max(1) as f32;
     // Font units (y up) to bitmap pixels (y down).
     let base = Transform::from_row(scale, 0.0, skew * scale, -scale, -x0, y1);
-    let palette = font.color_palettes().get(0).map(|p| p.colors().to_vec()).unwrap_or_default();
+    let palette = font
+        .color_palettes()
+        .get(0)
+        .map(|p| p.colors().to_vec())
+        .unwrap_or_default();
     let mut painter = Painter {
         font,
         location,
@@ -61,7 +74,14 @@ pub(crate) fn paint(font: &FontRef<'_>, location: LocationRef<'_>, glyph: u32, s
         return None;
     }
     unpremultiply(&mut data);
-    Some(GlyphBitmap { width, height, left: x0 as i32, top: y1 as i32, format: BitmapFormat::Rgba, data })
+    Some(GlyphBitmap {
+        width,
+        height,
+        left: x0 as i32,
+        top: y1 as i32,
+        format: BitmapFormat::Rgba,
+        data,
+    })
 }
 
 struct Painter<'a> {
@@ -84,7 +104,12 @@ impl Painter<'_> {
     fn glyph_path(&self, glyph: GlyphId) -> Option<Path> {
         let outline = self.font.outline_glyphs().get(glyph)?;
         let mut pen = PathPen(PathBuilder::new());
-        outline.draw(DrawSettings::unhinted(Size::unscaled(), self.location), &mut pen).ok()?;
+        outline
+            .draw(
+                DrawSettings::unhinted(Size::unscaled(), self.location),
+                &mut pen,
+            )
+            .ok()?;
         pen.0.finish()
     }
 
@@ -110,17 +135,39 @@ impl Painter<'_> {
     }
 
     fn stops(&self, stops: &[ColorStop]) -> Vec<GradientStop> {
-        stops.iter().map(|s| GradientStop::new(s.offset, self.color(s.palette_index, s.alpha))).collect()
+        stops
+            .iter()
+            .map(|s| GradientStop::new(s.offset, self.color(s.palette_index, s.alpha)))
+            .collect()
     }
 
     fn shader(&self, brush: &Brush<'_>, transform: Transform) -> Option<Shader<'static>> {
         let point = |p: skrifa::raw::types::Point<f32>| Point::from_xy(p.x, p.y);
         match *brush {
-            Brush::Solid { palette_index, alpha } => Some(Shader::SolidColor(self.color(palette_index, alpha))),
-            Brush::LinearGradient { p0, p1, color_stops, extend } => {
-                LinearGradient::new(point(p0), point(p1), self.stops(color_stops), spread(extend), transform)
-            }
-            Brush::RadialGradient { c0, r0, c1, r1, color_stops, extend } => RadialGradient::new(
+            Brush::Solid {
+                palette_index,
+                alpha,
+            } => Some(Shader::SolidColor(self.color(palette_index, alpha))),
+            Brush::LinearGradient {
+                p0,
+                p1,
+                color_stops,
+                extend,
+            } => LinearGradient::new(
+                point(p0),
+                point(p1),
+                self.stops(color_stops),
+                spread(extend),
+                transform,
+            ),
+            Brush::RadialGradient {
+                c0,
+                r0,
+                c1,
+                r1,
+                color_stops,
+                extend,
+            } => RadialGradient::new(
                 point(c0),
                 r0.max(0.0),
                 point(c1),
@@ -129,7 +176,13 @@ impl Painter<'_> {
                 spread(extend),
                 transform,
             ),
-            Brush::SweepGradient { c0, start_angle, end_angle, color_stops, extend } => SweepGradient::new(
+            Brush::SweepGradient {
+                c0,
+                start_angle,
+                end_angle,
+                color_stops,
+                extend,
+            } => SweepGradient::new(
                 point(c0),
                 start_angle,
                 end_angle,
@@ -142,15 +195,19 @@ impl Painter<'_> {
         .or_else(|| match brush {
             Brush::LinearGradient { color_stops, .. }
             | Brush::RadialGradient { color_stops, .. }
-            | Brush::SweepGradient { color_stops, .. } => {
-                color_stops.first().map(|s| Shader::SolidColor(self.color(s.palette_index, s.alpha)))
-            }
+            | Brush::SweepGradient { color_stops, .. } => color_stops
+                .first()
+                .map(|s| Shader::SolidColor(self.color(s.palette_index, s.alpha))),
             Brush::Solid { .. } => None,
         })
     }
 
     fn paint(&self, shader: Shader<'static>) -> Paint<'static> {
-        Paint { shader, anti_alias: true, ..Paint::default() }
+        Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        }
     }
 }
 
@@ -181,23 +238,37 @@ impl ColorPainter for Painter<'_> {
     }
 
     fn fill(&mut self, brush: Brush<'_>) {
-        let Some(shader) = self.shader(&brush, self.transform()) else { return };
+        let Some(shader) = self.shader(&brush, self.transform()) else {
+            return;
+        };
         let paint = self.paint(shader);
-        let rect = Rect::from_xywh(0.0, 0.0, self.width as f32, self.height as f32).expect("non-empty canvas");
+        let rect = Rect::from_xywh(0.0, 0.0, self.width as f32, self.height as f32)
+            .expect("non-empty canvas");
         let mask = self.clips.last();
         if let Some(layer) = self.layers.last_mut() {
             layer.fill_rect(rect, &paint, Transform::identity(), mask);
         }
     }
 
-    fn fill_glyph(&mut self, glyph: GlyphId, brush_transform: Option<ColrTransform>, brush: Brush<'_>) {
-        let Some(path) = self.glyph_path(glyph) else { return };
+    fn fill_glyph(
+        &mut self,
+        glyph: GlyphId,
+        brush_transform: Option<ColrTransform>,
+        brush: Brush<'_>,
+    ) {
+        let Some(path) = self.glyph_path(glyph) else {
+            return;
+        };
         let transform = self.transform();
         let brush_space = match brush_transform {
-            Some(t) => transform.pre_concat(Transform::from_row(t.xx, t.yx, t.xy, t.yy, t.dx, t.dy)),
+            Some(t) => {
+                transform.pre_concat(Transform::from_row(t.xx, t.yx, t.xy, t.yy, t.dx, t.dy))
+            }
             None => transform,
         };
-        let Some(shader) = self.shader(&brush, brush_space) else { return };
+        let Some(shader) = self.shader(&brush, brush_space) else {
+            return;
+        };
         let paint = self.paint(shader);
         let mask = self.clips.last();
         if let Some(layer) = self.layers.last_mut() {
@@ -216,7 +287,11 @@ impl ColorPainter for Painter<'_> {
             return;
         }
         let layer = self.layers.pop().expect("checked above");
-        let paint = PixmapPaint { opacity: 1.0, blend_mode: blend_mode(mode), quality: FilterQuality::Nearest };
+        let paint = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: blend_mode(mode),
+            quality: FilterQuality::Nearest,
+        };
         if let Some(parent) = self.layers.last_mut() {
             parent.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
         }

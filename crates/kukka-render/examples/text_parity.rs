@@ -34,9 +34,16 @@ mod macos {
 
     use kukka_frame::{Frame, Rgb};
     use kukka_render::{FontConfig, Image, Padding, Renderer, SurfaceTarget};
-    use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString, CFURL, CGFloat, CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
-    use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromURL, kCTFontFamilyNameAttribute};
+    use objc2_core_foundation::{
+        CFArray, CFDictionary, CFRetained, CFString, CFURL, CGFloat, CGPoint, CGRect, CGSize,
+    };
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB,
+    };
+    use objc2_core_text::{
+        CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromURL,
+        kCTFontFamilyNameAttribute,
+    };
 
     use super::support;
 
@@ -44,7 +51,11 @@ mod macos {
 
     pub fn run() {
         let mut out = PathBuf::from("text-parity.png");
-        let mut font = FontConfig { families: vec!["SF Mono".into()], thicken: Some(false), ..FontConfig::default() };
+        let mut font = FontConfig {
+            families: vec!["SF Mono".into()],
+            thicken: Some(false),
+            ..FontConfig::default()
+        };
         let mut file = Some(PathBuf::from("/System/Library/Fonts/SFNSMono.ttf"));
         let mut scale = 2.0f32;
         let mut args = std::env::args().skip(1);
@@ -63,13 +74,23 @@ mod macos {
         }
         let frame = support::parity_scene();
         let ours = render(&frame, &font, scale);
-        let thick = render(&frame, &FontConfig { thicken: Some(true), ..font.clone() }, scale);
+        let thick = render(
+            &frame,
+            &FontConfig {
+                thicken: Some(true),
+                ..font.clone()
+            },
+            scale,
+        );
         let family = font.families[0].clone();
         let descriptor = descriptor(&family, file.as_deref());
         let smooth = coretext(&frame, &ours, &descriptor, font.pixel_size(scale), true);
         let plain = coretext(&frame, &ours, &descriptor, font.pixel_size(scale), false);
 
-        println!("{family} {} pt at {scale}x, cell {}x{}: ink relative to CoreText with font smoothing", font.size, ours.cell.0, ours.cell.1);
+        println!(
+            "{family} {} pt at {scale}x, cell {}x{}: ink relative to CoreText with font smoothing",
+            font.size, ours.cell.0, ours.cell.1
+        );
         println!("row  colours                 CoreText plain   kukka   kukka thicken");
         for (row, (fg, bg)) in colours(&frame).into_iter().enumerate() {
             let reference = ink(&smooth, &ours, row, fg, bg);
@@ -96,15 +117,24 @@ mod macos {
     }
 
     fn render(frame: &Frame, font: &FontConfig, scale: f32) -> Rendered {
-        let mut renderer = Renderer::new(SurfaceTarget::Offscreen, (1, 1), scale, font.clone()).unwrap();
+        let mut renderer =
+            Renderer::new(SurfaceTarget::Offscreen, (1, 1), scale, font.clone()).unwrap();
         renderer.set_padding(Padding::uniform(PADDING));
         let cell = renderer.cell_size();
         let pad = (PADDING * scale).round() as u32;
-        let size = (frame.cols as u32 * cell.0 + 2 * pad, frame.row_count() as u32 * cell.1 + 2 * pad);
+        let size = (
+            frame.cols as u32 * cell.0 + 2 * pad,
+            frame.row_count() as u32 * cell.1 + 2 * pad,
+        );
         renderer.resize(size.0, size.1, scale).unwrap();
         renderer.render(frame).unwrap();
         let baseline = renderer.metrics().baseline;
-        Rendered { image: renderer.read_pixels().unwrap(), cell, baseline, pad }
+        Rendered {
+            image: renderer.read_pixels().unwrap(),
+            cell,
+            baseline,
+            pad,
+        }
     }
 
     /// The regular face: from `file` (its first instance named Regular, else its first), or
@@ -112,21 +142,37 @@ mod macos {
     fn descriptor(family: &str, file: Option<&std::path::Path>) -> CFRetained<CTFontDescriptor> {
         if let Some(file) = file {
             let url = CFURL::from_file_path(file).expect("font file path");
-            let all = unsafe { CTFontManagerCreateFontDescriptorsFromURL(&url) }.expect("a font file");
+            let all =
+                unsafe { CTFontManagerCreateFontDescriptorsFromURL(&url) }.expect("a font file");
             // SAFETY: CTFontManager returns an array of CTFontDescriptor.
-            let all: CFRetained<CFArray<CTFontDescriptor>> = unsafe { CFRetained::cast_unchecked(all) };
-            let name = |d: &CTFontDescriptor| unsafe { CTFont::with_font_descriptor(d, 12.0, std::ptr::null()).post_script_name() }.to_string();
+            let all: CFRetained<CFArray<CTFontDescriptor>> =
+                unsafe { CFRetained::cast_unchecked(all) };
+            let name = |d: &CTFontDescriptor| {
+                unsafe {
+                    CTFont::with_font_descriptor(d, 12.0, std::ptr::null()).post_script_name()
+                }
+                .to_string()
+            };
             let regular = all.iter().find(|d| name(d).ends_with("-Regular"));
-            return regular.or_else(|| all.get(0)).expect("a face in the font file");
+            return regular
+                .or_else(|| all.get(0))
+                .expect("a face in the font file");
         }
         let name = CFString::from_str(family);
-        let attributes = CFDictionary::from_slices(&[unsafe { kCTFontFamilyNameAttribute }], &[&*name]);
+        let attributes =
+            CFDictionary::from_slices(&[unsafe { kCTFontFamilyNameAttribute }], &[&*name]);
         unsafe { CTFontDescriptor::with_attributes(attributes.as_opaque()) }
     }
 
     /// The frame's cells drawn by CoreText into an opaque sRGB bitmap, glyphs on the same
     /// cell grid and baseline as `layout`.
-    fn coretext(frame: &Frame, layout: &Rendered, descriptor: &CTFontDescriptor, size_px: f32, smooth: bool) -> Image {
+    fn coretext(
+        frame: &Frame,
+        layout: &Rendered,
+        descriptor: &CTFontDescriptor,
+        size_px: f32,
+        smooth: bool,
+    ) -> Image {
         let (width, height) = (layout.image.width as usize, layout.image.height as usize);
         let mut data = vec![0u8; width * height * 4];
         let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
@@ -143,7 +189,9 @@ mod macos {
         }
         .unwrap();
         let c = Some(&*ctx);
-        let font = unsafe { CTFont::with_font_descriptor(descriptor, size_px as CGFloat, std::ptr::null()) };
+        let font = unsafe {
+            CTFont::with_font_descriptor(descriptor, size_px as CGFloat, std::ptr::null())
+        };
         CGContext::set_should_antialias(c, true);
         CGContext::set_allows_font_smoothing(c, smooth);
         CGContext::set_should_smooth_fonts(c, smooth);
@@ -151,34 +199,78 @@ mod macos {
         let pad = layout.pad as f64;
         // Everything first in the background of the first row, like the padding.
         let fill = |rgb: Rgb, rect: CGRect| {
-            CGContext::set_rgb_fill_color(c, rgb.r as f64 / 255.0, rgb.g as f64 / 255.0, rgb.b as f64 / 255.0, 1.0);
+            CGContext::set_rgb_fill_color(
+                c,
+                rgb.r as f64 / 255.0,
+                rgb.g as f64 / 255.0,
+                rgb.b as f64 / 255.0,
+                1.0,
+            );
             CGContext::fill_rect(c, rect);
         };
-        fill(frame.background, CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)));
+        fill(
+            frame.background,
+            CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
+        );
         for (r, row) in frame.rows.iter().enumerate() {
             // CoreGraphics counts y up from the bottom.
             let top = height as f64 - pad - r as f64 * ch;
             for (col, cell) in row.cells.iter().enumerate() {
-                fill(cell.style.bg, CGRect::new(CGPoint::new(pad + col as f64 * cw, top - ch), CGSize::new(cw, ch)));
+                fill(
+                    cell.style.bg,
+                    CGRect::new(
+                        CGPoint::new(pad + col as f64 * cw, top - ch),
+                        CGSize::new(cw, ch),
+                    ),
+                );
             }
             for (col, cell) in row.cells.iter().enumerate() {
-                let Some(ch16) = cell.text.encode_utf16().next() else { continue };
+                let Some(ch16) = cell.text.encode_utf16().next() else {
+                    continue;
+                };
                 let mut chars = [ch16];
                 let mut glyph = [0u16];
-                unsafe { font.glyphs_for_characters(NonNull::from(&mut chars).cast(), NonNull::from(&mut glyph).cast(), 1) };
+                unsafe {
+                    font.glyphs_for_characters(
+                        NonNull::from(&mut chars).cast(),
+                        NonNull::from(&mut glyph).cast(),
+                        1,
+                    )
+                };
                 let fg = cell.style.fg;
-                CGContext::set_rgb_fill_color(c, fg.r as f64 / 255.0, fg.g as f64 / 255.0, fg.b as f64 / 255.0, 1.0);
+                CGContext::set_rgb_fill_color(
+                    c,
+                    fg.r as f64 / 255.0,
+                    fg.g as f64 / 255.0,
+                    fg.b as f64 / 255.0,
+                    1.0,
+                );
                 let mut origin = CGPoint::new(pad + col as f64 * cw, top - layout.baseline as f64);
-                unsafe { font.draw_glyphs(NonNull::from(&mut glyph).cast(), NonNull::from(&mut origin), 1, &ctx) };
+                unsafe {
+                    font.draw_glyphs(
+                        NonNull::from(&mut glyph).cast(),
+                        NonNull::from(&mut origin),
+                        1,
+                        &ctx,
+                    )
+                };
             }
         }
         drop(ctx);
-        Image { width: width as u32, height: height as u32, rgba: data }
+        Image {
+            width: width as u32,
+            height: height as u32,
+            rgba: data,
+        }
     }
 
     /// Each row's text colour and background (the first glyph cell's).
     fn colours(frame: &Frame) -> Vec<(Rgb, Rgb)> {
-        frame.rows.iter().map(|row| (row.cells[0].style.fg, row.cells[0].style.bg)).collect()
+        frame
+            .rows
+            .iter()
+            .map(|row| (row.cells[0].style.fg, row.cells[0].style.bg))
+            .collect()
     }
 
     /// How far row `row`'s pixels move from the background towards the text colour, summed:
@@ -204,7 +296,14 @@ mod macos {
 
     fn stack(images: &[&Image]) -> Image {
         let width = images[0].width;
-        let rgba = images.iter().flat_map(|image| image.rgba.iter().copied()).collect();
-        Image { width, height: images.iter().map(|i| i.height).sum(), rgba }
+        let rgba = images
+            .iter()
+            .flat_map(|image| image.rgba.iter().copied())
+            .collect();
+        Image {
+            width,
+            height: images.iter().map(|i| i.height).sum(),
+            rgba,
+        }
     }
 }

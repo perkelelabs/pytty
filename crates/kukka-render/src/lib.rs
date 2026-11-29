@@ -27,20 +27,20 @@ mod support;
 use backend::{Backend, DrawList, ImageDraw, Quad, Uniforms};
 use badge::BadgeCache;
 use grid::Grid;
-use text::SharedText;
 use std::sync::Arc;
+use text::SharedText;
 
-use kukka_frame::{Frame, ImageFit};
 pub use adapter::{AdapterInfo, adapter_info};
+use kukka_frame::{Frame, ImageFit};
 pub use kukka_text::{CellMetrics, FontConfig};
-#[cfg(target_os = "linux")]
-pub use target::{DMABUF_FOURCC, DMABUF_MODIFIER, DmabufFrame};
 #[cfg(target_os = "macos")]
 pub use target::MetalLayer;
 pub use target::SurfaceTarget;
 use target::Target;
 #[cfg(windows)]
 pub use target::WindowsTarget;
+#[cfg(target_os = "linux")]
+pub use target::{DMABUF_FOURCC, DMABUF_MODIFIER, DmabufFrame};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -76,7 +76,12 @@ pub struct Padding {
 
 impl Padding {
     pub fn uniform(px: f32) -> Self {
-        Self { left: px, top: px, right: px, bottom: px }
+        Self {
+            left: px,
+            top: px,
+            right: px,
+            bottom: px,
+        }
     }
 }
 
@@ -88,7 +93,12 @@ fn is_windowed(target: &SurfaceTarget) -> bool {
 
 /// Where a background image of `image` px goes on a surface of `surface` px: its
 /// rectangle (one tile when it repeats) and whether it repeats.
-fn background_rect(fit: ImageFit, image: [u32; 2], surface: (u32, u32), scale_factor: f32) -> ([f32; 4], bool) {
+fn background_rect(
+    fit: ImageFit,
+    image: [u32; 2],
+    surface: (u32, u32),
+    scale_factor: f32,
+) -> ([f32; 4], bool) {
     let [iw, ih] = image.map(|v| v.max(1) as f32);
     let (sw, sh) = (surface.0 as f32, surface.1 as f32);
     let centred = |scale: f32| {
@@ -128,7 +138,9 @@ pub fn warm_up(font: &FontConfig, scale_factor: f32) -> WarmUp {
                 let mut state = text.lock();
                 state.prerender_ascii();
                 // Into the atlas texture on the window device, once the other thread has it.
-                if let Some((device_id, max_texture_size, store)) = backend::wgpu::window_atlas_store() {
+                if let Some((device_id, max_texture_size, store)) =
+                    backend::wgpu::window_atlas_store()
+                {
                     state.attach_to(device_id, max_texture_size, || store);
                     state.flush();
                 }
@@ -137,7 +149,9 @@ pub fn warm_up(font: &FontConfig, scale_factor: f32) -> WarmUp {
             Err(err) => log::warn!("font warm-up: {err}"),
         }
     });
-    WarmUp { threads: [gpu, fonts] }
+    WarmUp {
+        threads: [gpu, fonts],
+    }
 }
 
 /// The cell metrics a renderer drawing `font` at `scale_factor` in a window has (device px),
@@ -226,9 +240,18 @@ pub struct Renderer {
 
 impl Renderer {
     /// Creates a renderer drawing to `target`, which is `size_px` device pixels large.
-    pub fn new(target: SurfaceTarget, size_px: (u32, u32), scale_factor: f32, font: FontConfig) -> Result<Self, RenderError> {
+    pub fn new(
+        target: SurfaceTarget,
+        size_px: (u32, u32),
+        scale_factor: f32,
+        font: FontConfig,
+    ) -> Result<Self, RenderError> {
         let backend = |target: SurfaceTarget| -> Result<Box<dyn Backend>, RenderError> {
-            Ok(Box::new(backend::wgpu::WgpuBackend::new(target, size_px.0.max(1), size_px.1.max(1))?))
+            Ok(Box::new(backend::wgpu::WgpuBackend::new(
+                target,
+                size_px.0.max(1),
+                size_px.1.max(1),
+            )?))
         };
         Self::with(target, size_px, scale_factor, font, backend)
     }
@@ -278,7 +301,12 @@ impl Renderer {
 
     /// The target changed size or moved to a display with another scale factor. A new scale
     /// changes the cell size: ask [`grid_size_for`](Self::grid_size_for) again.
-    pub fn resize(&mut self, width: u32, height: u32, scale_factor: f32) -> Result<(), RenderError> {
+    pub fn resize(
+        &mut self,
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+    ) -> Result<(), RenderError> {
         if scale_factor != self.scale_factor {
             self.scale_factor = scale_factor;
             self.reload_fonts(self.text.config.clone())?;
@@ -318,7 +346,10 @@ impl Renderer {
         let (cw, ch) = self.cell_size();
         let cols = (width as i32 - left - right).max(0) as u32 / cw;
         let rows = (height as i32 - top - bottom).max(0) as u32 / ch;
-        (cols.clamp(1, u16::MAX as u32) as u16, rows.clamp(1, u16::MAX as u32) as u16)
+        (
+            cols.clamp(1, u16::MAX as u32) as u16,
+            rows.clamp(1, u16::MAX as u32) as u16,
+        )
     }
 
     fn padding_px(&self) -> [i32; 4] {
@@ -356,7 +387,8 @@ impl Renderer {
         // The old backend goes first: a window may only have one swap chain.
         self.backend = Box::new(backend::Unavailable);
         self.failed = true;
-        let backend = backend::wgpu::WgpuBackend::new(self.target.0.clone(), self.size.0, self.size.1)?;
+        let backend =
+            backend::wgpu::WgpuBackend::new(self.target.0.clone(), self.size.0, self.size.1)?;
         self.backend = Box::new(backend);
         self.grid = Grid::new();
         self.badge = BadgeCache::default();
@@ -371,7 +403,8 @@ impl Renderer {
         }
         let background_id = frame.background_image.map(|b| b.image_id);
         for image in &frame.new_images {
-            self.backend.upload_image(image, Some(image.id) == background_id);
+            self.backend
+                .upload_image(image, Some(image.id) == background_id);
         }
         let (cols, rows) = (frame.cols, frame.row_count());
         if self.grid.size() != (cols, rows) {
@@ -386,7 +419,11 @@ impl Renderer {
             let text = self.text.clone();
             let mut state = text.lock();
             state.attach(self.backend.as_ref());
-            let text::TextState { fonts, atlas, store } = &mut *state;
+            let text::TextState {
+                fonts,
+                atlas,
+                store,
+            } = &mut *state;
             atlas.begin_frame();
             let rasterized = atlas.rasterized;
             // A full atlas evicts its least recently used glyphs and rebuilds every row; if
@@ -401,7 +438,8 @@ impl Renderer {
                 log::debug!("glyph atlas full, rebuilding rows");
             }
             // Timestamps first: the cursor and prompt marks go over them.
-            self.grid.timestamp_quads(frame, fonts, atlas, &mut self.over);
+            self.grid
+                .timestamp_quads(frame, fonts, atlas, &mut self.over);
             overlays::overlay_quads(frame, &metrics, surface, &mut self.under, &mut self.over);
             self.grid.preedit_quads(frame, fonts, atlas, &mut self.over);
             self.stats = FrameStats {
@@ -416,11 +454,23 @@ impl Renderer {
         }
         self.over.extend(overlays::flash_quad(frame, surface));
         overlays::image_draws(frame, &metrics, &mut self.images);
-        let badge = self.badge.update(frame.badge.as_ref(), &self.text.config, &metrics, self.scale_factor, self.size, self.backend.as_mut());
+        let badge = self.badge.update(
+            frame.badge.as_ref(),
+            &self.text.config,
+            &metrics,
+            self.scale_factor,
+            self.size,
+            self.backend.as_mut(),
+        );
         let background = frame
             .background_image
             .and_then(|image| Some((image, self.backend.image_size(image.image_id)?)))
-            .map(|(image, size)| (image, background_rect(image.fit, size, self.size, self.scale_factor)));
+            .map(|(image, size)| {
+                (
+                    image,
+                    background_rect(image.fit, size, self.size, self.scale_factor),
+                )
+            });
         let bg = frame.background;
         let contrast = self.text.contrast;
         let uniforms = Uniforms {
@@ -438,8 +488,14 @@ impl Renderer {
             text_contrast: [contrast.enhanced_contrast, 0.0, 0.0, 0.0],
             // A valid rectangle without an image too: the transparent texel is still sampled.
             background_rect: background.map_or([0.0, 0.0, 1.0, 1.0], |(_, (rect, _))| rect),
-            background_image: background
-                .map_or([0.0; 4], |(image, (_, repeat))| [image.opacity.clamp(0.0, 1.0), f32::from(u8::from(repeat)), 0.0, 0.0]),
+            background_image: background.map_or([0.0; 4], |(image, (_, repeat))| {
+                [
+                    image.opacity.clamp(0.0, 1.0),
+                    f32::from(u8::from(repeat)),
+                    0.0,
+                    0.0,
+                ]
+            }),
         };
         let rows = self.grid.upload(self.backend.as_mut());
         let list = DrawList {
@@ -468,7 +524,12 @@ impl Renderer {
     /// content: per-frame uploads go through persistent staging buffers. For tests and
     /// diagnostics.
     pub fn gpu_allocations(&self) -> u64 {
-        let atlas = self.text.lock().store.as_ref().map_or(0, |store| store.allocations());
+        let atlas = self
+            .text
+            .lock()
+            .store
+            .as_ref()
+            .map_or(0, |store| store.allocations());
         self.backend.gpu_allocations() + atlas
     }
 
@@ -489,8 +550,16 @@ impl Renderer {
 
     /// GPU memory in use, bytes, for diagnostics.
     pub fn gpu_memory(&self) -> GpuMemory {
-        let atlas = self.text.lock().store.as_ref().map_or(0, |store| store.bytes());
-        GpuMemory { pane: self.backend.gpu_memory(), shared_atlas: atlas }
+        let atlas = self
+            .text
+            .lock()
+            .store
+            .as_ref()
+            .map_or(0, |store| store.bytes());
+        GpuMemory {
+            pane: self.backend.gpu_memory(),
+            shared_atlas: atlas,
+        }
     }
 
     /// Pixels of the last rendered frame. Offscreen targets only.
@@ -524,11 +593,25 @@ mod tests {
     use super::*;
 
     fn frame() -> Frame {
-        let style = Style { fg: kukka_frame::Rgb::WHITE, ..Style::default() };
-        let cells = "kukka".chars().map(|c| Cell { text: c.to_string().into(), width: CellWidth::Narrow, style }).collect();
+        let style = Style {
+            fg: kukka_frame::Rgb::WHITE,
+            ..Style::default()
+        };
+        let cells = "kukka"
+            .chars()
+            .map(|c| Cell {
+                text: c.to_string().into(),
+                width: CellWidth::Narrow,
+                style,
+            })
+            .collect();
         Frame {
             cols: 5,
-            rows: vec![Row { cells, dirty: true, wrapped: false }],
+            rows: vec![Row {
+                cells,
+                dirty: true,
+                wrapped: false,
+            }],
             background_opacity: 1.0,
             full_redraw: true,
             ..Frame::default()
@@ -550,22 +633,33 @@ mod tests {
     /// as losing the device breaks it for everything else in the process.
     #[test]
     fn gpu_errors_fail_the_frame_and_the_renderer_starts_over() {
-        let font = FontConfig { thicken: Some(false), ..FontConfig::default() };
+        let font = FontConfig {
+            thicken: Some(false),
+            ..FontConfig::default()
+        };
         let mut renderer = Renderer::new(SurfaceTarget::Offscreen, (96, 40), 1.0, font).unwrap();
         let frame = frame();
         renderer.render(&frame).unwrap();
         let expected = renderer.read_pixels().unwrap();
 
         renderer.backend.break_next_frame();
-        let error = renderer.render(&frame).expect_err("an invalid copy fails validation");
+        let error = renderer
+            .render(&frame)
+            .expect_err("an invalid copy fails validation");
         assert!(matches!(error, RenderError::Gpu(_)), "{error}");
         renderer.render(&frame).unwrap();
-        assert!(renderer.read_pixels().unwrap() == expected, "the same frame after starting over");
+        assert!(
+            renderer.read_pixels().unwrap() == expected,
+            "the same frame after starting over"
+        );
 
         renderer.backend.lose_device();
         assert!(renderer.backend.device_lost());
         renderer.render(&frame).unwrap();
         assert!(!renderer.backend.device_lost(), "a new device");
-        assert!(renderer.read_pixels().unwrap() == expected, "the same frame on a new device");
+        assert!(
+            renderer.read_pixels().unwrap() == expected,
+            "the same frame on a new device"
+        );
     }
 }

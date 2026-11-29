@@ -18,7 +18,13 @@ pub struct AdapterInfo {
 impl std::fmt::Display for AdapterInfo {
     /// "Apple M3 Pro (Metal)", "llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, software)".
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({}{})", self.name, self.api, if self.software { ", software" } else { "" })
+        write!(
+            f,
+            "{} ({}{})",
+            self.name,
+            self.api,
+            if self.software { ", software" } else { "" }
+        )
     }
 }
 
@@ -34,6 +40,13 @@ pub fn adapter_info() -> Result<AdapterInfo, RenderError> {
         wgpu::Backend::Gl => "OpenGL",
         other => other.to_str(),
     };
-    let driver = format!("{} {}", info.driver, info.driver_info).trim().to_owned();
-    Ok(AdapterInfo { name: info.name, api, software: info.device_type == wgpu::DeviceType::Cpu, driver })
+    let driver = format!("{} {}", info.driver, info.driver_info)
+        .trim()
+        .to_owned();
+    Ok(AdapterInfo {
+        name: info.name,
+        api,
+        software: info.device_type == wgpu::DeviceType::Cpu,
+        driver,
+    })
 }
