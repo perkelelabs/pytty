@@ -1543,13 +1543,13 @@ impl Server {
                 None,
             )?,
             Request::Hello { req, major, minor } => {
-                return connection.fail(
-                    req,
-                    format!(
-                        "protocol version {major}.{minor} is not served here \
-                         (this agent speaks {PROTOCOL_MAJOR}.{PROTOCOL_MINOR})"
-                    ),
+                let message = format!(
+                    "protocol version {major}.{minor} is not served here \
+                     (this agent speaks {PROTOCOL_MAJOR}.{PROTOCOL_MINOR})"
                 );
+                // The agent's standard error: the daemon's log (`ptyd.log`).
+                eprintln!("kukka pty agent: refused a client: {message}");
+                return connection.fail(req, message);
             }
             _ => return Err(invalid("the first message must be the hello")),
         }
