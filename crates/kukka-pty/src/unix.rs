@@ -17,7 +17,7 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -31,7 +31,27 @@ use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
 use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
+/// What a spawned process gets as stdin, stdout and stderr.
+#[derive(Clone, Copy)]
+pub(crate) enum Stdio<'a> {
+    /// All three are this terminal (or `/dev/null`).
+    Tty(&'a CStr),
+    /// No input, `stdout` (an open descriptor of ours) as its output, and its errors
+    /// appended to the file `stderr`.
+    Service { stdout: RawFd, stderr: &'a CStr },
+}
+
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+    spawn_via(command, size, None)
+}
+
+/// [`spawn`] through `launcher`, a program that takes `--scope-exec PROGRAM ARGV0 ARG...`
+/// and starts the program (Linux; macOS always uses its own helper).
+pub(crate) fn spawn_via(
+    command: &Command,
+    size: PtySize,
+    launcher: Option<&Path>,
+) -> io::Result<Pty> {
     // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
     // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
     let master = open_master()?;
@@ -53,7 +73,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     termios::tcsetattr(&slave, OptionalActions::Now, &attrs)?;
     termios::tcsetwinsize(&master, winsize(size))?;
 
-    let pid = spawn_child(command, &slave_path)?;
+    let pid = spawn_child(command, &slave_path, launcher)?;
     // Without the parent's copy, reads see end of file once the child side is gone.
     drop(slave);
 
@@ -63,17 +83,11 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
         reaped: Mutex::new(false),
         status: OnceLock::new(),
     };
-    // Linux wraps both for Flatpak sessions; elsewhere the conversions change nothing.
-    #[allow(clippy::useless_conversion)]
-    let (master, child) = (
-        PtyMaster(Master(master).into()),
-        crate::Child(child.into()),
-    );
     Ok(Pty {
-        reader: PtyReader(File::from(reader)),
+        reader: PtyReader::new(File::from(reader)),
         writer: PtyWriter(File::from(writer)),
-        master,
-        child,
+        master: PtyMaster(Master(master).into()),
+        child: crate::Child(child.into()),
     })
 }
 
@@ -86,16 +100,26 @@ pub(crate) fn set_nonblocking(fd: impl std::os::fd::AsFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Wait until `file` can be read (`POLLIN`) or written (`POLLOUT`), or is closed.
-pub(crate) fn wait_ready(file: &File, events: libc::c_short) -> io::Result<()> {
-    let mut fd = libc::pollfd {
-        fd: file.as_raw_fd(),
+/// Wait until `file` can be read (`POLLIN`) or written (`POLLOUT`), or is closed, or
+/// until `wake` (the read end of a pipe) can be read.
+pub(crate) fn wait_ready(
+    file: &File,
+    events: libc::c_short,
+    wake: Option<&OwnedFd>,
+) -> io::Result<()> {
+    let pollfd = |fd, events| libc::pollfd {
+        fd,
         events,
         revents: 0,
     };
+    let mut fds = [
+        pollfd(file.as_raw_fd(), events),
+        pollfd(wake.map_or(-1, AsRawFd::as_raw_fd), libc::POLLIN),
+    ];
+    let count = if wake.is_some() { 2 } else { 1 };
     loop {
-        // SAFETY: one valid pollfd, which outlives the call.
-        if unsafe { libc::poll(&mut fd, 1, -1) } >= 0 {
+        // SAFETY: `count` valid pollfds, which outlive the call.
+        if unsafe { libc::poll(fds.as_mut_ptr(), count, -1) } >= 0 {
             return Ok(());
         }
         let err = io::Error::last_os_error();
@@ -139,16 +163,22 @@ const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short =
 const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0;
 
 /// Start the child with `tty` as its stdin, stdout, stderr and controlling terminal.
-fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
+fn spawn_child(command: &Command, tty: &CStr, launcher: Option<&Path>) -> io::Result<Pid> {
+    let environment = command.environment();
     let (program, argv0) = match command.program() {
         Some(program) => (program.to_owned(), program.to_owned()),
         None => {
-            let shell = user_shell();
+            // The child's own `SHELL`: a session started for another process (the daemon's
+            // client) runs that process's shell.
+            let shell = user_shell(|key| {
+                let var = environment.iter().find(|(k, _)| k == key);
+                var.map(|(_, value)| value.clone())
+            });
             let argv0 = login_argv0(&shell);
             (shell, argv0)
         }
     };
-    let environment = environment(command.env_changes());
     let argv = std::iter::once(argv0.as_os_str())
         .chain(command.args.iter().map(OsString::as_os_str))
         .map(c_string)
@@ -173,7 +203,7 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
                 .into_iter()
                 .chain(argv.iter().cloned())
                 .collect();
-            posix_spawn_child(&helper, &argv, &envp, tty, cwd.as_deref())
+            posix_spawn_child(&helper, &argv, &envp, Stdio::Tty(tty), cwd.as_deref())
         };
         match CTTY_HELPER.get() {
             // A signed copy shipped with the app: never fall back to writing one.
@@ -186,7 +216,22 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         }
     };
     #[cfg(not(target_os = "macos"))]
-    let spawned = posix_spawn_child(&c_string(&program)?, &argv, &envp, tty, cwd.as_deref());
+    let spawned = {
+        let program = c_string(&program)?;
+        match launcher {
+            None => posix_spawn_child(&program, &argv, &envp, Stdio::Tty(tty), cwd.as_deref()),
+            Some(launcher) => {
+                // The launcher looks a bare name up on its `PATH`, which is the child's.
+                let launcher = c_string(launcher.as_os_str())?;
+                let argv: Vec<CString> =
+                    [launcher.clone(), CString::from(c"--scope-exec"), program]
+                        .into_iter()
+                        .chain(argv)
+                        .collect();
+                posix_spawn_child(&launcher, &argv, &envp, Stdio::Tty(tty), cwd.as_deref())
+            }
+        }
+    };
     spawned
 }
 
@@ -196,9 +241,34 @@ pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::R
         .iter()
         .map(|arg| c_string(OsStr::new(arg)))
         .collect::<io::Result<Vec<_>>>()?;
-    let changes = env.iter().map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
-    let envp = env_strings(&environment(changes))?;
-    let pid = posix_spawn_child(&argv[0], &argv, &envp, c"/dev/null", None)?;
+    let changes = env
+        .iter()
+        .map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
+    let envp = env_strings(&environment(std::env::vars_os().collect(), changes))?;
+    let pid = posix_spawn_child(&argv[0], &argv, &envp, Stdio::Tty(c"/dev/null"), None)?;
+    reap_in_background(pid)
+}
+
+/// Start a long-lived helper in its own session, with this process's environment and `/`
+/// as its directory: it outlives this process. `stdout` is where it reports that it is
+/// ready; its errors are appended to the file `stderr`.
+pub(crate) fn spawn_service(argv: &[OsString], stdout: RawFd, stderr: &Path) -> io::Result<()> {
+    let argv = argv
+        .iter()
+        .map(|arg| c_string(arg))
+        .collect::<io::Result<Vec<_>>>()?;
+    let envp = env_strings(&std::env::vars_os().collect::<Vec<_>>())?;
+    let stderr = c_string(stderr.as_os_str())?;
+    let stdio = Stdio::Service {
+        stdout,
+        stderr: &stderr,
+    };
+    let pid = posix_spawn_child(&argv[0], &argv, &envp, stdio, Some(c"/"))?;
+    reap_in_background(pid)
+}
+
+/// Wait for a child nobody else waits for, so it does not stay a zombie.
+fn reap_in_background(pid: Pid) -> io::Result<()> {
     std::thread::Builder::new()
         .name("kukka-detached".into())
         .spawn(move || {
@@ -218,13 +288,13 @@ fn env_strings(vars: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
         .collect()
 }
 
-/// `posix_spawn` (`posix_spawnp` for a bare name) in a new session, with `tty` as stdin,
+/// `posix_spawn` (`posix_spawnp` for a bare name) in a new session, with `stdio` as stdin,
 /// stdout and stderr, signals at their defaults, and no other descriptors.
 fn posix_spawn_child(
     program: &CStr,
     argv: &[CString],
     envp: &[CString],
-    tty: &CStr,
+    stdio: Stdio<'_>,
     cwd: Option<&CStr>,
 ) -> io::Result<Pid> {
     let mut attr = SpawnAttr::new()?;
@@ -249,15 +319,31 @@ fn posix_spawn_child(
         libc::sigemptyset(none.as_mut_ptr());
         check(libc::posix_spawnattr_setsigmask(&mut attr.0, none.as_ptr()))?;
 
-        check(libc::posix_spawn_file_actions_addopen(
-            &mut actions.0,
-            0,
-            tty.as_ptr(),
-            libc::O_RDWR,
-            0,
-        ))?;
-        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 1))?;
-        check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 2))?;
+        let mut open = |fd, path: &CStr, flags| {
+            check(libc::posix_spawn_file_actions_addopen(
+                &mut actions.0,
+                fd,
+                path.as_ptr(),
+                flags,
+                0o600,
+            ))
+        };
+        match stdio {
+            Stdio::Tty(tty) => {
+                open(0, tty, libc::O_RDWR)?;
+                check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 1))?;
+                check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, 0, 2))?;
+            }
+            Stdio::Service { stdout, stderr } => {
+                open(0, c"/dev/null", libc::O_RDWR)?;
+                open(2, stderr, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND)?;
+                check(libc::posix_spawn_file_actions_adddup2(
+                    &mut actions.0,
+                    stdout,
+                    1,
+                ))?;
+            }
+        }
         if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(
                 &mut actions.0,
@@ -312,6 +398,12 @@ pub fn set_ctty_helper(path: &Path) -> io::Result<()> {
         .map_err(|_| io::Error::new(io::ErrorKind::AlreadyExists, "ctty helper already set"))
 }
 
+/// The helper [`set_ctty_helper`] installed, for a daemon started from here to use too.
+#[cfg(target_os = "macos")]
+pub(crate) fn ctty_helper() -> Option<std::path::PathBuf> {
+    CTTY_HELPER.get().cloned()
+}
+
 /// The exec helper on disk, written once per process (again with `refresh`): in a private
 /// directory of the per-user temporary directory, named by its contents.
 #[cfg(target_os = "macos")]
@@ -339,9 +431,11 @@ fn ctty_exec(refresh: bool) -> io::Result<std::path::PathBuf> {
         ));
     }
     // FNV-1a: a new build gets a new name, so running sessions keep theirs.
-    let hash = CTTY_EXEC.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let hash = CTTY_EXEC
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     let path = dir.join(format!("ctty-exec-{hash:016x}"));
     if std::fs::read(&path).ok().as_deref() != Some(CTTY_EXEC) {
         let temporary = dir.join(format!("ctty-exec.{}.tmp", std::process::id()));
@@ -385,7 +479,9 @@ fn resolve_program(
             Some(cwd) if program.is_relative() => cwd.join(program),
             _ => program.to_owned(),
         };
-        return runnable(&in_cwd).then(|| program.to_owned()).ok_or_else(not_found);
+        return runnable(&in_cwd)
+            .then(|| program.to_owned())
+            .ok_or_else(not_found);
     }
     let path = path.unwrap_or(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
     std::env::split_paths(path)
@@ -397,11 +493,11 @@ fn resolve_program(
         .ok_or_else(not_found)
 }
 
-/// The inherited environment with the command's changes applied in order.
-fn environment<'a>(
+/// `vars` with the command's changes applied in order.
+pub(crate) fn environment<'a>(
+    mut vars: Vec<(OsString, OsString)>,
     changes: impl Iterator<Item = (&'a OsStr, Option<&'a OsStr>)>,
 ) -> Vec<(OsString, OsString)> {
-    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     for (key, value) in changes {
         vars.retain(|(k, _)| k != key);
         if let Some(value) = value {
@@ -485,12 +581,13 @@ fn login_argv0(shell: &OsStr) -> OsString {
 }
 
 pub(crate) fn default_shell_program() -> OsString {
-    user_shell()
+    user_shell(|key| std::env::var_os(key))
 }
 
-/// `$SHELL`, else the login shell from the password database, else `/bin/sh`.
-fn user_shell() -> OsString {
-    std::env::var_os("SHELL")
+/// `$SHELL` (looked up with `var`), else the login shell from the password database, else
+/// `/bin/sh`.
+fn user_shell(var: impl Fn(&str) -> Option<OsString>) -> OsString {
+    var("SHELL")
         .filter(|shell| Path::new(shell).is_absolute())
         .or_else(passwd_shell)
         .unwrap_or_else(|| "/bin/sh".into())
@@ -543,16 +640,33 @@ impl Master {
     }
 
     pub(crate) fn foreground_process(&self, _shell: u32) -> Option<ProcessInfo> {
-        // Not rustix's: it asserts a positive group, and macOS reports 0 before the
-        // session has one.
-        // SAFETY: the descriptor is open for the lifetime of `self`.
-        let group = unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) };
-        let pid = u32::try_from(group).ok().filter(|&pid| pid > 0)?;
-        Some(ProcessInfo {
-            pid,
-            name: process_name(pid)?,
-        })
+        foreground_process(&self.0)
     }
+}
+
+/// The leader of the foreground process group of the terminal behind `master`.
+pub(crate) fn foreground_process(master: &OwnedFd) -> Option<ProcessInfo> {
+    // Not rustix's: it asserts a positive group, and macOS reports 0 before the
+    // session has one.
+    // SAFETY: the descriptor is open for the lifetime of `master`.
+    let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+    let pid = u32::try_from(group).ok().filter(|&pid| pid > 0)?;
+    Some(ProcessInfo {
+        pid,
+        name: process_name(pid)?,
+    })
+}
+
+/// The size the terminal behind `master` has now.
+pub(crate) fn terminal_size(master: &OwnedFd) -> io::Result<PtySize> {
+    let size = termios::tcgetwinsize(master)?;
+    let per_cell = |pixels: u16, cells: u16| pixels.checked_div(cells).unwrap_or(0);
+    Ok(PtySize {
+        cols: size.ws_col,
+        rows: size.ws_row,
+        cell_width: per_cell(size.ws_xpixel, size.ws_col),
+        cell_height: per_cell(size.ws_ypixel, size.ws_row),
+    })
 }
 
 #[cfg(target_vendor = "apple")]
@@ -671,6 +785,26 @@ impl Child {
     }
 }
 
+/// Hang up process group `pid` without a [`Child`] to say whether it was reaped: for a
+/// process that another process waits for.
+pub(crate) fn hangup_group(pid: u32) -> io::Result<()> {
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return Ok(());
+    };
+    match rustix::process::kill_process_group(pid, Signal::HUP) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Whether process `pid` still exists (a zombie counts).
+pub(crate) fn process_exists(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    !matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
+}
+
 fn retry_eintr<T>(mut f: impl FnMut() -> rustix::io::Result<T>) -> io::Result<T> {
     loop {
         match f() {
@@ -690,8 +824,27 @@ mod tests {
         assert_eq!(login_argv0(OsStr::new("fish")), "-fish");
     }
 
+    /// `echo` as the launcher prints the arguments that the launcher gets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_gets_the_scope_exec_argument_form() {
+        use std::io::Read;
+
+        let command = Command::new("/bin/echo").args(["a b"]);
+        let mut pty =
+            spawn_via(&command, PtySize::new(80, 24), Some(Path::new("/bin/echo"))).unwrap();
+        let mut output = String::new();
+        // The read ends with an error once the child is gone, after it wrote everything.
+        let _ = pty.reader.read_to_string(&mut output);
+        assert_eq!(output.trim(), "--scope-exec /bin/echo /bin/echo a b");
+    }
+
     #[test]
     fn user_shell_is_absolute() {
-        assert!(Path::new(&user_shell()).is_absolute());
+        assert!(Path::new(&default_shell_program()).is_absolute());
+        assert_eq!(
+            user_shell(|_| Some("/bin/kukka-sh".into())),
+            "/bin/kukka-sh"
+        );
     }
 }

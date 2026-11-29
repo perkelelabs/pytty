@@ -1,0 +1,436 @@
+//! The daemon as the app uses it: each test starts the real `kukka-ptyd` on a private
+//! socket in a directory of its own and talks to it through `kukka_pty::Daemon`.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter};
+
+const PTYD: &str = env!("CARGO_BIN_EXE_kukka-ptyd");
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// What every session of these tests is spawned with, and listed with again.
+const TAG: u64 = 77;
+
+/// A private state directory, removed again when the test ends.
+struct StateDir(PathBuf);
+
+impl StateDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // Short: a socket path has about a hundred bytes.
+        let name = format!(
+            "kptyd-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn connect(&self) -> Daemon {
+        Daemon::connect(&self.0, Path::new(PTYD)).unwrap()
+    }
+
+    /// A named pipe in the directory, for a program in a session to wait on or report to.
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        path
+    }
+}
+
+impl Drop for StateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A terminal's output, read on a thread so a test that waits in vain fails instead of
+/// hanging.
+struct Output {
+    chunks: Receiver<Vec<u8>>,
+    seen: Vec<u8>,
+}
+
+impl Output {
+    fn of(mut reader: PtyReader) -> Self {
+        let (sender, chunks) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) if sender.send(buf[..n].to_vec()).is_err() => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+        Self {
+            chunks,
+            seen: Vec::new(),
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.seen).into_owned()
+    }
+
+    /// Read until `needle` has been written; everything read so far comes back.
+    fn wait_for(&mut self, needle: &str) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.text().contains(needle) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.chunks.recv_timeout(left) {
+                Ok(chunk) => self.seen.extend(chunk),
+                Err(_) => panic!("no {needle:?} in the output: {:?}", self.text()),
+            }
+        }
+        self.text()
+    }
+
+    /// Read until the reader reports the end of the terminal.
+    fn wait_for_end(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match self
+                .chunks
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(chunk) => self.seen.extend(chunk),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("the reader did not end"),
+            }
+        }
+    }
+}
+
+/// A shell in a session: its output, its input and the rest of the terminal.
+struct Shell {
+    output: Output,
+    writer: PtyWriter,
+    child: kukka_pty::Child,
+    _master: kukka_pty::PtyMaster,
+}
+
+impl Shell {
+    fn of(pty: Pty) -> Self {
+        Self {
+            output: Output::of(pty.reader),
+            writer: pty.writer,
+            child: pty.child,
+            _master: pty.master,
+        }
+    }
+
+    fn spawn(daemon: &Daemon) -> Self {
+        let command = Command::new("/bin/sh").env("PS1", "$ ");
+        Self::of(daemon.spawn(&command, PtySize::new(80, 24), TAG).unwrap())
+    }
+
+    fn run(&mut self, line: &str) {
+        self.writer
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+
+    /// The process id the shell itself reports.
+    fn reported_pid(&mut self) -> u32 {
+        self.run("echo pid=$$.");
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let text = self.output.wait_for("pid=");
+            // Not the echo of the command line, which has `$$` there.
+            let pid = text
+                .split("pid=")
+                .find_map(|rest| rest.split_once('.')?.0.parse().ok());
+            if let Some(pid) = pid {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the shell did not report its pid: {text:?}"
+            );
+            let chunk = self.output.chunks.recv_timeout(TIMEOUT).unwrap();
+            self.output.seen.extend(chunk);
+        }
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The path of a clean quit: the app leaves with a snapshot, the shell keeps running and
+/// writing, and the next app gets the same process, the snapshot, then what was written
+/// meanwhile, then what is written now. Hanging up ends the shell, and the daemon ends
+/// with its last session.
+#[test]
+fn a_session_survives_its_client_and_keeps_what_it_wrote_meanwhile() {
+    let dir = StateDir::new();
+    let (go, done) = (dir.fifo("go"), dir.fifo("done"));
+    let daemon = dir.connect();
+    let daemon_pid = daemon.pid();
+    assert!(alive(daemon_pid));
+
+    let mut shell = Shell::spawn(&daemon);
+    let pid = shell.reported_pid();
+    assert_eq!(pid, shell.child.pid());
+    let id = shell.child.session().expect("a daemon session");
+    shell.run(&format!(
+        "read word < {}; echo meanwhile-$word; echo x > {}",
+        go.display(),
+        done.display()
+    ));
+    shell.output.wait_for("done"); // the command line's echo: the shell has it
+
+    // Leave as the app does on quit: stop reading, snapshot, detach, disconnect.
+    shell.child.stop_reading();
+    shell.output.wait_for_end();
+    shell
+        .child
+        .detach(Some(b"the screen so far".to_vec()))
+        .unwrap();
+    assert!(
+        shell.child.hangup().is_ok(),
+        "hanging up a detached session does nothing"
+    );
+    drop(shell);
+    drop(daemon);
+
+    // Nobody is attached while the shell writes.
+    std::fs::write(&go, "written\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
+    assert!(alive(pid), "the shell ended with its client");
+
+    let daemon = dir.connect();
+    assert_eq!(daemon.pid(), daemon_pid, "another daemon was started");
+    assert_eq!(daemon.sessions().unwrap(), [(id, TAG)]);
+    let attached = daemon.attach(id).unwrap();
+    assert_eq!(
+        attached.snapshot.as_deref(),
+        Some(&b"the screen so far"[..])
+    );
+    assert_eq!((attached.size.cols, attached.size.rows), (80, 24));
+    assert!(!attached.truncated);
+    assert!(daemon.sessions().unwrap().is_empty());
+    assert!(daemon.attach(id).is_err(), "attached twice");
+
+    let mut shell = Shell::of(attached.pty);
+    assert_eq!(shell.child.pid(), pid);
+    assert_eq!(shell.child.session(), Some(id));
+    shell.run("echo now-$((6 * 7))");
+    let text = shell.output.wait_for("now-42");
+    let meanwhile = text
+        .find("meanwhile-written")
+        .expect("the output written while detached");
+    assert!(
+        meanwhile < text.find("now-42").unwrap(),
+        "out of order: {text:?}"
+    );
+    assert_eq!(shell.reported_pid(), pid);
+
+    // Closing the pane: the hang-up ends the shell.
+    shell.child.hangup().unwrap();
+    assert_eq!(shell.child.wait().unwrap().signal, Some(libc::SIGHUP));
+    assert!(!alive(pid));
+
+    // Nothing left to serve once the client is gone.
+    let socket = Daemon::socket_path(&dir.0);
+    assert!(socket.exists());
+    drop(shell);
+    drop(daemon);
+    wait_until("the daemon outlived its last session", || {
+        !alive(daemon_pid)
+    });
+    assert!(!socket.exists(), "the daemon left its socket behind");
+}
+
+/// A client that just disappears (a crash): its sessions run on without a snapshot.
+/// Leaving on purpose instead ends them.
+#[test]
+fn a_crash_leaves_sessions_running_and_a_goodbye_ends_them() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let daemon_pid = daemon.pid();
+    let mut shell = Shell::spawn(&daemon);
+    let pid = shell.reported_pid();
+    let id = shell.child.session().unwrap();
+    // A crashed app's reader is gone with it; this process lives on, so end the reader.
+    shell.child.stop_reading();
+    shell.output.wait_for_end();
+    drop(shell);
+    drop(daemon);
+
+    let daemon = dir.connect();
+    assert_eq!(daemon.pid(), daemon_pid);
+    wait_until("the session was not released", || {
+        daemon.sessions().unwrap() == [(id, TAG)]
+    });
+    let attached = daemon.attach(id).unwrap();
+    assert!(attached.snapshot.is_none());
+    let mut shell = Shell::of(attached.pty);
+    assert_eq!(shell.reported_pid(), pid);
+
+    daemon.end_sessions().unwrap();
+    assert_eq!(shell.child.wait().unwrap().signal, Some(libc::SIGHUP));
+    drop(shell);
+    drop(daemon);
+    wait_until("the daemon outlived its last session", || {
+        !alive(daemon_pid)
+    });
+}
+
+/// A session nobody shows can be ended without attaching to it.
+#[test]
+fn a_detached_session_can_be_hung_up() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let pid = shell.reported_pid();
+    let id = shell.child.session().unwrap();
+    shell.child.stop_reading();
+    shell.child.detach(None).unwrap();
+    drop(shell);
+
+    assert_eq!(daemon.sessions().unwrap(), [(id, TAG)]);
+    daemon.hangup(id).unwrap();
+    wait_until("the shell survived its hang-up", || !alive(pid));
+    assert!(daemon.sessions().unwrap().is_empty());
+}
+
+/// A detached program that writes more than the daemon keeps is never held up, and the
+/// end of what it wrote comes back.
+#[test]
+fn detached_output_is_bounded_and_never_blocks_the_program() {
+    let dir = StateDir::new();
+    let done = dir.fifo("done");
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let id = shell.child.session().unwrap();
+    shell.child.stop_reading();
+    shell.output.wait_for_end();
+    shell.run(&format!(
+        "head -c 6000000 /dev/zero | tr '\\0' x; echo; echo the-end; echo x > {}",
+        done.display()
+    ));
+    shell.child.detach(None).unwrap();
+    drop(shell);
+
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
+    let attached = daemon.attach(id).unwrap();
+    assert!(attached.truncated);
+    let mut output = Output::of(attached.pty.reader);
+    let text = output.wait_for("the-end");
+    assert!(text.len() <= 4 << 20, "{} bytes kept", text.len());
+    assert!(text.len() > 3 << 20, "only {} bytes kept", text.len());
+    daemon.end_sessions().unwrap();
+}
+
+fn frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = (payload.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn read_frame(socket: &mut UnixStream) -> Vec<u8> {
+    let mut len = [0u8; 4];
+    socket.read_exact(&mut len).unwrap();
+    let mut payload = vec![0u8; u32::from_le_bytes(len) as usize];
+    socket.read_exact(&mut payload).unwrap();
+    payload
+}
+
+/// The hello is the part of the protocol that never changes: tag 1, the request number,
+/// then major and minor version. A client of another major version is told so and
+/// dropped; the daemon serves on.
+#[test]
+fn another_protocol_version_is_refused_cleanly() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let mut socket = UnixStream::connect(Daemon::socket_path(&dir.0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut hello = vec![1u8];
+    hello.extend_from_slice(&7u64.to_le_bytes());
+    hello.extend_from_slice(&999u16.to_le_bytes());
+    hello.extend_from_slice(&0u16.to_le_bytes());
+    socket.write_all(&frame(&hello)).unwrap();
+
+    let reply = read_frame(&mut socket);
+    assert_eq!(reply[0], 3, "a failure");
+    assert_eq!(reply[1..9], 7u64.to_le_bytes(), "for the hello");
+    let message = String::from_utf8_lossy(&reply[13..]).into_owned();
+    assert!(message.contains("999.0"), "{message}");
+    assert_eq!(
+        socket.read(&mut [0u8; 1]).unwrap(),
+        0,
+        "the connection is closed"
+    );
+
+    // A message it does not know, from a client of its own version, is answered.
+    let mut socket = UnixStream::connect(Daemon::socket_path(&dir.0)).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    hello[9..11].copy_from_slice(&1u16.to_le_bytes());
+    socket.write_all(&frame(&hello)).unwrap();
+    let reply = read_frame(&mut socket);
+    assert_eq!((reply[0], &reply[9..11]), (1, &1u16.to_le_bytes()[..]));
+    let mut unknown = vec![250u8];
+    unknown.extend_from_slice(&8u64.to_le_bytes());
+    unknown.extend_from_slice(b"from the future");
+    socket.write_all(&frame(&unknown)).unwrap();
+    let reply = read_frame(&mut socket);
+    assert_eq!((reply[0], &reply[1..9]), (3, &8u64.to_le_bytes()[..]));
+
+    let mut shell = Shell::spawn(&daemon);
+    assert_eq!(shell.reported_pid(), shell.child.pid());
+    daemon.end_sessions().unwrap();
+}
+
+/// One daemon per socket: a second one for the same directory gives up at once, and
+/// one that finds the directory open to others refuses to serve it.
+#[test]
+fn a_second_daemon_gives_way_and_a_shared_directory_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let socket = Daemon::socket_path(&dir.0);
+    let second = std::process::Command::new(PTYD)
+        .arg("--socket")
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    assert!(second.stdout.is_empty(), "it must not claim to listen");
+    assert!(
+        daemon.sessions().unwrap().is_empty(),
+        "the first daemon serves on"
+    );
+
+    let open = StateDir::new();
+    std::fs::set_permissions(&open.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = std::process::Command::new(PTYD)
+        .arg("--socket")
+        .arg(Daemon::socket_path(&open.0))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not a private directory"));
+}

@@ -21,13 +21,42 @@ mod conpty;
 #[cfg(windows)]
 use conpty as sys;
 
+/// Terminals another process owns: the protocol, its client and the agent's side.
+#[cfg(unix)]
+mod remote;
+#[cfg(unix)]
+use remote::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
+#[cfg(windows)]
+use sys::{Child as ChildImpl, Master as MasterImpl};
+
 /// Inside a Flatpak sandbox, terminals run on the host through `kukka-host-agent`.
 #[cfg(target_os = "linux")]
 pub mod flatpak;
 #[cfg(target_os = "linux")]
-use flatpak::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
-#[cfg(not(target_os = "linux"))]
-use sys::{Child as ChildImpl, Master as MasterImpl};
+pub mod scope;
+
+/// Sessions that outlive the app, in the `kukka-ptyd` daemon (macOS and Linux).
+#[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
+pub mod daemon;
+pub use daemon::{Attached, Daemon};
+
+/// A session of the persistent daemon ([`Daemon`]). Written as 16 hex digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(u64);
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+impl std::str::FromStr for SessionId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        u64::from_str_radix(text, 16).map(Self)
+    }
+}
 
 /// Terminal size in cells plus the cell size in pixels (for `TIOCSWINSZ` pixel fields and
 /// image protocols). Pixel sizes may be zero when unknown.
@@ -61,6 +90,10 @@ pub struct Command {
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
     env: Vec<(OsString, Option<OsString>)>,
+    /// `env` is everything the child gets, instead of changes to this process's
+    /// environment: an agent starting a program for a client next to it.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    clean_env: bool,
 }
 
 impl Command {
@@ -118,6 +151,16 @@ impl Command {
             .clone()
             .filter(|dir| dir.is_dir())
             .or_else(home_dir)
+    }
+
+    /// The environment the child gets: the inherited one with the changes applied.
+    #[cfg(unix)]
+    fn environment(&self) -> Vec<(OsString, OsString)> {
+        let inherited = match self.clean_env {
+            true => Vec::new(),
+            false => std::env::vars_os().collect(),
+        };
+        unix::environment(inherited, self.env_changes())
     }
 
     /// Environment changes applied on top of the inherited environment, in order.
@@ -222,15 +265,60 @@ pub fn spawn_detached_with_env(argv: &[String], env: &[(String, String)]) -> io:
 ///
 /// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
 /// reads and writes wait for it to be ready instead.
-pub struct PtyReader(std::fs::File);
+pub struct PtyReader {
+    file: std::fs::File,
+    /// A session of an agent: output that came before this reader (read first), and what
+    /// ends the reading while the terminal stays open ([`Child::stop_reading`]).
+    #[cfg(unix)]
+    remote: Option<(io::Cursor<Vec<u8>>, std::sync::Arc<remote::Stop>)>,
+}
+
+impl PtyReader {
+    fn new(file: std::fs::File) -> Self {
+        Self {
+            file,
+            #[cfg(unix)]
+            remote: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn remote(file: std::fs::File, stop: std::sync::Arc<remote::Stop>, replay: Vec<u8>) -> Self {
+        Self {
+            file,
+            remote: Some((io::Cursor::new(replay), stop)),
+        }
+    }
+
+    #[cfg(unix)]
+    fn into_file(self) -> std::fs::File {
+        self.file
+    }
+}
 
 impl Read for PtyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        let stop = match &mut self.remote {
+            Some((replay, stop)) => {
+                let replayed = replay.read(buf)?;
+                if replayed > 0 || buf.is_empty() {
+                    return Ok(replayed);
+                }
+                Some(&**stop)
+            }
+            None => None,
+        };
         loop {
-            match self.0.read(buf) {
+            #[cfg(unix)]
+            if stop.is_some_and(remote::Stop::stopped) {
+                return Ok(0);
+            }
+            match self.file.read(buf) {
                 #[cfg(unix)]
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    unix::wait_ready(&self.0, libc::POLLIN)?;
+                    let wake = stop.map(remote::Stop::wake_fd);
+                    unix::wait_ready(&self.file, libc::POLLIN, wake)?;
                 }
                 // Linux reports a closed PTY as EIO; normalize to end of file.
                 Err(err) if is_closed_error(&err) => return Ok(0),
@@ -282,7 +370,7 @@ impl Write for PtyWriter {
             match self.0.write(buf) {
                 #[cfg(unix)]
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    unix::wait_ready(&self.0, libc::POLLOUT)?;
+                    unix::wait_ready(&self.0, libc::POLLOUT, None)?;
                 }
                 other => return other,
             }
@@ -371,5 +459,44 @@ impl Child {
     /// group on Unix, closing the pseudo console on Windows. A no-op once the child exited.
     pub fn hangup(&self) -> io::Result<()> {
         self.0.hangup()
+    }
+
+    /// The daemon session the child runs in ([`Daemon::spawn`], [`Daemon::attach`]): it can
+    /// be left running with [`Child::detach`]. `None` for a child of this process.
+    pub fn session(&self) -> Option<SessionId> {
+        #[cfg(unix)]
+        {
+            self.0.session().map(SessionId)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Make the [`PtyReader`] of a daemon session report the end of the terminal instead of
+    /// reading on (it returns `Ok(0)` from then on): the first step of leaving the session.
+    /// Output the reader has not read stays in the terminal for the daemon. Does nothing
+    /// for a child of this process.
+    pub fn stop_reading(&self) {
+        #[cfg(unix)]
+        self.0.stop_reading();
+    }
+
+    /// Leave a daemon session running and give it up: the daemon reads its terminal from
+    /// now on and keeps `snapshot` (the terminal's contents as this side saw them, in
+    /// memory only) for [`Daemon::attach`]. Call [`Child::stop_reading`] first and take the
+    /// snapshot once the reader is done. Afterwards [`Child::hangup`] does nothing and
+    /// [`Child::wait`] fails.
+    pub fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.0.detach(snapshot)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = snapshot;
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 }
