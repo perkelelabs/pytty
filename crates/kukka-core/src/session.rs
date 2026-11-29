@@ -750,10 +750,16 @@ impl Shared {
         render
     }
 
-    fn hold_active(&self) -> bool {
-        self.hold_since
+    /// Whether a frame must wait: the program holds rendering (`held`, read under the
+    /// terminal lock) and the hold has not timed out. A hold whose start is not recorded
+    /// yet counts: a render thread that waited for the terminal lock gets it right after the
+    /// first bytes of a repaint are parsed, and a frame built then shows the cleared,
+    /// partly painted screen until the program releases the hold.
+    fn frame_held(&self, held: bool) -> bool {
+        held && self
+            .hold_since
             .lock()
-            .is_some_and(|start| start.elapsed() < RENDER_HOLD_TIMEOUT)
+            .is_none_or(|start| start.elapsed() < RENDER_HOLD_TIMEOUT)
     }
 }
 
@@ -2107,7 +2113,7 @@ impl Session {
         }
         let (pending, search, hover, times, resized) = {
             let mut vt = self.shared.vt.lock();
-            if vt.render_held() && self.shared.hold_active() {
+            if self.shared.frame_held(vt.render_held()) {
                 // Try again next refresh; the hold times out.
                 self.shared.render_dirty.store(true, Ordering::Release);
                 return Ok(false);
@@ -2579,7 +2585,7 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
     let total = output.len();
     let mut prepared = None;
     loop {
-        let (used, reply, events, held, stop) = {
+        let (used, reply, events, render, stop) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
@@ -2587,13 +2593,9 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
             let (used, stop) = vt.feed_until(output);
             // Under the terminal lock, so the trigger worker knows how far ahead it is.
             shared.triggers.output(&output[..used]);
-            (
-                used,
-                vt.take_replies(),
-                vt.take_events(),
-                vt.render_held(),
-                stop,
-            )
+            // Also under it: a frame never sees a hold whose start is not recorded.
+            let render = shared.update_hold(vt.render_held());
+            (used, vt.take_replies(), vt.take_events(), render, stop)
         };
         output = &output[used..];
         if let Some(replies) = replies
@@ -2602,7 +2604,7 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
             replies.send(reply);
         }
         shared.vt_events(events);
-        if shared.update_hold(held) {
+        if render {
             shared.mark_dirty();
         }
         match stop {
@@ -3001,12 +3003,32 @@ mod tests {
     fn render_hold_times_out() {
         let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
         assert!(!shared.update_hold(true), "a new hold defers rendering");
-        assert!(shared.hold_active());
+        assert!(shared.frame_held(true));
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
         assert!(shared.update_hold(true), "an expired hold renders anyway");
-        assert!(!shared.hold_active());
+        assert!(!shared.frame_held(true));
         assert!(shared.update_hold(false));
-        assert!(!shared.hold_active());
+        assert!(!shared.frame_held(false));
+    }
+
+    /// A full repaint (Claude Code: hold, clear, paint, release) never shows half done,
+    /// also when a frame is built right after its first bytes are parsed.
+    #[test]
+    fn a_frame_waits_for_a_held_repaint() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        assert!(!shared.frame_held(false));
+        assert!(shared.frame_held(true), "held before the start of the hold is recorded");
+        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None);
+        assert!(shared.frame_held(shared.vt.lock().render_held()));
+        // As a frame that found the hold leaves it.
+        shared.render_dirty.store(false, Ordering::SeqCst);
+        shared.dirty_notified.store(false, Ordering::SeqCst);
+        process_output(&shared, b" done\x1b[?2026l", None);
+        assert!(!shared.frame_held(shared.vt.lock().render_held()));
+        assert!(shared.render_dirty.load(Ordering::SeqCst), "the finished repaint is drawn");
+        process_output(&shared, b"\x1b[?2026h", None);
+        *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
+        assert!(!shared.frame_held(true), "a hold that timed out is drawn anyway");
     }
 
     #[test]
