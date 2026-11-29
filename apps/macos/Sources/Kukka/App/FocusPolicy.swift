@@ -44,15 +44,29 @@ enum FocusPolicy {
         if let app { app.activate() } else { NSApp.activate() }
     }
 
-    /// Smoke runs abort (exit 3) the moment the app becomes active, so a focus leak fails
-    /// the run instead of going unnoticed.
+    /// Smoke runs abort (exit 3) the moment the app becomes active or a window of it becomes
+    /// key, so a focus leak fails the run instead of going unnoticed. A non-activating panel
+    /// that becomes key takes the keyboard (and `NSApp.isActive` turns true) without any
+    /// activation notification, so the state is also looked at ten times a second.
     static func guardSmokeTest() {
         guard isSmokeTest else { return }
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-        ) { _ in
-            FileHandle.standardError.write(Data("kukka smoke: FOCUS STOLEN, the app became active\n".utf8))
+        func stolen(_ what: String) {
+            FileHandle.standardError.write(Data("kukka smoke: FOCUS STOLEN, \(what)\n".utf8))
             exit(3)
         }
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            stolen("the app became active")
+        }
+        center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
+            stolen("a window became key (\(note.object.map { "\(type(of: $0))" } ?? "?"))")
+        }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.isActive { stolen("the app is active") }
+                if let key = NSApp.keyWindow { stolen("a window is key (\(type(of: key)))") }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 }

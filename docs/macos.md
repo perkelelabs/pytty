@@ -619,7 +619,10 @@ config. The Swift side mirrors it and does platform work only:
 window that becomes key receives their real keystrokes. With `KUKKA_DEBUG_SCRIPT` set
 (debug and automation builds only) `FocusPolicy` makes the app an `.accessory` app before
 any window exists, never calls `activate()`, shows windows with `orderFrontRegardless()`
-(never `makeKeyAndOrderFront`), and exits with code 3 the moment the app becomes active.
+(never `makeKeyAndOrderFront`), and exits with code 3 the moment the app becomes active or
+one of its windows becomes key (a non-activating panel made key takes the keyboard with no
+activation notification, so `NSApp.isActive` and `NSApp.keyWindow` are also polled every
+0.1 s).
 Its windows float above the user's apps (an inactive app's windows are otherwise ordered
 below the active app's, and a covered window presents no frames) and ignore the mouse, so a
 click on a test window that popped up over the user's work goes through to what is behind
@@ -627,7 +630,12 @@ it instead of activating the app (`FocusPolicy.shield`). Input comes only from t
 (synthesized events sent to the window), never from real events. `scripts/smoke.sh` also
 compares the frontmost app (`lsappinfo front`) before and after the run and fails if it
 changed, or with `KUKKA_SMOKE_USER_SWITCHES=1` (the benchmarks, which run for minutes) only
-if Kukka is frontmost, since the user switching between their own apps is not a leak. Every
+if Kukka is frontmost, since the user switching between their own apps is not a leak. When
+no app is active (`loginwindow` frontmost: a session that just logged in, or the frontmost
+app quit and nothing took over, as when `vm.sh` ends the apps restored at login), macOS
+makes the first app that shows a window active and that window key, an accessory app too;
+`smoke.sh` then activates Finder first and waits for it (this was the intermittent "focus
+stolen" of a first VM run). Every
 code path that shows a window or activates goes through `FocusPolicy`; never launch test
 runs with `open`.
 

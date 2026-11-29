@@ -27,6 +27,20 @@ frontmost() {
 export KUKKA_ITERM2_DIR=${KUKKA_ITERM2_DIR:-$repo/crates/kukka-core/tests/fixtures/iterm2}
 
 before=$(frontmost)
+# With no app active (loginwindow frontmost: a session just logged in, or the frontmost app
+# quit and nothing took over, as when vm.sh ends the apps restored at login), macOS makes
+# the first app that shows a window active and its window key: Kukka, accessory or not. So
+# some app must be active first; Finder is there in every session.
+if [[ -z $before || $before == com.apple.loginwindow ]]; then
+  open -a Finder
+  for _ in $(seq 50); do
+    before=$(frontmost)
+    [[ -z $before || $before == com.apple.loginwindow ]] || break
+    sleep 0.1
+  done
+  [[ -n $before && $before != com.apple.loginwindow ]] \
+    || { echo "smoke: FAIL, no app is active and Finder did not become active: Kukka would take the focus" >&2; exit 4; }
+fi
 status=0
 KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" || status=$?
 after=$(frontmost)
