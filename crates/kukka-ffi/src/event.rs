@@ -112,6 +112,9 @@ pub enum KukkaUi {
     /// Ask before closing: `count` is the request for `kukka_app_close_request` and
     /// `kukka_app_confirm_close`.
     ConfirmClose,
+    /// A menu at `pane` of what `kukka_app_broadcast_choices` lists (the broadcast shortcut
+    /// is held down); perform the pick on the pane.
+    BroadcastChooser,
     /// Something newer than this library knows.
     Other,
 }
@@ -359,6 +362,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                             id,
                         );
                         KukkaUi::ConfirmClose
+                    }
+                    AppUi::BroadcastChooser(pane) => {
+                        e.pane = pane.get();
+                        KukkaUi::BroadcastChooser
                     }
                     _ => KukkaUi::Other,
                 } as i32;

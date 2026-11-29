@@ -332,6 +332,17 @@ list are in [core-api.md](core-api.md#actions).
 "cmd+k" = "unbind"
 ```
 
+Broadcast input has one default shortcut: `cmd+shift+i` (`ctrl+shift+i` on Windows and
+Linux) is `broadcast_toggle`, the panes of the tab on screen; held down it opens the
+chooser of wider scopes. `broadcast_window` and `broadcast_tab`, which had `cmd+shift+i`
+and `cmd+alt+i` before, have no default and can be bound:
+
+```toml
+[keybindings]
+"cmd+alt+i" = "broadcast_tab"
+"cmd+ctrl+i" = "broadcast_window"
+```
+
 ## Colour schemes and appearance
 
 Colours are layered: the scheme for the current appearance (`theme.dark` or

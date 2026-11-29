@@ -299,8 +299,9 @@ fn action_category(id: &str) -> &'static str {
         "copy" | "paste" | "paste_selection" | "select_all" | "copy_mode" | "open_link" => "Edit",
         "find" | "find_next" | "find_previous" | "find_globally" => "Find",
         "open_config" | "reload_config" | "preferences" | "import_settings" => "Configuration",
-        "broadcast_window" | "broadcast_tab" | "broadcast_pane" | "broadcast_all"
-        | "broadcast_source" | "broadcast_off" => "Input",
+        "broadcast_toggle" | "broadcast_window" | "broadcast_tab" | "broadcast_other_tabs"
+        | "broadcast_pinned" | "broadcast_pane" | "broadcast_all" | "broadcast_source"
+        | "broadcast_off" => "Input",
         "command_palette" | "shortcuts" => "View",
         "quit" => "Application",
         _ => "Terminal",

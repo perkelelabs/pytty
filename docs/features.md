@@ -32,7 +32,11 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   slow down the fast path (iTerm2 disables its fast path when triggers exist)
 - Copy mode (vim-style keyboard selection), paste history, advanced paste
 - Instant replay and timestamps
-- Broadcast input (incl. asymmetric source)
+- Broadcast input (incl. asymmetric source). The shortcut covers the panes of the tab on
+  screen only; held down it opens a chooser to add the window's other tabs and its pinned
+  panes (independently), all windows, a single source, or stop
+- Held shortcuts act once per press unless they step through something (scrolling, moving
+  a divider, font size, next tab): a held `cmd+2` selects once and flashes no menu
 - Show Pane in All Tabs docks a pane at a window edge. Split it to keep a group of
   terminals visible together across tabs
 - Badges (OSC 1337 SetBadgeFormat), captured output, annotations

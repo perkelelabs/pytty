@@ -77,8 +77,7 @@ Cmd+9 and Alt+9 select the last tab.
 | Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` |
 | Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` |
 | Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` |
-| Broadcast Input to All Panes in Window | `⇧⌘I` | - |
-| Broadcast Input to All Panes in Tab | `⌥⌘I` | - |
+| Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` |
 | Copy | `⌘C` | `Ctrl+Shift+C` |
 | Paste | `⌘V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` |
@@ -276,9 +275,13 @@ back at the same edge with its splits.
 
 ## Broadcast input
 
-Type into many panes at once, as with iTerm2's Broadcast Input: Broadcast Input to All
-Panes in Window (`⇧⌘I`), in Tab (`⌥⌘I`) or in All Windows, or Broadcast Input to This Pane
-to choose panes one by one (from the command palette elsewhere). Typing and pasting in any
+Type into many panes at once, as with iTerm2's Broadcast Input. `⇧⌘I` (`Ctrl+Shift+I` on
+Windows and Linux) turns it on for the panes of the tab on screen, and off again; other
+tabs and panes shown in all tabs get nothing. Hold the shortcut down and a menu opens at
+the cursor to widen it: also the other tabs of the window, also the pinned panes (each on
+its own), all windows, only from this pane, or stop. The menu shows what is in effect.
+The same choices are in Edit > Broadcast Input and the command palette, with Broadcast
+Input to This Pane to choose panes one by one. Typing and pasting in any
 pane of the group then reaches all of it, which red stripes mark; the same action again,
 or Stop Broadcasting Input, ends it. Broadcast Input Only From This Pane makes one pane the
 sender: typing in the others then stays in each. Pastes that could run commands ask once
