@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dir = env["KUKKA_STATE_DIR"] ?? NSTemporaryDirectory() + "kukka-smoke-state-\(ProcessInfo.processInfo.processIdentifier)"
             setenv("XDG_STATE_HOME", dir, 1)
         }
+        Log.installCoreSink()
+        StallWatchdog.shared.start()
         core = Core()
         LaunchTrace.mark("core")
         // Before the first window, so every session gets KUKKA_SOCKET. Smoke runs use a

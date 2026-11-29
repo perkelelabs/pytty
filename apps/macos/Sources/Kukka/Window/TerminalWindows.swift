@@ -326,7 +326,7 @@ final class TerminalWindows: CoreDelegate {
         for (pane, view) in paneViews where !livePanes.contains(pane) {
             progress[pane] = nil
             status[pane] = nil
-            view.teardown()
+            Log.timed("closing pane \(pane.raw)") { view.teardown() }
             paneFrames.removeValue(forKey: pane)?.removeFromSuperview()
             paneTitles[pane] = nil
             paneViews[pane] = nil

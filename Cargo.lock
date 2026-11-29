@@ -1763,6 +1763,7 @@ dependencies = [
  "kukka-pty",
  "kukka-render",
  "kukka-text",
+ "log",
 ]
 
 [[package]]

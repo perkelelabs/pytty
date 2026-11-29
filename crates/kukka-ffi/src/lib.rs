@@ -23,6 +23,7 @@ mod features;
 mod import;
 mod input;
 mod latency;
+mod logging;
 mod search;
 mod snapshot;
 mod surface;
@@ -36,12 +37,13 @@ pub use features::*;
 pub use import::*;
 pub use input::*;
 pub use latency::*;
+pub use logging::*;
 pub use search::*;
 pub use snapshot::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
-pub const KUKKA_ABI_VERSION: u32 = 11;
+pub const KUKKA_ABI_VERSION: u32 = 12;
 
 /// The ABI version this library was built with, see `KUKKA_ABI_VERSION`.
 #[unsafe(no_mangle)]
@@ -117,6 +119,6 @@ pub(crate) unsafe fn fail(error: *mut *mut c_char, message: &str) -> bool {
 /// Logs a failed core call; the C API reports failure as false / 0 / NULL.
 pub(crate) fn log_err<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) -> Option<T> {
     result
-        .map_err(|err| eprintln!("kukka-ffi: {what}: {err}"))
+        .map_err(|err| log::error!("{what}: {err}"))
         .ok()
 }

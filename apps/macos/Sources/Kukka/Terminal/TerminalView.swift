@@ -55,8 +55,11 @@ final class TerminalView: NSView {
         Self.live.add(self)
         #endif
         wantsLayer = true
-        // The renderer owns the pixels; AppKit must never redraw or stretch the layer.
+        // The renderer owns the pixels; AppKit must never redraw or stretch the layer. AppKit
+        // sets the layer's gravity from the placement, so the gravity alone would not hold:
+        // a frame of an older size stays at its own scale, anchored top-left.
         layerContentsRedrawPolicy = .never
+        layerContentsPlacement = .topLeft
         registerForDraggedTypes(Self.dropTypes)
     }
 
@@ -71,9 +74,8 @@ final class TerminalView: NSView {
     /// Frees the renderer; the view is going away for good (its pane closed).
     func teardown() {
         NotifyRouter.shared.unregister(pane: pane.raw)
-        renderer.detach()
+        renderer.detach(freeing: surface, layer: layer)
         blinkTimer?.invalidate()
-        if let surface { kukka_surface_free(surface) }
         surface = nil
     }
 
@@ -124,7 +126,8 @@ final class TerminalView: NSView {
         updateSurface()
     }
 
-    private var pixelSize: (UInt32, UInt32) {
+    /// The view's size in device pixels: the size of the frames it asks for.
+    var pixelSize: (UInt32, UInt32) {
         let px = convertToBacking(bounds).size
         return (UInt32(max(1, px.width.rounded())), UInt32(max(1, px.height.rounded())))
     }

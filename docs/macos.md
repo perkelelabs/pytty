@@ -126,9 +126,10 @@ config. The Swift side mirrors it and does platform work only:
 
 ## TerminalView
 
-- **Metal layer + renderer.** `makeBackingLayer` returns a `CAMetalLayer` (`framebufferOnly`,
-  `contentsGravity = .topLeft` so live resize never stretches); `layerContentsRedrawPolicy =
-  .never`. Once the view is in a window, `kukka_surface_new` creates the pane's renderer on
+- **Metal layer + renderer.** `makeBackingLayer` returns a `CAMetalLayer` (`framebufferOnly`);
+  `layerContentsRedrawPolicy = .never` and `layerContentsPlacement = .topLeft`, so a frame of
+  an older size is never stretched to the view (AppKit sets the layer's `contentsGravity` from
+  the placement; setting only the gravity does not hold). Once the view is in a window, `kukka_surface_new` creates the pane's renderer on
   that layer (physical pixels + `backingScaleFactor` + the window's font size), which also
   fits the terminal grid to the view. Size and scale changes call `kukka_surface_resize`;
   font size changes (core `FONT_SIZE_CHANGED`, config reload) call
@@ -401,6 +402,31 @@ config. The Swift side mirrors it and does platform work only:
 - "New Kukka Window/Tab Here" Services and opening folders need a working-directory
   parameter for new windows and tabs; removed from Info.plist until then.
 
+## Log and stalls
+
+- **One log.** `Log` (`App/Diagnostics.swift`) writes to the unified log, subsystem
+  `dev.kukka`, and to stderr. `kukka_log_install` sends what the core, the renderer and
+  kukka-ffi log (`log` crate; the category is the Rust module) to the same place; without it
+  those entries go nowhere. Read it with
+  `log show --predicate 'subsystem == "dev.kukka"' --last 1h` or Console.
+  `KUKKA_LOG_DEBUG=1` adds debug entries. Entries are rare: errors, slow draws, stalls.
+- **Main thread stalls.** `StallWatchdog` watches the main run loop: a turn longer than
+  250 ms is logged when it ends (`main thread was busy for N ms (last: ...)`), and one that
+  lasts 2 s is logged while it still goes on (a deadlock never ends), with what the main
+  thread was doing if it was named (`Log.timed`: core events, closing a pane). Its thread
+  wakes once a second.
+- **Render threads.** The renderer logs a wait over 100 ms for a drawable and every frame
+  skipped because none came within a second; `kukka_surface_draw` logs a draw over 250 ms.
+- **The main thread never waits for a draw.** `kukka_surface_resize`, `_reload_font`,
+  `_redraw` and `_metrics` take small locks of their own, not the lock a draw holds (a draw
+  may wait a second for a drawable). A closed pane's surface is freed on its render thread
+  (`PaneRenderer.detach`), again without waiting. A frame skipped for want of a drawable is
+  drawn again on the next refresh, so a resized pane never keeps an older frame.
+- **Tests.** `checks.sh` ("closing panes under output") splits and closes panes while a
+  pane prints, then reads the app's log and `frames:`; kukka-ffi's
+  `main_thread_calls_do_not_wait_for_a_draw` holds the draw lock and calls what the main
+  thread calls.
+
 ## Verifying (debug builds)
 
 **Hard rule: test runs never take the keyboard.** The user works on the same Mac; a test
@@ -433,7 +459,7 @@ follow the real pointer, so these call what the dragging destination calls), `na
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
 (the app captures its own window, no permission needed), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
-screen its frame, title bar, pin button, terminal frame, grid and title), `notifications:<txt>` (what would have been posted;
+screen its frame, title bar, pin button, terminal frame, grid and title), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted;
 smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
 `find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,

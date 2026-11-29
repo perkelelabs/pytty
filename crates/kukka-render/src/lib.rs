@@ -472,6 +472,14 @@ impl Renderer {
         self.backend.gpu_allocations() + atlas
     }
 
+    /// Whether the last [`render`](Self::render) left its frame owed: the window shows, but
+    /// nothing could be presented in time (macOS: Core Animation freed no drawable within a
+    /// second). Render the frame again; until then the target shows an older frame, scaled
+    /// to the target's size if that changed.
+    pub fn starved(&self) -> bool {
+        self.backend.starved()
+    }
+
     /// Lets go of the memory a pane keeps for bursts of output (upload buffers): for a pane
     /// that went idle or is hidden. Frames after it allocate what they need again. Small
     /// frames (typing, cursor blinks, scrolling) also let go of what a burst grew.

@@ -4,10 +4,14 @@
 //! `kukka_surface_draw`, on the frontend's render thread: the renderers of all panes share
 //! one wgpu device, and reconfiguring a surface from one thread while another submits work
 //! fails in wgpu. The other calls only record what changed.
+//!
+//! A draw may wait a second for a drawable, so what the main thread calls never takes the
+//! draw's lock: the wanted size and font, and the metrics of the last draw, have their own.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use kukka_core::{Frame, GridSize, Session};
 use kukka_render::{FontConfig, MetalLayer, Padding, Renderer, SurfaceTarget};
@@ -17,11 +21,41 @@ use crate::log_err;
 
 /// Renders one pane. Opaque. `kukka_surface_draw` runs on a render thread (e.g. a display
 /// link on its own run loop); `kukka_surface_resize` and `kukka_surface_metrics` from any
-/// thread; `kukka_surface_new` and `kukka_surface_set_font_size` on the main thread (they
+/// thread, without waiting for a draw; `kukka_surface_new` and `kukka_surface_set_font_size` on the main thread (they
 /// read the config).
 pub struct KukkaSurface {
     session: Arc<Session>,
+    /// What the frontend asked for since the last draw. Held only to copy.
+    wanted: Mutex<Wanted>,
+    /// What the last draw showed. Held only to copy.
+    shown: Mutex<Shown>,
+    /// The renderer and its frame: held for a whole draw.
     inner: Mutex<Inner>,
+}
+
+/// A draw worth a log entry: frames are missed, and a live resize waits this long.
+const SLOW_DRAW: Duration = Duration::from_millis(250);
+
+struct Wanted {
+    size: (u32, u32),
+    scale: f32,
+    font: FontConfig,
+    padding: f32,
+    /// The size or scale changed since the last draw; the font or padding did.
+    resized: bool,
+    font_changed: bool,
+    /// Redraw on the next draw even if the terminal did not change.
+    redraw: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    cell: (u32, u32),
+    grid: Option<GridSize>,
+    cursor: (u16, u16, bool),
+    background: u32,
+    /// Size of the last frame that was rendered and presented.
+    frame: (u32, u32),
 }
 
 pub(crate) struct Inner {
@@ -140,14 +174,23 @@ pub unsafe extern "C" fn kukka_surface_new(
     else {
         return std::ptr::null_mut();
     };
-    let inner = Inner {
-        renderer: None,
-        layer,
-        frame: Frame::default(),
+    let wanted = Wanted {
         size: (width.max(1), height.max(1)),
         scale,
         font: app.ws.pane_font_config(self::pane(pane)),
         padding: f32::from(app.ws.config().window.padding),
+        resized: false,
+        font_changed: false,
+        redraw: false,
+    };
+    let inner = Inner {
+        renderer: None,
+        layer,
+        frame: Frame::default(),
+        size: wanted.size,
+        scale,
+        font: wanted.font.clone(),
+        padding: wanted.padding,
         stale: true,
         font_stale: false,
         grid: None,
@@ -158,6 +201,8 @@ pub unsafe extern "C" fn kukka_surface_new(
     };
     Box::into_raw(Box::new(KukkaSurface {
         session,
+        wanted: Mutex::new(wanted),
+        shown: Mutex::new(Shown::default()),
         inner: Mutex::new(inner),
     }))
 }
@@ -176,11 +221,35 @@ pub unsafe extern "C" fn kukka_surface_free(surface: *mut KukkaSurface) {
 impl KukkaSurface {
     pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
         // A panic while rendering aborts the process, so the lock cannot be poisoned.
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wanted(&self) -> MutexGuard<'_, Wanted> {
+        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Inner {
+    /// Takes over what the frontend asked for since the last draw.
+    fn adopt(&mut self, wanted: &mut Wanted) {
+        if std::mem::take(&mut wanted.font_changed) {
+            self.font = wanted.font.clone();
+            self.padding = wanted.padding;
+            self.font_stale = true;
+            self.stale = true;
+        }
+        if std::mem::take(&mut wanted.resized) {
+            self.size = wanted.size;
+            self.scale = wanted.scale;
+            self.stale = true;
+        }
+        self.force |= std::mem::take(&mut wanted.redraw);
+    }
+
     /// Brings the renderer to the wanted size, scale and font (render thread), then fits
     /// the terminal grid and tells the session.
     fn update_renderer(&mut self, session: &Session) -> Option<&mut Renderer> {
@@ -241,12 +310,12 @@ pub unsafe extern "C" fn kukka_surface_resize(
     height: u32,
     scale: f32,
 ) {
-    let mut s = unsafe { &*surface }.lock();
+    let mut w = unsafe { &*surface }.wanted();
     let size = (width.max(1), height.max(1));
-    if size != s.size || scale != s.scale {
-        s.size = size;
-        s.scale = scale;
-        s.stale = true;
+    if size != w.size || scale != w.scale {
+        w.size = size;
+        w.scale = scale;
+        w.resized = true;
     }
 }
 
@@ -262,14 +331,13 @@ pub unsafe extern "C" fn kukka_surface_reload_font(
     pane: u64,
 ) {
     let app = unsafe { self::app(app) };
-    let mut s = unsafe { &*surface }.lock();
+    let mut w = unsafe { &*surface }.wanted();
     let font = app.ws.pane_font_config(self::pane(pane));
     let padding = f32::from(app.ws.config().window.padding);
-    if font != s.font || padding != s.padding {
-        s.font = font;
-        s.padding = padding;
-        s.font_stale = true;
-        s.stale = true;
+    if font != w.font || padding != w.padding {
+        w.font = font;
+        w.padding = padding;
+        w.font_changed = true;
     }
 }
 
@@ -280,22 +348,27 @@ pub unsafe extern "C" fn kukka_surface_reload_font(
 /// `surface` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_surface_redraw(surface: *mut KukkaSurface) {
-    unsafe { &*surface }.lock().force = true;
+    unsafe { &*surface }.wanted().redraw = true;
 }
 
 /// Applies pending size and font changes, brings the frame up to date and renders it if
 /// anything changed. Call it on every display refresh while it returns true; it returns
 /// whether the pane still needs rendering (more output arrived, or the program holds output
-/// with synchronized updates). Render thread only.
+/// with synchronized updates, or no drawable was free for the frame). Render thread only.
 ///
 /// # Safety
 /// `surface` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool {
     let surface = unsafe { &*surface };
+    let started = Instant::now();
     let mut guard = surface.lock();
     let s = &mut *guard;
     s.probes.timeline.draw_started();
+    s.adopt(&mut surface.wanted());
+    // The first draw also creates the renderer (pipelines, fonts): slow, and expected.
+    let first = s.renderer.is_none();
+    let (mut owed, mut presented) = (false, false);
     if s.stale || s.font_stale || s.renderer.is_none() {
         s.update_renderer(&surface.session);
     }
@@ -310,10 +383,35 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
         {
             s.force = false;
             s.probes.frame(&s.frame, s.cursor, renderer);
-            log_err("render", renderer.render(&s.frame));
+            let rendered = log_err("render", renderer.render(&s.frame)).is_some();
+            // Skipped for want of a drawable: the pane would keep showing its last frame
+            // (scaled to a new size) until the terminal changes again.
+            owed = renderer.starved();
+            presented = rendered && !owed;
+            s.force = owed;
         }
     }
-    s.stale || surface.session.needs_render()
+    {
+        let mut shown = surface.shown();
+        *shown = Shown {
+            cell: s.cell,
+            grid: s.grid,
+            cursor: s.cursor,
+            background: rgb(s.frame.background),
+            frame: if presented { s.size } else { shown.frame },
+        };
+    }
+    let took = started.elapsed();
+    if took >= SLOW_DRAW && !first {
+        log::warn!(
+            "draw of a {}x{} pane took {} ms{}",
+            s.size.0,
+            s.size.1,
+            took.as_millis(),
+            if owed { ", frame still owed" } else { "" }
+        );
+    }
+    owed || s.stale || surface.session.needs_render()
 }
 
 #[repr(C)]
@@ -331,6 +429,10 @@ pub struct KukkaSurfaceMetrics {
     pub cursor_x: u32,
     pub cursor_y: u32,
     pub cursor_width: u32,
+    /// Size in device pixels of the last frame rendered and presented (zero before the
+    /// first). Differs from the view's size only until the frame for a new size is shown.
+    pub frame_width: u32,
+    pub frame_height: u32,
 }
 
 /// Cell size, grid and cursor rectangle as of the last draw (zero before the first).
@@ -339,7 +441,7 @@ pub struct KukkaSurfaceMetrics {
 /// `surface` is live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_surface_metrics(surface: *mut KukkaSurface) -> KukkaSurfaceMetrics {
-    let s = unsafe { &*surface }.lock();
+    let s = *unsafe { &*surface }.shown();
     let (cw, ch) = s.cell;
     let (cols, rows) = s.grid.map_or((0, 0), |g| (g.cols, g.rows));
     let padding = s.grid.map_or(0, |g| g.padding_x);
@@ -353,6 +455,83 @@ pub unsafe extern "C" fn kukka_surface_metrics(surface: *mut KukkaSurface) -> Ku
         cursor_x: padding + u32::from(col) * cw,
         cursor_y: padding + u32::from(row) * ch,
         cursor_width: if wide { 2 * cw } else { cw },
-        background: rgb(s.frame.background),
+        background: s.background,
+        frame_width: s.frame.0,
+        frame_height: s.frame.1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct Shared(*mut KukkaSurface, *mut KukkaApp, u64);
+    // SAFETY: the test keeps the surface and the app alive and uses them from one thread at
+    // a time, apart from the lock under test.
+    unsafe impl Send for Shared {}
+
+    impl Shared {
+        /// Takes the whole value, so a closure captures it and not its pointers one by one.
+        fn parts(self) -> (*mut KukkaSurface, *mut KukkaApp, u64) {
+            (self.0, self.1, self.2)
+        }
+    }
+
+    /// A draw holds its lock while it waits for a drawable (up to a second, and again for
+    /// every frame while none comes). Whatever the main thread calls must not wait with it,
+    /// or the app stalls: resizing in a layout pass, metrics on every batch of output.
+    #[test]
+    fn main_thread_calls_do_not_wait_for_a_draw() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-surface-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: tests of this crate do not read the variable from other threads.
+        unsafe { std::env::set_var("XDG_STATE_HOME", &dir) };
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let config = std::ffi::CString::new(config.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(config.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        assert_ne!(window, 0, "a window with a shell");
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        // Never drawn into: no draw runs in this test.
+        let mut layer = 0u8;
+        let surface = unsafe { kukka_surface_new(app, pane, (&raw mut layer).cast(), 800, 600, 2.0) };
+        assert!(!surface.is_null());
+
+        let draw = unsafe { &*surface }.lock();
+        let (done, finished) = mpsc::channel();
+        let shared = Shared(surface, app, pane);
+        let main = std::thread::spawn(move || {
+            let (surface, app, pane) = shared.parts();
+            unsafe {
+                kukka_surface_resize(surface, 1000, 700, 2.0);
+                kukka_surface_redraw(surface);
+                kukka_surface_reload_font(surface, app, pane);
+                done.send(kukka_surface_metrics(surface)).unwrap();
+            }
+        });
+        let metrics = finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("resize, redraw, reload_font and metrics return while a draw holds its lock");
+        main.join().unwrap();
+        assert_eq!((metrics.frame_width, metrics.frame_height), (0, 0), "no frame presented yet");
+        drop(draw);
+
+        // The next draw takes over what was asked for meanwhile.
+        let mut inner = unsafe { &*surface }.lock();
+        (inner.stale, inner.force) = (false, false);
+        inner.adopt(&mut unsafe { &*surface }.wanted());
+        assert_eq!((inner.size, inner.stale, inner.force), ((1000, 700), true, true));
+        inner.stale = false;
+        inner.adopt(&mut unsafe { &*surface }.wanted());
+        assert!(!inner.stale, "a change is adopted once");
+        drop(inner);
+
+        unsafe {
+            kukka_surface_free(surface);
+            crate::kukka_app_free(app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

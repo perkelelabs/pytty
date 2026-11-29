@@ -37,6 +37,8 @@ pub(super) const DRAWABLES: usize = 2;
 /// How long `render` waits for a drawable before skipping the frame (Core Animation's own
 /// `nextDrawable` timeout).
 const WAIT: Duration = Duration::from_secs(1);
+/// A wait for a drawable worth a log entry: several refreshes of any display.
+const SLOW_WAIT: Duration = Duration::from_millis(100);
 
 /// Objective-C objects the renderer and its fetcher thread share. `CAMetalLayer` and its
 /// drawables may be used from any thread, as may Metal queues.
@@ -58,6 +60,8 @@ pub(super) struct MetalOutput {
     /// Frame background last given to the layer.
     backdrop: Option<[f32; 4]>,
     fetcher: Arc<Fetcher>,
+    /// The last frame was skipped for want of a drawable (not for an occluded window).
+    starved: bool,
 }
 
 /// The fetcher thread keeps one drawable ready.
@@ -133,7 +137,7 @@ impl MetalOutput {
             .name("kukka-drawables".into())
             .spawn(move || thread_fetcher.run(&thread_layer.0))
             .map_err(|e| RenderError::Surface(format!("drawable thread: {e}")))?;
-        Ok(Self { layer, queue: Shared(queue), size: (width, height), opaque: true, backdrop: None, fetcher })
+        Ok(Self { layer, queue: Shared(queue), size: (width, height), opaque: true, backdrop: None, fetcher, starved: false })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -150,10 +154,14 @@ impl MetalOutput {
             self.opaque = opaque;
             self.layer.0.setOpaque(opaque);
         }
+        self.starved = false;
         if occluded(&self.layer.0) {
             return Ok(None);
         }
-        let Some(drawable) = self.take() else { return Ok(None) };
+        let Some(drawable) = self.take() else {
+            self.starved = true;
+            return Ok(None);
+        };
         let raw = drawable.0.0.texture();
         let (width, height) = (raw.width() as u32, raw.height() as u32);
         let extent = wgpu::hal::CopyExtent { width, height, depth: 1 };
@@ -180,10 +188,18 @@ impl MetalOutput {
         Ok(Some(FrameTarget { view, present: Some(super::output::Present::Drawable(drawable, None)) }))
     }
 
+    /// Whether the last [`acquire`](Self::acquire) skipped its frame because Core Animation
+    /// freed no drawable in time: the frame is still owed.
+    pub fn starved(&self) -> bool {
+        self.starved
+    }
+
     /// Takes the ready drawable, waiting up to [`WAIT`] for one. Drawables of an older size
     /// (fetched before a resize) are dropped, which hands them back to Core Animation.
     fn take(&self) -> Option<Drawable> {
-        let deadline = Instant::now() + WAIT;
+        let start = Instant::now();
+        let deadline = start + WAIT;
+        let mut stale = 0u32;
         let mut slot = self.fetcher.lock();
         loop {
             if let Some(drawable) = slot.ready.take() {
@@ -191,11 +207,29 @@ impl MetalOutput {
                 self.fetcher.changed.notify_all();
                 let texture = drawable.0.0.texture();
                 if (texture.width() as u32, texture.height() as u32) == self.size {
+                    let waited = start.elapsed();
+                    if waited >= SLOW_WAIT {
+                        log::warn!(
+                            "waited {} ms for a {}x{} drawable ({stale} of an older size dropped)",
+                            waited.as_millis(),
+                            self.size.0,
+                            self.size.1
+                        );
+                    }
                     return Some(drawable);
                 }
+                stale += 1;
                 continue;
             }
-            let left = deadline.checked_duration_since(Instant::now())?;
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                log::warn!(
+                    "no {}x{} drawable within {} ms ({stale} of an older size dropped): frame skipped, tried again",
+                    self.size.0,
+                    self.size.1,
+                    WAIT.as_millis()
+                );
+                return None;
+            };
             slot = self.fetcher.changed.wait_timeout(slot, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }

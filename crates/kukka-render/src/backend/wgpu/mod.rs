@@ -247,6 +247,10 @@ impl Backend for WgpuBackend {
         self.gpu.is_lost()
     }
 
+    fn starved(&self) -> bool {
+        self.output.starved()
+    }
+
     #[cfg(target_os = "macos")]
     fn trace_next_present(&mut self, trace: super::PresentTrace) {
         self.present_trace = Some(trace);

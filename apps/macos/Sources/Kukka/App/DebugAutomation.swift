@@ -380,6 +380,15 @@ enum DebugAutomation {
             } else {
                 try? out.write(toFile: arg, atomically: true, encoding: .utf8)
             }
+        case "frames":
+            // Per pane, the view's size and the size of the last frame presented (device
+            // pixels): they differ only while the frame for a new size is not shown yet.
+            let lines = windows.allViews.sorted { $0.pane.raw < $1.pane.raw }.map { view -> String in
+                let (w, h) = view.pixelSize
+                let m = view.surface.map { kukka_surface_metrics($0) }
+                return "pane \(view.pane.raw) view \(w)x\(h) frame \(m?.frame_width ?? 0)x\(m?.frame_height ?? 0)"
+            }
+            try? (lines.joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "windows":
             // Every window AppKit still has, for leak hunting (`leaks --traceTree=<address>`).
             let out = NSApp.windows.map { w in

@@ -55,6 +55,39 @@ grep -q 'Close this pane? sleep is still running' "$tmp/log.txt" \
   || fail "close confirmation did not name sleep: $(cat "$tmp/log.txt")"
 echo "checks: close confirmation ok"
 
+# Closing a pane while another prints: the panes that stay get frames of their new size
+# (an older frame would show scaled to the view, the text stretched), no frame is given up
+# for want of a drawable, and the main thread never waits for a render thread (a beach
+# ball). The app's log (stderr here) tells: the renderer logs skipped frames, the stall
+# watchdog a main thread blocked for 2 s.
+{
+  echo "wait:1.5"
+  echo 'type:yes "64 bytes from 9.9.9.9: icmp_seq=32118 ttl=55 time=18.311 ms"'
+  echo "enter"
+  echo "wait:1"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    printf '%s\n' core:split:right wait:0.35 core:close_pane wait:0.35 core:split:down wait:0.2 core:close_pane wait:0.2
+  done
+  echo "core:split:right"
+  echo "wait:0.5"
+  echo "frames:$tmp/frames-split.txt"
+  echo "core:close_pane"
+  echo "wait:0.5"
+  echo "frames:$tmp/frames.txt"
+  echo "ctrl:c"
+  echo "wait:0.5"
+  echo "quit"
+} | "$here/smoke.sh" - 2> "$tmp/close.log" || { cat "$tmp/close.log" >&2; fail "closing panes under output: the run failed"; }
+cat "$tmp/close.log" >&2
+[[ $(wc -l < "$tmp/frames-split.txt") -eq 2 && $(wc -l < "$tmp/frames.txt") -eq 1 ]] \
+  || fail "closing panes under output: expected 2 panes, then 1: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt")"
+awk '{ if ($4 != $6 || $6 == "0x0") bad = 1 } END { exit bad }' "$tmp/frames-split.txt" "$tmp/frames.txt" \
+  || fail "a pane shows a frame of another size than its view: $(cat "$tmp/frames-split.txt" "$tmp/frames.txt" | tr '\n' ';')"
+! grep -q 'frame skipped' "$tmp/close.log" || fail "a frame was skipped for want of a drawable"
+! grep -q 'main thread blocked' "$tmp/close.log" || fail "the main thread was blocked while panes closed"
+! grep -q 'closing pane .* took' "$tmp/close.log" || fail "closing a pane made the main thread wait"
+echo "checks: closing panes under output ok ($(grep -c 'main thread was busy' "$tmp/close.log" || true) slow main thread turns)"
+
 # A pinned pane (pin_pane) has one view, and it is in the tab on screen: after pinning, in a
 # new tab, after core and native tab switches, while another pane is zoomed, with the focus
 # moving in and out of it. Unpinning puts it back into the tab's own panes.

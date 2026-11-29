@@ -157,6 +157,12 @@ pub(crate) trait Backend: Send {
     /// The device is gone (driver reset, GPU removed): nothing this backend does shows.
     fn device_lost(&self) -> bool;
 
+    /// The last frame was not presented although its window shows: the target had no room
+    /// for it in time. The caller draws it again.
+    fn starved(&self) -> bool {
+        false
+    }
+
     /// Reports when the next presented frame reaches the display.
     #[cfg(target_os = "macos")]
     fn trace_next_present(&mut self, trace: PresentTrace);

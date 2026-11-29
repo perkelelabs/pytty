@@ -152,6 +152,16 @@ impl Output {
         }
     }
 
+    /// Whether the last [`acquire`](Self::acquire) skipped a frame that is still owed: no
+    /// drawable freed up in time. A frame skipped for an occluded window is not owed.
+    pub fn starved(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Output::Metal(metal) => metal.starved(),
+            _ => false,
+        }
+    }
+
     /// Presents a frame acquired here, after the commands drawing it were submitted.
     pub fn present(
         &self,

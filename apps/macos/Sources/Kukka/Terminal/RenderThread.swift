@@ -176,13 +176,17 @@ nonisolated final class PaneRenderer: NSObject, @unchecked Sendable {
         link.isPaused = false
     }
 
-    /// Stops rendering and ends the pane's render thread; once this returns the surface may
-    /// be freed.
-    func detach() {
-        thread.performAndWait { [self] in
+    /// Stops rendering, frees `surface` on the render thread and ends that thread. Does not
+    /// wait: a draw in progress may be waiting for a drawable for up to a second, and the
+    /// main thread must not wait with it. `layer` (the surface's) lives until then.
+    func detach(freeing surface: OpaquePointer?, layer: CALayer?) {
+        let (surface, layer) = (UncheckedBox(surface), UncheckedBox(layer))
+        thread.perform { [self] in
             self.link?.invalidate()
             self.link = nil
             self.surface = nil
+            if let surface = surface.value { kukka_surface_free(surface) }
+            _ = layer
         }
         if ownsThread { thread.stop() }
     }

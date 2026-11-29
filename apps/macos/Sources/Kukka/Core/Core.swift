@@ -111,8 +111,11 @@ final class Core {
         // Until the app has launched the events wait in the core (no windows before AppKit
         // is set up, activation policy included); `TerminalWindows.start` polls them.
         guard let delegate else { return }
-        for pane in panes { delegate.core(self, paneDidUpdate: PaneID(pane)) }
-        poll()
+        // Named for the stall watchdog only; its own entry tells how long a stall took.
+        Log.timed("core events", over: .infinity) {
+            for pane in panes { delegate.core(self, paneDidUpdate: PaneID(pane)) }
+            poll()
+        }
     }
 
     func poll() {

@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 11
+#define KUKKA_ABI_VERSION 12
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -398,7 +398,7 @@ typedef struct KukkaApp KukkaApp;
 /**
  * Renders one pane. Opaque. `kukka_surface_draw` runs on a render thread (e.g. a display
  * link on its own run loop); `kukka_surface_resize` and `kukka_surface_metrics` from any
- * thread; `kukka_surface_new` and `kukka_surface_set_font_size` on the main thread (they
+ * thread, without waiting for a draw; `kukka_surface_new` and `kukka_surface_set_font_size` on the main thread (they
  * read the config).
  */
 typedef struct KukkaSurface KukkaSurface;
@@ -751,6 +751,13 @@ typedef struct {
   uint64_t content_present;
 } KukkaSurfaceTimeline;
 
+/**
+ * Receives one log entry. `level`: 1 error, 2 warning, 3 info, 4 debug. `target` (the
+ * module that logged) and `message` are NUL-terminated UTF-8, valid only during the call.
+ * Called on any thread.
+ */
+typedef void (*KukkaLogSink)(uint8_t level, const char *target, const char *message);
+
 typedef struct {
   uint64_t total_matches;
   /**
@@ -854,6 +861,12 @@ typedef struct {
   uint32_t cursor_x;
   uint32_t cursor_y;
   uint32_t cursor_width;
+  /**
+   * Size in device pixels of the last frame rendered and presented (zero before the
+   * first). Differs from the view's size only until the frame for a new size is shown.
+   */
+  uint32_t frame_width;
+  uint32_t frame_height;
 } KukkaSurfaceMetrics;
 
 #ifdef __cplusplus
@@ -1528,6 +1541,13 @@ void kukka_surface_debug_record_presents(KukkaSurface *surface, bool on);
 char *kukka_surface_debug_presents_take(KukkaSurface *surface);
 
 /**
+ * Sends everything the core, the renderer and this library log to `sink` from now on:
+ * errors, warnings and info, and debug entries too with `debug`. Call once, before
+ * `kukka_app_new`; later calls change nothing. Without it the entries go nowhere.
+ */
+void kukka_log_install(KukkaLogSink sink, bool debug);
+
+/**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
  * empty pattern closes the search. Call it on every edit of the find field. An invalid
  * regex returns false and, when `error` is not NULL, an owned message there
@@ -1647,7 +1667,7 @@ void kukka_surface_redraw(KukkaSurface *surface);
  * Applies pending size and font changes, brings the frame up to date and renders it if
  * anything changed. Call it on every display refresh while it returns true; it returns
  * whether the pane still needs rendering (more output arrived, or the program holds output
- * with synchronized updates). Render thread only.
+ * with synchronized updates, or no drawable was free for the frame). Render thread only.
  *
  * # Safety
  * `surface` is live.
