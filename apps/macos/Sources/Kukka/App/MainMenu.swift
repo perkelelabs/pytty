@@ -72,9 +72,17 @@ enum MainMenu {
             ])),
             .separator(),
             submenuItem("Broadcast Input", menu("Broadcast Input", [
-                action("broadcast_window", title: "All Panes in Window"),
+                // Its shortcut held down opens the core's chooser at the pane instead.
+                action("broadcast_toggle", title: "On"),
+                .separator(),
                 action("broadcast_tab", title: "All Panes in Tab"),
+                action("broadcast_other_tabs", title: "Also Other Tabs of Window"),
+                action("broadcast_pinned", title: "Also Pinned Panes"),
+                action("broadcast_window", title: "All Panes in Window"),
+                action("broadcast_all", title: "All Panes in All Windows"),
+                .separator(),
                 action("broadcast_pane", title: "This Pane"),
+                action("broadcast_source", title: "Only From This Pane"),
                 .separator(),
                 action("broadcast_off", title: "Off"),
             ])),

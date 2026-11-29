@@ -120,17 +120,33 @@ extension TerminalView {
         }
     }
 
-    private func sendKey(_ event: NSEvent, action: KukkaKeyAction, text: String?, composing: Bool = false) {
-        let text = keyText(text)
+    /// Whether `event` is a repeat of a held shortcut that acts once per press (select a
+    /// tab, a toggle). The core says which shortcuts those are, and does what holding one
+    /// means for this pane (the broadcast shortcut asks for its chooser). The pane's window
+    /// asks before the menu bar gets the key (`NSWindow.swallowsHeldShortcut`).
+    func isHeldShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.isARepeat else { return false }
+        var e = coreEvent(event, action: KUKKA_KEY_ACTION_REPEAT)
+        return kukka_app_key_held(core.handle, pane.raw, &e)
+    }
+
+    /// The key of `event` for the core, without the text it types.
+    private func coreEvent(_ event: NSEvent, action: KukkaKeyAction) -> KukkaKeyEvent {
         var e = KukkaKeyEvent()
         e.action = action
         e.keycode = event.keyCode
         e.mods = event.modifierFlags.kukkaMods
+        e.unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
+        return e
+    }
+
+    private func sendKey(_ event: NSEvent, action: KukkaKeyAction, text: String?, composing: Bool = false) {
+        let text = keyText(text)
+        var e = coreEvent(event, action: action)
         // Only shift and option can be used up by the layout to produce text.
         if text != nil {
             e.consumed_mods = event.modifierFlags.intersection([.shift, .option]).kukkaMods
         }
-        e.unshifted = event.characters(byApplyingModifiers: [])?.unicodeScalars.first?.value ?? 0
         e.composing = composing
         if let text {
             text.withCString { ptr in

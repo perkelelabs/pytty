@@ -42,6 +42,9 @@ final class TerminalWindows: CoreDelegate {
     /// ... and it was `CONFIG_RELOADED`: fonts and window options are read again.
     private var configReloaded = false
 
+    /// The broadcast chooser a smoke run would have opened (`chooser:` and `choose:` steps).
+    var smokeChooser: NSMenu?
+
     private(set) lazy var attention = Attention(windows: self)
     /// OSC 9;4 progress and program status per pane, for tab indicators.
     private var progress: [PaneID: PaneProgress] = [:]
@@ -255,6 +258,7 @@ final class TerminalWindows: CoreDelegate {
             let ui = KukkaUi(rawValue: UInt32(event.code))
             switch ui {
             case KUKKA_UI_TOGGLE_HOTKEY_WINDOW: onToggleHotkeyWindow?()
+            case KUKKA_UI_BROADCAST_CHOOSER: showBroadcastChooser(at: event.pane)
             case KUKKA_UI_CONFIRM_CLOSE:
                 let window = core.closeRequest(event.count).flatMap { paneViews[$0.pane]?.window }
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
@@ -275,6 +279,24 @@ final class TerminalWindows: CoreDelegate {
         default:
             // Cwd, notifications, exits (the core closes exited panes itself), search updates.
             break
+        }
+    }
+
+    /// The broadcast shortcut is held down: the core's chooser as a menu at the pane's
+    /// cursor. Smoke runs keep the menu instead of opening it (a menu tracks the real
+    /// pointer and keyboard); `chooser:` reads it and `choose:` picks from it.
+    private func showBroadcastChooser(at pane: PaneID) {
+        guard let view = paneViews[pane] else { return }
+        let menu = view.broadcastChooser()
+        if FocusPolicy.isSmokeTest {
+            smokeChooser = menu
+            smokeLog("broadcast chooser at \(pane)")
+            return
+        }
+        // After this batch of events: an open menu runs its own event loop.
+        DispatchQueue.main.async { [weak view] in
+            guard let view, view.window != nil else { return }
+            menu.popUp(positioning: nil, at: view.chooserOrigin, in: view)
         }
     }
 

@@ -84,6 +84,24 @@ pub unsafe extern "C" fn kukka_app_key(
     log_err("key", app.ws.key(self::pane(pane), &event)).unwrap_or(false)
 }
 
+/// Offer a repeat of a held key before the menu bar runs it as a shortcut. True: the key is
+/// bound to an action that acts once per press (select a tab, a toggle; the core's
+/// `Action::repeats`) and the core did what a held key does (the broadcast shortcut asks
+/// for its chooser); swallow the event. False: let the menu or `kukka_app_key` have it.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `event` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_key_held(
+    app: *mut KukkaApp,
+    pane: u64,
+    event: *const KukkaKeyEvent,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let event = unsafe { key_event(&*event) };
+    app.ws.key_held(self::pane(pane), &event)
+}
+
 /// Whether the key is bound to an action (it should not go to the IME).
 ///
 /// # Safety

@@ -1188,18 +1188,47 @@ impl TerminalWidget {
     /// Tells the input method where the cursor (or the pre-edit the renderer draws) is, for
     /// its candidate window.
     fn update_im_cursor(&self) {
+        if let Some(at) = self.cursor_rect() {
+            self.im().set_cursor_location(&at);
+        }
+    }
+
+    /// The cell of the cursor (or of the pre-edit the renderer draws), in widget coordinates.
+    fn cursor_rect(&self) -> Option<gdk::Rectangle> {
         let frame = self.imp().frame.borrow();
-        let at = frame
+        let (col, row) = frame
             .preedit
             .as_ref()
             .map(|p| (p.col, p.row))
-            .or(frame.cursor.map(|c| (c.col, c.row)));
-        let Some((col, row)) = at else { return };
+            .or(frame.cursor.map(|c| (c.col, c.row)))?;
         let ((cw, ch), padding) = (self.cell_size_logical(), self.padding_logical());
         let x = padding + f64::from(col) * cw;
         let y = padding + f64::from(row) * ch;
-        self.im().set_cursor_location(&gdk::Rectangle::new(
+        Some(gdk::Rectangle::new(
             x as i32, y as i32, cw as i32, ch as i32,
-        ));
+        ))
+    }
+
+    /// `AppUi::BroadcastChooser` (the broadcast shortcut is held down): the core's choices
+    /// as a popover menu at the cursor. Rows, titles, check marks and enabled state are the
+    /// core's; a pick performs that action on this pane.
+    pub fn show_broadcast_chooser(&self) {
+        let Some(pane) = self.pane() else { return };
+        let (menu, actions) = menus::broadcast_chooser(pane);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.insert_action_group(menus::CHOOSER_GROUP, Some(&actions));
+        popover.set_parent(self);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        let at = self
+            .cursor_rect()
+            .unwrap_or_else(|| gdk::Rectangle::new(self.width() / 2, self.height() / 2, 1, 1));
+        popover.set_pointing_to(Some(&at));
+        // One use: gone once closed (after the pick's action has run).
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
     }
 }

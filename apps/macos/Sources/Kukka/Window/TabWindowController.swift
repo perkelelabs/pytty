@@ -41,7 +41,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     /// A standard titled, tabbable terminal window.
     static func makeWindow() -> NSWindow {
-        let window = NSWindow(
+        let window = TerminalWindow(
             contentRect: NSRect(x: 0, y: 0, width: 740, height: 460),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -204,5 +204,24 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Shows the "+" button in the native tab bar.
     @IBAction override func newWindowForTab(_ sender: Any?) {
         group?.perform("new_tab")
+    }
+}
+
+/// A tab's window. Held shortcuts stop here, before the menu bar.
+final class TerminalWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        swallowsHeldShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+}
+
+extension NSWindow {
+    /// For `performKeyEquivalent` of a window that shows terminals, which AppKit asks
+    /// before the menu bar: true for a key repeat of a held shortcut that acts once per
+    /// press. The menu bar would run it again on every repeat and flash its title each
+    /// time. Asked here, not in the terminal view, so it holds whatever has the keyboard
+    /// focus (the find bar's field too); other keys, and so editing in a text field,
+    /// repeat as ever.
+    func swallowsHeldShortcut(_ event: NSEvent) -> Bool {
+        (windowController as? TabWindowController)?.group?.focusedView?.isHeldShortcut(event) ?? false
     }
 }

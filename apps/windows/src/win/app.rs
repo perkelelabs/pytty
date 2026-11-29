@@ -556,6 +556,12 @@ impl App {
             AppUi::Preferences => return self.open_settings(),
             AppUi::ToggleHotkeyWindow => return self.toggle_dropdown(),
             AppUi::ConfirmClose(id) => return self.confirm_close_request(window, id),
+            AppUi::BroadcastChooser(pane) => {
+                if let Some(window) = self.window(window) {
+                    window.show_broadcast_chooser(pane);
+                }
+                return;
+            }
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
             AppUi::FindGlobally => Mode::FindGlobally,

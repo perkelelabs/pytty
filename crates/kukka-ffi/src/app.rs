@@ -462,21 +462,57 @@ pub unsafe extern "C" fn kukka_app_actions(
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
     for info in app.ws.actions(self::pane(pane)) {
-        let id = crate::c_string(&info.id);
-        let title = crate::c_string(&info.title);
-        let chord = info.shortcuts.first();
-        let key = chord.map(|c| crate::c_string(&c.key_name()));
-        let c = KukkaActionInfo {
-            id: id.as_ptr(),
-            title: title.as_ptr(),
-            key: key.as_ref().map_or(std::ptr::null(), |k| k.as_ptr()),
-            mods: chord.map_or(0, |c| c.mods.bits()),
-            enabled: info.enabled,
-            checked: info.checked,
-        };
         // SAFETY: guaranteed by the caller.
-        unsafe { callback(userdata, &c) };
+        unsafe { emit_action(Some(&info), callback, userdata) };
     }
+}
+
+/// Calls `callback` for every row of the broadcast chooser of `pane`, top to bottom
+/// (`KUKKA_UI_BROADCAST_CHOOSER`): actions with their titles and their state for the pane
+/// (`checked`: in effect now). A row with a NULL `id` is a separator. Show them as a menu
+/// and perform the pick on the pane (`kukka_app_perform`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_broadcast_choices(
+    app: *mut KukkaApp,
+    pane: u64,
+    callback: KukkaActionCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    for choice in app.ws.broadcast_choices(self::pane(pane)) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { emit_action(choice.as_ref(), callback, userdata) };
+    }
+}
+
+/// Hands one action (`None`: a separator, all NULL) to `callback`.
+///
+/// # Safety
+/// `callback` is valid for `userdata`.
+unsafe fn emit_action(
+    info: Option<&kukka_core::ActionInfo>,
+    callback: unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaActionInfo),
+    userdata: *mut c_void,
+) {
+    let id = info.map(|i| crate::c_string(&i.id));
+    let title = info.map(|i| crate::c_string(&i.title));
+    let chord = info.and_then(|i| i.shortcuts.first());
+    let key = chord.map(|c| crate::c_string(&c.key_name()));
+    let ptr = |s: &Option<std::ffi::CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+    let c = KukkaActionInfo {
+        id: ptr(&id),
+        title: ptr(&title),
+        key: ptr(&key),
+        mods: chord.map_or(0, |c| c.mods.bits()),
+        enabled: info.is_some_and(|i| i.enabled),
+        checked: info.is_some_and(|i| i.checked),
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { callback(userdata, &c) };
 }
 
 #[repr(C)]

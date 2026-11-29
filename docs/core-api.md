@@ -148,8 +148,9 @@ pane in any direction adds the new pane to the same pinned subtree and focuses i
   or moves out, the whole pinned subtree becomes the window's tab. Closing the window
   closes every member. Window and global busy-pane queries include the group, tab queries
   exclude it.
-- **Broadcast and restore.** Window broadcasts include all pinned members, tab broadcasts
-  exclude them, and explicit pane groups can select them individually. Session restore
+- **Broadcast and restore.** A broadcast group of tabs (or of all the window's tabs) has
+  the pinned members only when asked (`broadcast_pinned`, `broadcast_window`); explicit
+  pane groups can select them individually. Session restore
   preserves the dock edge, share, internal layout and each member's session state.
   Previously saved single-pane docks still restore.
 
@@ -164,8 +165,9 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
+| `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
@@ -279,7 +281,8 @@ for example "Needs two or more panes".
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
-| `broadcast_all` `broadcast_window` `broadcast_tab` `broadcast_pane` `broadcast_source` | Broadcast Input to All Panes in All Windows... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` / `cmd+alt+i` (window / tab) on macOS |
+| `broadcast_toggle` | Broadcast Input | the panes of the tab on screen type together, or what the pane is part of stops; held down, its shortcut asks for the chooser (`AppUi::BroadcastChooser`); `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` on macOS, `ctrl+shift+i` elsewhere |
+| `broadcast_all` `broadcast_window` `broadcast_tab` `broadcast_other_tabs` `broadcast_pinned` `broadcast_pane` `broadcast_source` | Broadcast Input to All Panes in All Windows... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); no default shortcuts |
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
@@ -322,7 +325,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
-| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
@@ -856,27 +859,49 @@ Shortcuts run once, on their own pane; mouse input and scripted text (`kukka sen
 go only to the pane they address, and tmux gateways get no broadcast input.
 
 ```rust
-ws.perform(Action::BroadcastTab, pane)?;     // the actions toggle
-ws.broadcast(window) -> Option<&Broadcast>   // Window | Tabs(Vec<TabId>) | Panes(Vec<PaneId>)
+ws.perform(Action::BroadcastToggle, pane)?;  // the actions toggle
+ws.broadcast(window) -> Option<&Broadcast>
+// Window { pinned } | Tabs { tabs: Vec<TabId>, pinned } | Panes(Vec<PaneId>)
+// Broadcast::tab(tab): one tab, no pinned panes; Broadcast::WINDOW: all tabs and the pinned
 ws.set_broadcast(window, Some(Broadcast::Panes(vec![a, b]))) -> bool
 ws.set_broadcast_all(true) -> bool           // every pane of every window, over the groups
 ws.set_broadcast_source(Some(pane)) -> bool  // only `pane` sends to its group
 ws.broadcast_all() -> bool, ws.broadcast_source() -> Option<PaneId>
 ws.is_broadcasting(pane) -> bool             // in a group (Frame::broadcast)
+ws.broadcast_choices(pane) -> Vec<Option<ActionInfo>>  // the chooser's rows; None: separator
 ```
 
+A window's group is a set of its tabs (`Tabs`, or all of them: `Window`), each with or
+without the window's pinned panes (`pinned`), or a set of chosen panes (`Panes`). A pinned
+pane belongs to no tab, so a group of tabs reaches it only with `pinned`; it then types
+into the pinned panes and the tab on screen (when that tab is in the group).
+
+- `broadcast_toggle` (the shortcut): in a pane that is in no group, the panes of its tab
+  type together: `Broadcast::tab(tab)`, so no other tab and no pinned pane gets anything.
+  In a pane that is in a group (of any kind, all windows included) it does what
+  `broadcast_off` does. In a pinned pane it starts the tab on screen with the pinned
+  panes, or the pane would be left out of its own group. Held down, the shortcut asks for
+  the chooser, see below.
+- `broadcast_other_tabs`: the other tabs of the window join the group (`Tabs` becomes
+  `Window`) or leave it to the pane's tab; without a group it starts all tabs. The pinned
+  panes stay as they are.
+- `broadcast_pinned`: the pinned panes join the group of tabs or leave it; without one it
+  starts the pane's tab with them. Disabled when the window has no pinned panes (unless
+  they are in the group, to take them out).
 - `broadcast_all`: every pane of every window types together, also in windows, tabs and
   splits opened later. It goes over the windows' own groups, which apply again when it is
   turned off.
-- `broadcast_window`: every pane of the window, also tabs and splits opened later.
+- `broadcast_window`: every pane of the window, pinned panes too (`Broadcast::WINDOW`),
+  also tabs and splits opened later.
 - `broadcast_tab`: every pane of the pane's tab. Each tab toggled on is a group of its own:
-  typing in one tab reaches only that tab's panes.
+  typing in one tab reaches only that tab's panes. A wider group narrows to the tab,
+  without the pinned panes.
 - `broadcast_pane`: the pane in or out of a group of chosen panes. A window or tab group
   turns into its panes first, so "all but this one" is `broadcast_tab`, then
   `broadcast_pane` on the one. Started on a pane that is not focused (a context menu), the
   focused pane joins too.
 - `broadcast_source`: the pane becomes its group's only sender (in a pane without a group,
-  its window's group starts too). Typing in the other panes of the group stays in each, so
+  its tab's group starts too). Typing in the other panes of the group stays in each, so
   one can be fixed up by hand while the source keeps typing into all. Again on the source
   lets every pane send. One pane is the source at a time.
 - `broadcast_off` ends what the pane's window takes part in: its group, all windows, a
@@ -886,7 +911,44 @@ ws.is_broadcasting(pane) -> bool             // in a group (Frame::broadcast)
 - Panes in the group have `Frame::broadcast` set, and kukka-render stripes them (as iTerm2
   does). Changes emit `LayoutChanged(window)`; check the menu items with
   `action_info(action, pane).checked`. Closed or moved-away panes and tabs leave the group,
-  and a group with none left ends. Groups are not saved with sessions.
+  and a group with none left ends. A pane pinned out of a tab leaves the tab's group and
+  one unpinned into a tab joins it; with `pinned` set the pinned panes are in it whichever
+  they are. Groups are not saved with sessions (a restored window broadcasts nothing).
+
+**The chooser.** Holding the shortcut of `broadcast_toggle` emits
+`Ui { window, ui: AppUi::BroadcastChooser(pane) }`: show `ws.broadcast_choices(pane)` as a
+native menu at the pane's cursor and perform the picked row's `id` on the pane
+(`perform_id`). The core decides the rows, their titles and their state (`checked`: in
+effect now, `enabled`); a frontend adds nothing of its own. The rows, top to bottom:
+`broadcast_tab`, `broadcast_other_tabs`, `broadcast_pinned`, `broadcast_all`, a separator,
+`broadcast_source`, a separator, `broadcast_off`. The two "also" rows are independent of
+each other.
+
+### Held shortcuts
+
+A key repeat of a bound key performs the action again only when `Action::repeats()`:
+
+| Repeats while held | Acts once per press |
+|---|---|
+| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
+
+The rule: stepping within what is on screen repeats; a held key must not flip a toggle
+back and forth, open a row of tabs, run through the tabs, paste again and again, or keep
+selecting the tab that is selected. `key` swallows the
+repeats of the second column (they count as used). Where the platform's menu bar runs
+shortcuts itself (macOS), the frontend asks `key_held` before the menu sees a repeat and
+drops the event on `true`, so the menu neither runs the action again nor highlights.
+
+How a held `broadcast_toggle` is detected: by its first key repeat. The core has no timers,
+and on macOS a key-up never reaches a view while Command is down, so "released after a
+while" cannot be observed there; key repeats arrive on every platform, after the delay
+the user set for key repeat in the system. The press toggles at once (a short press must
+not wait for a timeout), the first repeat asks for the chooser and later repeats do
+nothing. When the press turned broadcasting off, the first repeat brings back what it
+ended (group, all windows, source) before asking: holding never turns broadcasting off,
+it opens the chooser over the state that was (or over the tab's group the press started).
+A repeat without a press of the toggle before it (the key came up in between) asks for
+nothing.
 
 ## Copy mode
 

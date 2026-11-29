@@ -181,5 +181,6 @@
 #   find_previous scroll_line_up scroll_line_down scroll_page_up scroll_page_down
 #   scroll_to_top scroll_to_bottom scroll_to_prompt:-1|1 clear_scrollback reset_terminal
 #   increase_font_size decrease_font_size reset_font_size toggle_fullscreen open_config
-#   reload_config broadcast_all broadcast_window broadcast_tab broadcast_pane
-#   broadcast_source broadcast_off copy_mode toggle_timestamps quit unbind
+#   reload_config broadcast_toggle broadcast_all broadcast_window broadcast_tab
+#   broadcast_other_tabs broadcast_pinned broadcast_pane broadcast_source broadcast_off
+#   copy_mode toggle_timestamps quit unbind

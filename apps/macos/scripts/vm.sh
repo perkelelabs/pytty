@@ -31,7 +31,7 @@ output_paths() {
     verb=${line%%:*} arg=${line#*:}
     case $verb in
       snapshot | layout | frames | findbar | windows | searches | notifications | ax | stats | problem | alert | problems \
-        | menu | windowinfo | options | pbdump | launch | mark | waitfile) p=$arg ;;
+        | menu | windowinfo | options | pbdump | launch | mark | waitfile | chooser) p=$arg ;;
       mem) p=${arg%% *} ;;              # mem:<path> <label>
       latency) p=${arg#*:} ;;           # latency:<n>:<path>
       scroll) p=${arg#*:*:} ;;          # scroll:<points>:<count>:<path>
@@ -79,8 +79,8 @@ source "$repo/scripts/vm/lib.sh"
 vm_lock "$VM"
 # The guest's script gets a shorter limit of its own, so normally it fails first, with output.
 case $mode in
-  smoke | checks) default_limit=900 ;;
-  latency) default_limit=1800 ;;
+  smoke) default_limit=900 ;;
+  checks | latency) default_limit=1800 ;;
   bench) default_limit=5400 ;;
 esac
 vm_limit "${KUKKA_VM_TIMEOUT:-$default_limit}"

@@ -181,6 +181,9 @@ pub enum AppUi {
     /// programs that still run (`window.confirm_close`). [`Workspace::close_request`] says
     /// which; answer with [`Workspace::confirm_close`].
     ConfirmClose(CloseRequestId),
+    /// A menu at this pane of what [`Workspace::broadcast_choices`] lists: the shortcut of
+    /// `broadcast_toggle` is held down. Perform the pick on the pane.
+    BroadcastChooser(PaneId),
 }
 
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
@@ -277,6 +280,8 @@ pub enum Unavailable {
     NoBroadcast,
     /// Zoom: the pane is pinned, so it shows next to every tab.
     PinnedPane,
+    /// Broadcast to the pinned panes: the window has none.
+    NoPinnedPane,
     /// Pin Pane: tmux lays out its own panes.
     TmuxPane,
     /// The pane has no terminal, or the action never runs (`unbind`).
@@ -303,6 +308,7 @@ impl fmt::Display for Unavailable {
             Self::NothingToImport => "Not available on this system",
             Self::NoBroadcast => "Needs an active broadcast",
             Self::PinnedPane => "Not for a pinned pane",
+            Self::NoPinnedPane => "Needs a pinned pane",
             Self::TmuxPane => "Not for a tmux pane",
             Self::NotNow => "Not available now",
         };
@@ -405,6 +411,8 @@ pub struct Workspace {
     broadcast_all: bool,
     /// While set, only this pane's typing reaches its group ([`Workspace::set_broadcast_source`]).
     broadcast_source: Option<PaneId>,
+    /// The last `broadcast_toggle`, while its key may still repeat.
+    broadcast_press: Option<broadcast::BroadcastPress>,
     command_problems: command_check::CommandProblems,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
@@ -451,6 +459,7 @@ impl Workspace {
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
+            broadcast_press: None,
             command_problems: Default::default(),
             config_failure: None,
             watch_failure: None,
@@ -1419,11 +1428,38 @@ impl Workspace {
         self.bindings.lookup(event)
     }
 
-    /// Handle a key for `pane`: a shortcut runs its action, anything else goes to the
-    /// terminal, and to the rest of the pane's broadcast group. Returns whether the key was
-    /// used.
+    /// Whether `event` is a repeat of a held shortcut whose action acts once per press
+    /// ([`Action::repeats`]); the core then did all there is to do (the first repeat of
+    /// `broadcast_toggle` asks for its chooser) and nothing may perform the action again.
+    /// [`Workspace::key`] checks this itself; a frontend whose menus run shortcuts (macOS)
+    /// asks before the menu sees the key.
+    pub fn key_held(&mut self, pane: PaneId, event: &KeyEvent) -> bool {
+        if event.action != KeyAction::Repeat {
+            return false;
+        }
+        match self.lookup_key(event) {
+            Some(action) if !action.repeats() => {
+                if action == Action::BroadcastToggle {
+                    self.broadcast_held(pane);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Handle a key for `pane`: a shortcut runs its action (again on every repeat only when
+    /// [`Action::repeats`]), anything else goes to the terminal, and to the rest of the
+    /// pane's broadcast group. Returns whether the key was used.
     pub fn key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
-        if event.action == KeyAction::Release && self.consumed_keys.remove(&event.code) {
+        if event.action == KeyAction::Release {
+            self.broadcast_released();
+            if self.consumed_keys.remove(&event.code) {
+                return Ok(true);
+            }
+        }
+        if self.key_held(pane, event) {
+            self.consumed_keys.insert(event.code);
             return Ok(true);
         }
         if let Some(action) = self.lookup_key(event) {
@@ -1958,8 +1994,11 @@ impl Workspace {
             ),
             Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
             Action::ToggleTimestamps => (has_session, session.is_some_and(Session::timestamps)),
-            Action::BroadcastAll
+            Action::BroadcastToggle
+            | Action::BroadcastAll
             | Action::BroadcastWindow
+            | Action::BroadcastOtherTabs
+            | Action::BroadcastPinned
             | Action::BroadcastTab
             | Action::BroadcastPane
             | Action::BroadcastSource
@@ -2206,8 +2245,11 @@ impl Workspace {
                     ui: AppUi::ImportSettings,
                 });
             }
-            Action::BroadcastAll
+            Action::BroadcastToggle
+            | Action::BroadcastAll
             | Action::BroadcastWindow
+            | Action::BroadcastOtherTabs
+            | Action::BroadcastPinned
             | Action::BroadcastTab
             | Action::BroadcastPane
             | Action::BroadcastSource

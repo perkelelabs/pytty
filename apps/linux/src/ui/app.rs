@@ -756,6 +756,11 @@ impl KukkaApplication {
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
             AppUi::ConfirmClose(id) => self.ask_close(win, id),
+            AppUi::BroadcastChooser(pane) => {
+                if let Some(terminal) = self.terminal(pane) {
+                    terminal.show_broadcast_chooser();
+                }
+            }
             _ => {}
         }
     }

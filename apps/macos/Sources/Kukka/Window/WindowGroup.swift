@@ -55,6 +55,9 @@ final class WindowGroup {
 
     var focusedPane: PaneID? { activeTab?.focused }
 
+    /// The view of the pane keystrokes go to.
+    var focusedView: TerminalView? { focusedPane.flatMap(windows.view(for:)) }
+
     func perform(_ action: String) {
         guard let pane = focusedPane else { return }
         core.perform(action, pane: pane)

@@ -110,10 +110,19 @@ pub enum Action {
     /// Import settings from another terminal: iTerm2's on macOS, Windows Terminal's on
     /// Windows.
     ImportSettings,
+    /// Typing in a pane of the tab on screen goes to every pane of that tab, or broadcasting
+    /// stops when the pane is in a group (toggles). Held down, its shortcut opens a chooser
+    /// of the wider scopes.
+    BroadcastToggle,
     /// Typing in any pane goes to every pane of every window (toggles).
     BroadcastAll,
-    /// Typing in a pane of the window goes to every pane of the window (toggles).
+    /// Typing in a pane of the window goes to every pane of the window, its pinned panes
+    /// too (toggles).
     BroadcastWindow,
+    /// The other tabs of the window join the group, or leave it to the tab (toggles).
+    BroadcastOtherTabs,
+    /// The window's pinned panes join the group, or leave it (toggles).
+    BroadcastPinned,
     /// Typing in a pane of the tab goes to every pane of the tab (toggles).
     BroadcastTab,
     /// Add the pane to (or take it out of) the panes typing goes to together.
@@ -244,6 +253,21 @@ impl Action {
             "Reload Configuration",
         ),
         (
+            "broadcast_toggle",
+            Action::BroadcastToggle,
+            "Broadcast Input",
+        ),
+        (
+            "broadcast_other_tabs",
+            Action::BroadcastOtherTabs,
+            "Broadcast Input Also to Other Tabs of Window",
+        ),
+        (
+            "broadcast_pinned",
+            Action::BroadcastPinned,
+            "Broadcast Input Also to Pinned Panes",
+        ),
+        (
             "broadcast_all",
             Action::BroadcastAll,
             "Broadcast Input to All Panes in All Windows",
@@ -314,9 +338,12 @@ impl Action {
             Action::EqualizePanes,
             Action::ToggleZoom,
             Action::PinPane,
+            Action::BroadcastToggle,
             Action::BroadcastAll,
             Action::BroadcastWindow,
             Action::BroadcastTab,
+            Action::BroadcastOtherTabs,
+            Action::BroadcastPinned,
             Action::BroadcastPane,
             Action::BroadcastSource,
             Action::BroadcastOff,
@@ -356,6 +383,32 @@ impl Action {
             Action::Quit,
         ]);
         all
+    }
+
+    /// Whether a held shortcut performs the action again on every key repeat. Moving step
+    /// by step within what is on screen does (scrolling, a divider, the font size, the
+    /// focus, the next match, a tab's place in the bar); everything else acts once per
+    /// press: a held key must not flip a toggle back and forth, open a row of tabs, run
+    /// through the tabs, paste again and again or keep selecting the tab that is selected.
+    pub fn repeats(self) -> bool {
+        matches!(
+            self,
+            Action::FocusPane(_)
+                | Action::FocusNextPane
+                | Action::FocusPreviousPane
+                | Action::ResizePane(_)
+                | Action::MoveTab(_)
+                | Action::PasteSelection
+                | Action::FindNext
+                | Action::FindPrevious
+                | Action::ScrollLineUp
+                | Action::ScrollLineDown
+                | Action::ScrollPageUp
+                | Action::ScrollPageDown
+                | Action::ScrollToPrompt(_)
+                | Action::IncreaseFontSize
+                | Action::DecreaseFontSize
+        )
     }
 
     /// The stable id: the config-file spelling, e.g. `split:right`. Same as `to_string`.
@@ -891,8 +944,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+up", Action::ScrollToPrompt(-1)),
     ("cmd+shift+down", Action::ScrollToPrompt(1)),
     ("cmd+shift+a", Action::SelectLastOutput),
-    ("cmd+shift+i", Action::BroadcastWindow),
-    ("cmd+alt+i", Action::BroadcastTab),
+    ("cmd+shift+i", Action::BroadcastToggle),
     ("cmd+k", Action::ClearScrollback),
     ("cmd+plus", Action::IncreaseFontSize),
     ("cmd+=", Action::IncreaseFontSize),
@@ -975,6 +1027,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+end", Action::ScrollToBottom),
     ("ctrl+shift+z", Action::ScrollToPrompt(-1)),
     ("ctrl+shift+x", Action::ScrollToPrompt(1)),
+    ("ctrl+shift+i", Action::BroadcastToggle),
     ("ctrl+shift+k", Action::ClearScrollback),
     // The plus key: unshifted on Nordic and German layouts. US layouts type "+" with
     // Shift+=, which the two chords after it take.
@@ -1103,6 +1156,91 @@ mod tests {
         assert_eq!("ctrl+backquote".parse::<KeyChord>(), Ok(grave));
         assert_eq!("ctrl+`".parse::<KeyChord>(), Ok(grave));
         assert_eq!(grave.to_string(), "ctrl+grave");
+    }
+
+    /// Which actions a held shortcut performs again on every key repeat; the list is in
+    /// docs/core-api.md ("Held shortcuts").
+    #[test]
+    fn only_stepping_actions_repeat() {
+        let repeating: Vec<String> = Action::all()
+            .into_iter()
+            .filter(|action| action.repeats())
+            .map(Action::id)
+            .collect();
+        assert_eq!(
+            repeating,
+            [
+                "move_tab:-1",
+                "move_tab:1",
+                "focus_pane:left",
+                "focus_pane:right",
+                "focus_pane:up",
+                "focus_pane:down",
+                "focus_next_pane",
+                "focus_previous_pane",
+                "resize_pane:left",
+                "resize_pane:right",
+                "resize_pane:up",
+                "resize_pane:down",
+                "paste_selection",
+                "find_next",
+                "find_previous",
+                "scroll_line_up",
+                "scroll_line_down",
+                "scroll_page_up",
+                "scroll_page_down",
+                "scroll_to_prompt:-1",
+                "scroll_to_prompt:1",
+                "increase_font_size",
+                "decrease_font_size",
+            ]
+        );
+        // Once per press: a held key must not flip these back and forth or pile them up.
+        for action in [
+            Action::SelectTab(2),
+            Action::NextTab,
+            Action::PreviousTab,
+            Action::Paste,
+            Action::NewTab,
+            Action::NewWindow,
+            Action::ClosePane,
+            Action::Split(Direction::Right),
+            Action::ToggleZoom,
+            Action::PinPane,
+            Action::BroadcastToggle,
+            Action::BroadcastTab,
+            Action::CopyMode,
+            Action::ToggleFullscreen,
+            Action::ScrollToTop,
+            Action::Quit,
+        ] {
+            assert!(!action.repeats(), "{action}");
+        }
+    }
+
+    #[test]
+    fn the_broadcast_shortcut_is_the_tab_toggle() {
+        for (platform, chord) in [
+            (Platform::MacOs, "cmd+shift+i"),
+            (Platform::Linux, "ctrl+shift+i"),
+            (Platform::Windows, "ctrl+shift+i"),
+        ] {
+            let mut bindings = KeyBindings::defaults(platform);
+            let chord: KeyChord = chord.parse().unwrap();
+            assert_eq!(
+                bindings.chords_for(Action::BroadcastToggle),
+                [chord],
+                "{platform:?}"
+            );
+            // The scopes it replaced have no default, and a config can still bind them.
+            assert_eq!(bindings.chord_for(Action::BroadcastWindow), None);
+            assert_eq!(bindings.chord_for(Action::BroadcastTab), None);
+            assert!(bindings.apply([("cmd+alt+i", "broadcast_tab")]).is_empty());
+            assert_eq!(
+                bindings.chord_for(Action::BroadcastTab),
+                Some("cmd+alt+i".parse().unwrap())
+            );
+        }
     }
 
     #[test]

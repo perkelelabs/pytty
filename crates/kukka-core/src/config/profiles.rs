@@ -892,7 +892,7 @@ mod tests {
             "from the template"
         );
         let keybindings = text.find("[keybindings]").unwrap();
-        let actions = text.find("#   broadcast_source").unwrap();
+        let actions = text.find(" broadcast_source ").unwrap();
         // The template has a commented example `# [profiles.work]` above.
         let profile = text.rfind("[profiles.work]").unwrap();
         assert!(keybindings < actions && actions < profile, "{text}");

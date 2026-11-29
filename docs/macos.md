@@ -184,6 +184,21 @@ config. The Swift side mirrors it and does platform work only:
   arrives in keyDown, where the core may still bind it (second chords such as cmd+=, next
   to the menu's ⌘+).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
+- **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
+  bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
+  highlighted each time, blinking for as long as the key was down. The terminal windows
+  (`TerminalWindow`, and the hotkey panel) therefore override `performKeyEquivalent`,
+  which AppKit calls on the key window before the menu bar: each repeat (`isARepeat`) is
+  offered to the core for the window's focused pane (`kukka_app_key_held`) and swallowed
+  when the core says the shortcut acts once per press, so the menu never sees it: nothing
+  runs again and nothing highlights. Which shortcuts repeat is the core's list
+  ([core-api.md](core-api.md#held-shortcuts)); scrolling, moving a divider and the like
+  still repeat through the menu. It is done in the window, not in the terminal view, so
+  it holds whatever has the keyboard focus: the find bar's field too. Only repeats of
+  keys bound to a once-per-press core action are taken, so editing in a text field
+  repeats as before (arrow keys, delete, cmd+z); of the editing shortcuts only the
+  core's own `copy`, `paste` and `select_all` stop repeating there, as they do in the
+  terminal. Windows that show no terminal (Settings, the palette) are not touched.
 - **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
   and the renderer draws it over the grid in the terminal font; the candidate window is
   placed with `firstRect` from the cursor rectangle (`kukka_surface_metrics`).
@@ -225,8 +240,17 @@ config. The Swift side mirrors it and does platform work only:
   window. The views then have exactly tmux's sizes, so the core never resizes tmux after a
   split (zsh would print its `%` mark). Dividers stay draggable (`set_split_ratio`, which
   tmux turns into `resize-pane`). With padding wider than a cell the ratio layout is used.
-- **Menus for core modes.** Edit > Broadcast Input (All Panes in Window / in Tab / This
-  Pane / Off, checked from `kukka_app_action_state`; the renderer stripes receiving panes),
+- **Broadcast input.** Edit > Broadcast Input lists the core's actions (On, which carries
+  the shortcut; All Panes in Tab, Also Other Tabs of Window, Also Pinned Panes, All Panes
+  in Window / in All Windows, This Pane, Only From This Pane, Off), checked from
+  `kukka_app_action_state`; the renderer stripes receiving panes. Holding the shortcut
+  (shift+cmd+I) opens the chooser: the core sends `KUKKA_UI_BROADCAST_CHOOSER` for the pane
+  on the first key repeat, `TerminalWindows` builds an `NSMenu` from
+  `kukka_app_broadcast_choices` (rows, titles, check marks and enabled state are the
+  core's; `TerminalView.broadcastChooser`) and pops it up under the pane's text cursor;
+  the pick performs that action on the pane. It opens after the current batch of core
+  events (a menu runs its own event loop). Smoke runs keep the menu instead of opening it.
+- **Menus for core modes.**
   View > Copy Mode (keyboard selection) and View > Show Timestamps. Menu items for actions
   the core does not know yet are hidden, so the menu can name an action before it lands.
 - **Find bar** (`FindBar.swift`, `TerminalView+Find.swift`). cmd+f (core `find` ->
@@ -603,7 +627,16 @@ opened; smoke runs never post, nor open a URL or file in its default app; the re
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `latency:<n>:<path>`, `wakedraw:<0|1>`,
+`palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
+`cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
+a letter or digit; each event is offered as AppKit offers a key equivalent, to the focused
+pane's window (`performKeyEquivalent`), then to the menu bar's item with that shortcut, else to the
+view's `keyDown`, and the log of `notifications:` gets `key <chord> press: menu <title>`,
+`... repeat: held` (the window swallowed it) or `... : view`; no window is key in a smoke run,
+so the step finds the menu item itself and sends its action to the focused pane's view),
+`hold:<chord>` (the same held down: the press and three key repeats), `chooser:<txt>` (the
+broadcast chooser a held shortcut asked for, in the format of `menu:`; empty when none),
+`chooserrow:<title>` (pick the chooser row whose title contains this), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
@@ -731,8 +764,8 @@ VM smoke run is a drop-in for a host one. Only the absolute paths of steps that 
 (or that `waitfile:` waits for) count, never text in `type:` and the like: stale copies of
 those are removed in the guest first. `vm.sh paths steps.txt` lists them without a VM. A
 per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a wall-clock limit (`KUKKA_VM_TIMEOUT`
-seconds; 15 min for smoke and checks, 30 for latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
-takes about 7 s, checks about 14 s once the VM is up), and notification banners
+seconds; 15 min for smoke, 30 for checks and latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
+takes about 7 s once the VM is up; checks took 15 min on a loaded host, 2026-11-29), and notification banners
 (`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
 cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
 

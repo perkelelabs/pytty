@@ -312,6 +312,146 @@ STEPS
   echo "checks: pinned focus ok"
 }
 
+# Multi input (broadcast_toggle, shift+cmd+I). Tab 1 has pane1 and pane2, pane3 is pinned,
+# pane4 is tab 2. A short press: typing in pane1 reaches the tab's own panes only. Holding
+# the shortcut opens the core's chooser over the state that was (the press does not leave it
+# toggled off); "also pinned panes" adds pane3, "also other tabs" pane4; a short press stops.
+# Every shell writes a file named after its pane, so the files tell who got the typing (the
+# waits after enter: until the shells wrote them).
+check main multi-input
+check_multi_input() {
+  rm -rf "$KUKKA_STATE_DIR"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:split:right
+until:panes:2
+core:split:down
+until:panes:3
+core:pin_pane
+wait:0.5
+core:new_tab
+until:panes:4
+core:select_tab:1
+wait:0.4
+click:1:0.5,0.5
+wait:0.3
+layout:$tmp/multi-layout.txt
+key:cmd+shift+i
+wait:0.3
+type:: > $tmp/multi-short-\$KUKKA_PANE
+enter
+wait:0.5
+hold:cmd+shift+i
+wait:0.3
+chooser:$tmp/chooser-tab.txt
+chooserrow:Pinned Panes
+wait:0.3
+type:: > $tmp/multi-pinned-\$KUKKA_PANE
+enter
+wait:0.5
+hold:cmd+shift+i
+wait:0.3
+chooser:$tmp/chooser-pinned.txt
+chooserrow:Other Tabs
+wait:0.3
+type:: > $tmp/multi-tabs-\$KUKKA_PANE
+enter
+wait:0.5
+key:cmd+shift+i
+wait:0.3
+chooser:$tmp/chooser-none.txt
+type:: > $tmp/multi-off-\$KUKKA_PANE
+enter
+wait:0.5
+notifications:$tmp/multi-log.txt
+quit
+STEPS
+  block "$tmp/multi-layout.txt" 1 | grep -q 'panes \["pane1+pane2", "pane4"\] active 0 .* focus pane1' \
+    && block "$tmp/multi-layout.txt" 1 | grep -q '^  pinned pane3 ' \
+    || fail "multi input: not two tabs and a pinned pane: $(cat "$tmp/multi-layout.txt")"
+  # The panes that got what was typed after each step.
+  got() { (cd "$tmp" && ls | sed -n "s/^multi-$1-//p" | sort | tr '\n' ' '); }
+  [[ $(got short) == "1 2 " ]] || fail "multi input: a short press reached panes '$(got short)', not the tab's 1 2"
+  [[ $(got pinned) == "1 2 3 " ]] || fail "multi input: with the pinned panes typing reached '$(got pinned)', not 1 2 3"
+  [[ $(got tabs) == "1 2 3 4 " ]] || fail "multi input: with the other tabs typing reached '$(got tabs)', not 1 2 3 4"
+  [[ $(got off) == "1 " ]] || fail "multi input: after stopping typing reached '$(got off)', not 1 alone"
+  chooser() {
+    printf '%s\n' "Broadcast Input to All Panes in Tab$1" "Broadcast Input Also to Other Tabs of Window" \
+      "Broadcast Input Also to Pinned Panes$2" "Broadcast Input to All Panes in All Windows" --- \
+      "Broadcast Input Only From This Pane" --- "Stop Broadcasting Input"
+  }
+  [[ $(cat "$tmp/chooser-tab.txt") == "$(chooser " (on)" "")" ]] \
+    || fail "multi input: the chooser of a held shortcut: $(cat "$tmp/chooser-tab.txt")"
+  [[ $(cat "$tmp/chooser-pinned.txt") == "$(chooser " (on)" " (on)")" ]] \
+    || fail "multi input: the chooser does not show the pinned panes on: $(cat "$tmp/chooser-pinned.txt")"
+  [[ ! -s "$tmp/chooser-none.txt" ]] || fail "multi input: a short press opened the chooser: $(cat "$tmp/chooser-none.txt")"
+  # Each hold: the press runs the menu's item once, every repeat stops at the view (the core
+  # opens the chooser on the first), and the chooser was asked for once.
+  [[ $(grep -c '^key cmd+shift+i press: menu On$' "$tmp/multi-log.txt") -eq 4 \
+    && $(grep -c '^key cmd+shift+i repeat: held$' "$tmp/multi-log.txt") -eq 6 \
+    && $(grep -c '^broadcast chooser at pane1$' "$tmp/multi-log.txt") -eq 2 ]] \
+    || fail "multi input: presses, repeats or choosers: $(cat "$tmp/multi-log.txt")"
+  ! grep -q 'repeat: menu' "$tmp/multi-log.txt" || fail "multi input: a repeat ran the menu item again: $(cat "$tmp/multi-log.txt")"
+  echo "checks: multi input ok"
+}
+
+# A held shortcut that acts once per press: cmd+2 held on tab 1 selects tab 2 once, and held
+# again on tab 2 does nothing. No repeat reaches the menu bar's key equivalents, which is
+# what ran the item again and flashed the Window menu's title. (A smoke run has no menu bar
+# to look at: it is an accessory app. The check is that the window swallows the repeats.) A
+# shortcut that steps (cmd+g, Find Next) still repeats through the menu. The same with the
+# keyboard focus in the find bar's field, where editing still repeats (cmd+z, Undo).
+check main held-shortcuts
+check_held_shortcuts() {
+  rm -rf "$KUKKA_STATE_DIR"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:new_tab
+until:panes:2
+core:select_tab:1
+wait:0.4
+layout:$tmp/held.txt
+hold:cmd+2
+wait:0.4
+layout:$tmp/held.txt
+hold:cmd+2
+wait:0.4
+layout:$tmp/held.txt
+hold:cmd+g
+wait:0.2
+notifications:$tmp/held-log.txt
+find:x
+wait:0.3
+layout:$tmp/held.txt
+hold:cmd+2
+hold:cmd+z
+wait:0.2
+layout:$tmp/held.txt
+notifications:$tmp/held-find-log.txt
+quit
+STEPS
+  active() { block "$tmp/held.txt" "$1" | sed -n 's/^window .* active \([0-9]*\) .*/\1/p'; }
+  [[ "$(active 1) $(active 2) $(active 3)" == "0 1 1" ]] \
+    || fail "held cmd+2: tabs selected $(active 1) $(active 2) $(active 3), not 0 1 1: $(cat "$tmp/held.txt")"
+  [[ $(grep -c '^key cmd+2 press: menu Select Tab 2$' "$tmp/held-log.txt") -eq 2 \
+    && $(grep -c '^key cmd+2 repeat: held$' "$tmp/held-log.txt") -eq 6 ]] \
+    || fail "held cmd+2: the repeats were not swallowed before the menu: $(cat "$tmp/held-log.txt")"
+  ! grep -q '^key cmd+2 repeat: menu' "$tmp/held-log.txt" || fail "held cmd+2 reached the menu bar: $(cat "$tmp/held-log.txt")"
+  [[ $(grep -c '^key cmd+g repeat: menu Find Next$' "$tmp/held-log.txt") -eq 3 ]] \
+    || fail "held cmd+g does not repeat through the menu: $(cat "$tmp/held-log.txt")"
+  # In the find bar: the log from here on.
+  tail -n +"$(($(wc -l < "$tmp/held-log.txt") + 1))" "$tmp/held-find-log.txt" > "$tmp/held-find.txt"
+  block "$tmp/held.txt" 4 | grep -q 'focus pane2 responder -$' \
+    || fail "held cmd+2 in the find bar: the find field does not have the keyboard: $(block "$tmp/held.txt" 4)"
+  [[ $(active 5) == 1 ]] || fail "held cmd+2 in the find bar: tab $(active 5) selected: $(block "$tmp/held.txt" 5)"
+  [[ $(grep -c '^key cmd+2 press: menu Select Tab 2$' "$tmp/held-find.txt") -eq 1 \
+    && $(grep -c '^key cmd+2 repeat: held$' "$tmp/held-find.txt") -eq 3 ]] \
+    || fail "held cmd+2 in the find bar: the repeats were not swallowed before the menu: $(cat "$tmp/held-find.txt")"
+  [[ $(grep -c '^key cmd+z repeat: menu Undo$' "$tmp/held-find.txt") -eq 3 ]] \
+    || fail "held cmd+z in the find bar does not repeat: $(cat "$tmp/held-find.txt")"
+  echo "checks: held shortcuts ok"
+}
+
 # A pane's line of $tmp/bars.txt: "  pane1 frame x,y WxH bar <h> pin <on|off|none> terminal x,y WxH grid CxR title ...".
 pane() { block "$tmp/bars.txt" "$1" | awk -v p="$2" -v f="$3" '$1 == p { print $f }'; }
 bars() { block "$tmp/bars.txt" "$1" | awk '$5 == "bar" { printf "%s:%s:%s ", $1, $6, $8 }'; }
