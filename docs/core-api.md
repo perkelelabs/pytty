@@ -772,10 +772,11 @@ A key repeat of a bound key performs the action again only when `Action::repeats
 
 | Repeats while held | Acts once per press |
 |---|---|
-| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `next_tab`, `previous_tab`, `move_tab:*`, `paste`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
+| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
 
-The rule: stepping through something repeats; a held key must not flip a toggle back and
-forth, open a row of tabs, or keep selecting the tab that is selected. `key` swallows the
+The rule: stepping within what is on screen repeats; a held key must not flip a toggle
+back and forth, open a row of tabs, run through the tabs, paste again and again, or keep
+selecting the tab that is selected. `key` swallows the
 repeats of the second column (they count as used). Where the platform's menu bar runs
 shortcuts itself (macOS), the frontend asks `key_held` before the menu sees a repeat and
 drops the event on `true`, so the menu neither runs the action again nor highlights.

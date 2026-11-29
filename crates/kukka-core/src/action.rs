@@ -373,9 +373,10 @@ impl Action {
     }
 
     /// Whether a held shortcut performs the action again on every key repeat. Moving step
-    /// by step does (scrolling, a divider, the font size, the focus, the next tab or match,
-    /// pasting); everything else acts once per press: a held key must not flip a toggle
-    /// back and forth, open a row of tabs or keep selecting the tab that is selected.
+    /// by step within what is on screen does (scrolling, a divider, the font size, the
+    /// focus, the next match, a tab's place in the bar); everything else acts once per
+    /// press: a held key must not flip a toggle back and forth, open a row of tabs, run
+    /// through the tabs, paste again and again or keep selecting the tab that is selected.
     pub fn repeats(self) -> bool {
         matches!(
             self,
@@ -383,10 +384,7 @@ impl Action {
                 | Action::FocusNextPane
                 | Action::FocusPreviousPane
                 | Action::ResizePane(_)
-                | Action::NextTab
-                | Action::PreviousTab
                 | Action::MoveTab(_)
-                | Action::Paste
                 | Action::PasteSelection
                 | Action::FindNext
                 | Action::FindPrevious
@@ -1024,8 +1022,6 @@ mod tests {
         assert_eq!(
             repeating,
             [
-                "next_tab",
-                "previous_tab",
                 "move_tab:-1",
                 "move_tab:1",
                 "focus_pane:left",
@@ -1038,7 +1034,6 @@ mod tests {
                 "resize_pane:right",
                 "resize_pane:up",
                 "resize_pane:down",
-                "paste",
                 "paste_selection",
                 "find_next",
                 "find_previous",
@@ -1055,6 +1050,9 @@ mod tests {
         // Once per press: a held key must not flip these back and forth or pile them up.
         for action in [
             Action::SelectTab(2),
+            Action::NextTab,
+            Action::PreviousTab,
+            Action::Paste,
             Action::NewTab,
             Action::NewWindow,
             Action::ClosePane,
