@@ -643,7 +643,8 @@ not come back), the profile choosers, the Profiles tab and the hotkey problem of
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (about 15 min); `vm.sh checks
+the order of the full run. `vm.sh checks` runs all of them (about 11 min, half of it the `editors` group, whose `ui dump` calls walk
+the whole accessibility tree); `vm.sh checks
 <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
