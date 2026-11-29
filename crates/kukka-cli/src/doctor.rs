@@ -102,11 +102,13 @@ fn check_config(path: Option<PathBuf>, out: &mut Vec<Finding>) -> Config {
                 ));
             }
             for problem in problems {
-                out.push(finding(
-                    Level::Warn,
-                    "config",
-                    format!("{problem} (this entry is ignored; fix it in the file)"),
-                ));
+                // A skipped entry says what kukka does in its own words.
+                let text = if config.load_problems().contains(&problem) {
+                    problem.to_string()
+                } else {
+                    format!("{problem} (this entry is ignored; fix it in the file)")
+                };
+                out.push(finding(Level::Warn, "config", text));
             }
             config
         }
@@ -115,7 +117,7 @@ fn check_config(path: Option<PathBuf>, out: &mut Vec<Finding>) -> Config {
                 Level::Fail,
                 "config",
                 format!(
-                    "{} (kukka keeps the defaults until this is fixed)",
+                    "{} (kukka cannot read the file: it starts with the defaults, and a running kukka keeps its settings, until this is fixed)",
                     err.diagnostic()
                 ),
             ));
@@ -367,11 +369,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kukka-doctor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        std::fs::write(&path, "[font]\nsise = 3\n").unwrap();
+        std::fs::write(&path, "[font]\nsize = 3\n[window\n").unwrap();
         let mut out = Vec::new();
         check_config(Some(path.clone()), &mut out);
         assert_eq!(out[0].level, Level::Fail);
-        assert!(out[0].text.contains(":2:"), "{}", out[0].text);
+        assert!(out[0].text.contains(":3:"), "{}", out[0].text);
+        // An unknown key is skipped: a warning in the words of the loader.
+        std::fs::write(&path, "[font]\nsise = 3\n").unwrap();
+        let mut out = Vec::new();
+        check_config(Some(path.clone()), &mut out);
+        assert_eq!(out[0].level, Level::Warn);
+        assert!(
+            out[0]
+                .text
+                .ends_with(":2:1: unknown setting `sise` in [font]: kukka ignores it"),
+            "{}",
+            out[0].text
+        );
         std::fs::write(&path, "[colors]\nforeground = \"nope\"\n").unwrap();
         let mut out = Vec::new();
         check_config(Some(path), &mut out);

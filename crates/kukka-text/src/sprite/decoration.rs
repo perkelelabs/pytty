@@ -35,7 +35,10 @@ pub(super) fn underline(canvas: &mut Canvas, m: &CellMetrics, style: Underline) 
         Underline::Dashed => {
             let y = top(t);
             let dash = (w as f32 / 4.0).round().max(1.0) as i32;
-            for start in [(w as f32 / 8.0).round() as i32, (w as f32 * 5.0 / 8.0).round() as i32] {
+            for start in [
+                (w as f32 / 8.0).round() as i32,
+                (w as f32 * 5.0 / 8.0).round() as i32,
+            ] {
                 canvas.rect(start, y, start + dash, y + t);
             }
         }

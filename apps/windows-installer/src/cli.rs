@@ -78,13 +78,13 @@ pub struct Cli {
 impl Cli {
     /// `args` includes the program name, as from `std::env::args_os()`.
     pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
-        Self::try_parse_from(args.into_iter().enumerate().map(|(i, arg)| {
-            if i == 0 {
-                arg
-            } else {
-                windows_style(arg)
-            }
-        }))
+        Self::try_parse_from(
+            args.into_iter().enumerate().map(
+                |(i, arg)| {
+                    if i == 0 { arg } else { windows_style(arg) }
+                },
+            ),
+        )
     }
 
     /// How long a running kukka may take to exit (`--quiet`): long enough for one that was
@@ -115,7 +115,9 @@ fn windows_style(arg: OsString) -> OsString {
         return "--help".into();
     }
     match text.get(..3) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("/D=") => format!("--dir={}", &text[3..]).into(),
+        Some(prefix) if prefix.eq_ignore_ascii_case("/D=") => {
+            format!("--dir={}", &text[3..]).into()
+        }
         _ => arg,
     }
 }
@@ -151,13 +153,25 @@ mod tests {
 
     #[test]
     fn gnu_style_options() {
-        let cli = parse(&["--quiet", "--dir", r"D:\k", "--no-context-menu", "--wait", "0", "--log", "x.log"])
-            .unwrap();
+        let cli = parse(&[
+            "--quiet",
+            "--dir",
+            r"D:\k",
+            "--no-context-menu",
+            "--wait",
+            "0",
+            "--log",
+            "x.log",
+        ])
+        .unwrap();
         assert_eq!(cli.dir, Some(PathBuf::from(r"D:\k")));
         assert_eq!(cli.context_menu(), Some(false));
         assert_eq!(cli.wait().as_secs(), 0);
         assert_eq!(cli.log, Some(PathBuf::from("x.log")));
-        assert_eq!(parse(&["--context-menu"]).unwrap().context_menu(), Some(true));
+        assert_eq!(
+            parse(&["--context-menu"]).unwrap().context_menu(),
+            Some(true)
+        );
         assert!(parse(&["-q", "--uninstall"]).unwrap().uninstall);
     }
 
@@ -172,6 +186,9 @@ mod tests {
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
-        assert_eq!(parse(&["--version"]).unwrap_err().kind(), ErrorKind::DisplayVersion);
+        assert_eq!(
+            parse(&["--version"]).unwrap_err().kind(),
+            ErrorKind::DisplayVersion
+        );
     }
 }

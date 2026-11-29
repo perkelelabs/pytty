@@ -33,8 +33,9 @@ let (cell_w, cell_h) = renderer.cell_size();                     // device px
 | `cell_size()`, `metrics()` | Integer `CellMetrics`: cell size, baseline, underline and strikethrough position and thickness, box line width. |
 | `render(&Frame)` | Rebuilds and uploads only changed rows; rows that moved (scrolling) are drawn from what they were built into. Presents (or, for dmabufs, finishes) the frame. Returns without drawing when the window is occluded. On macOS it waits for a free drawable (fetched ahead, so rarely; at most a second); when none comes the frame is skipped and `starved()` is true until a frame is presented, so the caller renders it again (the layer shows the older frame meanwhile). Waits over 100 ms and skipped frames are logged. |
 | `stats() -> FrameStats` | What the last frame did: rows built, rows moved, glyphs rasterized. |
-| `trim()` | Lets go of the upload buffers a burst of output grew, for a pane that went idle or is hidden. Frames uploading little (typing, cursor blinks, scrolling) do the same by themselves. |
-| `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. |
+| `trim()` | Lets go of the memory a burst of output grew, for a pane that went idle or is hidden: the upload buffers and, for dmabufs, the free buffers but one spare. Frames uploading little (typing, cursor blinks, scrolling) let go of upload buffers by themselves. |
+| `drop_spare()` | Dmabuf target: lets go of the spare that `trim()` keeps, for a pane idle for long (the Linux app calls it after 30 s). Only the buffers GTK holds and the current frame stay. The next frame creates a buffer again. Other targets: does nothing. |
+| `gpu_memory() -> GpuMemory` | Bytes of GPU memory: the pane's own (the frames it renders into, row and overlay buffers, cell backgrounds, upload buffers) and the glyph atlas it shares. Dmabufs count the buffers that exist. |
 | `gpu_allocations()` | GPU buffers and textures created so far. Constant in steady state: per-frame uploads go through persistent staging buffers. |
 | `read_pixels()` | Offscreen target only: sRGB RGBA8, straight alpha. |
 | `dmabuf()`, `release_dmabuf(id)` | Dmabuf target only, see below. |
@@ -77,10 +78,16 @@ created, every frame fails with `DeviceLost` and the next one tries again.
   thread renders. (wgpu's `Surface::configure`, used on Windows, waits for the whole device to
   go idle and panics if another thread submits meanwhile; this is why configuring is deferred
   and serialized.)
-- Give each pane its own render thread, as the frontends do: `render` may wait for that
+- Give each pane its own render thread, as macOS does: `render` may wait for that
   pane's drawable (rarely, as drawables are fetched ahead), and only that pane waits.
-- The GPU may lag at most three frames behind a renderer; a fourth waits for the oldest. Only
-  offscreen rendering, which nothing else paces, gets there.
+  Windows has one render thread for all panes; Linux renders on the UI thread, on the
+  frame clock.
+- The GPU may lag at most one frame behind a renderer: after it submits a frame, `render`
+  waits until the GPU is done with the frame before. Window targets present with a frame
+  latency of one already (two drawables on macOS, the swap chain on Windows; on Linux,
+  dmabufs wait for their own frame), so for them this wait returns at once. Only offscreen
+  rendering, which nothing else paces, waits there. The glyph atlas's uploads have the same
+  bound.
 
 Frame cost (`frame_png --scene busy --bench`, 200x60 cells at 2x) and startup: see
 [performance.md](performance.md#renderer). Steady-state frames make no heap allocation on the
@@ -90,11 +97,14 @@ glyphs (about 50 ms for a full screen).
 
 **Uploads.** Everything a frame writes (changed rows, cell backgrounds, new glyphs, uniforms,
 overlay quads) is copied into persistent, mapped staging buffers and from there to its target
-in the frame's command buffer; the staging buffers are mapped again once the GPU is done and
-reused. New ones hold what their frame uploads (256 KB at least, 4 MB at most), and a frame
-uploading less than 128 KB lets the larger ones go that a burst of full redraws made (about
-2 MB at 200x60). Consecutive row slots go up in one copy, the backgrounds of consecutive rows (and
-short gaps between them) in another: every copy costs microseconds of Metal blit encoding.
+in the frame's command buffer. A staging buffer is mapped again and reused when the renderer
+waits for the frame that used it (see above), not as soon as the GPU is done: the ring holds
+the buffers of two frames, the one in flight and the one being built, however fast the GPU
+is, so the buffers that frames create do not depend on GPU timing. New ones hold what their
+frame uploads (256 KB at least, 4 MB at most), and a frame uploading less than 128 KB lets
+the larger ones go that a burst of full redraws made (about 2 MB at 200x60). Consecutive row
+slots go up in one copy, the backgrounds of consecutive rows (and short gaps between them) in
+another: every copy costs microseconds of Metal blit encoding.
 wgpu's `Queue::write_buffer` and `write_texture` create a staging buffer per call: about 120
 per full redraw, which under sustained output kept hundreds of MB to gigabytes of graphics
 memory in flight until Metal reclaimed it seconds later. Steady-state frames create no GPU
@@ -208,16 +218,32 @@ if let Some(d) = renderer.dmabuf() {
 }
 ```
 
-- Frames are rendered into exportable Vulkan images: `R8G8B8A8_SRGB`, LINEAR tiling, dedicated
-  `DMA_BUF` memory, fourcc `AB24` (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in memory; the
-  constant `kukka_render::DMABUF_FOURCC`), modifier LINEAR (`DMABUF_MODIFIER`). wgpu-hal owns
-  the image and memory; the fd stays owned by the renderer (dup it if GTK should keep its own).
+- Frames are rendered into exportable Vulkan images: `R8G8B8A8_SRGB` in the LINEAR layout,
+  dedicated `DMA_BUF` memory (host-visible where the driver has it), fourcc `AB24`
+  (`DRM_FORMAT_ABGR8888`: bytes R, G, B, A in memory; the constant
+  `kukka_render::DMABUF_FOURCC`), modifier LINEAR (`DMABUF_MODIFIER`). Where the device has
+  `VK_EXT_image_drm_format_modifier` (radv), the image has DRM modifier tiling with the
+  LINEAR modifier, and `d.modifier` is the modifier the driver reports for the image. Else
+  (for example lavapipe in the fedora:44 container) the image has plain LINEAR tiling. radv
+  exports dmabufs only with modifier tiling. wgpu-hal owns the image and memory; the fd
+  stays owned by the renderer (dup it if GTK should keep its own).
 - `dmabuf()` reserves the returned buffer until `release_dmabuf(id)`; frames never fetched are
-  recycled. Up to four buffers rotate.
+  recycled.
+- The pool of buffers grows only when no buffer is free. GTK shows one frame while the next
+  is rendered, so a pane that renders now and then needs two. A burst of output (a slow
+  compositor holds more frames) grows the pool to four at most; when GTK holds all four, the
+  oldest one it holds is replaced (a warning in the log). Each frame uses the first free
+  buffer, so the last ones are used only under pressure. A free buffer not rendered into for
+  120 frames goes (2 s at 60 Hz), `trim()` keeps one free buffer only, and `drop_spare()`
+  keeps no free buffer. A buffer that stays in rotation is never freed and made again, so
+  the pool does not grow and shrink at each burst. The 120 frames are not critical: a
+  full-screen buffer took 0.0 to 0.1 ms to create on Linux (measured 2026-11-23). Debug logs
+  show each growth (with the time to create the buffer) and each shrink with the count.
 - `render()` waits for the GPU before returning, so the dmabuf holds finished pixels (no
   implicit-sync fence is exported yet).
-- `Renderer::new` fails when the driver cannot export dmabufs (for example a container without
-  `/dev/udmabuf`); fall back to `Offscreen` + `read_pixels()` + `GdkMemoryTexture`.
+- `Renderer::new` fails when the driver cannot export dmabufs (for example lavapipe in a
+  container without `/dev/udmabuf`); the error gives the reason for both tilings. Fall back
+  to `Offscreen` + `read_pixels()` + `GdkMemoryTexture`.
 - Real GPUs could use optimal tiling with a DRM modifier negotiated against
   `gdk_display_get_dmabuf_formats()`; see [linux.md](linux.md#texture-path-findings).
 
@@ -254,11 +280,21 @@ back. Used by golden tests and `frame_png`; works on software adapters (lavapipe
   in `color` at `alpha`, over the backgrounds and under the text. It is rasterized into a
   texture 10 % larger than needed and drawn scaled down until the size it should have leaves
   that band, so live resizing redraws the texture only every ~10-20 %.
-- Timestamps (`Frame::timestamps`, iTerm2's Show Timestamps): each row's time, as the core
-  formats it, right-aligned at the row's end over the text, in the terminal font on an
-  opaque box of the frame background with a blank column before the time. A row with the
-  same time as the row right above it gets none, so a burst of output shows one time; the
-  cursor and prompt marks draw over them.
+- Timestamps (`Frame::timestamps`, iTerm2's Show Timestamps with its "Next to contents"
+  style): the pane gives `TIMESTAMP_COLUMNS` (10) columns right of the grid to a timestamp
+  column, so the core makes the grid that much narrower while the pane shows times, and no
+  time covers a cell. Each row's time, as the core formats it (at most
+  `TIMESTAMP_MAX_CHARS`, 10 characters), is drawn right-aligned in that column, on the
+  row's baseline, in the terminal font at 80 % of its size: more for small fonts, so that
+  the text is at least 9 logical px, but at most 90 %, so that the longest time leaves a
+  column free next to the grid. The glyphs at that size are rasterized into the shared
+  atlas under keys of their own. The column has the background of the padding. A row with
+  the same time as the row right above it gets none, so a burst of output shows one time.
+  With `Timestamps::repeat_mark` it gets iTerm2's ditto mark instead: two vertical lines in
+  the time's colour, the height of the row, each one logical px wide (rounded to whole
+  device px, at least 1) and one apart, at half the alpha of that colour, centred 4 small
+  cells from the right edge (under the middle of a time of day such as `14:03:59`).
+  The marks of consecutive rows join into two thin lines down the burst.
 - Broadcast input (`Frame::broadcast`): diagonal red stripes over the whole pane, padding
   included, under highlights, the cursor and the text (iTerm2 stripes such panes red). Each
   stripe is half a cell high, anti-aliased, at 9 % opacity.
@@ -312,8 +348,8 @@ One render pass per frame on an sRGB target (blending in linear space, premultip
    vertex range (4 x row) tells the shader where the row is, so a row that moved draws from
    the slot it was built into.
 6. **Images above text**.
-7. **Over quads**: timestamps, prompt marks, hollow, bar and underline cursors, IME preedit,
-   the visual bell's flash.
+7. **Over quads**: timestamps (in their column, right of the grid), prompt marks, hollow,
+   bar and underline cursors, IME preedit, the visual bell's flash.
 
 Quads are 24-byte instances (`pos`, `size`, atlas `uv`, sRGB `color`, sRGB `bg` under the
 glyph, `kind`). Glyphs are read with `textureLoad` (pixel-exact, no filtering) from an R8
@@ -376,9 +412,9 @@ SF Mono 13 pt at 2x, ink relative to CoreText with font smoothing:
 | `kukka-text` `tests/fonts.rs` | Metrics, ligature snapping, `calt` off, variable bold, CJK and emoji fallback, colour vs monochrome by presentation, ignorables (VS15, ZWJ) never drawing on their own, fallback glyphs staying inside their cells, every sprite codepoint draws, Nerd Font icons from the built-in fallback filling and centred in their cell, growing into a blank cell, powerline extras stretched to the full height; on macOS, "SF Mono" drawing every style from the system's SF Mono and falling back to PingFang for Chinese. |
 | `kukka-text` `tests/style_families.rs` | A bold family drawing bold and bold italic text, and the regular family supplying what it lacks before the platform fallback. A process of its own, as it registers a second font file. |
 | `kukka-text` unit tests | Icon rule lookup and constraint math, the two-cell symbol rule, every rasterizer moving glyphs by fractional pen offsets and stretching them alike, parsing `variations`, configured axes over synthesized ones, and bold italic's family fallback. |
-| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, broadcast input stripes, row timestamps (a repeated time elided, a time after a gap kept), background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
+| `kukka-render` `tests/golden.rs` | Offscreen golden images: text and ligatures, wide characters and emoji, emoji presentation (default, VS16, VS15, keycap, skin tone, flag), IME preedit (shifted from the right edge, caret mid-text), box drawing, blocks and powerline, underline styles, the four cursor shapes on a ligature, overlays, minimum contrast (raised against cell backgrounds and search match fills), a two-line badge with an emoji, the visual bell's flash, the cursor guide, broadcast input stripes, row timestamps in their column on dark and light backgrounds (rows full to the last column stay whole; a repeated time elided, with the repeat mark and without; a time after a gap kept; the formats of today, the past week and older), background images (cover, contain, tile; not under cells with their own background), 50 % opacity, inline images (above text; below text under the cursor and text, scrolled partly off the top; running off the bottom and left; a translucent edge next to transparent red pixels; kitty placements: under non-default cell backgrounds, a cropped source rectangle, a sub-cell offset at natural size, z order), Nerd Font icons (a rounded powerline segment, icons widened before a space and kept to one cell next to each other, a stretched flame, bold). Plus `incremental_matches_full_redraw`: partial updates are pixel-identical to a full redraw; `images_are_cached_until_dropped`: images upload once, and a dropped id stops drawing until uploaded again; `overlay_fills_blend_like_rgb_over`: drawn overlay fills match `Rgb::over` within 1 per channel; `badges_fill_their_share_of_the_pane_in_their_corner`: badge size and placement in two corners, and removal; `background_image_mixes_into_the_default_background_only`: the image's opacity mixed in linear light in the padding and default cells, none under a coloured cell; `background_images_shrink_smoothly`: a one-pixel checkerboard shrunk about 3x averages to grey (mipmaps). |
 | `kukka-frame` unit tests | WCAG contrast, raising text to a minimum contrast, sRGB mixing and linear-light blending of fills. |
-| `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. |
+| `kukka-render` `tests/dmabuf.rs` (Linux) | The exported dmabuf's pixels equal an offscreen render of the same frame. `trim()` lets go of the buffers a burst grew, and `drop_spare()` lets go of the spare. Skips when the driver cannot export. |
 | `kukka-render` `tests/metal_layer.rs` (macOS) | The real presentation path into a windowless `CAMetalLayer`: configure, sRGB colour space, frame latency, display sync off, backdrop colour, drawables fetched ahead and presented, presentation traces, opaque switching, resize. |
 | `kukka-render` `tests/allocations.rs` | A hundred frames of scrolling output create no GPU buffers or textures after warm-up. |
 | `kukka-render` unit tests `alloc_tests` | Steady-state frames make no heap allocation on the CPU side (rows, shaping, glyph lookups, overlays, timestamps, the badge, upload bookkeeping), drawn into a backend that only takes what it is given: scrolling, new content in every row, typing with overlays, timestamps and a badge. |
@@ -406,10 +442,12 @@ regional letters, as everywhere on Windows.
 
 ## Known gaps
 
-- Windows goldens come from CI (runs 4 and 8; `timestamps` from the next run). Under Wine (see
-  [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen rendering
-  work; variable-font instances and colour emoji depend on Windows itself.
-- Linux dmabufs are LINEAR only and `render()` waits for the GPU instead of exporting a sync
+- Windows goldens come from CI (runs 4 and 8). `timestamps`, `timestamps_light`,
+  `timestamps_no_mark` and `timestamps_light_no_mark` (the timestamp column) are missing
+  for Windows until a run there renders them (macOS has them). Under Wine (see
+  [building.md](building.md#core-crates)) DirectWrite rasterization and wgpu offscreen
+  rendering work; variable-font instances and colour emoji depend on Windows itself.
+- Linux dmabufs use the LINEAR modifier only and `render()` waits for the GPU instead of exporting a sync
   file; optimal tiling with DRM modifiers is future work.
 - No bidi reordering; runs are shaped left to right.
 - The legacy computing fill patterns (U+1FB95-1FB99, U+1FB9C onwards) come from the font.

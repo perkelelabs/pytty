@@ -135,6 +135,9 @@ fn themes_follow_the_appearance() {
     assert_eq!(forced.appearance(Appearance::Light), Appearance::Dark);
     let nord = forced.theme(Appearance::Light, None).0;
     assert_eq!(nord.background, kukka_vt::parse_color("#2e3440").unwrap());
+    // A preview of the other appearance ignores the forced one.
+    let light = forced.appearance_theme(Appearance::Light, None).0;
+    assert_eq!(light.background, kukka_vt::parse_color("#fafafa").unwrap());
 
     let profile = Config::from_toml(
         "[profiles.p]\nlight_theme = \"solarized-light\"\n[light_colors]\ncursor = \"red\"\n",
@@ -146,12 +149,38 @@ fn themes_follow_the_appearance() {
 }
 
 #[test]
+fn uses_scheme_includes_the_schemes_of_profiles() {
+    let config = Config::from_toml(
+        "[theme]\ndark = \"nord\"\n[profiles.work]\ndark_theme = \"dracula\"\n\
+         [profiles.day]\nlight_theme = \"tomorrow\"\n",
+    )
+    .unwrap();
+
+    for used in ["nord", "kukka-light", "dracula", "tomorrow"] {
+        assert!(config.uses_scheme(used), "{used}");
+    }
+    for unused in ["kukka-dark", "one-dark", "work"] {
+        assert!(!config.uses_scheme(unused), "{unused}");
+    }
+}
+
+#[test]
+fn profiles_using_scheme_names_the_profiles_of_both_appearances() {
+    let config = Config::from_toml(
+        "[theme]\ndark = \"nord\"\n[profiles.work]\ndark_theme = \"nord\"\n\
+         [profiles.day]\nlight_theme = \"nord\"\n[profiles.other]\ndark_theme = \"dracula\"\n",
+    )
+    .unwrap();
+
+    assert_eq!(config.profiles_using_scheme("nord"), ["day", "work"]);
+    assert_eq!(config.profiles_using_scheme("dracula"), ["other"]);
+    assert!(config.profiles_using_scheme("kukka-light").is_empty());
+}
+
+#[test]
 fn reports_errors_with_locations() {
-    let Err(ConfigError::Parse(d)) =
-        Config::parse("[font]\nsise = 12\n", Some(Path::new("c.toml")))
-    else {
-        panic!("expected a parse error");
-    };
+    let config = Config::parse("[font]\nsise = 12\n", Some(Path::new("c.toml"))).unwrap();
+    let d = &config.load_problems()[0];
     assert!(d.message.contains("sise"), "{d}");
     assert_eq!((d.line, d.column), (Some(2), Some(1)));
     assert!(d.to_string().starts_with("c.toml:2:1: "), "{d}");
@@ -169,7 +198,8 @@ fn reports_errors_with_locations() {
     };
     assert_eq!(at("colors.foreground").line, Some(2));
     assert_eq!(at("theme.dark").line, Some(4));
-    assert_eq!(at("keybindings.cmd+t").line, Some(6));
+    // A key that is not a bare TOML key is quoted, as in the file.
+    assert_eq!(at("keybindings.\"cmd+t\"").line, Some(6));
     assert_eq!(at("terminal.env.GITHUB_TOKEN").line, Some(8));
     assert_eq!(
         problems.len(),
@@ -209,6 +239,23 @@ fn options_describe_the_schema() {
     let mut unique = keys.clone();
     unique.dedup();
     assert_eq!(keys, unique);
+}
+
+#[test]
+fn profile_options_name_a_profile() {
+    let config = Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
+    for key in ["default_profile", "hotkey.profile"] {
+        assert_eq!(
+            config.option(key).unwrap().kind,
+            OptionKind::Profile,
+            "{key}"
+        );
+    }
+    let problems = config.diagnostics(Platform::Linux);
+    assert_eq!(
+        problems[0].message,
+        "no profile named `Petrus`: create it on the Profiles page of the settings, or select another profile"
+    );
 }
 
 #[test]
@@ -316,34 +363,49 @@ fn default_path_honours_overrides_and_flatpak() {
                 .map(|(_, v)| std::ffi::OsString::from(v))
         }
     };
-    let host = &[("HOST_XDG_CONFIG_HOME", "/home/me/.config")];
+    // The directories that `--filesystem=xdg-config/kukka` mounts at their host path.
+    let mounted = |dir: &Path| {
+        dir == Path::new("/home/me/.config/kukka") || dir == Path::new("/home/me/dots/kukka")
+    };
+    let not_mounted = |_: &Path| false;
+    let home = &[("HOME", "/home/me")];
     assert_eq!(
-        resolve_default_path(env(&[]), false, native),
+        resolve_default_path(env(home), false, native, not_mounted),
         Some(PathBuf::from("/home/me/.config/kukka/config.toml"))
     );
     let flatpak_private = || Some(PathBuf::from("/home/me/.var/app/dev.kukka.Kukka/config"));
     assert_eq!(
-        resolve_default_path(env(host), true, flatpak_private),
+        resolve_default_path(env(home), true, flatpak_private, mounted),
         Some(PathBuf::from("/home/me/.config/kukka/config.toml")),
-        "the host's config inside Flatpak"
+        "inside Flatpak the host path, not the private alias of the same directory"
+    );
+    let custom = &[
+        ("HOME", "/home/me"),
+        ("HOST_XDG_CONFIG_HOME", "/home/me/dots"),
+    ];
+    assert_eq!(
+        resolve_default_path(env(custom), true, flatpak_private, mounted),
+        Some(PathBuf::from("/home/me/dots/kukka/config.toml")),
+        "the host's own XDG_CONFIG_HOME"
     );
     assert_eq!(
-        resolve_default_path(env(host), false, || Some(PathBuf::from("/x"))),
+        resolve_default_path(env(custom), false, || Some(PathBuf::from("/x")), mounted),
         Some(PathBuf::from("/x/kukka/config.toml")),
         "HOST_XDG_CONFIG_HOME only counts inside Flatpak"
     );
     assert_eq!(
-        resolve_default_path(env(&[]), true, flatpak_private),
+        resolve_default_path(env(home), true, flatpak_private, not_mounted),
         Some(PathBuf::from(
             "/home/me/.var/app/dev.kukka.Kukka/config/kukka/config.toml"
-        ))
+        )),
+        "without the permission, the private directory is the config directory"
     );
     let both = &[
         ("KUKKA_CONFIG", "/tmp/k.toml"),
         ("HOST_XDG_CONFIG_HOME", "/h"),
     ];
     assert_eq!(
-        resolve_default_path(env(both), true, native),
+        resolve_default_path(env(both), true, native, mounted),
         Some(PathBuf::from("/tmp/k.toml"))
     );
 }
@@ -400,4 +462,428 @@ fn ninth_tab_shortcut_follows_order_and_explicit_bindings_win() {
             .chord_for(ninth)
             .is_none()
     );
+}
+
+/// `[keybindings]` applies in file order, not in key order: the last entry of an action
+/// is the shortcut that menus show.
+#[test]
+fn keybindings_apply_in_file_order() {
+    let config = Config::parse(
+        "[keybindings]\n\"ctrl+b\" = \"next_tab\"\n\"ctrl+a\" = \"next_tab\"\n",
+        None,
+    )
+    .unwrap();
+    let bindings = config.keybindings(Platform::Linux).0;
+    assert_eq!(
+        bindings.chord_for(Action::NextTab).unwrap().to_string(),
+        "ctrl+a"
+    );
+}
+
+/// The hotkey window is off until the user sets a shortcut.
+#[test]
+fn the_hotkey_window_is_off_by_default() {
+    assert_eq!(Config::default().hotkey.shortcut, "");
+}
+
+/// A settings window tells a value that the file sets from the default, also when the file
+/// sets the default value.
+#[test]
+fn tells_set_options_from_defaults() {
+    let set = Config::parse("[hotkey]\nshortcut = \"ctrl+grave\"\n", None).unwrap();
+    assert!(set.is_set("hotkey.shortcut"));
+    assert!(!set.is_set("hotkey.height"));
+    let inline = Config::parse("hotkey = { shortcut = \"\" }\n", None).unwrap();
+    assert!(inline.is_set("hotkey.shortcut"));
+    let unset = Config::parse("[hotkey]\nheight = 30\n", None).unwrap();
+    assert!(!unset.is_set("hotkey.shortcut"));
+    assert!(!Config::default().is_set("hotkey.shortcut"));
+    // A value that kukka skips is set: a reset button removes it.
+    let skipped = Config::parse("[hotkey]\nheight = \"40\"\n", None).unwrap();
+    assert!(skipped.is_set("hotkey.height"));
+    assert_eq!(
+        skipped.option("hotkey.height").unwrap().value,
+        ConfigValue::Unset
+    );
+    // The key of a profile whose name needs quotes.
+    let profile = Config::parse("[profiles.\"My Work\"]\nfont_size = 100\n", None).unwrap();
+    assert!(profile.is_set("profiles.\"My Work\".font_size"));
+    assert!(!profile.is_set("profiles.\"My Work\".badge"));
+}
+
+/// `hotkey.height` and `hotkey.width` take a percentage or a number of rows or columns.
+#[test]
+fn hotkey_height_and_width_take_a_percentage_or_a_number() {
+    let config = Config::from_toml("[hotkey]\nheight = 30\nwidth = \"60%\"\n").unwrap();
+    assert_eq!(config.hotkey.height, Some(PercentOrCount::Count(30)));
+    assert_eq!(config.hotkey.width, Some(PercentOrCount::Percent(60)));
+    assert_eq!(
+        config.option("hotkey.height").unwrap().value,
+        ConfigValue::Integer(30)
+    );
+    assert_eq!(
+        config.option("hotkey.width").unwrap().value,
+        ConfigValue::from("60%")
+    );
+    for (text, says) in [
+        ("height = \"40\"", "\"40\" has no %"),
+        ("width = \"abc%\"", "\"abc%\" is not a percentage"),
+        ("height = 0", "a number of rows or columns is 1 to 1000"),
+        ("width = -2", "a number of rows or columns is 1 to 1000"),
+        ("height = \"120%\"", "a share of the screen is 10% to 100%"),
+    ] {
+        let config = Config::from_toml(&format!("[hotkey]\n{text}\nposition = \"left\"\n"))
+            .unwrap_or_else(|err| panic!("{text}: {err}"));
+        let [problem] = config.load_problems() else {
+            panic!("{text}: {:?}", config.load_problems());
+        };
+        assert!(problem.message.contains(says), "{text}: {problem}");
+        assert_eq!(problem.line, Some(2), "{text}: {problem}");
+        assert_eq!(config.hotkey.position, HotkeyPosition::Left, "{text}");
+        assert_eq!((config.hotkey.height, config.hotkey.width), (None, None));
+    }
+}
+
+/// The key of the single size of earlier versions is an unknown key, as any other: kukka
+/// skips it and applies the rest of the file.
+#[test]
+fn the_old_hotkey_size_is_skipped_and_the_rest_applies() {
+    let config = Config::parse(
+        "[font]\nsize = 15\n\n[hotkey]\nsize = 40\nposition = \"bottom\"\nwidth = 120\n",
+        Some(Path::new("c.toml")),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(&config),
+        [
+            "c.toml:5:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place"
+        ]
+    );
+    assert_eq!(
+        config.load_problems()[0].key.as_deref(),
+        Some("hotkey.size")
+    );
+    assert_eq!(config.font.size, 15.0);
+    assert_eq!(config.hotkey.position, HotkeyPosition::Bottom);
+    assert_eq!(config.hotkey.width, Some(PercentOrCount::Count(120)));
+    assert_eq!(config.hotkey.height, None);
+    // No option has the key: a frontend that asks for it (`kukka_app_config_get`) gets NULL.
+    assert!(Config::default().option("hotkey.size").is_none());
+}
+
+/// The problems of the file that kukka skipped (not the warnings of the softer checks).
+fn skipped(config: &Config) -> Vec<String> {
+    config
+        .load_problems()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The good setting at the end of each file of `skips_each_fault_alone`.
+const GOOD: &str = "\n[clipboard]\ncopy_on_select = true\n";
+
+/// Each kind of fault alone: kukka skips the entry, says where it is and why, and applies
+/// the rest of the file.
+#[test]
+fn skips_each_fault_alone() {
+    let ignores_this = |noun: &str| format!("kukka ignores this {noun}");
+    for (text, key, line, message) in [
+        (
+            "colour = \"red\"\n",
+            "colour",
+            1,
+            "unknown setting `colour`: kukka ignores it".to_owned(),
+        ),
+        (
+            "[fonts]\nsize = 3\n",
+            "fonts",
+            1,
+            "unknown section [fonts]: kukka ignores it and the settings in it".to_owned(),
+        ),
+        (
+            "[font]\nsise = 12\n",
+            "font.sise",
+            2,
+            "unknown setting `sise` in [font]: kukka ignores it".to_owned(),
+        ),
+        (
+            "[profiles.work]\ncolour = \"red\"\n",
+            "profiles.work.colour",
+            2,
+            "unknown setting `colour` in [profiles.work]: kukka ignores it".to_owned(),
+        ),
+        (
+            "[profiles.\"My Work\".colors]\nforegound = \"red\"\n",
+            "profiles.\"My Work\".colors.foregound",
+            2,
+            "unknown setting `foregound` in [profiles.\"My Work\".colors]: kukka ignores it"
+                .to_owned(),
+        ),
+        (
+            "[[triggers]]\nregex = 'x'\naction = \"mark\"\ncolr = 1\n",
+            "triggers.0.colr",
+            4,
+            format!(
+                "unknown setting `colr` in trigger 1: {}",
+                ignores_this("trigger")
+            ),
+        ),
+        (
+            "[[links.rules]]\nname = \"x\"\nregex = 'x'\nurl2 = \"u\"\n",
+            "links.rules.0.url2",
+            4,
+            format!(
+                "unknown setting `url2` in link rule 1: {}",
+                ignores_this("link rule")
+            ),
+        ),
+        (
+            "[profiles.work]\nwhen = [{ host = \"prod*\", usr = \"root\" }]\n",
+            "profiles.work.when.0.usr",
+            2,
+            format!(
+                "unknown setting `usr` in rule 1 of [profiles.work]: {}",
+                ignores_this("rule")
+            ),
+        ),
+        (
+            "[keybindings]\n\"ctrl+t\" = 5\n",
+            "keybindings.\"ctrl+t\"",
+            2,
+            "`ctrl+t` in [keybindings] must be text in quotes, not 5: kukka ignores it".to_owned(),
+        ),
+        (
+            "[font]\nsize = \"big\"\n",
+            "font.size",
+            2,
+            "`size` in [font] must be a number from 4 to 72, not \"big\": kukka uses the default"
+                .to_owned(),
+        ),
+        (
+            "[font]\nsize = 100\n",
+            "font.size",
+            2,
+            "`size` in [font] must be a number from 4 to 72, not 100: kukka uses the default"
+                .to_owned(),
+        ),
+        (
+            "[window]\ncolumns = 70000\n",
+            "window.columns",
+            2,
+            "`columns` in [window] must be a whole number from 10 to 1000, not 70000: kukka uses the default".to_owned(),
+        ),
+        (
+            "[terminal]\ncursor_style = \"triangle\"\n",
+            "terminal.cursor_style",
+            2,
+            "`cursor_style` in [terminal] must be one of \"block\", \"bar\", \"underline\", not \"triangle\": kukka uses the default".to_owned(),
+        ),
+        (
+            "[hotkey]\nheight = \"40\"\n",
+            "hotkey.height",
+            2,
+            "`height` in [hotkey] is wrong (\"40\" has no %: write \"40%\" for a share of the screen, or 40 without quotes for a number of rows or columns): kukka uses the default".to_owned(),
+        ),
+        (
+            "hotkey = 5\n",
+            "hotkey",
+            1,
+            "`hotkey` must be a table, not 5: kukka ignores it".to_owned(),
+        ),
+        (
+            "[terminal]\nenv = { A = 5, B = \"x\" }\n",
+            "terminal.env.A",
+            2,
+            "`A` in [terminal.env] must be text in quotes, not 5: kukka ignores it".to_owned(),
+        ),
+        (
+            "[profiles.work]\nfont_size = 100\n",
+            "profiles.work.font_size",
+            2,
+            "`font_size` in [profiles.work] must be a number from 4 to 72, not 100: the profile uses the general setting".to_owned(),
+        ),
+        (
+            "[[triggers]]\nregex = 'x'\naction = \"notfiy\"\n",
+            "triggers.0.action",
+            3,
+            format!(
+                "`action` in trigger 1 must be one of \"highlight\", \"notify\", \"send_text\", \"set_user_var\", \"mark\", not \"notfiy\": {}",
+                ignores_this("trigger")
+            ),
+        ),
+        (
+            "[colors]\npalette_overrides = { 300 = \"#ffffff\", 1 = \"#000000\" }\n",
+            "colors.palette_overrides.300",
+            2,
+            "`300` in [colors.palette_overrides] is not a colour of the palette, 0 to 255: kukka ignores it".to_owned(),
+        ),
+        (
+            "[font]\nfallback = [\"A\", 5]\n",
+            "font.fallback",
+            2,
+            "`fallback` in [font] must be a list in square brackets, such as [\"a\", \"b\"], not [\"A\", 5]: kukka uses the default".to_owned(),
+        ),
+    ] {
+        let config = Config::parse(&format!("{text}{GOOD}"), Some(Path::new("c.toml")))
+            .unwrap_or_else(|err| panic!("{text}: {err}"));
+        let problems = config.load_problems();
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+        assert_eq!(problems[0].key.as_deref(), Some(key), "{text}");
+        assert_eq!(problems[0].line, Some(line), "{text}");
+        assert_eq!(problems[0].message, message, "{text}");
+        assert!(
+            problems[0].to_string().starts_with(&format!("c.toml:{line}:")),
+            "{}",
+            problems[0]
+        );
+        assert!(config.clipboard.copy_on_select, "{text}: the rest applies");
+        assert_eq!(
+            config.diagnostics(Platform::Linux),
+            problems,
+            "{text}: one list"
+        );
+    }
+}
+
+/// A skipped entry gives its default, or the general setting for a profile; the entries
+/// around it stay.
+#[test]
+fn a_skipped_entry_has_its_default_and_its_neighbours_stay() {
+    let config = Config::from_toml(
+        "[font]\nsize = \"big\"\nweight = 500\n[terminal]\nenv = { A = 5, B = \"x\" }\n\
+         [profiles.work]\nfont_size = 100\nbadge = \"W\"\nwhen = [{ usr = \"root\" }, { host = \"db\" }]\n\
+         [[triggers]]\nregex = 'x'\naction = \"notfiy\"\n\n[[triggers]]\nregex = 'y'\naction = \"mark\"\n",
+    )
+    .unwrap();
+    assert_eq!(config.font.size, Config::default().font.size);
+    assert_eq!(config.font.weight, 500);
+    assert_eq!(
+        config.terminal.env,
+        BTreeMap::from([("B".to_owned(), "x".to_owned())])
+    );
+    let work = &config.profiles["work"];
+    assert_eq!(work.font_size, None, "the general font size applies");
+    assert_eq!(work.badge.as_deref(), Some("W"));
+    assert_eq!(work.when.len(), 1, "the rule with the fault goes");
+    assert_eq!(work.when[0].host.as_deref(), Some("db"));
+    assert_eq!(config.triggers.len(), 1);
+    assert_eq!(config.triggers[0].regex, "y");
+    let keys: Vec<_> = config
+        .load_problems()
+        .iter()
+        .filter_map(|p| p.key.as_deref())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "font.size",
+            "terminal.env.A",
+            "profiles.work.font_size",
+            "profiles.work.when.0.usr",
+            "triggers.0.action"
+        ]
+    );
+}
+
+/// A file with several faults gives a problem for each, in file order, in one load.
+#[test]
+fn reports_each_fault_of_a_file_with_its_line() {
+    let config = Config::parse(
+        "[hotkey]\nsize = 40\nposition = \"bottom\"\n\n[font]\nsize = 15\nsise = 3\n\n[window]\ncolumns = \"wide\"\nrows = 40\n",
+        Some(Path::new("c.toml")),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(&config),
+        [
+            "c.toml:2:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place",
+            "c.toml:7:1: unknown setting `sise` in [font]: kukka ignores it",
+            "c.toml:10:1: `columns` in [window] must be a whole number from 10 to 1000, not \"wide\": kukka uses the default",
+        ]
+    );
+    assert_eq!(config.hotkey.position, HotkeyPosition::Bottom);
+    assert_eq!(config.font.size, 15.0);
+    assert_eq!(config.window.rows, 40);
+    assert_eq!(config.window.columns, Config::default().window.columns);
+}
+
+/// A file with very many faults loads, with a problem for each.
+#[test]
+fn a_file_with_many_faults_reports_each() {
+    let mut text = String::from("[font]\nsize = 15\n");
+    for n in 0..1000 {
+        text.push_str(&format!("unknown_{n} = {n}\n"));
+    }
+    let config = Config::from_toml(&text).unwrap();
+    assert_eq!(config.load_problems().len(), 1000);
+    assert_eq!(config.load_problems()[999].line, Some(1002));
+    assert_eq!(config.font.size, 15.0);
+}
+
+/// The skipped entries come first in the one list of problems, then the softer checks.
+#[test]
+fn skipped_entries_and_warnings_are_one_list() {
+    let config =
+        Config::from_toml("[colors]\nforeground = \"nope\"\n\n[hotkey]\nsize = 40\n").unwrap();
+    let problems = config.diagnostics(Platform::Linux);
+    let keys: Vec<_> = problems.iter().filter_map(|p| p.key.as_deref()).collect();
+    assert_eq!(keys, ["hotkey.size", "colors.foreground"], "{problems:?}");
+}
+
+/// A syntax error still stops the whole file.
+#[test]
+fn a_syntax_error_fails_the_whole_file() {
+    let Err(ConfigError::Parse(problem)) =
+        Config::parse("[font]\nsize = 15\n[hotkey\n", Some(Path::new("c.toml")))
+    else {
+        panic!("a syntax error loads");
+    };
+    assert_eq!(problem.line, Some(3), "{problem}");
+    assert!(problem.to_string().starts_with("c.toml:3:"), "{problem}");
+}
+
+/// A problem of an item of a list points at the item in the file, also after an item before
+/// it was skipped.
+#[test]
+fn problems_of_items_after_a_skipped_item_point_at_their_own_lines() {
+    let config = Config::from_toml(
+        "[[triggers]]\nregex = 'x'\naction = \"mark\"\ncolr = 1\n\n[[triggers]]\nregex = '('\naction = \"mark\"\n",
+    )
+    .unwrap();
+    let problems = config.diagnostics(Platform::Linux);
+    let at = |key: &str| {
+        problems
+            .iter()
+            .find(|p| p.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key}: {problems:?}"))
+            .line
+    };
+    assert_eq!(at("triggers.0.colr"), Some(4));
+    assert_eq!(at("triggers.1.regex"), Some(7));
+}
+
+/// Not set, the height and the width are the default of the position, for each frontend.
+#[test]
+fn hotkey_size_defaults_follow_the_position() {
+    for (position, height, width) in [
+        ("top", "40%", "100%"),
+        ("bottom", "40%", "100%"),
+        ("left", "100%", "40%"),
+        ("right", "100%", "40%"),
+        ("center", "40%", "40%"),
+    ] {
+        let config = Config::from_toml(&format!("[hotkey]\nposition = \"{position}\"\n")).unwrap();
+        let option = |key| config.option(key).unwrap();
+        assert_eq!(option("hotkey.height").default, ConfigValue::from(height));
+        assert_eq!(option("hotkey.width").default, ConfigValue::from(width));
+        assert_eq!(option("hotkey.height").value, ConfigValue::Unset);
+        assert_eq!(
+            config.hotkey.height_in_effect().to_value(),
+            ConfigValue::from(height)
+        );
+    }
+    let set = Config::from_toml("[hotkey]\nposition = \"left\"\nwidth = 120\n").unwrap();
+    assert_eq!(set.hotkey.width_in_effect(), PercentOrCount::Count(120));
+    assert_eq!(set.hotkey.height_in_effect(), PercentOrCount::Percent(100));
 }

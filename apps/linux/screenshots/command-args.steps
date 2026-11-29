@@ -1,0 +1,90 @@
+# The command and its arguments: the row titles, the split of a program typed with its
+# arguments, Ctrl+F in the preferences, and a command that ends right after it started.
+# Run with COMPOSITOR=x11: xdotool sends real X key events. Checks print
+# "command-args-check <name>: ok|FAIL". The second launch is command-args.steps2.
+exec mkdir -p ~/.config/kukka && printf '[terminal]\nenv = { PATH = "/usr/bin:/bin" }\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs terminal
+prefs-focus Command
+exec xdotool key space && sleep 0.3
+prefs-in-view add-says-what Add Path to Command
+shot empty
+# A program typed with its arguments: not written, and a button splits it.
+prefs-row Add Path to Command
+exec xdotool type --delay 5 'sh -l' && xdotool key Return && sleep 0.5
+exec grep -q '^command' ~/.config/kukka/config.toml && echo "command-args-check spaces-not-written: FAIL" || echo "command-args-check spaces-not-written: ok"
+prefs-in-view spaces-shown Path to command: the program is not in PATH (/usr/bin:/bin)
+prefs-shows split-offered Path to command: the program is not in PATH (/usr/bin:/bin) = Split into Arguments
+shot split-offered
+prefs-row Split into Arguments
+exec sleep 0.5; grep -q '^command = \["sh", "-l"\]$' ~/.config/kukka/config.toml && echo "command-args-check split-written: ok" || { echo "command-args-check split-written: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-in-view argument-1 Argument 1
+# An argument is not a program: it is written as it is, with its space, and not checked.
+prefs-row Add Argument
+exec xdotool type --delay 5 'echo toinen' && xdotool key Return && sleep 0.5
+exec grep -q '^command = \["sh", "-l", "echo toinen"\]$' ~/.config/kukka/config.toml && echo "command-args-check argument-written: ok" || { echo "command-args-check argument-written: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-shows argument-not-checked Argument 2 != .error
+prefs-focus Command
+shot arguments
+# Ctrl+F with the focus in a text field opens the search, with the focus in its entry.
+prefs-focus Argument 2
+exec xdotool key ctrl+f && sleep 0.3
+prefs-search ctrl-f-opens open
+exec xdotool type --delay 5 'cursor' && sleep 0.5
+shot find
+# Esc closes the search first; the window stays.
+exec xdotool key Escape && sleep 0.3
+prefs-search escape-closes-search closed
+# Ctrl+F again: the search opens with the focus in it also when it was open before.
+exec xdotool key ctrl+f && sleep 0.3 && xdotool key ctrl+f && sleep 0.3
+prefs-search ctrl-f-again open
+exec xdotool key Escape && sleep 0.3
+# Typing "f" in an item row types it there, and opens no search.
+prefs-focus Argument 1
+exec xdotool type --delay 5 'f' && sleep 0.3
+prefs-search typing-stays-in-row closed
+exec xdotool key BackSpace && sleep 0.3
+prefs-close
+# A command that ends right after it started (the user's report: the shell reads its
+# argument as a script file and ends with status 127). After a reload, new tabs and
+# splits keep their place and run the login shell under the output and a notice.
+exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+do new_tab
+check-text new-tab-notice This pane runs your login shell instead.
+check-text new-tab-output echo toinen: No such file or directory
+type echo $KUKKA_PANE $((6*7)) > /tmp/quick-tab\n
+exec sleep 0.5; b=$(cat /tmp/quick-tab 2>/dev/null); [ "${b#* }" = 42 ] && echo "command-args-check new-tab-shell: ok" || echo "command-args-check new-tab-shell: FAIL ($b)"
+do split:right
+check-text split-notice This pane runs your login shell instead.
+type echo marker-$((40+2))\n
+check-text split-shell marker-42
+shot quick-exit
+# The preferences show the problem at the Command row.
+do preferences
+exec sleep 1
+prefs terminal
+prefs-subtitle problem-shown Command: ended right after it started (exit status 127
+prefs-focus Command
+shot problem
+prefs-close
+# With close_on_exit off, an ended pane stays: Enter starts the program again, Ctrl+D
+# closes the pane.
+exec printf '[terminal]\nclose_on_exit = false\ncommand = ["/bin/sh", "-c", "echo run >> /tmp/runs; read x"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+do new_tab
+exec sleep 0.5
+type \n
+check-text held-notice Press Enter to start it again, or Ctrl+D to close this pane.
+shot held
+exec xdotool key Return && sleep 1; [ "$(wc -l < /tmp/runs)" = 2 ] && echo "command-args-check enter-starts-again: ok" || echo "command-args-check enter-starts-again: FAIL ($(wc -l < /tmp/runs) runs)"
+type \n
+check-text held-again Press Enter to start it again
+exec xdotool key ctrl+d && sleep 0.5
+check-text ctrl-d-closes marker-42
+# The second launch starts with the command that ends at once.
+exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml

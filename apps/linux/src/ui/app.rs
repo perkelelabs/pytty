@@ -12,20 +12,23 @@ use std::sync::Arc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::config::{AppearanceMode, BellStyle};
+use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
-use kukka_core::workspace::{AppUi, SpawnOptions};
+use kukka_core::workspace::{AppUi, SpawnOptions, WindowState};
 use kukka_core::{
-    Appearance, ClipboardTarget, Notify, PaneId, PasteOutcome, Progress, WindowId, Workspace,
-    WorkspaceEvent,
+    Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
+    Workspace, WorkspaceEvent,
 };
 
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
-use super::{debug, hotkey, preferences};
+use super::{debug, gnome_extension, hotkey, preferences, quick};
 use crate::APP_ID;
 
-const TOGGLE_QUICK: &str = "toggle-quick-terminal";
+/// The app's action (and option) that toggles the quick terminal.
+pub const TOGGLE_QUICK: &str = "toggle-quick-terminal";
+/// The app's action that a click on a pane's desktop notification activates.
+const SHOW_PANE: &str = "show-pane";
 
 mod imp {
     use super::*;
@@ -37,7 +40,7 @@ mod imp {
         #[property(get, set)]
         pub hotkey_status: RefCell<String>,
         pub hotkey_task: RefCell<Option<glib::JoinHandle<()>>>,
-        /// `hotkey.shortcut` the portal task was started with.
+        /// `hotkey.shortcut` the hotkey task was started with.
         pub hotkey_shortcut: RefCell<String>,
         /// Current config problems (`path:line:column: message`), shown as a banner.
         pub diagnostics: RefCell<Vec<String>>,
@@ -56,6 +59,8 @@ mod imp {
         pub start_quick: Cell<bool>,
         /// Session restore runs once, on the first activation.
         pub restore_tried: Cell<bool>,
+        /// Windows asked to close in this main-loop turn (`request_close`).
+        pub closing: RefCell<Vec<WindowId>>,
     }
 
     impl Default for KukkaApplication {
@@ -75,6 +80,7 @@ mod imp {
                 quick_pending: Cell::default(),
                 start_quick: Cell::default(),
                 restore_tried: Cell::default(),
+                closing: RefCell::default(),
             }
         }
     }
@@ -106,12 +112,14 @@ mod imp {
             self.parent_startup();
             let obj = self.obj();
             obj.setup_actions();
+            quit_on_signals();
             if let Some(display) = gdk::Display::default() {
                 let theme = gtk::IconTheme::for_display(&display);
                 theme.add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
             }
             obj.load_css();
             obj.start_workspace();
+            gnome_extension::start(&obj);
         }
 
         fn activate(&self) {
@@ -129,6 +137,7 @@ mod imp {
 
         fn shutdown(&self) {
             self.obj().save_session();
+            self.obj().withdraw_all_notifications();
             // Dropping the workspace hangs up every session.
             self.windows.borrow_mut().clear();
             self.panes.borrow_mut().clear();
@@ -162,23 +171,80 @@ glib::wrapper! {
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
+// GLib's signal source (the glib crate has no binding for it since 0.22).
+unsafe extern "C" {
+    fn g_unix_signal_add(
+        signum: std::ffi::c_int,
+        handler: unsafe extern "C" fn(glib::ffi::gpointer) -> glib::ffi::gboolean,
+        user_data: glib::ffi::gpointer,
+    ) -> std::ffi::c_uint;
+}
+
+/// The end of the desktop session (logout, shutdown) and `kill` send SIGTERM; SIGHUP and
+/// SIGINT come from the terminal that started kukka. Each one quits without a question, so
+/// the session is saved. A second signal ends the process at once.
+fn quit_on_signals() {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: a plain C callback without data. GLib's own signal handler only wakes the
+        // main loop; `quit_on_signal` runs in the main loop on this thread.
+        unsafe { g_unix_signal_add(signal, quit_on_signal, std::ptr::null_mut()) };
+    }
+}
+
+/// Runs in the main loop after a signal. Returns false: the source goes, and with it
+/// GLib's handler for the signal.
+unsafe extern "C" fn quit_on_signal(_: glib::ffi::gpointer) -> glib::ffi::gboolean {
+    if let Some(app) = KukkaApplication::get() {
+        app.quit();
+    }
+    glib::ffi::GFALSE
+}
+
+fn notification(title: &str, body: &str) -> gio::Notification {
+    let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
+    notification.set_body(Some(body));
+    notification
+}
+
+/// The id of a pane's notification on the desktop.
+fn notification_id(id: NotificationId) -> String {
+    format!("pane-notification-{}", id.get())
+}
+
 fn system_appearance(style: &adw::StyleManager) -> Appearance {
-    if style.is_dark() { Appearance::Dark } else { Appearance::Light }
+    if style.is_dark() {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
 }
 
 /// Runs `f` with the workspace of the running application.
 ///
 /// Never call GTK from inside `f`: GTK may re-enter our handlers, which borrow the workspace
 /// again. Collect what you need, return it, and act after the borrow ends.
+/// The config problem banner of every terminal window, from the problems of the workspace.
+fn problem_banner() -> Option<ProblemBanner> {
+    with_ws(|ws| ProblemBanner::of(&ws.config_problems()))
+}
+
 pub fn with_ws<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {
     let app = KukkaApplication::get().expect("application is running");
-    let ws = app.imp().workspace.get().expect("workspace starts in startup");
+    let ws = app
+        .imp()
+        .workspace
+        .get()
+        .expect("workspace starts in startup");
     f(&mut ws.borrow_mut())
 }
 
 impl KukkaApplication {
     pub fn new() -> Self {
-        glib::Object::builder().property("application-id", APP_ID).build()
+        glib::Object::builder()
+            .property("application-id", APP_ID)
+            // GTK before 4.20 quits at the end of the desktop session only with this.
+            .property("register-session", true)
+            .build()
     }
 
     /// The running application, from anywhere on the UI thread.
@@ -205,7 +271,11 @@ impl KukkaApplication {
             }
             Err(err) => glib::g_warning!("kukka", "scripting socket: {err}"),
         }
-        self.imp().workspace.set(RefCell::new(ws)).ok().expect("startup runs once");
+        self.imp()
+            .workspace
+            .set(RefCell::new(ws))
+            .ok()
+            .expect("startup runs once");
         self.set_diagnostics(diagnostics.iter().map(ToString::to_string).collect());
         let style = adw::StyleManager::default();
         with_ws(|ws| ws.set_appearance(system_appearance(&style)));
@@ -220,7 +290,9 @@ impl KukkaApplication {
     }
 
     fn load_css(&self) {
-        let Some(display) = gdk::Display::default() else { return };
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
         let provider = gtk::CssProvider::new();
         provider.load_from_string(concat!(
             // Translucent windows (`window.opacity`): the panes draw their own background.
@@ -237,31 +309,63 @@ impl KukkaApplication {
             // Where a dragged pane would land.
             ".kukka-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
             "border: 2px solid var(--accent-bg-color); }\n",
+            // Colour scheme samples and cards in the preferences (ui/scheme_preview.rs); the
+            // colours come from per-widget rules.
+            ".kukka-scheme-preview { border-radius: 12px; padding: 12px 14px; ",
+            "box-shadow: 0 0 0 1px alpha(currentColor, 0.15); }\n",
+            ".kukka-scheme-list > row { padding: 0; }\n",
+            ".kukka-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
+            ".kukka-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
+            "font-size: smaller; background: alpha(currentColor, 0.15); }\n",
+            // The find panel over a pane (ui/find_panel.rs): an edge against any terminal
+            // colours; translucent while the selected match is under it.
+            ".kukka-find-panel { background-color: var(--popover-bg-color); ",
+            "color: var(--popover-fg-color); border-radius: 12px; padding: 6px; ",
+            "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px 1px rgb(0 0 0 / 0.3); }\n",
+            ".kukka-find-panel.see-through { opacity: 0.35; }\n",
+            // The buttons of the config problem banner (ui/config_banner.rs) dim in the
+            // backdrop as those of AdwBanner do.
+            "banner > revealer > widget:backdrop > box.kukka-banner-buttons > button { ",
+            "filter: opacity(0.5); transition: filter 200ms ease-out; }\n",
         ));
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
     }
 
     /// Applies the parts of the config the frontend owns: chrome colour scheme and hotkey.
     fn apply_config(&self) {
-        let (mode, shortcut) = with_ws(|ws| (ws.config().theme.appearance, ws.config().hotkey.shortcut.clone()));
+        let (mode, registered) = with_ws(|ws| {
+            (
+                ws.config().theme.appearance,
+                ws.config().hotkey.shortcut.clone(),
+            )
+        });
         adw::StyleManager::default().set_color_scheme(match mode {
             AppearanceMode::System => adw::ColorScheme::Default,
             AppearanceMode::Dark => adw::ColorScheme::ForceDark,
             AppearanceMode::Light => adw::ColorScheme::ForceLight,
         });
+        if let Some(win) = self.quick_window() {
+            quick::config_changed(&win);
+        }
         let imp = self.imp();
-        if *imp.hotkey_shortcut.borrow() == shortcut && (imp.hotkey_task.borrow().is_some() || shortcut.is_empty()) {
+        if *imp.hotkey_shortcut.borrow() == registered && imp.hotkey_task.borrow().is_some() {
             return;
         }
         if let Some(task) = imp.hotkey_task.take() {
             task.abort();
         }
-        imp.hotkey_shortcut.replace(shortcut.clone());
-        if shortcut.trim().is_empty() {
-            self.set_hotkey_status("Off (hotkey.shortcut is empty)");
-        } else {
-            imp.hotkey_task.replace(Some(hotkey::spawn(self, &shortcut)));
-        }
+        imp.hotkey_shortcut.replace(registered.clone());
+        imp.hotkey_task
+            .replace(Some(hotkey::spawn(self, &registered)));
+    }
+
+    /// The quick terminal's window, if it exists (for scripted checks, `ui/debug.rs`).
+    pub fn quick_window(&self) -> Option<KukkaWindow> {
+        self.imp().quick.get().and_then(|id| self.window(id))
     }
 
     pub fn diagnostics(&self) -> Vec<String> {
@@ -272,9 +376,10 @@ impl KukkaApplication {
         for message in &diagnostics {
             glib::g_warning!("kukka", "config: {message}");
         }
-        self.imp().diagnostics.replace(diagnostics.clone());
+        self.imp().diagnostics.replace(diagnostics);
+        let banner = problem_banner();
         for win in self.kukka_windows() {
-            win.show_diagnostics(&diagnostics);
+            win.show_problems(banner.clone());
         }
     }
 
@@ -302,7 +407,9 @@ impl KukkaApplication {
             for request in with_ws(|ws| ipc.process(ws)) {
                 match request {
                     kukka_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
-                    kukka_ipc::AppRequest::Notify { title, body } => self.desktop_notification(&title, &body),
+                    kukka_ipc::AppRequest::Notify { title, body } => {
+                        self.desktop_notification(&title, &body)
+                    }
                 }
             }
         }
@@ -351,7 +458,11 @@ impl KukkaApplication {
     /// Forgets `term` as the view of `pane` (unless another view replaced it meanwhile).
     pub fn unregister_terminal(&self, pane: PaneId, term: &TerminalWidget) {
         let mut panes = self.imp().panes.borrow_mut();
-        if panes.get(&pane).and_then(glib::WeakRef::upgrade).is_none_or(|t| t == *term) {
+        if panes
+            .get(&pane)
+            .and_then(glib::WeakRef::upgrade)
+            .is_none_or(|t| t == *term)
+        {
             panes.remove(&pane);
         }
     }
@@ -369,6 +480,39 @@ impl KukkaApplication {
         self.imp().windows.borrow().get(&id)?.upgrade()
     }
 
+    /// The user or the desktop asks to close window `id` (close button, Alt+F4, "Quit" in
+    /// the dock). The requests of one main-loop turn go to the core together: GNOME's dock
+    /// asks every window at once, and the core takes that as a quit.
+    pub fn request_close(&self, id: WindowId) {
+        let mut closing = self.imp().closing.borrow_mut();
+        if closing.contains(&id) {
+            return;
+        }
+        closing.push(id);
+        if closing.len() == 1 {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak(rename_to = app)]
+                self,
+                move || {
+                    let windows = app.imp().closing.take();
+                    if let Err(err) = with_ws(|ws| ws.close_windows(&windows)) {
+                        glib::g_warning!("kukka", "close windows: {err}");
+                    }
+                    app.pump();
+                }
+            ));
+        }
+    }
+
+    /// The `quit` action (GNOME Shell's "Quit"): as the Quit menu item, it asks first when
+    /// programs still run.
+    fn request_quit(&self) {
+        match self.main_window().and_then(|win| win.focused_pane()) {
+            Some(pane) => self.perform("quit", Some(pane)),
+            None => self.quit(),
+        }
+    }
+
     /// The native window was closed by the user: forget it (the core closes its sessions).
     pub fn forget_window(&self, id: WindowId) {
         self.imp().windows.borrow_mut().remove(&id);
@@ -381,9 +525,34 @@ impl KukkaApplication {
         self.window(with_ws(|ws| ws.window_of(pane))?)
     }
 
+    /// Opens the config file with the default app. A failure shows as a toast in the
+    /// preferences window if it is open, else in a terminal window.
+    fn open_config(&self, path: std::path::PathBuf) {
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+        let app = self.downgrade();
+        launcher.launch(
+            self.main_window().as_ref(),
+            gio::Cancellable::NONE,
+            move |result| {
+                let Err(err) = result else { return };
+                if err.matches(gtk::DialogError::Dismissed) {
+                    return;
+                }
+                let message = format!("Cannot open {}: {err}", path.display());
+                if !preferences::toast(&message)
+                    && let Some(win) = app.upgrade().and_then(|app| app.main_window())
+                {
+                    win.toast(&message);
+                }
+            },
+        );
+    }
+
     /// The active window, or any window (headless sessions never activate one).
     pub fn main_window(&self) -> Option<KukkaWindow> {
-        self.active_window().and_downcast().or_else(|| self.kukka_windows().into_iter().next())
+        self.active_window()
+            .and_downcast()
+            .or_else(|| self.kukka_windows().into_iter().next())
     }
 
     pub fn clipboard(target: ClipboardTarget) -> Option<gdk::Clipboard> {
@@ -430,11 +599,20 @@ impl KukkaApplication {
             WorkspaceEvent::FontSizeChanged { window, .. } => {
                 if let Some(win) = self.window(window) {
                     win.terminals().iter().for_each(TerminalWidget::reload_font);
+                    // The rows and columns of the hotkey window have the new size.
+                    if self.imp().quick.get() == Some(window) {
+                        quick::config_changed(&win);
+                    }
                 }
             }
             WorkspaceEvent::ActivateWindow(id) => {
                 if let Some(win) = self.window(id) {
-                    win.present();
+                    // The hidden hotkey window shows as the hotkey shows it.
+                    if self.imp().quick.get() == Some(id) {
+                        quick::present(&win);
+                    } else {
+                        win.present();
+                    }
                 }
             }
             WorkspaceEvent::ToggleFullscreen(id) => {
@@ -442,19 +620,21 @@ impl KukkaApplication {
                     win.set_fullscreened(!win.is_fullscreen());
                 }
             }
-            WorkspaceEvent::OpenConfig(path) => {
-                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
-                launcher.launch(self.main_window().as_ref(), gio::Cancellable::NONE, |_| {});
-            }
+            WorkspaceEvent::OpenConfig(path) => self.open_config(path),
             WorkspaceEvent::ConfigReloaded { warnings } => {
                 self.apply_config();
                 for win in self.kukka_windows() {
                     win.config_changed();
                 }
+                preferences::config_changed();
                 self.set_diagnostics(warnings.iter().map(ToString::to_string).collect());
             }
-            // The previous config stays in effect; say what is wrong with the file.
-            WorkspaceEvent::ConfigFailed(diagnostic) => self.set_diagnostics(vec![diagnostic.to_string()]),
+            // The previous config stays in effect; say what is wrong with the file. The
+            // preferences window refreshes too: a reload after a scheme file edit can fail.
+            WorkspaceEvent::ConfigFailed(diagnostic) => {
+                self.set_diagnostics(vec![diagnostic.to_string()]);
+                preferences::config_changed();
+            }
             // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
             WorkspaceEvent::Quit => self.quit(),
             WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
@@ -464,11 +644,21 @@ impl KukkaApplication {
                     term.appearance_changed();
                 }
             }
+            WorkspaceEvent::WithdrawNotifications(ids) => {
+                for id in ids {
+                    self.withdraw_notification(&notification_id(id));
+                }
+            }
         }
     }
 
     pub fn kukka_windows(&self) -> Vec<KukkaWindow> {
-        self.imp().windows.borrow().values().filter_map(glib::WeakRef::upgrade).collect()
+        self.imp()
+            .windows
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect()
     }
 
     fn create_native_window(&self, id: WindowId) {
@@ -476,72 +666,26 @@ impl KukkaApplication {
             return;
         }
         let win = KukkaWindow::new(self, id);
+        // A restored window gets its saved size and state before it maps: X11 maps it at
+        // once. Wayland lets clients choose their size, not their position.
+        if let Some(frame) = with_ws(|ws| ws.window_frame(id)) {
+            win.set_default_size(frame.width as i32, frame.height as i32);
+        }
+        match with_ws(|ws| ws.window_state(id)) {
+            WindowState::Maximized => win.maximize(),
+            WindowState::Fullscreen => win.fullscreen(),
+            WindowState::Normal => {}
+        }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
-        win.show_diagnostics(&self.diagnostics());
+        win.show_problems(problem_banner());
         if self.imp().quick_pending.take() {
             self.imp().quick.set(Some(id));
-            self.setup_quick_window(&win);
+            with_ws(|ws| ws.set_hotkey_window(id));
+            quick::setup(&win);
         }
         debug::install(self, &win);
         win.present();
-    }
-
-    /// `[hotkey]` for the quick terminal. Where the compositor has wlr-layer-shell (KDE,
-    /// wlroots compositors, Hyprland) it becomes a layer surface anchored to `position` on the
-    /// chosen screen; GNOME/Mutter has no layer-shell and X11 none at all, so there it stays a
-    /// normal window of the configured size, placed by the window manager. Focus-loss hiding
-    /// applies everywhere.
-    fn setup_quick_window(&self, win: &KukkaWindow) {
-        use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-        use kukka_core::config::{HotkeyPosition, HotkeyScreen};
-
-        win.add_css_class("quick-terminal");
-        win.set_hide_on_close(true);
-        let hotkey = with_ws(|ws| ws.config().hotkey.clone());
-        let monitors = gdk::Display::default().map(|d| d.monitors());
-        let primary = monitors.and_then(|m| m.item(0)).and_downcast::<gdk::Monitor>();
-        let (width, height) = primary.as_ref().map_or((1200, 800), |m| (m.geometry().width(), m.geometry().height()));
-        let percent = |total: i32| total * i32::from(hotkey.size) / 100;
-        let (w, h) = match hotkey.position {
-            HotkeyPosition::Top | HotkeyPosition::Bottom => (width, percent(height)),
-            HotkeyPosition::Left | HotkeyPosition::Right => (percent(width), height),
-            HotkeyPosition::Center => (percent(width), percent(height)),
-            HotkeyPosition::Fullscreen => (width, height),
-        };
-        win.set_default_size(w, h);
-        // Asking on X11 trips a GLib assertion inside gtk4-layer-shell.
-        let wayland = gdk::Display::default().is_some_and(|d| d.backend().is_wayland());
-        let layer_shell = wayland && gtk4_layer_shell::is_supported();
-        glib::g_info!("kukka", "quick terminal: {}", if layer_shell { "layer surface" } else { "plain window (no layer-shell)" });
-        if layer_shell {
-            win.init_layer_shell();
-            win.set_namespace(Some("kukka-quick-terminal"));
-            win.set_layer(Layer::Top);
-            win.set_keyboard_mode(KeyboardMode::OnDemand);
-            let anchors: &[Edge] = match hotkey.position {
-                HotkeyPosition::Top => &[Edge::Top, Edge::Left, Edge::Right],
-                HotkeyPosition::Bottom => &[Edge::Bottom, Edge::Left, Edge::Right],
-                HotkeyPosition::Left => &[Edge::Left, Edge::Top, Edge::Bottom],
-                HotkeyPosition::Right => &[Edge::Right, Edge::Top, Edge::Bottom],
-                HotkeyPosition::Center => &[],
-                HotkeyPosition::Fullscreen => &[Edge::Top, Edge::Bottom, Edge::Left, Edge::Right],
-            };
-            for edge in anchors {
-                win.set_anchor(*edge, true);
-            }
-            // `pointer` and `focused` leave the choice to the compositor (its focused output).
-            if hotkey.screen == HotkeyScreen::Primary {
-                win.set_monitor(primary.as_ref());
-            }
-        }
-        if hotkey.hide_on_focus_loss {
-            win.connect_is_active_notify(|win| {
-                if !win.is_active() && win.is_visible() {
-                    win.set_visible(false);
-                }
-            });
-        }
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {
@@ -552,7 +696,12 @@ impl KukkaApplication {
                 }
             }
             Event::Bell => {
-                let (style, attention) = with_ws(|ws| (ws.config().notifications.bell, ws.config().notifications.bell_attention));
+                let (style, attention) = with_ws(|ws| {
+                    (
+                        ws.config().notifications.bell,
+                        ws.config().notifications.bell_attention,
+                    )
+                });
                 // The visual part (`Frame::flash`) is the core's and the renderer's.
                 if matches!(style, BellStyle::Sound | BellStyle::Both)
                     && let Some(term) = self.terminal(pane)
@@ -560,8 +709,8 @@ impl KukkaApplication {
                     term.error_bell();
                 }
                 // GTK 4 has no urgency hint; a notification is how a background window asks.
-                if attention && !self.pane_in_view(pane) {
-                    self.desktop_notification("Bell", &with_ws(|ws| ws.pane_title(pane)));
+                if attention && !with_ws(|ws| ws.pane_in_view(pane)) {
+                    self.pane_notification(pane, "Bell", &with_ws(|ws| ws.pane_title(pane)));
                 }
             }
             Event::Progress(progress) => self.set_progress(pane, progress),
@@ -571,10 +720,16 @@ impl KukkaApplication {
                 }
             }
             Event::OpenUrl(url) => {
-                gtk::UriLauncher::new(&url).launch(self.window_of(pane).as_ref(), gio::Cancellable::NONE, |_| {});
+                gtk::UriLauncher::new(&url).launch(
+                    self.window_of(pane).as_ref(),
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
             }
             Event::OpenFile { path, line, column } => self.open_file(pane, &path, line, column),
-            Event::ClipboardReadRequest { target, confirm } => self.answer_clipboard_read(pane, target, confirm),
+            Event::ClipboardReadRequest { target, confirm } => {
+                self.answer_clipboard_read(pane, target, confirm)
+            }
             Event::Download { name, data } => self.offer_download(pane, name, data),
             Event::Notification { title, body } => {
                 if with_ws(|ws| ws.config().notifications.desktop) {
@@ -596,7 +751,7 @@ impl KukkaApplication {
         let win = self.window(window).or_else(|| self.main_window());
         match ui {
             AppUi::Preferences => preferences::present(self, win.as_ref()),
-            AppUi::Shortcuts => self.show_shortcuts(),
+            AppUi::Shortcuts => preferences::present_shortcuts(self, win.as_ref()),
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
@@ -607,34 +762,65 @@ impl KukkaApplication {
 
     /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
     /// the system's handler for the file.
-    fn open_file(&self, pane: PaneId, path: &std::path::Path, line: Option<u32>, column: Option<u32>) {
-        let (command, in_terminal) =
-            with_ws(|ws| (ws.config().editor_command(path, line, column), ws.config().links.editor_in_terminal));
+    fn open_file(
+        &self,
+        pane: PaneId,
+        path: &std::path::Path,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) {
+        let (command, in_terminal) = with_ws(|ws| {
+            (
+                ws.config().editor_command(path, line, column),
+                ws.config().links.editor_in_terminal,
+            )
+        });
         match command {
             Some(command) if in_terminal => {
-                let spawn = SpawnOptions { command: Some(command), ..SpawnOptions::default() };
-                if let Err(err) = with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn)) {
-                    glib::g_warning!("kukka", "editor: {err}");
+                let spawn = SpawnOptions {
+                    command: Some(command),
+                    ..SpawnOptions::default()
+                };
+                if let Err(err) =
+                    with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn))
+                {
+                    self.editor_failed(pane, &err);
                 }
                 self.pump();
             }
+            // Inside Flatpak the editor runs on the host, as the shells do.
             Some(command) => {
-                if let Err(err) = kukka_core::spawn_detached(&command) {
-                    glib::g_warning!("kukka", "editor {command:?}: {err}");
+                if let Err(err) = super::host::spawn(&command) {
+                    self.editor_failed(pane, &err);
                 }
             }
             None => {
                 let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
-                launcher.launch(self.window_of(pane).as_ref(), gio::Cancellable::NONE, |_| {});
+                launcher.launch(
+                    self.window_of(pane).as_ref(),
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
             }
+        }
+    }
+
+    fn editor_failed(&self, pane: PaneId, err: &dyn std::fmt::Display) {
+        glib::g_warning!("kukka", "editor: {err}");
+        if let Some(win) = self.window_of(pane) {
+            win.toast(&format!("Cannot start the editor: {err}"));
         }
     }
 
     /// OSC 52 read: answer with the clipboard's text, asking first when the core says so
     /// (`clipboard.osc52_read = "ask"`).
     fn answer_clipboard_read(&self, pane: PaneId, target: ClipboardTarget, confirm: bool) {
-        let Some(session) = with_ws(|ws| ws.session_handle(pane)) else { return };
-        let Some(clipboard) = Self::clipboard(target) else { return };
+        let Some(session) = with_ws(|ws| ws.session_handle(pane)) else {
+            return;
+        };
+        let Some(clipboard) = Self::clipboard(target) else {
+            return;
+        };
         let read = move || {
             glib::spawn_future_local(async move {
                 let text = clipboard.read_text_future().await.ok().flatten();
@@ -648,7 +834,9 @@ impl KukkaApplication {
         let title = with_ws(|ws| ws.pane_title(pane));
         let dialog = adw::AlertDialog::builder()
             .heading("Allow Reading the Clipboard?")
-            .body(format!("The program in \u{201c}{title}\u{201d} asks to read your clipboard (OSC 52)."))
+            .body(format!(
+                "The program in \u{201c}{title}\u{201d} asks to read your clipboard (OSC 52)."
+            ))
             .close_response("deny")
             .default_response("deny")
             .build();
@@ -675,7 +863,11 @@ impl KukkaApplication {
             let names: Vec<String> = request
                 .busy
                 .iter()
-                .map(|p| ws.session(*p).and_then(|s| s.foreground_process()).map_or_else(|| ws.pane_title(*p), |f| f.name))
+                .map(|p| {
+                    ws.session(*p)
+                        .and_then(|s| s.foreground_process())
+                        .map_or_else(|| ws.pane_title(*p), |f| f.name)
+                })
                 .collect();
             Some((request.action, names))
         }) else {
@@ -683,7 +875,9 @@ impl KukkaApplication {
         };
         let (heading, consequence, verb) = match action {
             kukka_core::Action::Quit => ("Quit kukka?", "Quitting stops", "_Quit"),
-            kukka_core::Action::CloseWindow => ("Close Window?", "Closing the window stops", "_Close"),
+            kukka_core::Action::CloseWindow => {
+                ("Close Window?", "Closing the window stops", "_Close")
+            }
             kukka_core::Action::CloseTab => ("Close Tab?", "Closing the tab stops", "_Close"),
             _ => ("Close Pane?", "Closing the pane stops", "_Close"),
         };
@@ -693,7 +887,11 @@ impl KukkaApplication {
         };
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
-            .body(format!("{running}: {}. {consequence} {}.", names.join(", "), if names.len() == 1 { "it" } else { "them" }))
+            .body(format!(
+                "{running}: {}. {consequence} {}.",
+                names.join(", "),
+                if names.len() == 1 { "it" } else { "them" }
+            ))
             .close_response("cancel")
             .default_response("cancel")
             .build();
@@ -718,13 +916,8 @@ impl KukkaApplication {
     fn restore_session(&self) -> bool {
         match with_ws(|ws| ws.restore_on_launch()) {
             Ok(windows) if !windows.is_empty() => {
+                // `create_native_window` gives them their saved size.
                 self.pump();
-                for id in windows {
-                    if let (Some(win), Some(frame)) = (self.window(id), with_ws(|ws| ws.window_frame(id))) {
-                        // Wayland lets clients choose their size, not their position.
-                        win.set_default_size(frame.width as i32, frame.height as i32);
-                    }
-                }
                 true
             }
             Ok(_) => false,
@@ -736,7 +929,9 @@ impl KukkaApplication {
     }
 
     fn save_session(&self) {
-        let Some(ws) = self.imp().workspace.get() else { return };
+        let Some(ws) = self.imp().workspace.get() else {
+            return;
+        };
         if let Err(err) = ws.borrow().save_on_quit() {
             glib::g_warning!("kukka", "session save: {err}");
         }
@@ -746,9 +941,14 @@ impl KukkaApplication {
     /// in Downloads, named as the program suggested, is the user's yes or no.
     fn offer_download(&self, pane: PaneId, name: String, data: Vec<u8>) {
         glib::g_info!("kukka", "download offered: {name} ({} bytes)", data.len());
-        let dialog = gtk::FileDialog::builder().title("Save Download").modal(true).build();
+        let dialog = gtk::FileDialog::builder()
+            .title("Save Download")
+            .modal(true)
+            .build();
         // Only the last path component: a program must not pick the directory.
-        let name = std::path::Path::new(&name).file_name().map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
+        let name = std::path::Path::new(&name)
+            .file_name()
+            .map_or_else(|| "download".into(), |n| n.to_string_lossy().into_owned());
         dialog.set_initial_name(Some(&name));
         if let Some(dir) = glib::user_special_dir(glib::UserDirectory::Downloads) {
             dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
@@ -764,30 +964,68 @@ impl KukkaApplication {
         });
     }
 
-    /// Whether the user is looking at `pane`: its window is active and it is the focused pane.
-    fn pane_in_view(&self, pane: PaneId) -> bool {
-        self.window_of(pane).is_some_and(|w| w.is_active() && w.focused_pane() == Some(pane))
-    }
-
     /// A program or long command wants attention: a toast while its pane is in view, else a
     /// desktop notification (or nothing in view with `only_when_unfocused`).
     fn notify(&self, pane: PaneId, title: &str, body: &str) {
-        let in_view = self.pane_in_view(pane);
+        let in_view = with_ws(|ws| ws.pane_in_view(pane));
         if in_view {
             if !with_ws(|ws| ws.config().notifications.only_when_unfocused)
                 && let Some(win) = self.window_of(pane)
             {
-                win.toast(&[title, body].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": "));
+                win.toast(
+                    &[title, body]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(": "),
+                );
             }
             return;
         }
-        self.desktop_notification(title, body);
+        self.pane_notification(pane, title, body);
     }
 
+    /// A desktop notification about `pane`. The core removes it when the pane comes into
+    /// view or closes, and at quit (ADR 0002). A click on it shows the pane.
+    fn pane_notification(&self, pane: PaneId, title: &str, body: &str) {
+        let Some(id) = with_ws(|ws| ws.register_notification(pane)) else {
+            return;
+        };
+        let notification = notification(title, body);
+        notification.set_default_action_and_target_value(
+            &format!("app.{SHOW_PANE}"),
+            Some(&pane.get().to_variant()),
+        );
+        self.send_notification(Some(&notification_id(id)), &notification);
+    }
+
+    /// A click on a pane's notification: the pane's window comes to the front with the
+    /// pane's tab selected and the pane focused, so the core removes the notification. A
+    /// pane that is gone (a notification of an earlier process) shows a window.
+    fn show_pane(&self, pane: PaneId) {
+        if with_ws(|ws| ws.activate_pane(pane)) {
+            self.pump();
+        } else if let Some(win) = self.main_window() {
+            win.present();
+        } else {
+            self.activate();
+        }
+    }
+
+    /// `kukka notify` from a script: about no pane, so it stays until the user clears it.
     fn desktop_notification(&self, title: &str, body: &str) {
-        let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
-        notification.set_body(Some(body));
-        self.send_notification(None, &notification);
+        self.send_notification(None, &notification(title, body));
+    }
+
+    /// kukka quits: no notification stays for a pane that is gone.
+    fn withdraw_all_notifications(&self) {
+        let Some(ws) = self.imp().workspace.get() else {
+            return;
+        };
+        let ids = ws.borrow_mut().take_notifications();
+        for id in ids {
+            self.withdraw_notification(&notification_id(id));
+        }
     }
 
     /// OSC 9;4: the pane's tab shows a spinner (an error icon on failure), and the launcher
@@ -807,21 +1045,32 @@ impl KukkaApplication {
         let values: Vec<f64> = map
             .values()
             .filter_map(|p| match p {
-                Progress::Set(n) | Progress::Error(Some(n)) | Progress::Paused(Some(n)) => Some(f64::from(*n) / 100.0),
+                Progress::Set(n) | Progress::Error(Some(n)) | Progress::Paused(Some(n)) => {
+                    Some(f64::from(*n) / 100.0)
+                }
                 _ => None,
             })
             .collect();
-        let fraction = if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 };
+        let fraction = if values.is_empty() {
+            0.0
+        } else {
+            values.iter().sum::<f64>() / values.len() as f64
+        };
         self.update_launcher_entry(!map.is_empty(), fraction);
     }
 
     /// `com.canonical.Unity.LauncherEntry.Update`, the de-facto dock progress protocol.
     fn update_launcher_entry(&self, visible: bool, fraction: f64) {
-        let Some(connection) = self.dbus_connection() else { return };
+        let Some(connection) = self.dbus_connection() else {
+            return;
+        };
         let properties = glib::VariantDict::new(None);
         properties.insert("progress", fraction);
         properties.insert("progress-visible", visible);
-        let params = glib::Variant::tuple_from_iter([format!("application://{APP_ID}.desktop").to_variant(), properties.end()]);
+        let params = glib::Variant::tuple_from_iter([
+            format!("application://{APP_ID}.desktop").to_variant(),
+            properties.end(),
+        ]);
         if let Err(err) = connection.emit_signal(
             None,
             "/dev/kukka/Kukka/LauncherEntry",
@@ -835,7 +1084,9 @@ impl KukkaApplication {
 
     /// Reads a clipboard and pastes it, asking first when the core says the text is risky.
     pub fn paste_from(&self, pane: PaneId, target: ClipboardTarget) {
-        let Some(clipboard) = Self::clipboard(target) else { return };
+        let Some(clipboard) = Self::clipboard(target) else {
+            return;
+        };
         glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = app)]
             self,
@@ -848,18 +1099,36 @@ impl KukkaApplication {
     }
 
     pub fn paste_text(&self, pane: PaneId, text: &str) {
-        match with_ws(|ws| ws.paste(pane, text)) {
+        self.paste_text_confirmed(pane, text, false);
+    }
+
+    /// Like `paste_text`; with `dropped` always asks first, saying why (dropped paths the
+    /// core flags).
+    pub fn paste_text_confirmed(&self, pane: PaneId, text: &str, dropped: bool) {
+        let outcome = if dropped {
+            Ok(PasteOutcome::NeedsConfirmation)
+        } else {
+            with_ws(|ws| ws.paste(pane, text))
+        };
+        match outcome {
             Ok(PasteOutcome::Pasted) => {}
-            Ok(PasteOutcome::NeedsConfirmation) => self.confirm_paste(pane, text.to_owned()),
+            Ok(PasteOutcome::NeedsConfirmation) => {
+                self.confirm_paste(pane, text.to_owned(), dropped)
+            }
             Err(err) => glib::g_warning!("kukka", "paste: {err}"),
         }
     }
 
-    fn confirm_paste(&self, pane: PaneId, text: String) {
-        let preview: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
+    fn confirm_paste(&self, pane: PaneId, text: String, dropped: bool) {
+        let why = if dropped {
+            kukka_core::shell_quote::WARNING
+        } else {
+            "The pasted text contains line breaks or control characters:"
+        };
+        let preview = kukka_core::shell_quote::preview(&text);
         let dialog = adw::AlertDialog::builder()
             .heading("Paste Text That Can Run Commands?")
-            .body(format!("The pasted text contains line breaks or control characters:\n\n{preview}"))
+            .body(format!("{why}\n\n{preview}"))
             .close_response("cancel")
             .default_response("cancel")
             .build();
@@ -881,47 +1150,50 @@ impl KukkaApplication {
         let imp = self.imp();
         let Some(win) = imp.quick.get().and_then(|id| self.window(id)) else {
             imp.quick_pending.set(true);
-            self.open_window();
+            match with_ws(|ws| ws.open_hotkey_window()) {
+                Ok(_) => self.pump(),
+                Err(err) => glib::g_critical!("kukka", "cannot open the quick terminal: {err}"),
+            }
             return;
         };
         if win.is_visible() && win.is_active() {
-            win.set_visible(false);
+            quick::hide(&win);
             return;
         }
         if let Some(token) = token {
             win.set_startup_id(token);
         }
-        win.present();
+        quick::present(&win);
     }
 
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaApplication>;
         self.add_action_entries([
-            Entry::builder("about").activate(|app: &Self, _, _| app.show_about()).build(),
+            Entry::builder("about")
+                .activate(|app: &Self, _, _| app.show_about())
+                .build(),
             // Desktop file actions (DBusActivatable): `new-window` and `toggle-quick-terminal`.
-            Entry::builder("new-window").activate(|app: &Self, _, _| app.open_window()).build(),
+            Entry::builder("new-window")
+                .activate(|app: &Self, _, _| app.open_window())
+                .build(),
             Entry::builder(TOGGLE_QUICK)
                 .activate(|app: &Self, _, _| app.toggle_quick_terminal(None))
                 .build(),
+            // A click on a pane's desktop notification; the target is the pane.
+            Entry::builder(SHOW_PANE)
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|app: &Self, _, target| {
+                    if let Some(pane) = target.and_then(|t| t.get::<u64>()) {
+                        app.show_pane(PaneId::from_raw(pane));
+                    }
+                })
+                .build(),
+            // GNOME Shell's "Quit" (app menu, Alt+Tab) activates `app.quit` when the app has
+            // it; without it, the Shell asks each window to close.
+            Entry::builder("quit")
+                .activate(|app: &Self, _, _| app.request_quit())
+                .build(),
         ]);
-    }
-
-    fn show_shortcuts(&self) {
-        let Some(win) = self.main_window() else { return };
-        let Some(pane) = win.focused_pane() else { return };
-        let actions = with_ws(|ws| ws.actions(pane));
-        let dialog = adw::ShortcutsDialog::new();
-        for (title, ids) in super::menus::SHORTCUT_SECTIONS {
-            let section = adw::ShortcutsSection::new(Some(title));
-            for info in actions.iter().filter(|a| ids.iter().any(|p| super::menus::id_matches(&a.id, p))) {
-                let accels: Vec<String> = info.shortcuts.iter().filter_map(super::keys::accel).collect();
-                if !accels.is_empty() {
-                    section.add(adw::ShortcutsItem::new(&info.title, &accels.join(" ")));
-                }
-            }
-            dialog.add(section);
-        }
-        dialog.present(Some(&win));
     }
 
     fn show_about(&self) {

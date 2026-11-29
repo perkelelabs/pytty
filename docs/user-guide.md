@@ -8,8 +8,19 @@ How to use kukka day to day. Every option mentioned here is described in the
 kukka keeps all settings in one TOML file, `~/.config/kukka/config.toml` on macOS and Linux
 and `%APPDATA%\kukka\config.toml` on Windows. Open it with **Open Configuration** (in the
 app menu, the command palette or the settings window); kukka writes a commented template the
-first time. Changes apply as soon as you save. If a change does not load, a banner says
-which line is wrong and the previous settings stay in effect.
+first time. Changes apply as soon as you save. When a line has a problem (a setting that
+kukka does not know, or a value that it cannot use), kukka ignores only that line, uses the
+default for it and applies all other settings. A banner at the top of each terminal window
+says which lines are wrong and stays until you correct them. Its first button corrects the
+first line: **Remove** removes a setting that kukka does not know, and **Reset to the
+Default** removes a wrong value, so the default applies. When there are more lines, **Show
+Problems** opens the Problems page of the settings window, which lists each line with the
+same button; a click on a line that belongs to a setting shows that setting, where you can
+choose another value. Before kukka removes a whole section or a trigger, it asks and names
+the settings that go. **Open Configuration** opens the file, if you prefer to correct a line
+there (on macOS this is the only way for now). Only when the file is not
+valid TOML (for example a missing quote or bracket) does kukka read none of it: the banner
+gives the line, and the previous settings stay in effect (at start, the defaults).
 
 If something does not work as expected, run `kukka doctor` in a kukka window: it checks the
 config, fonts, shell integration and the terminal setup and says what to fix.
@@ -22,10 +33,47 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
+New panes start your login shell. To start another program, set the command. On Linux, in
+Preferences > Terminal > Command, "Path to command" is the program, for example
+`/bin/zsh`. "Add Argument" adds "Argument 1", "Argument 2" and so on, for example `-l`.
+Each argument goes to the program as it is: no shell splits it at its spaces, so put each
+argument in its own row. On Windows the Command field of the settings takes the items
+separated by commas (`pwsh.exe, -NoLogo`). On macOS, Settings > Terminal > Command has
+the same rows as on Linux. In the file this is `terminal.command = ["/bin/zsh", "-l"]`.
+
+If kukka cannot start the program (for example, the path is wrong), the pane starts your
+login shell, and on macOS and Linux the banner tells why. If the program ends right after
+it starts (for example, an argument that the program does not accept), the pane keeps its
+output, a line under it names the command and its exit status, and the pane runs your login
+shell. The banner, and on Linux the Command row of the preferences, show the command, its
+exit status and its last line of output. Thus a wrong command never stops kukka from
+opening a window. A program that you end yourself (`exit`, Ctrl+D) closes its pane as
+before. The settings window checks the program before it saves the command, and shows the
+problem on the row (Linux) or in its status line (Windows). A program typed together with
+its arguments (`zsh -l`) is not a program: Linux offers "Split into Arguments", Windows
+tells how to write it. In the Flatpak, the program runs on the host: give its path on the
+host. The [configuration reference](config.md#commands) tells how kukka finds a program and
+what happens when a program ends at once.
+
+With `close_on_exit = false` (Terminal > Close on exit), a pane stays when its program
+ends, with a line that tells how it ended: Enter starts the program again, Ctrl+D closes
+the pane.
+
 ## Default shortcuts
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for
-tab numbers), so plain Ctrl keys keep reaching the shell. Change any of them in
+tab numbers), so plain Ctrl keys keep reaching the shell. On Linux, Super+D and
+Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
+Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboard-and-menus)
+tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
+a shortcut with a key press, shows the GNOME shortcuts that use the same keys and can
+remove them from GNOME. The plus button of a row adds another shortcut to the action, and
+the cross at a shortcut removes it. On macOS, Settings > Keyboard Shortcuts (`⌘/`) lists every
+action with all its shortcuts: "Add Shortcut" records one more (the last one added is shown
+in the menus), the cross at a shortcut removes it, and "Revert" brings the defaults back. A
+shortcut that another action has moves here after a question. On Windows, Settings > Keyboard Shortcuts has a button
+for each action: it opens a menu to change or remove each shortcut, add another one (the
+button records the next key press), or revert to the default. Or change any shortcut in
 `[keybindings]`:
 
 ```toml
@@ -34,87 +82,148 @@ tab numbers), so plain Ctrl keys keep reaching the shell. Change any of them in
 "cmd+k" = "unbind"        # remove a default
 ```
 
-The command palette lists every action with its shortcut and finds them by name.
+The command palette lists every action with its shortcut and finds them by name. An action
+that cannot run now (for example Zoom Pane in a tab with one pane) is dimmed, comes after
+the other results and tells what it needs ("Needs two or more panes").
+
+`Ctrl++` (`⌘+` on macOS) is Ctrl with the key that types `+`. On Finnish, Swedish,
+Norwegian, Danish and German keyboards that key needs no Shift. On a US keyboard it is
+Shift+=, thus `Ctrl+=` and `Ctrl+Shift+=` also make the text bigger.
 
 With `window.tab_order = "attention"`, Cmd+1 through Cmd+9 (Alt+1 through Alt+9 on
 Windows and Linux) select the first nine tabs in attention order. In manual order,
 Cmd+9 and Alt+9 select the last tab.
 
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
-| Action | macOS | Windows and Linux |
-|---|---|---|
-| New Window | `⌘N` | `Ctrl+Shift+N` |
-| New Tab | `⌘T` | `Ctrl+Shift+T` |
-| New Tab at Start | `⇧⌘T` | - |
-| Split Right | `⌘D` | `Ctrl+Shift+O` |
-| Split Down | `⇧⌘D` | `Ctrl+Shift+E` |
-| Close Pane | `⌘W` | `Ctrl+Shift+W` |
-| Close Tab | `⇧⌘W` | - |
-| Close Window | `⌥⌘W` | `Ctrl+Shift+Q` |
-| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` |
-| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
-| Move Tab Left | - | `Ctrl+Shift+Page Up` |
-| Move Tab Right | - | `Ctrl+Shift+Page Down` |
-| Select Tab 1 | `⌘1` | `Alt+1` |
-| Select Tab 2 | `⌘2` | `Alt+2` |
-| Select Tab 3 | `⌘3` | `Alt+3` |
-| Select Tab 4 | `⌘4` | `Alt+4` |
-| Select Tab 5 | `⌘5` | `Alt+5` |
-| Select Tab 6 | `⌘6` | `Alt+6` |
-| Select Tab 7 | `⌘7` | `Alt+7` |
-| Select Tab 8 | `⌘8` | `Alt+8` |
-| Select Last Tab | `⌘9` | `Alt+9` |
-| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` |
-| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` |
-| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` |
-| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` |
-| Next Pane | `⌘]` | `Ctrl+Shift+]` |
-| Previous Pane | `⌘[` | `Ctrl+Shift+[` |
-| Move Divider Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` |
-| Move Divider Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` |
-| Move Divider Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` |
-| Move Divider Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` |
-| Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` |
-| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` |
-| Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` |
-| Broadcast Input to All Panes in Window | `⇧⌘I` | - |
-| Broadcast Input to All Panes in Tab | `⌥⌘I` | - |
-| Copy | `⌘C` | `Ctrl+Shift+C` |
-| Paste | `⌘V` | `Ctrl+Shift+V` |
-| Paste Selection | - | `Shift+Insert` |
-| Select All | `⌘A` | `Ctrl+Shift+A` |
-| Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` |
-| Find | `⌘F` | `Ctrl+Shift+F` |
-| Find Next | `⌘G` | `F3` |
-| Find Previous | `⇧⌘G` | `Shift+F3` |
-| Scroll Up One Line | `⌘↑` | `Ctrl+Shift+Up` |
-| Scroll Down One Line | `⌘↓` | `Ctrl+Shift+Down` |
-| Scroll Up One Page | `⇧⇞`, `⌘⇞` | `Shift+Page Up` |
-| Scroll Down One Page | `⇧⇟`, `⌘⇟` | `Shift+Page Down` |
-| Scroll to Top | `⌘↖` | `Ctrl+Shift+Home` |
-| Scroll to Bottom | `⌘↘` | `Ctrl+Shift+End` |
-| Previous Prompt | `⇧⌘↑` | `Ctrl+Shift+Z` |
-| Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` |
-| Select Output of Last Command | `⇧⌘A` | - |
-| Clear Scrollback | `⌘K` | `Ctrl+Shift+K` |
-| Bigger | `⌘=`, `⇧⌘=` | `Ctrl+=`, `Ctrl+Shift+=` |
-| Smaller | `⌘-` | `Ctrl+-` |
-| Actual Size | `⌘0` | `Ctrl+0` |
-| Show Timestamps | `⇧⌘E` | - |
-| Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` |
-| Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` |
-| Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` |
-| Settings | `⌘,` | `Ctrl+,` |
-| Keyboard Shortcuts | `⌘/` | `Ctrl+Shift+/` |
-| Command Palette | `⇧⌘P` | `Ctrl+Shift+P` |
-| Find in All Panes | `⇧⌘F` | `Ctrl+Alt+Shift+F` |
-| Quit | `⌘Q` | - |
+| Action | macOS | Windows | Linux |
+|---|---|---|---|
+| New Window | `⌘N` | `Ctrl+Shift+N` | `Ctrl+Shift+N` |
+| New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` |
+| New Tab at Start | `⇧⌘T` | - | - |
+| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` |
+| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` |
+| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` |
+| Close Tab | `⇧⌘W` | - | - |
+| Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` |
+| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` |
+| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
+| Move Tab Left | - | `Ctrl+Shift+Page Up` | `Ctrl+Shift+Page Up` |
+| Move Tab Right | - | `Ctrl+Shift+Page Down` | `Ctrl+Shift+Page Down` |
+| Select Tab 1 | `⌘1` | `Alt+1` | `Alt+1` |
+| Select Tab 2 | `⌘2` | `Alt+2` | `Alt+2` |
+| Select Tab 3 | `⌘3` | `Alt+3` | `Alt+3` |
+| Select Tab 4 | `⌘4` | `Alt+4` | `Alt+4` |
+| Select Tab 5 | `⌘5` | `Alt+5` | `Alt+5` |
+| Select Tab 6 | `⌘6` | `Alt+6` | `Alt+6` |
+| Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` |
+| Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` |
+| Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` |
+| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` |
+| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` |
+| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` |
+| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` |
+| Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` |
+| Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` |
+| Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` |
+| Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` |
+| Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` |
+| Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` |
+| Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` |
+| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` |
+| Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` |
+| Broadcast Input to All Panes in Window | `⇧⌘I` | - | - |
+| Broadcast Input to All Panes in Tab | `⌥⌘I` | - | - |
+| Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` |
+| Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
+| Paste Selection | - | `Shift+Insert` | `Shift+Insert` |
+| Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
+| Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` |
+| Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` |
+| Find Next | `⌘G` | `F3` | `F3` |
+| Find Previous | `⇧⌘G` | `Shift+F3` | `Shift+F3` |
+| Scroll Up One Line | `⌘↑` | `Ctrl+Shift+Up` | `Ctrl+Shift+Up` |
+| Scroll Down One Line | `⌘↓` | `Ctrl+Shift+Down` | `Ctrl+Shift+Down` |
+| Scroll Up One Page | `⇧⇞`, `⌘⇞` | `Shift+Page Up` | `Shift+Page Up` |
+| Scroll Down One Page | `⇧⇟`, `⌘⇟` | `Shift+Page Down` | `Shift+Page Down` |
+| Scroll to Top | `⌘↖` | `Ctrl+Shift+Home` | `Ctrl+Shift+Home` |
+| Scroll to Bottom | `⌘↘` | `Ctrl+Shift+End` | `Ctrl+Shift+End` |
+| Previous Prompt | `⇧⌘↑` | `Ctrl+Shift+Z` | `Ctrl+Shift+Z` |
+| Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` |
+| Select Output of Last Command | `⇧⌘A` | - | - |
+| Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
+| Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` |
+| Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` |
+| Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` |
+| Show Timestamps | `⇧⌘E` | - | - |
+| Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` | `F11` |
+| Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
+| Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` | `Ctrl+Shift+,` |
+| Settings | `⌘,` | `Ctrl+,` | `Ctrl+,` |
+| Keyboard Shortcuts | `⌘/` | `Ctrl+Shift+/` | `Ctrl+Shift+/` |
+| Command Palette | `⇧⌘P` | `Ctrl+Shift+P` | `Ctrl+Shift+P` |
+| Find in All Panes | `⇧⌘F` | `Ctrl+Alt+Shift+F` | `Ctrl+Alt+Shift+F` |
+| Quit | `⌘Q` | - | - |
 <!-- shortcuts:end -->
 
 ## Profiles and automatic switching
 
-A profile is a named set of overrides for new sessions: command, directory, environment,
-colour schemes, font, badge. `default_profile` names the one new tabs use.
+A profile is a named set of settings, such as a command, a directory, environment
+variables, colour schemes, a font or a badge, that replaces the general settings in the
+panes that use it. A setting that a profile does not set uses the general setting.
+
+Make and edit profiles on the Profiles page of the settings window (Linux; Windows and
+macOS below):
+
+1. Open Settings > Profiles and click "New Profile". Type a name: the dialog tells at once
+   when a name cannot be used (empty, or the name of another profile in any case). Any
+   other text is a valid name, also with spaces.
+2. The page of the new profile opens. Each row shows the setting in effect. A row that the
+   profile does not set says "Not set: uses the general setting" (an empty text field says
+   "(not set)"). Change a row to set it for this profile. The reset button (the arrow at
+   the end of the row) removes the setting from the profile again.
+3. "Automatic Switching" adds rules that switch a pane to the profile by itself (see
+   below). "Rename…", "Duplicate…" and "Delete" are at the top of the page.
+
+On Windows, Settings > Profiles edits one profile at a time: select it in "Profile", or
+click "New profile". Type in "Name" to rename it; "Delete…" asks first. An empty field, a
+checkbox in its third state and "Not set" in a scheme list mean that the profile does not
+set the setting. "Environment" is a box with one `NAME=value` on each line. Duplicate and
+the automatic switching rules of a profile are in the config file on Windows.
+
+On macOS, Settings > Profiles has a picker of the profiles with "New Profile…",
+"Rename…", "Duplicate…" and "Delete…", and the settings of the selected profile. "Reset"
+removes a setting from the profile. The environment variables of a profile have rows ("Add
+Variable", `NAME=value`); "Automatic Switching" adds rules (host, user, directory, program) that
+switch a pane to the profile by itself.
+
+A profile is used in these places:
+
+- Settings > Terminal > General > "Default profile" (Windows: Settings > General): the
+  profile of new windows and tabs. "None" uses the general settings.
+- Settings > Hotkey Window > "Profile": the profile of the hotkey window and of its new tabs.
+  "None" uses the default profile. Another profile here applies at once to the open tabs of
+  the hotkey window that used the old one (their programs keep running).
+- The menu: "New Window with Profile" and "New Tab with Profile" list the profiles, and
+  "Manage Profiles" opens the Profiles page. On macOS they are in the Shell menu; on Linux
+  in the main menu (the button with three lines); on Windows in the window menu
+  (Alt+Space, or a right-click on the tab strip), and a right-click on the new-tab button
+  (+) lists the profiles for a new tab.
+- The command palette lists each profile: select one to open a new tab with it.
+- The rules of a profile switch a pane to it automatically.
+
+The two drop-downs only select a profile. When there is no profile, or the file names a
+profile that does not exist, their text tells what to do, and "Manage Profiles" opens the
+Profiles page. A missing profile shows as "(Missing)" and a banner shows the problem (on
+Linux and macOS): select "None" or a profile, or create a profile with that name.
+
+A rename also changes the name in "Default profile", in the hotkey window and in the
+triggers that run only in the profile, and the open panes keep the profile. A delete asks
+first and tells what else changes: "Default profile" and the hotkey window go back to
+"None", the triggers that run only in the profile are removed, and the open panes of the
+profile use the default profile.
+
+In the config file a profile is a `[profiles.<name>]` table, and the page writes there,
+with your comments kept:
 
 ```toml
 default_profile = "home"
@@ -129,10 +238,15 @@ when = [{ host = "*.prod.example.com" }, { user = "root" }]
 ```
 
 With `when` rules a pane switches to the profile by itself while a rule matches (its
-colours, scheme, font and badge apply) and back when none does. Rules match the host and
-user the shell reports, the working directory (`cwd = "~/work/**"`) and the program running
-in the foreground (`command = "*vim"`). They need shell integration for host, user and
-directory.
+colours, scheme, font, badge and timestamps apply) and back when none does. Rules match the
+host and user the shell reports, the working directory (`cwd = "~/work/**"`) and the program
+running in the foreground (`command = "*vim"`). They need shell integration for host, user
+and directory. On the page of a profile, "Automatic Switching" > "Add Rule" adds a rule
+with these four fields; an empty field matches everything.
+
+The page does not edit the 16 ANSI colours of a profile: choose its colour schemes, or
+duplicate a scheme on the Color Schemes page and edit the copy. When the file sets single
+colours of a profile (`colors = { ... }`), a row of the page names them and removes them.
 
 ## Colours and appearance
 
@@ -140,7 +254,9 @@ directory.
 switches live; `"dark"` or `"light"` forces one. `theme.dark` and `theme.light` name the
 colour schemes: one of the built-in ones (listed in config.md), a `.toml` file in
 `themes/` next to the config, or an iTerm2 `.itermcolors` file dropped there. `[colors]`,
-`[dark_colors]` and `[light_colors]` adjust single colours on top.
+`[dark_colors]` and `[light_colors]` adjust single colours on top. The settings window has
+no page for them: it lists the colours that the file sets, with a Remove button each, because
+such a colour wins over the colour scheme that you choose.
 
 ## Shell integration
 
@@ -151,7 +267,8 @@ not changed. With it:
 - Previous and next prompt jump between commands; prompts are marked in the scrollback,
   with each command's exit status.
 - Long-running commands notify you when they finish (`notifications.long_command_seconds`,
-  only while the pane is in the background by default).
+  only while the pane is in the background by default). The notification goes away from
+  the desktop when you look at its pane, and a click on it shows the pane.
 - New tabs and splits open in the current directory, and profile switching rules see where
   you are.
 
@@ -174,8 +291,26 @@ editor = "code --goto {path}:{line}:{column}"
 # editor_in_terminal = true
 ```
 
-Without an editor, files open with the system's default application. Add your own patterns
-with `[[links.rules]]`, for example ticket numbers that open in a browser:
+Without an editor, files open with the system's default application. The editor also
+opens the config file (**Open Configuration**, and the edit button next to the file in
+Settings); without one, the system's default application for `.toml` files opens it.
+kukka does not read `$EDITOR`.
+
+In Settings, **Editor** (Other > Links on Linux) is a list: **System Default**, the editors
+that kukka finds on your computer (each with the command that opens the file at the line
+and column), and **Custom Command**. A known terminal editor, for example Neovim, also turns
+on **Editor runs in a tab**. For a custom command, type it or choose the program with the
+file chooser: a chosen program of a known editor gets the arguments of that editor, and a
+path with spaces gets quotes. A command whose program kukka cannot find or run is not saved,
+and Settings tells why. A command without `{path}` gets the path at the end, so
+`editor = "code"` opens the file, but not at its line.
+
+Add your own patterns, for example ticket numbers that open in a browser: on Linux in
+Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a
+regular expression and the address to open, where `$0` is the match), on macOS in Settings >
+Link Rules (the same list as Triggers), or in the file with
+`[[links.rules]]`. The first rule that
+matches wins, so move a rule up to put it before another:
 
 ```toml
 [[links.rules]]
@@ -191,24 +326,99 @@ the pointer.
 
 **Find** searches the pane's screen and its whole scrollback, highlighting every match. It
 is literal and ignores case unless you type an uppercase letter; switch to regular
-expressions in the find bar. **Find Next** and **Find Previous** move between matches.
+expressions in the find panel. **Find Next** and **Find Previous** move between matches.
 **Find in All Panes** searches every pane of every window at once and jumps to a match in
 any of them.
 
+The find panel shows at the top right corner of the pane that it searches, over the
+terminal: the terminal keeps its size, so the program in it is not disturbed. Escape
+closes it. When the selected match is under the panel, the view scrolls so that the match
+shows below the panel; on the first screen of output, where the view cannot scroll, the
+panel becomes translucent while the match is under it; and in a narrow pane the panel gets
+narrower and shows fewer buttons. With splits, the panel stays
+on its pane when you click another pane; **Find** in the other pane searches that pane.
+
 ## Hotkey window
 
-Press the hotkey (`ctrl+grave` by default, the key left of 1) from any app to slide a
+The hotkey window is off until you record a shortcut (for example `ctrl+grave`, the key
+left of 1; set `shortcut` under `[hotkey]`). Press the hotkey from any app to slide a
 terminal in from the top of the screen; press it again, or click elsewhere, to hide it.
-Change it under `[hotkey]`: shortcut, screen edge, size, animation, whether it hides when
-it loses focus, and the profile its sessions use. On Linux desktops without a global
-shortcuts portal, bind `kukka --toggle-quick-terminal` as a custom shortcut in your
-desktop's keyboard settings.
+Change it in Settings > Hotkey Window: shortcut, screen edge, height and width, animation,
+whether it hides when it loses focus, and the profile its sessions use. To change the
+shortcut in Settings, click the Shortcut row (Linux, Windows) or its button (macOS) and
+press the new keys: Escape cancels, Backspace turns the hotkey off. Settings tells you when
+the hotkey does not work, for example when another app has the same keys.
+
+Height and Width are each a share of the screen in percent, or a number of rows (Height)
+or columns (Width): select the unit next to the number. A width in columns keeps the length
+of a line the same on each screen; on a screen that is too narrow for it, the window is as
+wide as the screen. A window that is narrower than the screen is at the centre of its edge.
+When you do not set them (the reset arrow on Linux, an empty field on Windows), they follow
+the position: at the top and bottom 40 % high and as wide as the screen, at the left and
+right as high as the screen and 40 % wide, in the centre 40 % in both directions. The number
+is the size of the whole window: with timestamps on, the times take 10 of the columns, and
+on Linux a second tab adds the tab bar, which takes rows from the terminal. In the config
+file the keys are `height` and `width` under `[hotkey]`: `height = "40%"` or `height = 30`,
+`width = "100%"` or `width = 160`. macOS does not use them yet: there the window has the
+size of its position.
+
+To keep timestamps out of the hotkey window while the other windows show them, make a
+profile on the Profiles page, set its Timestamps to off, and select that profile in Hotkey
+Window > Profile.
+
+On Linux, kukka registers the hotkey through the desktop's global shortcuts portal (GNOME
+48 and later, KDE Plasma, Hyprland), which can ask you to confirm it. On older GNOME (for
+example Ubuntu 24.04) the hotkey is not active until you record one: then kukka adds it as
+a custom shortcut "kukka Hotkey Window" in Settings > Keyboard > Custom Shortcuts. To
+remove it, turn the hotkey off in kukka (Backspace in the recorder) or click Revert. On
+other desktops, bind the command in Settings > Hotkey Window > Toggle Command
+(`kukka --toggle-quick-terminal`, or `flatpak run dev.kukka.Kukka --toggle-quick-terminal`
+for the Flatpak) as a custom shortcut in your desktop's keyboard settings.
+
+On Linux the desktop decides how much of the placement kukka can do. Settings says so under
+each option that has no effect on your desktop.
+
+- **X11** (any desktop): every option works. The window opens at the chosen edge of the
+  chosen screen and slides in, but not from an edge where another screen is.
+- **KDE Plasma, Sway, Hyprland**: the window opens at the chosen edge and slides in, but
+  not from an edge where another screen is. It is
+  on every workspace. With "Screen with the Pointer" or "Screen with the Focused Window",
+  the desktop chooses the screen.
+- **GNOME on Wayland**: GNOME chooses where a new window opens, on the screen with the
+  pointer, so the position sets only the shape of the window: wide for Top and Bottom, tall
+  for Left and Right, smaller for Center, or the whole screen for Full Screen. The
+  animation and "On all workspaces" have no effect: GNOME animates the window and opens it
+  on the workspace in use.
+- **GNOME on Wayland with the kukka extension**: kukka has a small extension for GNOME
+  Shell that puts the hotkey window at the chosen edge of the chosen screen, above other
+  windows and on every workspace if you want. When the hotkey window is enabled (the Status
+  row says "Active"), Settings > Hotkey Window shows the row "GNOME Shell Extension" with
+  an Install button. After Install, log out and log in again once: GNOME starts a new
+  extension only at login. The row then says "The extension places the window." There is
+  no slide: GNOME animates the window on its screen, and with Animation "Off" it shows and
+  hides at once.
+  Remove takes the extension away again; you can also turn
+  it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
+  does nothing on other desktops.
+
+To turn the slide off, set Animation to 0: the row shows "Off", and the window shows and
+hides at once. On GNOME without the extension, GNOME still plays its own animation.
+
+On Linux a change in Settings applies at once, also to a hotkey window that is open.
 
 ## Triggers
 
-`[[triggers]]` match a regular expression against the output and act on it: highlight the
+Triggers match a regular expression against the output and act on it: highlight the
 match, post a notification, send text, set a user variable or mark the line, optionally only
-in one profile.
+in one profile. On Linux, Preferences > Triggers adds, changes, reorders and removes them (a
+form with the regular expression, the action and the fields of the action; Save writes the
+file with your comments kept, and a mistake in the regular expression shows at once). On
+Windows, Settings > Triggers does the same: pick a trigger in the list or click "New
+trigger", fill in the form (a change is written when you leave the field, "Add trigger"
+writes a new one, "Move up" and "Move down" reorder, "Remove…" asks first). On macOS,
+Settings > Triggers lists them with Move Up, Move Down, Edit (a sheet with the form; Save
+is off while the core finds a problem) and Remove (asks first). In the file they
+are `[[triggers]]`:
 
 ```toml
 [[triggers]]
@@ -237,6 +447,11 @@ Run `tmux -CC` (also over ssh: `ssh host -t tmux -CC new -A -s main`) and tmux's
 open as native tabs and its panes as splits, each with its history. Press Esc in the pane
 that started it to detach.
 
+With the Flatpak on a systemd host, a program that leaves its pane keeps running after you
+close the pane, for example a tmux server, a herdr server or a `nohup` daemon. It also keeps
+running after you log out, but only when linger is on: run `loginctl enable-linger` once.
+The shell of the pane always ends at logout, as in every terminal.
+
 ## Copy mode
 
 Select and copy with the keyboard: Copy Mode (`⇧⌘C`, elsewhere `Ctrl+Shift+Space`) puts a
@@ -248,9 +463,41 @@ and leaves copy mode, Escape or `q` leaves without copying.
 
 ## Timestamps
 
-Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) shows when each line was
-written, beside it: the time of day for today's lines, with the weekday or the date for
-older ones. Times are kept all along, so turning them on shows them for earlier output too.
+kukka can show when each line was written, in a column at the right of the pane: the time
+of day for today's lines (`14:03:59`), the weekday and the minute for the past week
+(`Mon 14:03`), and the date before that (`2026-10-12`). The times are smaller and dimmer
+than the text and never cover it: while they show, the pane gives 10 columns to them, so
+the terminal is 10 columns narrower and the program in it gets the new size. A burst of
+output shows its time once, on its first line. The lines under it that were printed in
+the same second show two thin vertical lines (a ditto mark, as in iTerm2) in place of the
+same time, so you see where the burst ends. Times are kept all along, so turning them on
+shows them for earlier output too.
+
+- `terminal.timestamps` (the Timestamps switch in the Terminal preferences) turns them on in
+  all panes. A change applies at once to the open panes and to new ones. A profile's
+  `timestamps` replaces the option in the panes that use the profile.
+- Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) turns them on or off in
+  one pane. That pane then keeps its own state when the option changes, until it closes.
+- `terminal.timestamp_repeat_mark` (the Timestamp repeat mark switch in the Terminal
+  preferences, on by default) turns the ditto mark off: the lines with a repeated time
+  then show nothing. It applies to all panes at once.
+
+Times show only on the normal screen. A full-screen program, for example vim, less or a
+terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
+so its lines get no times: while it runs, the pane shows none and the program gets the
+whole width. The lines before and after it keep their times. A pane narrower than 20
+columns shows no times. The panes of tmux windows (tmux control mode) show none either:
+tmux sets their size, so no room is free for the column. A pager that does not switch to
+the alternate screen draws its pages on the normal screen, so they get times like any
+output: `less` with `-X` (for example `LESS=-RFX`), and the programs that use `less` as
+their pager, such as `bat` and `glow`. Without `-X` (`LESS=-RF` is enough with less 530 or
+later), less uses the alternate screen, shows no times and gives the screen back when it
+quits. Shell integration is not necessary. Lines restored from the last session (`restore.contents`) have no time,
+because kukka does not know when they were written.
+
+A new window has the configured size (Columns and Rows in the preferences, `window.columns`
+and `window.rows`) whether or not it shows times; the times then take their 10 columns from
+the configured columns.
 
 ## Moving panes
 
@@ -328,14 +575,46 @@ reason.
 ## Session restore and privacy
 
 kukka reopens your windows, tabs, splits and their directories at the next launch
-(`restore.enabled`). It does not save what was on screen unless you turn on
+(`restore.enabled`), with the size of each window, and maximized or full screen if it was:
+
+- Quit (kukka's menu or shortcut, "Quit" in the GNOME dock or app menu, "Close all windows"
+  in the Windows taskbar, "Quit" in the macOS Dock, also logout and shutdown): every window
+  that is open comes back. When programs still run, kukka asks one question for all
+  windows; Cancel keeps all of them open.
+- On Linux and Windows kukka ends when you close its last window. That window comes back,
+  also when you closed it with its close button and confirmed the question about running
+  programs. If you cancel the question, nothing closes.
+- A window that you close while other windows stay open does not come back.
+- A window that ends with its last tab or pane (`exit`, Close Tab) does not come back.
+- The hotkey window does not come back: the hotkey opens a new one.
+- On macOS kukka stays open when you close its last window, so only the windows open when
+  you quit come back.
+
+The size of a window:
+
+- A window that comes back gets the size it had, and it is maximized or full screen again
+  if it was. On the same display its normal size stays the same over any number of quits
+  and launches.
+- A new window (New Window, or a launch with nothing to restore) gets the Columns and Rows
+  of the Window settings (Appearance > Window on Linux; `window.columns`, `window.rows`), at
+  the scale of its display.
+- macOS and Windows put a restored window back where it was. On Linux the desktop places
+  each window; on Wayland no program can choose its position. GNOME opens a window on the
+  display under the pointer, at a free place or near the top left corner. If the saved size
+  is larger than that display, the window gets smaller and keeps the smaller size. GNOME
+  maximizes a new window that covers more than 80 % of the free area of the display (GNOME
+  setting `org.gnome.mutter auto-maximize`).
+
+It does not save what was on screen unless you turn on
 `restore.contents`: scrollback often holds passwords or tokens a command printed, so keeping
 it on disk is your choice. Restored state lives in a directory only your user can read
 (`~/.local/state/kukka`, `%LOCALAPPDATA%\kukka` on Windows), never in the config file.
 
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default
-(`clipboard.osc52_write`). Pasting text that could run commands asks first
-(`clipboard.confirm_paste`). Files a program sends for download (iTerm2's `it2dl`) are
-never saved without asking (`images.downloads`). The config warns about environment
-variables that look like secrets: keep tokens in your shell profile or a keychain instead.
+(`clipboard.osc52_write`). kukka asks before it pastes text with line breaks into a
+program that would run each line at once (`clipboard.confirm_paste`). zsh, fish and most
+editors turn on bracketed paste and take the text without running it, so kukka does not
+ask there. Files a program sends for download (iTerm2's `it2dl`) are never saved without
+asking (`images.downloads`). The config warns about environment variables that look like
+secrets: keep tokens in your shell profile or a keychain instead.

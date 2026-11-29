@@ -1,0 +1,7 @@
+# Second launch: the option is in the file from the start.
+expect-windows 1
+expect before-restart-42
+exec sleep 1.5
+type PS1='$ '; for i in 1 2 3; do echo line $i; done; echo after-$((6*7))\n
+expect after-42
+timestamps launch on

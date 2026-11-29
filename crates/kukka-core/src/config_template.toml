@@ -2,7 +2,7 @@
 # The file is reloaded automatically when saved. Reference: docs/config.md
 # Keep secrets (tokens, passwords) out of this file; it is meant to be versioned.
 
-# default_profile = "work"
+# default_profile = "work"  # a [profiles.<name>] table (below); unset: the top-level settings
 
 [font]
 # family = "JetBrains Mono"   # default: the platform's monospace font
@@ -23,7 +23,7 @@
 # variations = ["wdth=87.5"]  # variable font axes, "tag=value"
 
 [window]
-# columns = 100
+# columns = 100               # size of a new window; a restored window keeps its own
 # rows = 30
 # padding = 6                 # points around the grid
 # opacity = 1.0
@@ -34,16 +34,23 @@
 # pane_title_bars = "split"   # a title bar on each pane (drag to move, pin): split | always | never
 
 [terminal]
-# command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"]
+# command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"], ["~/bin/fish"]
+#                             # the program, then each argument as one item (no shell
+#                             # splits an item at its spaces)
+#                             # a program that cannot start or that ends at once: the
+#                             # login shell, and a warning
 # cwd = "~"
 # env = { EDITOR = "nvim" }
 # scrollback_mb = 64          # memory budget per session
 # cursor_style = "block"      # block, bar, underline
 # cursor_blink = false
 # cursor_guide = false       # highlight the cursor's row
-# timestamps = false          # when each line was printed (toggle_timestamps per pane)
+# timestamps = false          # when each line was printed; none in full-screen programs
+# timestamp_repeat_mark = true  # two thin lines on a line with the same time as the one
+#                             # above, in place of the time
 # option_as_alt = "none"      # macOS: none, left, right, both
-# close_on_exit = true        # close a pane when its program exits
+# close_on_exit = true        # close a pane when its program ends; not when it ends
+#                             # in 3 s, before you type: the pane tells why
 # grapheme_clustering = true  # emoji sequences as one character (mode 2027)
 # bold_is_bright = false
 # minimum_contrast = 1.0      # WCAG ratio, e.g. 4.5; 1.0 is off
@@ -88,14 +95,15 @@
 # fit = "cover"               # cover, contain, stretch, tile
 
 [hotkey]
-# shortcut = "ctrl+grave"     # global shortcut for the dropdown window; "" turns it off
+# shortcut = "ctrl+grave"     # global shortcut for the dropdown window; empty (default): off
 # position = "top"            # top, bottom, left, right, center, fullscreen
 # screen = "pointer"          # pointer, focused, primary
-# size = 40                   # percent of the screen
+# height = "40%"              # a share of the screen ("40%") or rows (30); unset: by position
+# width = "100%"              # a share of the screen ("50%") or columns (160); unset: by position
 # animation_ms = 150          # 0: no animation
 # hide_on_focus_loss = true
 # all_workspaces = true       # every Space / workspace, over full-screen apps
-# profile = "work"
+# profile = "work"            # a [profiles.<name>] table; unset: default_profile
 
 [notifications]
 # desktop = true              # notifications programs send (OSC 9, OSC 777)
@@ -106,13 +114,13 @@
 
 [clipboard]
 # copy_on_select = false      # Linux always fills the primary selection too
-# confirm_paste = true        # ask before pasting text that could run commands
+# confirm_paste = true        # ask before a multi-line paste that would run at once (zsh and fish wait for Enter)
 # osc52_read = "ask"          # programs reading the clipboard: ask, deny, allow
 # osc52_write = true          # programs writing the clipboard (e.g. vim over ssh)
 
 [links]
 # handlers = { issue = ["tracker", "open", "{url}"] }  # OSC 8 only, detached
-# editor = "code --goto {path}:{line}:{column}"  # opens clicked paths; default: system handler
+# editor = "code --goto {path}:{line}:{column}"  # opens clicked paths and this file; default: system handler
 # editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
 # Plain file paths are detected only with a local or unknown OSC 7 host.
 # rules = []                  # or [[links.rules]] tables, tried before the built-in rules:
@@ -133,9 +141,10 @@
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open
 
 [restore]
-# skip = ["top"]              # foreground program names to omit when saving panes
+# Comes back: the windows open at quit, or the last window you closed if kukka ended with it.
 # enabled = true              # reopen last session's windows, tabs and splits
 # contents = false            # with each terminal's screen and scrollback (state dir)
+# skip = ["top"]              # foreground program names to omit when saving panes
 
 # [profiles.work]
 # command = ["/bin/bash", "-l"]

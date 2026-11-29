@@ -44,7 +44,10 @@ mod tests {
         assert_eq!(change(Some("0.2.0"), "0.2.0"), Change::Same);
         assert_eq!(change(Some("0.2.0+abc"), "0.2.0"), Change::Same);
         assert_eq!(change(Some("1.0.0"), "0.9.9"), Change::Downgrade);
-        assert_eq!(change(Some("0.2.0-beta.2"), "0.2.0-beta.10"), Change::Upgrade);
+        assert_eq!(
+            change(Some("0.2.0-beta.2"), "0.2.0-beta.10"),
+            Change::Upgrade
+        );
         assert_eq!(change(Some("0.2.0-beta.1"), "0.2.0"), Change::Upgrade);
         assert_eq!(change(Some("0.2.0"), "0.2.0-rc.1"), Change::Downgrade);
     }

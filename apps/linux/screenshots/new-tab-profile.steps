@@ -1,0 +1,56 @@
+# The submenus "New Tab with Profile" and "New Window with Profile" of the main menu: the
+# profiles of the config, "Manage Profiles…" last, a new tab and a new window that run the
+# profile, the list after a change of the file and of the Profiles page, and the menu
+# without a profile. Run with COMPOSITOR=sway: `grim` saves the whole output with the open
+# menu. Checks print "new-tab-profile-check <name>: ok|FAIL".
+# Each pane of a profile writes its name to /tmp/profile-panes, then runs a shell.
+exec rm -f /tmp/profile-panes; mkdir -p ~/.config/kukka && printf '[profiles.home]\ncommand = ["/bin/sh", "-c", "echo home >> /tmp/profile-panes; echo profile-home-$((40+2)); exec sh"]\n\n[profiles.my_work]\ncommand = ["/bin/sh", "-c", "echo my_work >> /tmp/profile-panes; echo profile-work-$((40+2)); exec sh"]\nbadge = "WORK"\n' > ~/.config/kukka/config.toml
+do reload_config
+# Two profiles: their names (`_` doubled: GTK would read one as a mnemonic), then the
+# Profiles page.
+menu-open
+exec sleep 0.5; grim build/linux/new-tab-profile-menu-main.png || echo "new-tab-profile: grim failed"
+menu-close
+menu-items tab-two New Tab with Profile = home|my__work|-|Manage Profiles…
+menu-items window-two New Window with Profile = home|my__work|-|Manage Profiles…
+menu-open New Tab with Profile
+exec sleep 0.5; grim build/linux/new-tab-profile-menu-two.png || echo "new-tab-profile: grim failed"
+menu-close
+# A new tab runs the profile.
+menu-activate New Tab with Profile > my__work
+check-text tab-runs-profile profile-work-42
+exec sleep 0.3; [ "$(cat /tmp/profile-panes)" = "my_work" ] && echo "new-tab-profile-check tab-one-pane: ok" || echo "new-tab-profile-check tab-one-pane: FAIL ($(cat /tmp/profile-panes))"
+# A new window runs the profile.
+menu-activate New Window with Profile > home
+expect-windows 2
+exec sleep 0.5; [ "$(tr '\n' ' ' < /tmp/profile-panes)" = "my_work home " ] && echo "new-tab-profile-check window-runs-profile: ok" || echo "new-tab-profile-check window-runs-profile: FAIL ($(cat /tmp/profile-panes))"
+# The list follows the file at once: special characters and a long name.
+exec printf '[profiles.home]\n\n[profiles."R&D <prod>"]\n\n[profiles."A very long profile name for the production database servers"]\n' > ~/.config/kukka/config.toml
+do reload_config
+menu-items follows-file New Tab with Profile = A very long profile name for the produc…|R&D <prod>|home|-|Manage Profiles…
+menu-open New Tab with Profile
+exec sleep 0.5; grim build/linux/new-tab-profile-menu-names.png || echo "new-tab-profile: grim failed"
+menu-close
+# A profile made on the Profiles page is in the menu at once.
+do preferences
+exec sleep 1
+prefs profiles
+prefs-row New Profile
+exec sleep 0.3
+dialog-text Office
+dialog-response create
+prefs-close
+menu-items follows-page New Window with Profile = A very long profile name for the produc…|Office|R&D <prod>|home|-|Manage Profiles…
+# Without a profile: only "Manage Profiles…", which opens the Profiles page.
+exec printf '# no profiles\n' > ~/.config/kukka/config.toml
+do reload_config
+menu-items tab-none New Tab with Profile = Manage Profiles…
+menu-items window-none New Window with Profile = Manage Profiles…
+menu-open New Tab with Profile
+exec sleep 0.5; grim build/linux/new-tab-profile-menu-none.png || echo "new-tab-profile: grim failed"
+menu-close
+menu-activate New Tab with Profile > Manage Profiles…
+exec sleep 1
+prefs-shows manage-opens-page No profiles yet = New Profile makes one
+shot manage
+exec echo "new-tab-profile-check alive: ok"

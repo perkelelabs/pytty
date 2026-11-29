@@ -28,7 +28,11 @@ thread_local! {
 
 /// The side of `target` a pointer at (`x`, `y`), in fractions of its view, is nearest to.
 fn drop_side(target: PaneId, x: f32, y: f32) -> Direction {
-    PaneRect { pane: target, rect: Rect::new(0.0, 0.0, 1.0, 1.0) }.drop_side(x, y)
+    PaneRect {
+        pane: target,
+        rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+    }
+    .drop_side(x, y)
 }
 
 /// A pane dropped on `target` at (`x`, `y`), in fractions of the target's view: the core moves
@@ -40,12 +44,16 @@ pub fn drop_pane(source: PaneId, target: PaneId, x: f32, y: f32) -> bool {
 
 /// Whether the pane being dragged may land on `target`: not on itself, not on the pinned pane.
 fn accepts_drop(target: PaneId) -> bool {
-    DRAGGED.get().is_some_and(|source| source != target) && with_ws(|ws| !ws.action_info(kukka_core::Action::PinPane, target).checked)
+    DRAGGED.get().is_some_and(|source| source != target)
+        && with_ws(|ws| !ws.action_info(kukka_core::Action::PinPane, target).checked)
 }
 
 /// The title bar's pin button of the pane view `terminal` is in.
 pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
-    let bar = terminal.parent()?.prev_sibling().and_downcast::<gtk::CenterBox>()?;
+    let bar = terminal
+        .parent()?
+        .prev_sibling()
+        .and_downcast::<gtk::CenterBox>()?;
     bar.end_widget().and_downcast()
 }
 
@@ -89,7 +97,10 @@ impl PaneView {
         let offload = gtk::GraphicsOffload::new(Some(&terminal));
         offload.set_vexpand(true);
 
-        let title = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["caption"]).build();
+        let title = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption"])
+            .build();
         let pin = gtk::ToggleButton::builder()
             .icon_name("view-pin-symbolic")
             .tooltip_text(Action::PinPane.title())
@@ -97,7 +108,10 @@ impl PaneView {
             .focus_on_click(false)
             .focusable(false)
             .build();
-        let bar = gtk::CenterBox::builder().css_classes(["kukka-pane-title"]).visible(false).build();
+        let bar = gtk::CenterBox::builder()
+            .css_classes(["kukka-pane-title"])
+            .visible(false)
+            .build();
         bar.set_center_widget(Some(&title));
         bar.set_end_widget(Some(&pin));
 
@@ -105,11 +119,22 @@ impl PaneView {
         column.append(&bar);
         column.append(&offload);
         // Over the half of the pane a dragged pane would take.
-        let highlight = gtk::Box::builder().css_classes(["kukka-pane-drop"]).can_target(false).visible(false).build();
+        let highlight = gtk::Box::builder()
+            .css_classes(["kukka-pane-drop"])
+            .can_target(false)
+            .visible(false)
+            .build();
         let root = gtk::Overlay::builder().child(&column).build();
         root.add_overlay(&highlight);
 
-        let view = Self { id, root, bar, title, pin, terminal };
+        let view = Self {
+            id,
+            root,
+            bar,
+            title,
+            pin,
+            terminal,
+        };
         view.setup_bar();
         view.setup_drop(&highlight);
         view
@@ -153,8 +178,14 @@ impl PaneView {
         ));
         self.bar.add_controller(click);
 
-        let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
-        drag.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&PaneDrag(id.get()).to_value())));
+        let drag = gtk::DragSource::builder()
+            .actions(gdk::DragAction::MOVE)
+            .build();
+        drag.connect_prepare(move |_, _, _| {
+            Some(gdk::ContentProvider::for_value(
+                &PaneDrag(id.get()).to_value(),
+            ))
+        });
         drag.connect_drag_begin(glib::clone!(
             #[weak(rename_to = bar)]
             self.bar,
@@ -209,7 +240,11 @@ impl PaneView {
                     show(None);
                     return gdk::DragAction::empty();
                 }
-                show(Some(drop_side(id, x as f32 / root.width().max(1) as f32, y as f32 / root.height().max(1) as f32)));
+                show(Some(drop_side(
+                    id,
+                    x as f32 / root.width().max(1) as f32,
+                    y as f32 / root.height().max(1) as f32,
+                )));
                 gdk::DragAction::MOVE
             }
         );
@@ -227,8 +262,15 @@ impl PaneView {
             false,
             move |_, value, x, y| {
                 show(None);
-                let Ok(source) = value.get::<PaneDrag>() else { return false };
-                let moved = drop_pane(PaneId::from_raw(source.0), id, x as f32 / root.width().max(1) as f32, y as f32 / root.height().max(1) as f32);
+                let Ok(source) = value.get::<PaneDrag>() else {
+                    return false;
+                };
+                let moved = drop_pane(
+                    PaneId::from_raw(source.0),
+                    id,
+                    x as f32 / root.width().max(1) as f32,
+                    y as f32 / root.height().max(1) as f32,
+                );
                 // The new layout arrives after the drop has finished.
                 glib::idle_add_local_once(|| {
                     if let Some(app) = KukkaApplication::get() {
@@ -292,6 +334,15 @@ impl PaneView {
         self.root.set_child_visible(rect.is_some());
         if let Some(rect) = rect {
             self.root.size_allocate(&allocation(rect, 0.0), -1);
+        }
+    }
+
+    /// The height of the title bar as allocated; 0 without one.
+    pub fn bar_height(&self) -> i32 {
+        if self.bar.is_visible() {
+            self.bar.height()
+        } else {
+            0
         }
     }
 

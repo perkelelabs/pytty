@@ -1,0 +1,153 @@
+# The Profiles page of the preferences, the one place where profiles are made and edited,
+# and the two rows that name a profile (Terminal > Default profile, Hotkey Window > Profile),
+# which send the user there. Checks print "profiles-page-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '# my config\n[terminal]\ncwd = "/tmp"\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+# No profiles: the drop-down rows say so in their subtitle, and "Manage Profiles" goes to
+# the page. Nothing tells the user to edit the file.
+prefs terminal
+prefs-focus Default profile
+prefs-shows rows-none-subtitle Default profile = There are no profiles yet. Create one on the Profiles page.
+prefs-shows rows-none-no-file Default profile != config file
+prefs-shows rows-manage Manage Profiles = go-next-symbolic
+shot rows-none
+prefs hotkey
+prefs-focus Profile
+prefs-shows hotkey-none-subtitle Profile = There are no profiles yet. Create one on the Profiles page.
+prefs-shows hotkey-manage Manage Profiles = Manage Profiles
+shot hotkey-none
+prefs-row Manage Profiles
+prefs-shows page-empty No profiles yet = New Profile makes one
+prefs-shows page-new-button New Profile = list-add-symbolic
+shot empty
+# New Profile: the name is checked at once.
+prefs-row New Profile
+exec sleep 0.3
+dialog-shows new-suggestion != The name
+dialog-text
+dialog-shows new-empty = The name is empty
+shot new-invalid
+dialog-text Work
+dialog-shows new-valid != The name
+dialog-response create
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^\[profiles.Work\]$' $c && grep -q '^# my config' $c && echo "profiles-page-check create: ok" || { echo "profiles-page-check create: FAIL"; cat $c; }
+# A second profile cannot have the same name, also in another case.
+prefs profiles
+exec sleep 0.3
+prefs-row New Profile
+exec sleep 0.3
+dialog-text work
+dialog-shows new-taken = A profile with this name exists
+dialog-response cancel
+prefs profile:Work
+# The page of the new profile: every field is not set and shows the general setting.
+prefs-shows detail-size-unset Font size = Not set: uses the general setting.
+prefs-shows detail-size-no-reset Font size != Reset to the General Setting
+prefs-shows detail-badge-unset Badge (not set) != Reset to the General Setting
+prefs-shows detail-command Command = Program and arguments
+prefs-shows detail-scheme Dark scheme = Kukka Dark
+shot detail-new
+# Edit fields: each set field gets a reset button.
+prefs-text Font size = 16
+prefs-text Working directory (not set) = ~/work
+prefs-text Badge (not set) = WORK
+prefs-row Timestamps
+prefs-choose Dark scheme=Dracula
+exec sleep 0.5; c=~/.config/kukka/config.toml; grep -q '^font_size = 16.0$' $c && grep -q '^cwd = "~/work"$' $c && grep -q '^badge = "WORK"$' $c && grep -q '^timestamps = true$' $c && grep -q '^dark_theme = "dracula"$' $c && echo "profiles-page-check edit: ok" || { echo "profiles-page-check edit: FAIL"; cat $c; }
+prefs-shows edit-size-reset Font size = Reset to the General Setting
+prefs-shows edit-size-help Font size != Not set
+prefs-shows edit-scheme Dark scheme = Dracula
+prefs-shows edit-scheme-reset Dark scheme = Reset to the General Setting
+# Environment variables and a rule for the automatic switch.
+prefs-row Environment
+prefs-row Add Variable
+prefs-text NAME=value = EDITOR=vim
+prefs-row Add Rule
+prefs-text Host = *.prod.example.com
+exec sleep 0.5; c=~/.config/kukka/config.toml; grep -q '^env = { EDITOR = "vim" }$' $c && grep -q '^when = \[{ host = "\*.prod.example.com" }\]$' $c && echo "profiles-page-check env-rule: ok" || { echo "profiles-page-check env-rule: FAIL"; cat $c; }
+prefs-shows rule-summary Rule 1 = Host *.prod.example.com
+prefs-text Program = [
+prefs-shows rule-invalid Rule 1 = invalid pattern
+prefs-focus Rule 1
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q 'command = "\["' $c && { echo "profiles-page-check rule-invalid-not-written: FAIL"; cat $c; } || echo "profiles-page-check rule-invalid-not-written: ok"
+shot detail-edited
+# Reset: the field goes out of the file and shows the general setting again.
+prefs-click Font size > Reset to the General Setting
+exec sleep 0.5; c=~/.config/kukka/config.toml; grep -q '^font_size' $c && { echo "profiles-page-check reset: FAIL"; cat $c; } || echo "profiles-page-check reset: ok"
+prefs-shows reset-help Font size = Not set: uses the general setting.
+prefs-shows reset-no-button Font size != Reset to the General Setting
+# The list shows what uses a profile: make it the default profile.
+prefs terminal
+prefs-select 1 Default profile
+exec sleep 0.3; grep -q '^default_profile = "Work"$' ~/.config/kukka/config.toml && echo "profiles-page-check default: ok" || echo "profiles-page-check default: FAIL"
+prefs-shows default-subtitle Default profile = Profile that new windows and tabs use.
+prefs profiles
+prefs-shows list-uses Work = Default profile, switches automatically
+shot list
+# Rename: the references follow.
+prefs profile:Work
+prefs-row Rename…
+dialog-text Office
+dialog-response create
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^\[profiles.Office\]$' $c && grep -q '^default_profile = "Office"$' $c && ! grep -q 'Work' $c && echo "profiles-page-check rename: ok" || { echo "profiles-page-check rename: FAIL"; cat $c; }
+prefs-shows rename-page Badge = Reset to the General Setting
+# Duplicate.
+prefs-row Duplicate…
+dialog-response create
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^\[profiles."Office Copy"\]$' $c && [ $(grep -c '^badge = "WORK"$' $c) = 2 ] && echo "profiles-page-check duplicate: ok" || { echo "profiles-page-check duplicate: FAIL"; cat $c; }
+# Delete: the dialog tells what else changes.
+prefs profile:Office
+prefs-row Delete
+dialog-shows delete-default = It is the default profile
+shot delete
+dialog-response delete
+exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q 'profiles.Office\]' $c || grep -q default_profile $c && { echo "profiles-page-check delete: FAIL"; cat $c; } || echo "profiles-page-check delete: ok"
+prefs-shows delete-list Office Copy = go-next-symbolic
+prefs-shows delete-gone Office != go-next-symbolic
+shot after-delete
+# A name that no profile has: "(Missing)" in the error style, and the subtitle sends the
+# user to the Profiles page or to None.
+exec printf '# my config\ndefault_profile = "Petrus"\n\n[profiles.work]\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs terminal
+prefs-focus Default profile
+prefs-shows missing-selected Default profile = Petrus (Missing)
+prefs-shows missing-error Default profile = .error
+prefs-shows missing-subtitle Default profile = There is no profile “Petrus”. Select None or another profile, or create it on the Profiles page.
+shot missing
+# Search finds the page and the fields of a profile.
+prefs search:badge
+exec sleep 0.5
+prefs-shows search-badge Badge = Profiles › Appearance
+prefs search:profiles
+exec sleep 0.5
+prefs-shows search-page Profiles = Profiles
+shot search
+prefs search:
+exec sleep 0.5
+# A scheme that is missing, then a real one selected: no crash (exit 139 before), on the
+# Appearance page and on the page of a profile.
+exec printf '[theme]\ndark = "gone"\n\n[profiles.work]\ndark_theme = "gone"\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs appearance
+prefs-shows scheme-missing Dark scheme = gone (Missing)
+prefs-choose Dark scheme=Dracula
+exec sleep 0.5; grep -q '^dark = "dracula"$' ~/.config/kukka/config.toml && echo "profiles-page-check scheme-missing-select: ok" || echo "profiles-page-check scheme-missing-select: FAIL"
+prefs profile:work
+prefs-shows profile-scheme-missing Dark scheme = gone (Missing)
+prefs-choose Dark scheme=Nord
+exec sleep 0.5; grep -q '^dark_theme = "nord"$' ~/.config/kukka/config.toml && echo "profiles-page-check profile-scheme-missing-select: ok" || echo "profiles-page-check profile-scheme-missing-select: FAIL"
+prefs-shows profile-scheme Dark scheme = Nord
+# Colours that the file sets for a profile: one row names them and removes them.
+exec printf '[profiles.work]\ncolors = { background = "#101820" }\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs profile:work
+prefs-shows colors-row Colors Set in config.toml = profiles.work.colors.background
+prefs-focus Colors Set in config.toml
+shot colors
+prefs-click Colors Set in config.toml > Remove
+exec sleep 0.5; grep -q background ~/.config/kukka/config.toml && echo "profiles-page-check colors-remove: FAIL" || echo "profiles-page-check colors-remove: ok"
+prefs-shows colors-gone Colors Set in config.toml != profiles.work
+exec echo "profiles-page-check alive: ok"; echo "final config:"; cat ~/.config/kukka/config.toml

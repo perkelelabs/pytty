@@ -1,6 +1,8 @@
 //! A container for one split tree, either a native tab page or the shared pinned group.
 //! The core computes pane and divider rectangles within the widget's allocation.
 //! Both uses retain live pane views and report divider drags to the same split IDs.
+//! While the window's find panel searches a pane of this container, it is a child here too,
+//! over the top right corner of that pane's terminal (ADR 0003).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -8,12 +10,18 @@ use std::collections::HashMap;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use kukka_core::{Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot, WindowId};
+use kukka_core::{
+    Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot,
+    WindowId,
+};
 
 use super::app::with_ws;
 use super::pane::PaneView;
-use super::split::{Divider, GAP};
+use super::split::{Divider, GAP, allocation};
 use super::terminal::TerminalWidget;
+
+/// Gap between the find panel and the top and right edges of its pane.
+pub const FIND_MARGIN: i32 = 8;
 
 mod imp {
     use super::*;
@@ -27,6 +35,8 @@ mod imp {
         pub dividers: RefCell<Vec<Divider>>,
         /// Rectangles of the last allocation, for divider drags.
         pub rects: RefCell<Option<LayoutRects>>,
+        /// The window's find panel and the pane it searches (`set_find_panel`).
+        pub find: RefCell<Option<(PaneId, gtk::Widget)>>,
     }
 
     #[glib::object_subclass]
@@ -47,10 +57,13 @@ mod imp {
     impl WidgetImpl for TabContent {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             // A new window has one pane: its natural size (the configured grid) sizes the window.
-            self.panes.borrow().values().fold((0, 0, -1, -1), |(min, nat, ..), pane| {
-                let (m, n) = pane.measure(orientation, for_size);
-                (min.max(m), nat.max(n), -1, -1)
-            })
+            self.panes
+                .borrow()
+                .values()
+                .fold((0, 0, -1, -1), |(min, nat, ..), pane| {
+                    let (m, n) = pane.measure(orientation, for_size);
+                    (min.max(m), nat.max(n), -1, -1)
+                })
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -58,12 +71,35 @@ mod imp {
             let Some(rects) = with_ws(|ws| match self.pinned_window.get() {
                 Some(window) => ws.pinned_group_rects(window, area, GAP),
                 None => ws.tab_rects(self.tab.get()?, area, GAP),
-            }) else { return };
+            }) else {
+                return;
+            };
             for (id, pane) in self.panes.borrow().iter() {
                 pane.place(rects.panes.iter().find(|r| r.pane == *id).map(|r| r.rect));
             }
             for divider in self.dividers.borrow().iter() {
                 divider.place(rects.dividers.iter().find(|d| d.split == divider.split()));
+            }
+            if let Some((pane, panel)) = self.find.borrow().as_ref() {
+                let area = rects.panes.iter().find(|r| r.pane == *pane);
+                panel.set_child_visible(area.is_some());
+                if let (Some(area), Some(searched)) = (area, self.panes.borrow().get(pane)) {
+                    // The terminal's area: the pane without its title bar.
+                    let pane = allocation(area.rect, 0.0);
+                    let bar = searched.bar_height().min(pane.height() - 1);
+                    let area = gtk::Allocation::new(
+                        pane.x(),
+                        pane.y() + bar,
+                        pane.width(),
+                        pane.height() - bar,
+                    );
+                    let at = find_panel_allocation(panel, &area);
+                    panel.size_allocate(&at, -1);
+                    searched.terminal().set_search_cover(Some((
+                        at.x() - area.x(),
+                        at.y() + at.height() - area.y(),
+                    )));
+                }
             }
             self.rects.replace(Some(rects));
         }
@@ -74,6 +110,20 @@ glib::wrapper! {
     pub struct TabContent(ObjectSubclass<imp::TabContent>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+/// The find panel at the top right corner of `pane`: as wide as it wants where the pane
+/// leaves room for it and the margins, else as wide as the room (at least its minimum).
+fn find_panel_allocation(panel: &gtk::Widget, pane: &gtk::Allocation) -> gtk::Allocation {
+    let (min, natural, ..) = panel.measure(gtk::Orientation::Horizontal, -1);
+    let width = natural.min(pane.width() - 2 * FIND_MARGIN).max(min);
+    let (_, height, ..) = panel.measure(gtk::Orientation::Vertical, width);
+    gtk::Allocation::new(
+        pane.x() + pane.width() - FIND_MARGIN - width,
+        pane.y() + FIND_MARGIN,
+        width,
+        height,
+    )
 }
 
 impl TabContent {
@@ -98,16 +148,29 @@ impl TabContent {
     }
 
     pub fn terminals(&self) -> Vec<TerminalWidget> {
-        self.imp().panes.borrow().values().map(|p| p.terminal().clone()).collect()
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .map(|p| p.terminal().clone())
+            .collect()
     }
 
     pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
-        self.imp().panes.borrow().get(&pane).map(|p| p.terminal().clone())
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .map(|p| p.terminal().clone())
     }
 
     /// A pane's program changed its title: the title bars show it.
     pub fn refresh_titles(&self) {
-        self.imp().panes.borrow().values().for_each(PaneView::refresh_title);
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .for_each(PaneView::refresh_title);
     }
 
     /// Hands over the view of a pane that leaves this tab for the window's pinned place.
@@ -115,8 +178,44 @@ impl TabContent {
         self.imp().panes.borrow_mut().remove(&pane)
     }
 
+    /// Shows `panel`, the window's find panel, over the top right corner of `pane`, above the
+    /// panes and dividers, and gives the pane the area that it covers (ADR 0003). `None`
+    /// takes the panel away. A panel in another tab leaves that tab.
+    pub fn set_find_panel(&self, find: Option<(PaneId, &gtk::Widget)>) {
+        let imp = self.imp();
+        if let Some((pane, panel)) = imp.find.take() {
+            if let Some(terminal) = self.terminal(pane) {
+                terminal.set_search_cover(None);
+            }
+            if find.is_none_or(|(_, new)| *new != panel) {
+                panel.unparent();
+            }
+        }
+        if let Some((pane, panel)) = find {
+            if panel.parent().as_ref() != Some(self.upcast_ref()) {
+                if let Some(other) = panel.parent().and_downcast::<TabContent>() {
+                    other.set_find_panel(None);
+                }
+                panel.set_parent(self);
+            }
+            imp.find.replace(Some((pane, panel.clone())));
+        }
+        self.queue_allocate();
+    }
+
+    /// The pane that the find panel in this tab searches.
+    pub fn find_pane(&self) -> Option<PaneId> {
+        self.imp().find.borrow().as_ref().map(|(pane, _)| *pane)
+    }
+
     /// Reconcile one subtree. A pane moving between the tab and the dock brings its view.
-    pub fn sync(&self, tab: &TabSnapshot, own: &[LayoutNode], multi: bool, spare: &mut Vec<PaneView>) -> bool {
+    pub fn sync(
+        &self,
+        tab: &TabSnapshot,
+        own: &[LayoutNode],
+        multi: bool,
+        spare: &mut Vec<PaneView>,
+    ) -> bool {
         let imp = self.imp();
         let ids: Vec<PaneId> = own
             .iter()
@@ -164,10 +263,21 @@ impl TabContent {
         for (split, axis) in splits {
             if !imp.dividers.borrow().iter().any(|d| d.split() == split) {
                 let divider = Divider::new(self, split, axis, move |tab: &Self| {
-                    tab.imp().rects.borrow().as_ref()?.dividers.iter().find(|d| d.split == split).copied()
+                    tab.imp()
+                        .rects
+                        .borrow()
+                        .as_ref()?
+                        .dividers
+                        .iter()
+                        .find(|d| d.split == split)
+                        .copied()
                 });
                 imp.dividers.borrow_mut().push(divider);
             }
+        }
+        // The find panel stays above new dividers.
+        if let Some((_, panel)) = imp.find.borrow().as_ref() {
+            panel.insert_before(self, None::<&gtk::Widget>);
         }
 
         imp.focused.set(Some(tab.focused));

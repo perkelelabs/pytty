@@ -1,0 +1,9 @@
+# relaunches: 3
+# The restored window has its saved size and the same grid, 10 columns less than the pane,
+# with the saved contents.
+expect-windows 1
+windows
+check-size restored-size 1000x650 normal
+check-grid restored-grid 99x32
+check-text contents saved-42
+timestamps restored-column on

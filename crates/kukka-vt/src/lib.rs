@@ -54,7 +54,7 @@ pub use render::{
     CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
     RowPrompt, RowView, TriggerHighlight, VtCell, VtColor,
 };
-pub use search::{MatchPreview, SearchCase, SearchQuery, SearchStatus};
+pub use search::{MatchPreview, SearchCase, SearchCover, SearchQuery, SearchStatus};
 pub use status::{BlockedKind, ProgramState, ProgramStatusReport, SessionStatusReport};
 pub use text::{LineText, ScreenPoint};
 pub use triggers::ScreenLine;
@@ -64,10 +64,21 @@ use osc::{OscSniffer, Sniffed};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// An error of the engine. Opaque: only its text is part of this API.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct EngineError(libghostty_vt::Error);
+
+impl From<libghostty_vt::Error> for Error {
+    fn from(err: libghostty_vt::Error) -> Self {
+        Self::Engine(EngineError(err))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("terminal engine error: {0}")]
-    Engine(#[from] libghostty_vt::Error),
+    Engine(EngineError),
     /// The pasted text could run commands (a newline outside bracketed paste, or the
     /// bracketed-paste terminator). Confirm with the user, then paste with `allow_unsafe`.
     #[error("paste could run commands and needs confirmation")]
@@ -293,6 +304,8 @@ pub struct Vt {
     search: Option<search::SearchState>,
     /// The search status last handed out by `take_search_update`.
     search_reported: SearchStatus,
+    /// The find panel over the pane ([`Vt::set_search_cover`]).
+    search_cover: Option<SearchCover>,
     /// The engine's compression activity when a compression pass last finished.
     compressed_at: Option<CompressionActivity>,
     /// The generation and viewport top `content_counter` was counted for.
@@ -333,7 +346,8 @@ impl Vt {
     /// A terminal restored from a [`Vt::snapshot`]: screen and scrollback as they were,
     /// ready for a new program. The modes a program set are back to their defaults (it
     /// left the alternate screen, reports no mouse, takes plain keys) and the cursor starts
-    /// a fresh line. Snapshots from another engine version may not decode; start without
+    /// a fresh line. The restored rows have no [`Vt::row_times`]: the snapshot does not keep
+    /// them. Snapshots from another engine version may not decode; start without
     /// the contents then.
     pub fn restore(snapshot: &[u8]) -> Result<Self> {
         let term = libghostty_vt::snapshot::Decoder::new_buf(snapshot)?.decode()?;
@@ -346,6 +360,7 @@ impl Vt {
         if vt.term.cursor_x().unwrap_or(0) > 0 {
             vt.term.vt_write(b"\r\n");
         }
+        vt.line_times.start_at_cursor(&vt.term);
         Ok(vt)
     }
 
@@ -395,6 +410,7 @@ impl Vt {
             release: ReleaseEvent::new()?,
             search: None,
             search_reported: SearchStatus::default(),
+            search_cover: None,
             compressed_at: None,
             content_seen: (u64::MAX, 0),
             content_counter: 0,
@@ -462,7 +478,9 @@ impl Vt {
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX));
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
         self.line_times.record(&mut self.term, scrollback, y, now);
     }
 
@@ -1083,10 +1101,15 @@ impl Vt {
 
     /// Paste text, bracketed if the program enabled it, with unsafe control bytes removed.
     /// The encoded bytes are queued in [`Vt::take_replies`]. Text that could run commands
-    /// is refused with [`Error::UnsafePaste`] unless `allow_unsafe` is set.
+    /// is refused with [`Error::UnsafePaste`] unless `allow_unsafe` is set (see
+    /// [`Vt::paste_is_safe`]).
     pub fn paste(&mut self, text: &str, allow_unsafe: bool) -> Result<()> {
+        if !allow_unsafe && !self.paste_is_safe(text) {
+            return Err(Error::UnsafePaste);
+        }
         let mimes = [ClipboardMime::new("text/plain")];
-        let options = paste::Options::new().with_allow_unsafe(allow_unsafe);
+        // The check above is stricter than the engine's, which only knows newlines.
+        let options = paste::Options::new().with_allow_unsafe(true);
         match self
             .term
             .paste(options, &mimes, |_, out| out.write_all(text.as_bytes()))
@@ -1097,11 +1120,13 @@ impl Vt {
         }
     }
 
-    /// Whether [`Vt::paste`] takes `text` without `allow_unsafe`. Text is unsafe when a
-    /// newline in it could run a command (unless bracketed paste is on), or when it holds the
-    /// bracket terminator.
+    /// Whether [`Vt::paste`] takes `text` without `allow_unsafe`. Text is unsafe when it holds
+    /// the bracket terminator, or, without bracketed paste, any control character except
+    /// tab: a newline or CR runs the line, and Ctrl-A and Ctrl-K edit it first (a file name
+    /// `a^A^Kecho x^M` runs `echo x`). DEL counts as a control character.
     pub fn paste_is_safe(&self, text: &str) -> bool {
-        !text.contains("\x1b[201~") && (self.bracketed_paste() || !text.contains('\n'))
+        !text.contains("\x1b[201~")
+            && (self.bracketed_paste() || !text.chars().any(|c| c.is_ascii_control() && c != '\t'))
     }
 
     /// Start a selection gesture with the left button at `at`. `pos` is the pointer in
@@ -1346,7 +1371,7 @@ impl Vt {
     ) -> Result<()> {
         let at = |p: ScreenPoint| {
             text::point(&self.term, p.col.min(self.size.cols - 1), p.row)
-                .ok_or(Error::Engine(libghostty_vt::Error::InvalidValue))
+                .ok_or(Error::from(libghostty_vt::Error::InvalidValue))
         };
         let (start, end) = (at(start)?, at(end)?);
         let selection = Selection::new(self.term.grid_ref(start)?, self.term.grid_ref(end)?, block);
@@ -1437,12 +1462,35 @@ impl Vt {
         self.reveal_match(found)
     }
 
+    /// The find panel covers the top right corner of the pane (`None`: it is closed).
+    /// Selecting a match then scrolls it clear of the panel where the scrollback permits.
+    pub fn set_search_cover(&mut self, cover: Option<SearchCover>) {
+        self.search_cover = cover;
+    }
+
+    /// The selected match shows under the find panel ([`Vt::set_search_cover`]): the
+    /// scrollback did not permit to scroll it clear (a first screen, the alternate screen),
+    /// or the view moved since. The frontend makes the panel translucent meanwhile.
+    pub fn search_match_covered(&self) -> bool {
+        let Some(found) = self.search.as_ref().and_then(|s| s.selected_match()) else {
+            return false;
+        };
+        let top = self.scrollbar().offset;
+        let in_view = found.start.row >= top && found.end.row < top + u64::from(self.size.rows);
+        in_view && self.covered_cells().hides(found, top, self.size.cols)
+    }
+
+    fn covered_cells(&self) -> search::CoveredCells {
+        self.search_cover
+            .map(|cover| cover.cells(self.size))
+            .unwrap_or_default()
+    }
+
     fn reveal_match(&mut self, found: Option<search::MatchSpan>) -> SearchStatus {
         if let Some(found) = found {
             let top = self.scrollbar().offset;
-            let rows = u64::from(self.size.rows);
-            if found.start.row < top || found.end.row >= top + rows {
-                let target = found.start.row.saturating_sub(rows / 2);
+            let (rows, cols) = (self.size.rows, self.size.cols);
+            if let Some(target) = search::reveal_top(found, top, rows, cols, self.covered_cells()) {
                 self.term
                     .scroll_viewport(ScrollViewport::Row(usize::try_from(target).unwrap_or(0)));
             }

@@ -9,13 +9,14 @@
 mod a11y_model;
 mod chrome;
 mod dropdown;
+mod find_layout;
 mod geometry;
 mod import_model;
 mod keymap;
 mod labels;
 mod launch;
-mod palette_model;
 mod pane_bar;
+mod profile_menu;
 mod settings_model;
 mod tab_model;
 #[cfg(windows)]

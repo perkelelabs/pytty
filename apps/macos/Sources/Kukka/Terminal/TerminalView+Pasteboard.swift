@@ -5,17 +5,16 @@ import KukkaModel
 extension NSPasteboard {
     private static let fileURLsOnly: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
 
-    /// Shell-quoted paths of the files on this pasteboard, nil when there are none.
-    var quotedFilePaths: String? {
+    /// The file URLs on this pasteboard, nil when there are none.
+    var filePaths: [String]? {
         guard let urls = readObjects(forClasses: [NSURL.self], options: Self.fileURLsOnly) as? [URL],
               !urls.isEmpty else { return nil }
-        return ShellEscape.quotePaths(urls.map(\.path))
+        return urls.map(\.path)
     }
 
-    /// What pasting or dropping this pasteboard into a terminal inserts: files become
-    /// shell-quoted paths, anything else its plain text (URLs included).
+    /// What pasting this pasteboard into a terminal inserts: its plain text (URLs included).
     func terminalText() -> String? {
-        quotedFilePaths ?? string(forType: .string) ?? (readObjects(forClasses: [NSURL.self]) as? [URL])?
+        string(forType: .string) ?? (readObjects(forClasses: [NSURL.self]) as? [URL])?
             .map(\.absoluteString).joined(separator: " ")
     }
 }
@@ -31,12 +30,15 @@ extension TerminalView {
 
     /// Pastes untrusted text (clipboard, drop, Services), asking first when the core says
     /// it could run commands.
-    func paste(text: String) {
-        guard !text.isEmpty, core.paste(text, pane: pane) == KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
+    /// `dropped` asks even when the core would paste, saying why (dropped paths it flags).
+    func paste(text: String, dropped: Bool = false) {
+        guard !text.isEmpty,
+              dropped || core.paste(text, pane: pane) == KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
         let alert = NSAlert()
         let lines = text.split(whereSeparator: \.isNewline).count
         alert.messageText = lines > 1 ? "Paste \(lines) lines?" : "Paste text that runs a command?"
-        alert.informativeText = String(text.prefix(400))
+        alert.informativeText = core.textPreview(text)
+        if dropped { alert.informativeText = core.droppedPathsWarning + "\n\n" + alert.informativeText }
         alert.addButton(withTitle: "Paste")
         alert.addButton(withTitle: "Cancel")
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
@@ -44,6 +46,19 @@ extension TerminalView {
             self.core.pasteUnchecked(text, pane: self.pane)
         }
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
+    }
+
+    /// Pastes what `pb` holds: files as paths quoted by the core for the shell, anything else
+    /// its text. Returns whether there was something to paste.
+    func insert(_ pb: NSPasteboard, trailingSpace: Bool = false) -> Bool {
+        if let paths = pb.filePaths {
+            guard let dropped = core.droppedPaths(paths, pane: pane) else { return false }
+            paste(text: dropped.text + (trailingSpace ? " " : ""), dropped: dropped.confirm)
+            return true
+        }
+        guard let text = pb.terminalText(), !text.isEmpty else { return false }
+        paste(text: text)
+        return true
     }
 
     /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first.
@@ -80,9 +95,7 @@ extension TerminalView {
         let pb = sender.draggingPasteboard
         takeFocus()
         // Trailing space like Terminal.app so several drops form an argument list.
-        guard let text = pb.quotedFilePaths.map({ $0 + " " }) ?? pb.terminalText(), !text.isEmpty else { return false }
-        paste(text: text)
-        return true
+        return insert(pb, trailingSpace: true)
     }
 
     // MARK: Services (as a requestor: e.g. "Search with Google" on the selection)

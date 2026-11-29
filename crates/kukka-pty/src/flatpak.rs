@@ -30,7 +30,9 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags,
 };
 
-use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyReader, PtySize, PtyWriter, unix};
+use crate::{
+    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyReader, PtySize, PtyWriter, unix,
+};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
@@ -58,7 +60,9 @@ fn agent() -> Option<Arc<Client>> {
             match Client::start() {
                 Ok(client) => Some(client),
                 Err(err) => {
-                    eprintln!("kukka: host agent unavailable ({err}); terminals run inside the sandbox");
+                    eprintln!(
+                        "kukka: host agent unavailable ({err}); terminals run inside the sandbox"
+                    );
                     None
                 }
             }
@@ -78,6 +82,10 @@ pub(crate) fn default_shell_program() -> Option<OsString> {
     agent().and_then(|client| client.default_shell().ok())
 }
 
+pub(crate) fn find_program(command: &Command) -> Option<Result<PathBuf, ProgramError>> {
+    agent().map(|client| client.find_program(command))
+}
+
 /// A PTY master: native, or a host PTY whose descriptor the agent passed over.
 pub(crate) enum AnyMaster {
     Native(unix::Master),
@@ -94,7 +102,10 @@ impl AnyMaster {
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         match self {
             Self::Native(master) => master.resize(size),
-            Self::Host(master) => Ok(rustix::termios::tcsetwinsize(&master.fd, unix::winsize(size))?),
+            Self::Host(master) => Ok(rustix::termios::tcsetwinsize(
+                &master.fd,
+                unix::winsize(size),
+            )?),
         }
     }
 
@@ -142,7 +153,11 @@ impl AnyChild {
     pub(crate) fn exit_status(&self) -> Option<ExitStatus> {
         match self {
             Self::Native(child) => child.exit_status(),
-            Self::Host(child) => child.status.get().copied().or_else(|| child.client.exited(child.id)),
+            Self::Host(child) => child
+                .status
+                .get()
+                .copied()
+                .or_else(|| child.client.exited(child.id)),
         }
     }
 
@@ -183,11 +198,29 @@ struct SpawnSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Request {
     /// `id` names the child from then on.
-    Spawn { id: u64, spec: SpawnSpec },
-    Foreground { req: u64, id: u64 },
-    ProcessCwd { req: u64, pid: u32 },
-    DefaultShell { req: u64 },
-    Hangup { id: u64 },
+    Spawn {
+        id: u64,
+        spec: SpawnSpec,
+    },
+    Foreground {
+        req: u64,
+        id: u64,
+    },
+    ProcessCwd {
+        req: u64,
+        pid: u32,
+    },
+    DefaultShell {
+        req: u64,
+    },
+    Hangup {
+        id: u64,
+    },
+    /// Where the host finds the program of `spec` (`size` is not used).
+    FindProgram {
+        req: u64,
+        spec: SpawnSpec,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,12 +228,36 @@ enum Reply {
     /// The agent is up (first message).
     Ready,
     /// The PTY master descriptor travels with this message.
-    Spawned { id: u64, pid: u32 },
-    Failed { req: u64, message: String },
-    Foreground { req: u64, process: Option<(u32, String)> },
-    ProcessCwd { req: u64, path: Option<Vec<u8>> },
-    DefaultShell { req: u64, program: Vec<u8> },
-    Exited { id: u64, code: Option<i32>, signal: Option<i32> },
+    Spawned {
+        id: u64,
+        pid: u32,
+    },
+    Failed {
+        req: u64,
+        message: String,
+    },
+    Foreground {
+        req: u64,
+        process: Option<(u32, String)>,
+    },
+    ProcessCwd {
+        req: u64,
+        path: Option<Vec<u8>>,
+    },
+    DefaultShell {
+        req: u64,
+        program: Vec<u8>,
+    },
+    Exited {
+        id: u64,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// The path of the program, or why it cannot start.
+    Program {
+        req: u64,
+        found: Result<Vec<u8>, ProgramError>,
+    },
 }
 
 #[derive(Default)]
@@ -240,6 +297,35 @@ impl Encoder {
             None => self.u8(0),
         }
     }
+    fn spec(&mut self, spec: &SpawnSpec) -> &mut Self {
+        self.opt_bytes(spec.program.as_deref())
+            .u32(spec.args.len() as u32);
+        for arg in &spec.args {
+            self.bytes(arg);
+        }
+        self.opt_bytes(spec.cwd.as_deref())
+            .u32(spec.env.len() as u32);
+        for (key, value) in &spec.env {
+            self.bytes(key).opt_bytes(value.as_deref());
+        }
+        for v in spec.size {
+            self.u16(v);
+        }
+        self
+    }
+    /// A found program (0 and its path), or the error's tag and text.
+    fn found(&mut self, found: &Result<Vec<u8>, ProgramError>) -> &mut Self {
+        match found {
+            Ok(path) => self.u8(0).bytes(path),
+            Err(ProgramError::Empty) => self.u8(1),
+            Err(ProgramError::Relative) => self.u8(2),
+            Err(ProgramError::NotFound) => self.u8(3),
+            Err(ProgramError::NotInPath(path)) => self.u8(4).bytes(path.as_bytes()),
+            Err(ProgramError::Directory) => self.u8(5),
+            Err(ProgramError::NotExecutable) => self.u8(6),
+            Err(ProgramError::Unchecked(reason)) => self.u8(7).bytes(reason.as_bytes()),
+        }
+    }
     /// The frame: length prefix and payload.
     fn frame(&self) -> Vec<u8> {
         let mut out = (self.0.len() as u32).to_le_bytes().to_vec();
@@ -263,13 +349,19 @@ impl Decoder<'_> {
         Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> io::Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2 bytes")))
+        Ok(u16::from_le_bytes(
+            self.take(2)?.try_into().expect("2 bytes"),
+        ))
     }
     fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
     }
     fn u64(&mut self) -> io::Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
     }
     fn opt_i32(&mut self) -> io::Result<Option<i32>> {
         Ok(match self.u8()? {
@@ -290,10 +382,44 @@ impl Decoder<'_> {
     fn string(&mut self) -> io::Result<String> {
         String::from_utf8(self.bytes()?).map_err(|_| invalid("invalid UTF-8"))
     }
+    fn spec(&mut self) -> io::Result<SpawnSpec> {
+        let program = self.opt_bytes()?;
+        let args = (0..self.u32()?)
+            .map(|_| self.bytes())
+            .collect::<io::Result<_>>()?;
+        let cwd = self.opt_bytes()?;
+        let env = (0..self.u32()?)
+            .map(|_| Ok((self.bytes()?, self.opt_bytes()?)))
+            .collect::<io::Result<_>>()?;
+        let size = [self.u16()?, self.u16()?, self.u16()?, self.u16()?];
+        Ok(SpawnSpec {
+            program,
+            args,
+            cwd,
+            env,
+            size,
+        })
+    }
+    fn found(&mut self) -> io::Result<Result<Vec<u8>, ProgramError>> {
+        Ok(match self.u8()? {
+            0 => Ok(self.bytes()?),
+            1 => Err(ProgramError::Empty),
+            2 => Err(ProgramError::Relative),
+            3 => Err(ProgramError::NotFound),
+            4 => Err(ProgramError::NotInPath(self.string()?)),
+            5 => Err(ProgramError::Directory),
+            6 => Err(ProgramError::NotExecutable),
+            7 => Err(ProgramError::Unchecked(self.string()?)),
+            tag => return Err(invalid(&format!("unknown program result {tag}"))),
+        })
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("kukka host agent: {message}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("kukka host agent: {message}"),
+    )
 }
 
 impl Request {
@@ -301,17 +427,7 @@ impl Request {
         let mut e = Encoder::default();
         match self {
             Request::Spawn { id, spec } => {
-                e.u8(1).u64(*id).opt_bytes(spec.program.as_deref()).u32(spec.args.len() as u32);
-                for arg in &spec.args {
-                    e.bytes(arg);
-                }
-                e.opt_bytes(spec.cwd.as_deref()).u32(spec.env.len() as u32);
-                for (key, value) in &spec.env {
-                    e.bytes(key).opt_bytes(value.as_deref());
-                }
-                for v in spec.size {
-                    e.u16(v);
-                }
+                e.u8(1).u64(*id).spec(spec);
             }
             Request::Foreground { req, id } => {
                 e.u8(2).u64(*req).u64(*id);
@@ -325,6 +441,9 @@ impl Request {
             Request::Hangup { id } => {
                 e.u8(5).u64(*id);
             }
+            Request::FindProgram { req, spec } => {
+                e.u8(6).u64(*req).spec(spec);
+            }
         }
         e.frame()
     }
@@ -332,19 +451,24 @@ impl Request {
     fn decode(payload: &[u8]) -> io::Result<Self> {
         let mut d = Decoder(payload);
         Ok(match d.u8()? {
-            1 => {
-                let id = d.u64()?;
-                let program = d.opt_bytes()?;
-                let args = (0..d.u32()?).map(|_| d.bytes()).collect::<io::Result<_>>()?;
-                let cwd = d.opt_bytes()?;
-                let env = (0..d.u32()?).map(|_| Ok((d.bytes()?, d.opt_bytes()?))).collect::<io::Result<_>>()?;
-                let size = [d.u16()?, d.u16()?, d.u16()?, d.u16()?];
-                Request::Spawn { id, spec: SpawnSpec { program, args, cwd, env, size } }
-            }
-            2 => Request::Foreground { req: d.u64()?, id: d.u64()? },
-            3 => Request::ProcessCwd { req: d.u64()?, pid: d.u32()? },
+            1 => Request::Spawn {
+                id: d.u64()?,
+                spec: d.spec()?,
+            },
+            2 => Request::Foreground {
+                req: d.u64()?,
+                id: d.u64()?,
+            },
+            3 => Request::ProcessCwd {
+                req: d.u64()?,
+                pid: d.u32()?,
+            },
             4 => Request::DefaultShell { req: d.u64()? },
             5 => Request::Hangup { id: d.u64()? },
+            6 => Request::FindProgram {
+                req: d.u64()?,
+                spec: d.spec()?,
+            },
             tag => return Err(invalid(&format!("unknown request {tag}"))),
         })
     }
@@ -379,6 +503,9 @@ impl Reply {
             Reply::Exited { id, code, signal } => {
                 e.u8(7).u64(*id).opt_i32(*code).opt_i32(*signal);
             }
+            Reply::Program { req, found } => {
+                e.u8(8).u64(*req).found(found);
+            }
         }
         e.frame()
     }
@@ -387,8 +514,14 @@ impl Reply {
         let mut d = Decoder(payload);
         Ok(match d.u8()? {
             1 => Reply::Ready,
-            2 => Reply::Spawned { id: d.u64()?, pid: d.u32()? },
-            3 => Reply::Failed { req: d.u64()?, message: d.string()? },
+            2 => Reply::Spawned {
+                id: d.u64()?,
+                pid: d.u32()?,
+            },
+            3 => Reply::Failed {
+                req: d.u64()?,
+                message: d.string()?,
+            },
             4 => {
                 let req = d.u64()?;
                 let process = match d.u8()? {
@@ -397,9 +530,23 @@ impl Reply {
                 };
                 Reply::Foreground { req, process }
             }
-            5 => Reply::ProcessCwd { req: d.u64()?, path: d.opt_bytes()? },
-            6 => Reply::DefaultShell { req: d.u64()?, program: d.bytes()? },
-            7 => Reply::Exited { id: d.u64()?, code: d.opt_i32()?, signal: d.opt_i32()? },
+            5 => Reply::ProcessCwd {
+                req: d.u64()?,
+                path: d.opt_bytes()?,
+            },
+            6 => Reply::DefaultShell {
+                req: d.u64()?,
+                program: d.bytes()?,
+            },
+            7 => Reply::Exited {
+                id: d.u64()?,
+                code: d.opt_i32()?,
+                signal: d.opt_i32()?,
+            },
+            8 => Reply::Program {
+                req: d.u64()?,
+                found: d.found()?,
+            },
             tag => return Err(invalid(&format!("unknown reply {tag}"))),
         })
     }
@@ -412,7 +559,8 @@ impl Reply {
             | Reply::Failed { req, .. }
             | Reply::Foreground { req, .. }
             | Reply::ProcessCwd { req, .. }
-            | Reply::DefaultShell { req, .. } => Some(*req),
+            | Reply::DefaultShell { req, .. }
+            | Reply::Program { req, .. } => Some(*req),
         }
     }
 }
@@ -428,7 +576,12 @@ fn send_frame(socket: &UnixStream, frame: &[u8], fd: Option<BorrowedFd<'_>>) -> 
         fds = [fd];
         ancillary.push(SendAncillaryMessage::ScmRights(&fds));
     }
-    let mut sent = rustix::net::sendmsg(socket, &[IoSlice::new(frame)], &mut ancillary, SendFlags::NOSIGNAL)?;
+    let mut sent = rustix::net::sendmsg(
+        socket,
+        &[IoSlice::new(frame)],
+        &mut ancillary,
+        SendFlags::NOSIGNAL,
+    )?;
     // The descriptor went with the first chunk; send whatever is left plainly.
     while sent < frame.len() {
         sent += rustix::net::send(socket, &frame[sent..], SendFlags::NOSIGNAL)?;
@@ -445,14 +598,19 @@ struct Receiver {
 
 impl Receiver {
     fn new(socket: UnixStream) -> Self {
-        Self { socket, buffer: Vec::new(), fds: Default::default() }
+        Self {
+            socket,
+            buffer: Vec::new(),
+            fds: Default::default(),
+        }
     }
 
     /// The next frame's payload; `None` at end of stream.
     fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
         loop {
             if self.buffer.len() >= 4 {
-                let len = u32::from_le_bytes(self.buffer[..4].try_into().expect("4 bytes")) as usize;
+                let len =
+                    u32::from_le_bytes(self.buffer[..4].try_into().expect("4 bytes")) as usize;
                 if len > MAX_FRAME {
                     return Err(invalid("frame too large"));
                 }
@@ -505,7 +663,9 @@ struct State {
 
 impl Client {
     fn start() -> io::Result<Arc<Client>> {
-        let agent = std::env::var_os("KUKKA_HOST_AGENT").map(PathBuf::from).map_or_else(agent_path, Ok)?;
+        let agent = std::env::var_os("KUKKA_HOST_AGENT")
+            .map(PathBuf::from)
+            .map_or_else(agent_path, Ok)?;
         let (ours, theirs) = UnixStream::pair()?;
         let fd = theirs.as_raw_fd();
         let mut command = std::process::Command::new("flatpak-spawn");
@@ -534,7 +694,10 @@ impl Client {
 
     /// Talks to an agent on `socket`: reads its replies on a thread and waits for its hello
     /// (no hello within `AGENT_TIMEOUT` means it did not start).
-    fn connect(socket: UnixStream, process: Option<std::process::Child>) -> io::Result<Arc<Client>> {
+    fn connect(
+        socket: UnixStream,
+        process: Option<std::process::Child>,
+    ) -> io::Result<Arc<Client>> {
         let client = Arc::new(Client {
             writer: Mutex::new(socket.try_clone()?),
             state: Mutex::default(),
@@ -543,34 +706,40 @@ impl Client {
             _agent: process.map(Mutex::new),
         });
         let reader = Arc::downgrade(&client);
-        std::thread::Builder::new().name("kukka-host-agent".into()).spawn(move || {
-            let mut receiver = Receiver::new(socket);
-            while let Ok(Some(payload)) = receiver.next() {
-                let Some(client) = reader.upgrade() else { return };
-                let Ok(reply) = Reply::decode(&payload) else { continue };
-                let mut state = client.state.lock();
-                match reply {
-                    Reply::Ready => state.ready = true,
-                    Reply::Exited { id, code, signal } => {
-                        state.exits.insert(id, ExitStatus { code, signal });
-                    }
-                    Reply::Spawned { id, .. } => {
-                        let fd = receiver.fds.pop_front();
-                        state.replies.insert(id, (reply, fd));
-                    }
-                    other => {
-                        if let Some(req) = other.req() {
-                            state.replies.insert(req, (other, None));
+        std::thread::Builder::new()
+            .name("kukka-host-agent".into())
+            .spawn(move || {
+                let mut receiver = Receiver::new(socket);
+                while let Ok(Some(payload)) = receiver.next() {
+                    let Some(client) = reader.upgrade() else {
+                        return;
+                    };
+                    let Ok(reply) = Reply::decode(&payload) else {
+                        continue;
+                    };
+                    let mut state = client.state.lock();
+                    match reply {
+                        Reply::Ready => state.ready = true,
+                        Reply::Exited { id, code, signal } => {
+                            state.exits.insert(id, ExitStatus { code, signal });
+                        }
+                        Reply::Spawned { id, .. } => {
+                            let fd = receiver.fds.pop_front();
+                            state.replies.insert(id, (reply, fd));
+                        }
+                        other => {
+                            if let Some(req) = other.req() {
+                                state.replies.insert(req, (other, None));
+                            }
                         }
                     }
+                    client.changed.notify_all();
                 }
-                client.changed.notify_all();
-            }
-            if let Some(client) = reader.upgrade() {
-                client.state.lock().closed = true;
-                client.changed.notify_all();
-            }
-        })?;
+                if let Some(client) = reader.upgrade() {
+                    client.state.lock().closed = true;
+                    client.changed.notify_all();
+                }
+            })?;
 
         let mut state = client.state.lock();
         let deadline = std::time::Instant::now() + AGENT_TIMEOUT;
@@ -604,25 +773,17 @@ impl Client {
                 return Ok(reply);
             }
             if state.closed {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "kukka host agent exited"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "kukka host agent exited",
+                ));
             }
             self.changed.wait(&mut state);
         }
     }
 
     fn spawn(self: &Arc<Self>, command: &Command, size: PtySize) -> io::Result<Pty> {
-        let spec = SpawnSpec {
-            program: command.program.as_ref().map(|p| p.as_bytes().to_vec()),
-            args: command.args.iter().map(|a| a.as_bytes().to_vec()).collect(),
-            // The host checks the directory: sandbox paths are not the host's.
-            cwd: command.cwd.as_ref().map(|c| c.as_os_str().as_bytes().to_vec()),
-            env: command
-                .env
-                .iter()
-                .map(|(k, v)| (k.as_bytes().to_vec(), v.as_ref().map(|v| v.as_bytes().to_vec())))
-                .collect(),
-            size: [size.cols, size.rows, size.cell_width, size.cell_height],
-        };
+        let spec = spawn_spec(command, size);
         let (reply, fd) = self.call(|id| Request::Spawn { id, spec })?;
         match (reply, fd) {
             (Reply::Spawned { id, pid }, Some(fd)) => {
@@ -631,8 +792,17 @@ impl Client {
                 Ok(Pty {
                     reader: PtyReader(file.try_clone()?),
                     writer: PtyWriter(file.try_clone()?),
-                    master: crate::PtyMaster(AnyMaster::Host(HostMaster { fd: file.into(), id, client: self.clone() })),
-                    child: crate::Child(AnyChild::Host(HostChild { id, pid, client: self.clone(), status: OnceLock::new() })),
+                    master: crate::PtyMaster(AnyMaster::Host(HostMaster {
+                        fd: file.into(),
+                        id,
+                        client: self.clone(),
+                    })),
+                    child: crate::Child(AnyChild::Host(HostChild {
+                        id,
+                        pid,
+                        client: self.clone(),
+                        status: OnceLock::new(),
+                    })),
                 })
             }
             (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
@@ -642,14 +812,25 @@ impl Client {
 
     fn foreground(&self, id: u64) -> Option<ProcessInfo> {
         match self.call(|req| Request::Foreground { req, id }).ok()? {
-            (Reply::Foreground { process: Some((pid, name)), .. }, _) => Some(ProcessInfo { pid, name }),
+            (
+                Reply::Foreground {
+                    process: Some((pid, name)),
+                    ..
+                },
+                _,
+            ) => Some(ProcessInfo { pid, name }),
             _ => None,
         }
     }
 
     fn process_cwd(&self, pid: u32) -> Option<PathBuf> {
         match self.call(|req| Request::ProcessCwd { req, pid }).ok()? {
-            (Reply::ProcessCwd { path: Some(path), .. }, _) => Some(PathBuf::from(OsString::from_vec(path))),
+            (
+                Reply::ProcessCwd {
+                    path: Some(path), ..
+                },
+                _,
+            ) => Some(PathBuf::from(OsString::from_vec(path))),
             _ => None,
         }
     }
@@ -658,6 +839,19 @@ impl Client {
         match self.call(|req| Request::DefaultShell { req })? {
             (Reply::DefaultShell { program, .. }, _) => Ok(OsString::from_vec(program)),
             _ => Err(invalid("unexpected reply to default shell")),
+        }
+    }
+
+    fn find_program(&self, command: &Command) -> Result<PathBuf, ProgramError> {
+        let spec = spawn_spec(command, PtySize::default());
+        match self.call(|req| Request::FindProgram { req, spec }) {
+            Ok((Reply::Program { found, .. }, _)) => {
+                found.map(|path| PathBuf::from(OsString::from_vec(path)))
+            }
+            Ok(_) => Err(ProgramError::Unchecked(
+                "unexpected reply of the kukka host agent".into(),
+            )),
+            Err(err) => Err(ProgramError::Unchecked(err.to_string())),
         }
     }
 
@@ -672,10 +866,37 @@ impl Client {
                 return Ok(*status);
             }
             if state.closed {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "kukka host agent exited"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "kukka host agent exited",
+                ));
             }
             self.changed.wait(&mut state);
         }
+    }
+}
+
+/// `command` as plain data for the host.
+fn spawn_spec(command: &Command, size: PtySize) -> SpawnSpec {
+    SpawnSpec {
+        program: command.program.as_ref().map(|p| p.as_bytes().to_vec()),
+        args: command.args.iter().map(|a| a.as_bytes().to_vec()).collect(),
+        // The host checks the directory: sandbox paths are not the host's.
+        cwd: command
+            .cwd
+            .as_ref()
+            .map(|c| c.as_os_str().as_bytes().to_vec()),
+        env: command
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_bytes().to_vec(),
+                    v.as_ref().map(|v| v.as_bytes().to_vec()),
+                )
+            })
+            .collect(),
+        size: [size.cols, size.rows, size.cell_width, size.cell_height],
     }
 }
 
@@ -696,8 +917,9 @@ fn agent_path() -> io::Result<PathBuf> {
 // ---- agent (on the host) -----------------------------------------------------------------
 
 /// Serves one sandboxed kukka over `socket` until it goes away; then hangs up every
-/// terminal it started. Run by `kukka-host-agent --socket-fd N`.
-pub fn serve(socket: UnixStream) -> io::Result<()> {
+/// terminal it started. Run by `kukka-host-agent --socket-fd N`. With a `launcher` (the
+/// agent binary), each program starts through `--scope-exec` (see [`crate::scope`]).
+pub fn serve(socket: UnixStream, launcher: Option<&Path>) -> io::Result<()> {
     struct Entry {
         pty_master: crate::PtyMaster,
         child: Arc<crate::Child>,
@@ -716,20 +938,48 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
             Err(_) => continue,
         };
         match request {
-            Request::Spawn { id, spec } => match spawn_on_host(&spec) {
+            Request::Spawn { id, spec } => match spawn_on_host(&spec, launcher) {
                 Ok(pty) => {
                     let pid = pty.child.pid();
-                    reply(&writer, &Reply::Spawned { id, pid }, Some(pty.reader.0.as_fd()))?;
+                    reply(
+                        &writer,
+                        &Reply::Spawned { id, pid },
+                        Some(pty.reader.0.as_fd()),
+                    )?;
                     let child = Arc::new(pty.child);
-                    children.lock().insert(id, Entry { pty_master: pty.master, child: child.clone() });
+                    children.lock().insert(
+                        id,
+                        Entry {
+                            pty_master: pty.master,
+                            child: child.clone(),
+                        },
+                    );
                     let (writer, children) = (writer.clone(), children.clone());
                     std::thread::spawn(move || {
-                        let status = child.wait().unwrap_or(ExitStatus { code: None, signal: None });
+                        let status = child.wait().unwrap_or(ExitStatus {
+                            code: None,
+                            signal: None,
+                        });
                         children.lock().remove(&id);
-                        let _ = reply(&writer, &Reply::Exited { id, code: status.code, signal: status.signal }, None);
+                        let _ = reply(
+                            &writer,
+                            &Reply::Exited {
+                                id,
+                                code: status.code,
+                                signal: status.signal,
+                            },
+                            None,
+                        );
                     });
                 }
-                Err(err) => reply(&writer, &Reply::Failed { req: id, message: err.to_string() }, None)?,
+                Err(err) => reply(
+                    &writer,
+                    &Reply::Failed {
+                        req: id,
+                        message: err.to_string(),
+                    },
+                    None,
+                )?,
             },
             Request::Foreground { req, id } => {
                 let process = children
@@ -752,6 +1002,11 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
                     let _ = entry.child.hangup();
                 }
             }
+            Request::FindProgram { req, spec } => {
+                let found = unix::find_program(&host_command(&spec))
+                    .map(|path| path.into_os_string().into_vec());
+                reply(&writer, &Reply::Program { req, found }, None)?;
+            }
         }
     }
     for entry in children.lock().values() {
@@ -760,30 +1015,56 @@ pub fn serve(socket: UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn_on_host(spec: &SpawnSpec) -> io::Result<Pty> {
+fn spawn_on_host(spec: &SpawnSpec, launcher: Option<&Path>) -> io::Result<Pty> {
+    let [cols, rows, cell_width, cell_height] = spec.size;
+    unix::spawn_via(
+        &host_command(spec),
+        PtySize {
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+        },
+        launcher,
+    )
+}
+
+/// The command that `spec` describes, as the host runs it.
+fn host_command(spec: &SpawnSpec) -> Command {
     let os = |b: &Vec<u8>| OsString::from_vec(b.clone());
     let mut command = Command {
         program: spec.program.as_ref().map(os),
         args: spec.args.iter().map(os).collect(),
         cwd: spec.cwd.as_ref().map(|c| PathBuf::from(os(c))),
-        env: spec.env.iter().map(|(k, v)| (os(k), v.as_ref().map(os))).collect(),
+        env: spec
+            .env
+            .iter()
+            .map(|(k, v)| (os(k), v.as_ref().map(os)))
+            .collect(),
     };
     // A login shell on the host should not inherit the agent's own socket variable.
     command.env.retain(|(key, _)| key != "KUKKA_HOST_AGENT");
-    let [cols, rows, cell_width, cell_height] = spec.size;
-    unix::spawn(&command, PtySize { cols, rows, cell_width, cell_height })
+    command
 }
 
 /// Reads the socket descriptor number from `--socket-fd=N` (or `--socket-fd N`).
 pub fn socket_from_args(args: impl IntoIterator<Item = OsString>) -> io::Result<UnixStream> {
-    let args: Vec<String> = args.into_iter().filter_map(|a| a.into_string().ok()).collect();
+    let args: Vec<String> = args
+        .into_iter()
+        .filter_map(|a| a.into_string().ok())
+        .collect();
     let value = args
         .iter()
         .position(|a| a == "--socket-fd")
         .and_then(|i| args.get(i + 1).cloned())
-        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--socket-fd=").map(str::to_owned)))
+        .or_else(|| {
+            args.iter()
+                .find_map(|a| a.strip_prefix("--socket-fd=").map(str::to_owned))
+        })
         .ok_or_else(|| io::Error::other("usage: kukka-host-agent --socket-fd=N"))?;
-    let fd: i32 = value.parse().map_err(|_| io::Error::other("--socket-fd takes a number"))?;
+    let fd: i32 = value
+        .parse()
+        .map_err(|_| io::Error::other("--socket-fd takes a number"))?;
     // SAFETY: the descriptor was handed to this process for exactly this purpose.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
 }
@@ -802,11 +1083,29 @@ mod tests {
                 program: Some(b"/bin/bash".to_vec()),
                 args: vec![b"-l".to_vec()],
                 cwd: None,
-                env: vec![(b"TERM".to_vec(), Some(b"xterm-256color".to_vec())), (b"LINES".to_vec(), None)],
+                env: vec![
+                    (b"TERM".to_vec(), Some(b"xterm-256color".to_vec())),
+                    (b"LINES".to_vec(), None),
+                ],
                 size: [80, 24, 9, 18],
             },
         };
-        for request in [spawn, Request::Foreground { req: 1, id: 7 }, Request::ProcessCwd { req: 2, pid: 42 }, Request::DefaultShell { req: 3 }, Request::Hangup { id: 7 }] {
+        let find = Request::FindProgram {
+            req: 4,
+            spec: SpawnSpec {
+                program: Some(b"zsh".to_vec()),
+                env: vec![(b"PATH".to_vec(), Some(b"/usr/bin".to_vec()))],
+                ..SpawnSpec::default()
+            },
+        };
+        for request in [
+            spawn,
+            Request::Foreground { req: 1, id: 7 },
+            Request::ProcessCwd { req: 2, pid: 42 },
+            Request::DefaultShell { req: 3 },
+            Request::Hangup { id: 7 },
+            find,
+        ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
         }
@@ -817,14 +1116,51 @@ mod tests {
         for reply in [
             Reply::Ready,
             Reply::Spawned { id: 7, pid: 1234 },
-            Reply::Failed { req: 7, message: "no such shell".into() },
-            Reply::Foreground { req: 1, process: Some((99, "vim".into())) },
-            Reply::Foreground { req: 1, process: None },
-            Reply::ProcessCwd { req: 2, path: Some(b"/home/u".to_vec()) },
-            Reply::DefaultShell { req: 3, program: b"/usr/bin/zsh".to_vec() },
-            Reply::Exited { id: 7, code: Some(0), signal: None },
-            Reply::Exited { id: 8, code: None, signal: Some(1) },
-        ] {
+            Reply::Failed {
+                req: 7,
+                message: "no such shell".into(),
+            },
+            Reply::Foreground {
+                req: 1,
+                process: Some((99, "vim".into())),
+            },
+            Reply::Foreground {
+                req: 1,
+                process: None,
+            },
+            Reply::ProcessCwd {
+                req: 2,
+                path: Some(b"/home/u".to_vec()),
+            },
+            Reply::DefaultShell {
+                req: 3,
+                program: b"/usr/bin/zsh".to_vec(),
+            },
+            Reply::Exited {
+                id: 7,
+                code: Some(0),
+                signal: None,
+            },
+            Reply::Exited {
+                id: 8,
+                code: None,
+                signal: Some(1),
+            },
+        ]
+        .into_iter()
+        .chain(
+            [
+                Ok(b"/usr/bin/zsh".to_vec()),
+                Err(ProgramError::Empty),
+                Err(ProgramError::Relative),
+                Err(ProgramError::NotFound),
+                Err(ProgramError::NotInPath("/usr/bin:/bin".into())),
+                Err(ProgramError::Directory),
+                Err(ProgramError::NotExecutable),
+                Err(ProgramError::Unchecked("agent gone".into())),
+            ]
+            .map(|found| Reply::Program { req: 9, found }),
+        ) {
             let frame = reply.encode();
             assert_eq!(Reply::decode(&frame[4..]).unwrap(), reply);
         }
@@ -835,7 +1171,7 @@ mod tests {
     #[test]
     fn agent_round_trip() {
         let (client_side, agent_side) = UnixStream::pair().unwrap();
-        std::thread::spawn(move || serve(agent_side));
+        std::thread::spawn(move || serve(agent_side, None));
         let client = Client::connect(client_side, None).unwrap();
         let command = Command::new("/bin/sh").args(["-c", "echo from-the-host"]);
         let mut pty = client.spawn(&command, PtySize::new(80, 24)).unwrap();
@@ -850,5 +1186,26 @@ mod tests {
         assert!(String::from_utf8_lossy(&output).contains("from-the-host"));
         assert_eq!(pty.child.wait().unwrap().code, Some(0));
         assert!(!client.default_shell().unwrap().is_empty());
+
+        // The agent finds programs as it would start them.
+        let find = |command: Command| client.find_program(&command);
+        assert_eq!(find(Command::new("/bin/sh")), Ok(PathBuf::from("/bin/sh")));
+        assert_eq!(
+            find(Command::new("sh").env("PATH", "/no/such/dir:/bin")),
+            Ok(PathBuf::from("/bin/sh"))
+        );
+        assert_eq!(
+            find(Command::new("sh").env("PATH", "/no/such/dir")),
+            Err(ProgramError::NotInPath("/no/such/dir".into()))
+        );
+        assert_eq!(
+            find(Command::new("/no/such/program")),
+            Err(ProgramError::NotFound)
+        );
+        let missing = client.spawn(&Command::new("/no/such/program"), PtySize::new(80, 24));
+        assert_eq!(
+            missing.err().map(|err| err.to_string()).as_deref(),
+            Some("does not exist")
+        );
     }
 }

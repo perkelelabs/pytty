@@ -135,9 +135,3 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     #expect(b.minX == 25)
     #expect(b.width == 75)
 }
-
-@Test func shellQuoting() {
-    #expect(ShellEscape.quote("/tmp/a b/it's") == "/tmp/a\\ b/it\\'s")
-    #expect(ShellEscape.quote("plain/path-1.txt") == "plain/path-1.txt")
-    #expect(ShellEscape.quotePaths(["a", "b c"]) == "a b\\ c")
-}

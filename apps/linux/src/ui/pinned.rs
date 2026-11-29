@@ -42,10 +42,20 @@ mod imp {
 
     impl WidgetImpl for PinnedSplit {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let (mut min, mut nat, ..) = self.child.borrow().as_ref().map_or((0, 0, -1, -1), |c| c.measure(orientation, for_size));
-            if let (Some(pane), Some((_, axis))) = (self.group.get(), self.divider.borrow().as_ref()) {
+            let (mut min, mut nat, ..) = self
+                .child
+                .borrow()
+                .as_ref()
+                .map_or((0, 0, -1, -1), |c| c.measure(orientation, for_size));
+            if let (Some(pane), Some((_, axis))) =
+                (self.group.get(), self.divider.borrow().as_ref())
+            {
                 let (pane_min, ..) = pane.measure(orientation, for_size);
-                let along = matches!((axis, orientation), (Axis::Horizontal, gtk::Orientation::Horizontal) | (Axis::Vertical, gtk::Orientation::Vertical));
+                let along = matches!(
+                    (axis, orientation),
+                    (Axis::Horizontal, gtk::Orientation::Horizontal)
+                        | (Axis::Vertical, gtk::Orientation::Vertical)
+                );
                 if along {
                     min += pane_min + GAP as i32;
                     nat += pane_min + GAP as i32;
@@ -59,7 +69,10 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let area = Rect::new(0.0, 0.0, width as f32, height as f32);
-            let rects = self.window.get().and_then(|window| with_ws(|ws| ws.pinned_rects(window, area, GAP)));
+            let rects = self
+                .window
+                .get()
+                .and_then(|window| with_ws(|ws| ws.pinned_rects(window, area, GAP)));
             if let Some(child) = self.child.borrow().as_ref() {
                 child.size_allocate(&allocation(rects.map_or(area, |r| r.tabs), 0.0), -1);
             }
@@ -108,7 +121,12 @@ impl PinnedSplit {
                 old.detach();
             }
             let divider = pinned.map(|(split, axis)| {
-                (Divider::new(self, split, axis, |dock: &Self| dock.imp().rects.get().map(|r| r.divider)), axis)
+                (
+                    Divider::new(self, split, axis, |dock: &Self| {
+                        dock.imp().rects.get().map(|r| r.divider)
+                    }),
+                    axis,
+                )
             });
             imp.divider.replace(divider);
         }

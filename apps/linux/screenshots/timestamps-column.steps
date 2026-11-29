@@ -1,0 +1,56 @@
+# The timestamp column (terminal.timestamps = true at start): the grid gives it 10 columns,
+# so a line as wide as the grid keeps its last character and a burst of output shows one
+# time, with repeat marks under it (none when the Timestamp repeat mark switch is off).
+# Show Timestamps gives the columns back and takes them again, a new window gets the size
+# of the pane, a split has a column of its own, and a full-screen program on the alternate
+# screen (tmux) gets the whole width. No shell integration. Checks print
+# "timestamps-column-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear; echo start-$((6*7))\n
+expect start-42
+timestamps start on
+# A line exactly as wide as the grid, "42END" in its last five columns.
+type c=$(stty size | cut -d' ' -f2); printf '%*s' $((c-5)) '' | tr ' ' =; echo "$((6*7))END"\n
+check-text full-line 42END
+shot full-line
+# A burst: 40 lines and a line that wraps, in the same second.
+type seq 101 $((100+40)); printf '%0250d\\n' 0; echo burst-$((6*7))\n
+expect burst-42
+timestamps burst on
+timestamp-marks burst-marks on
+shot burst
+# The Timestamp repeat mark switch in the preferences: off, no marks; on again.
+do preferences
+exec sleep 1
+prefs terminal
+prefs-row Timestamp repeat mark
+timestamp-marks marks-off off
+shot burst-no-marks
+prefs-row Timestamp repeat mark
+timestamp-marks marks-on on
+prefs-close
+# Show Timestamps in this pane: off, then on again.
+do toggle_timestamps
+timestamps toggled-off off
+shot toggled-off
+do toggle_timestamps
+timestamps toggled-on on
+# A new window from this pane has the pane's size (100 columns), and the grid 10 less.
+do new_window
+expect-windows 2
+check-grid new-window 90x30
+# A split has its own column.
+do split:right
+type PS1='$ '; clear; echo split-$((6*7))\n
+expect split-42
+timestamps split on
+shot split
+# A full-screen program: no times, the whole width.
+type tmux -f /dev/null new-session\n
+expect [0]
+timestamps tmux off
+shot tmux
+type exit\n
+expect split-42
+timestamps after-tmux on

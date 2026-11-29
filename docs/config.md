@@ -5,9 +5,8 @@
      `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
 
 kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
-is reloaded when saved; a broken file keeps the previous configuration in effect and is
-reported with its line and column. Settings windows edit the same file through the core,
-keeping your comments and formatting.
+is reloaded when saved. Settings windows edit the same file through the core, keeping your
+comments and formatting.
 
 | Platform | Config file | Colour schemes | State (never in the config) |
 |---|---|---|---|
@@ -15,19 +14,49 @@ keeping your comments and formatting.
 | Windows | `%APPDATA%\kukka\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\kukka` |
 
 `KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
-(`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native install's.
+(`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and its path are the same
+as a native install's. `~/.var/app/dev.kukka.Kukka` holds only the private state and cache
+of the Flatpak app, not the config.
 
 Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
-Unknown keys are errors, so typos never pass silently. Invalid colours, shortcuts, scheme
-and profile names are warnings: the entry is skipped and the rest applies.
+kukka skips an entry that it cannot use and applies the rest of the file: an unknown key or
+section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
+scheme or profile name. A skipped option has its default value (in a profile: the general
+setting), also after a reload when the file had a good value for it before. An item of
+`[[triggers]]`, `[[links.rules]]` or the `when` rules of a profile with a fault is skipped as
+a whole. A banner at the top of each terminal window shows the problems with their lines and
+columns until the file has none, so typos never pass silently; `kukka doctor` lists each
+one. Only a TOML syntax error (an unclosed quote or bracket, a key two times) stops the
+whole file: at start kukka uses the defaults, and after a change the previous settings stay
+in effect. The settings window can change options while the file has problems. A change
+keeps the skipped entries of the other options as they are; the new value or the reset of
+an option replaces the skipped entries in it.
+
+The problems can be corrected without an edit of the file (Linux and Windows; macOS has the
+C ABI only). The banner has the button of the fix of its first problem: **Remove** for an
+entry that kukka does not use (an unknown key or section, a shortcut, a variable of `env` or
+a colour of `palette_overrides` with a wrong value), and for a wrong value of an option the
+words of the reset button of its row, **Reset to the Default** (in a profile: **Reset to the
+General Setting**). Its second button is **Open Configuration** when the file has one
+problem, and **Show Problems** when it has more: the Problems page of the settings window,
+first in its sidebar while the file has problems, lists each problem in the words of the
+banner, with its line, what its fix removes and the same button. A problem of an option
+leads to the row of the option. A fix removes only the faulty entry, with the comment at the
+end of its line; the comments and blank lines above it and the rest of the file stay. An
+unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]` or `when` go
+as a whole, so kukka asks first and names the settings that go (one typo in a trigger does
+not make the trigger worthless: to keep it, correct the line in the file). A fix acts on the
+file as it is now, and only when the entry at that place is still the reported faulty one;
+else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
+offers Open Configuration.
 
 ## Top level
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `default_profile` | string | unset | Profile for new sessions; unset uses the top-level settings. |
+| `default_profile` | profile name | unset | Profile that new windows and tabs use. None: the general settings. |
 
 ## `[font]` Font
 
@@ -54,8 +83,8 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `columns` | integer, 10 to 1000 | `100` | Initial width in cells. |
-| `rows` | integer, 4 to 500 | `30` | Initial height in cells. |
+| `columns` | integer, 10 to 1000 | `100` | Width of a new window in cells. A restored window keeps its own size. |
+| `rows` | integer, 4 to 500 | `30` | Height of a new window in cells. A restored window keeps its own size. |
 | `padding` | integer, 0 to 100 | `6` | Space around the grid, in points. |
 | `opacity` | number, 0 to 1 | `1.0` | Background opacity, 0.0 (clear) to 1.0 (opaque). |
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
@@ -68,16 +97,17 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `command` | list of strings | `[]` | Program and arguments; empty runs your login shell. |
+| `command` | list of strings | `[]` | The program that each new terminal starts, then its arguments, one in each item. Each argument goes to the program as it is: no shell splits it at spaces. Empty: your login shell. |
 | `cwd` | string | unset | Starting directory; `~` is your home (the default). |
-| `env` | table | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
+| `env` | table of strings | `{}` | Extra environment variables. Keep secrets out: use your shell profile or a keychain. |
 | `scrollback_mb` | integer, 0 to 65536 | `64` | Scrollback memory budget per session, in MiB; 0 keeps no scrollback. |
 | `cursor_style` | `block`, `bar`, `underline` | `"block"` | Cursor shape. |
 | `cursor_blink` | bool | `false` | Blink the cursor. |
 | `cursor_guide` | bool | `false` | Highlight the cursor's row (colour: `colors.cursor_guide`). |
-| `timestamps` | bool | `false` | Show when each line was printed; `toggle_timestamps` toggles them per pane. |
+| `timestamps` | bool | `false` | Show when each line was printed, in a column at the right of the pane: the terminal is 10 columns narrower. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
+| `timestamp_repeat_mark` | bool | `true` | With timestamps: a line printed in the same second as the line above it shows two thin vertical lines (a ditto mark) in place of the same time, so you see where a burst of output ends. Off: such lines show nothing. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
-| `close_on_exit` | bool | `true` | Close a pane when its program exits. |
+| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
 | `bold_is_bright` | bool | `false` | Bold text in colours 0-7 uses the bright variants. |
 | `minimum_contrast` | number, 1 to 21 | `1.0` | Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA. |
@@ -100,7 +130,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `selection_background` | colour | unset | Selection background; default `#3e475c`. |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -117,7 +147,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `selection_background` | colour | unset | Selection background; default `#3e475c`. |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -134,7 +164,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `cursor` | colour | unset | Cursor colour; unset uses the colour of the text under it. |
 | `cursor_text` | colour | unset | Text under a block cursor; unset uses the background. |
 | `selection_foreground` | colour | unset | Selected text; unset keeps the text colour. |
-| `selection_background` | colour | unset | Selection background; unset draws selections inverted. |
+| `selection_background` | colour | unset | Selection background; default `#3e475c`. |
 | `palette` | list of colours | `[]` | The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix. |
 | `palette_overrides` | table | `{}` | Further palette entries by index, 0-255, e.g. `{ 208 = "#ff8700" }`. |
 | `search_match` | colour | unset | Search matches. |
@@ -146,14 +176,19 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `shortcut` | shortcut | `"ctrl+grave"` | Global shortcut that shows and hides the hotkey window; empty turns it off. |
+| `shortcut` | shortcut | `""` | Global shortcut that shows and hides the hotkey window; empty (the default) keeps the hotkey window off until you set one. |
 | `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
 | `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
-| `size` | integer, 10 to 100 | `40` | Percent of the screen it covers (height for top and bottom, width for left and right). |
-| `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 appears instantly. |
+| `height` | percentage, `"10%"` to `"100%"`, or rows, 1 to 1000 | by `position`: `"40%"` at the top, bottom and center, `"100%"` at the left and right | A share of the screen in %, or a number of rows. Never more than the screen. |
+| `width` | percentage, `"10%"` to `"100%"`, or columns, 1 to 1000 | by `position`: `"100%"` at the top and bottom, `"40%"` at the left, right and center | A share of the screen in %, or a number of columns; timestamps take 10 of them. Never more than the screen. |
+| `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 turns it off: it shows and hides at once. |
 | `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
-| `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. |
-| `profile` | string | unset | Profile for its sessions; unset uses the default profile. |
+| `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. Not on Windows yet. |
+| `profile` | profile name | unset | Profile that the hotkey window uses. None: the default profile. |
+
+`height` and `width` are a share of the screen as text with a `%` (`height = "40%"`) or a number of rows or columns (`width = 160`). Both apply at every position but `fullscreen`, and neither is ever more than the screen (its part without panels and docks): on a narrow screen a width of 160 columns becomes the width of the screen. A window that is smaller than the screen along its edge is at the centre of that edge. The number is the size of the whole window with its padding: with timestamps on, the times take 10 of the columns, and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; the window keeps its size. The tab strip of Windows, which always shows, comes on top of the rows. kukka counts the rows and columns in the font of the hotkey window (its profile and zoom) at the scale of the screen where it opens.
+
+On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed (Settings > Hotkey Window): then all of them work, but there is no slide: GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
 
 ## `[notifications]` Notifications
 
@@ -170,7 +205,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
-| `confirm_paste` | bool | `true` | Ask before pasting text that could run commands (several lines, control characters). |
+| `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so kukka does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
 
@@ -178,7 +213,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `editor` | string | `""` | Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
+| `editor` | string | `""` | Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
 | `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `handlers` | table | `{}` | Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`. Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended. |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host. |
@@ -208,7 +243,7 @@ and profile names are warnings: the entry is skipped and the rest applies.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config). |
+| `enabled` | bool | `true` | Reopen the windows of the last session at launch, with their tabs, splits, directories, size and maximized or full screen state: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config). |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
 | `skip` | list of strings | `[]` | Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept. |
 
@@ -226,10 +261,75 @@ and profile names are warnings: the entry is skipped and the rest applies.
 | `memory_limit_mb` | integer, 0 to 65536 | `320` | Memory for inline images per screen, in MiB; the oldest are dropped when it runs out. 0 turns inline images off. |
 | `downloads` | `ask`, `deny` | `"ask"` | Files programs send to download: `ask` before saving, or `deny` them. |
 
+## Commands
+
+`terminal.command` and the `command` of a profile are lists: the program, then its
+arguments. An empty list starts your login shell. Each argument is one item, and the
+program gets it as it is: no shell splits it at its spaces. Thus `["/bin/zsh", "-l"]`
+starts zsh with the argument `-l`, but `["/bin/zsh", "echo hi"]` gives zsh the one
+argument `echo hi`, which zsh reads as the name of a script file. To run a shell command,
+give it to the shell's `-c`: `["/bin/zsh", "-c", "echo hi; exec zsh"]`. The Linux
+preferences call the items "Path to command", "Argument 1", "Argument 2"; the Windows
+settings show the same names in the empty field, where commas separate the items. The
+program is one of these:
+
+- An absolute path, such as `/bin/zsh`.
+- A path that starts with `~/`, your home directory.
+- A name without a directory, such as `zsh`. kukka looks for it in the `PATH` that the pane
+  gets (`terminal.env` and the `env` of the profile can set `PATH`). On Windows kukka looks
+  as Windows does: it adds `.exe` to a name without an extension, then looks in the
+  directory of kukka, its current directory, the system directories and its `PATH`.
+
+A relative path with a directory, such as `bin/zsh`, gets a warning: new tabs and splits
+start in the directory of the current pane, thus kukka does not always find the program.
+Inside Flatpak the panes run on the host, so kukka looks for the program on the host, with
+the `PATH` of the host.
+
+When the program cannot start (the file does not exist, it is a directory, it is not
+executable, or the name is not in `PATH`), the pane starts your login shell, and the config
+problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
+when it loads the file, and again when a pane cannot start one, so it also finds a program
+that you remove later. The settings windows of Linux and Windows check the program (the
+first item) before they write the command; they do not check the arguments. A program typed
+with its arguments in the first item (`zsh -l`) is not found; these settings windows then
+show how to write it as items (Linux: a "Split into Arguments" button, Windows: the
+status line).
+
+When a command of this file or your login shell ends less than 3 seconds after it starts,
+before you type in its pane, kukka does not close the pane, also with `close_on_exit`:
+that is a wrong command or argument, not an exit that you wanted. The pane keeps the output
+of the program and adds a line that names the command and its exit status (or signal).
+Then:
+
+- A command of this file gives its place to your login shell, in the same pane, and the
+  config problem banner names the command, its exit status and its last line of output.
+  This applies at start, in new tabs and splits, in restored windows and after a reload.
+  The banner line goes when the file has another command.
+- Your login shell (no command, or in the place of one) stays ended. Enter starts it again,
+  Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
+  same.
+
+A command that a script or the editor of a link gives closes its pane as before. Typed
+input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
+one second after it started. The exit status does not decide: `exit` gives the status of
+the last command, and a program such as `true` ends with status 0 but leaves nothing to
+see.
+
 ## Profiles
 
 `[profiles.<name>]` tables are named overrides for new sessions; `default_profile` picks
-the one new sessions use, `hotkey.profile` the one for the hotkey window.
+the one new sessions use, `hotkey.profile` the one for the hotkey window. The Profiles page
+of the settings window makes, edits, renames and deletes profiles in this file, with your
+comments kept; you can also edit this file, or import the profiles of iTerm2 or Windows
+Terminal (below). The settings windows show `default_profile` and `hotkey.profile` as a
+list of the profiles of this file and "None" (unset). A name that is not a profile is a
+warning, and the settings windows show it as missing.
+
+A rename changes the name also in `default_profile`, `hotkey.profile` and the `profile` of
+`[[triggers]]`. A delete removes these entries when they name the profile, and the
+triggers that run only in it. A profile name can be any text without a control character
+or a space at the start or end, and two profiles cannot have names that differ only in
+case. A name that is not a bare TOML key is quoted: `[profiles."My Work"]`.
 
 ```toml
 [profiles.work]
@@ -248,7 +348,7 @@ when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**", command = "*vim" }
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font and badge then apply to the pane. Details in
+profile's colours, schemes, font, badge and timestamps then apply to the pane. Details in
 [scripting.md](scripting.md#automatic-profile-switching).
 
 ## Triggers
@@ -269,7 +369,9 @@ profile = "prod"            # only in panes using this profile (automatic switch
 ```
 
 Invalid regexes, colours and missing fields are warnings with the line and column; the
-trigger is skipped. Fields the action does not use are reported too.
+trigger is skipped. Fields the action does not use are reported too. A settings window adds,
+changes, removes and reorders the triggers (the Triggers page of the Linux preferences) and
+writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-link-rules-as-entries)).
 
 ## Importing from iTerm2
 
@@ -326,6 +428,18 @@ imported: a scheme or quake key you never set stays kukka's default.
 macOS, Ctrl+Shift elsewhere); `"unbind"` removes a default. Shortcut syntax and the action
 list are in [core-api.md](core-api.md#actions).
 
+Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
+before its defaults. To give an action more than one shortcut, add more entries.
+
+The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
+replaces only the shortcut that the action shows: it writes `"<shortcut>" = "<action>"`
+at the end of the table, and `"unbind"` when the old shortcut is a default. The other
+shortcuts of the action stay. Adding another shortcut writes the entry at the end of the table
+and keeps all shortcuts of the action, so the added one is the one that menus show; removing
+one shortcut removes its entries, and writes `"unbind"` when it is a default. A shortcut that
+another action has moves to the action. Revert removes the entries of the action, so all its
+defaults apply again. Comments in the file stay.
+
 ```toml
 [keybindings]
 "cmd+alt+t" = "new_tab"
@@ -333,6 +447,14 @@ list are in [core-api.md](core-api.md#actions).
 ```
 
 ## Colour schemes and appearance
+
+A user changes colours through colour schemes, so no settings window has a page for
+`[colors]`, `[dark_colors]` and `[light_colors]` (nor for the `colors` of a profile). The
+rule is in the core: `config::is_color_override_section(section)` (C ABI
+`kukka_config_is_color_override_section`); the three sections stay in the file. A colour
+that the file sets wins over the scheme, so each settings window lists the colours that the
+file sets (an option of these sections whose value is not its default) with a Remove button,
+which calls `set_config(key, Unset)`.
 
 Colours are layered: the scheme for the current appearance (`theme.dark` or
 `theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the

@@ -7,10 +7,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let core: Core
     let windows: TerminalWindows
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
-    private lazy var settings = SettingsWindowController(model: SettingsModel(core: core))
+    /// The core window of the hotkey panel (0 before it opened).
+    var hotkeyCoreWindow: UInt64 { hotkeyWindow.coreWindowID }
+    private lazy var settings: SettingsWindowController = {
+        let model = SettingsModel(core: self.core)
+        model.hotkeyProblem = self.hotKeyProblem
+        return SettingsWindowController(model: model)
+    }()
     var settingsWindow: SettingsWindowController { settings }
     private var hotKey: GlobalHotKey?
     private var hotKeyShortcut: String?
+    /// Why `hotkey.shortcut` is not registered; Settings shows it under the recorder.
+    private var hotKeyProblem: String?
 
     /// Made before AppKit starts (main.swift): the core, its scripting socket and the shells of
     /// the first windows start while NSApplication sets up (40 to 75 ms), so a shell's prompt
@@ -39,7 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         windows = TerminalWindows(core: core)
         super.init()
+        windows.onShowHotkeyWindow = { [weak self] in self?.hotkeyWindow.show() }
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
+        windows.onHotkeyFrameInputsChanged = { [weak self] window in self?.hotkeyWindow.frameInputsChanged(window: window) }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
         // The colour scheme follows the system appearance from the first frame.
@@ -89,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         core.saveOnQuit()
+        // No notification stays in Notification Center for a pane that is gone (ADR 0002).
+        windows.attention.withdraw(core.takeNotifications(), wait: true)
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()
@@ -105,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let menu = NSApp.mainMenu { MainMenu.refresh(menu, core) }
         registerHotKey()
         applyAppearance()
-        settings.model.problem = windows.configProblem
+        settings.model.hotkeyProblem = hotKeyProblem
         settings.model.reload()
     }
 
@@ -144,7 +156,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @IBAction func showSettings(_ sender: Any?) { settings.show() }
 
-    private lazy var shortcuts = ShortcutsWindowController(core: core)
     private(set) lazy var palette = CommandPaletteController(core: core)
     private(set) lazy var iTerm2Import = ITerm2ImportWindowController(core: core)
 
@@ -152,7 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func show(_ ui: KukkaUi) {
         switch ui {
         case KUKKA_UI_PREFERENCES: settings.show()
-        case KUKKA_UI_SHORTCUTS: shortcuts.show(core: core)
+        case KUKKA_UI_SHORTCUTS:
+            settings.show()
+            settings.select(section: SettingsWindowController.shortcutsTab)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
@@ -168,6 +181,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let path = core.configPath {
             NSWorkspace.shared.open(URL(filePath: path))
         }
+    }
+
+    /// "Show Problems" of the config banner: the Settings on the Problems page.
+    func showProblems() {
+        settings.show()
+        settings.select(section: SettingsWindowController.problemsTab)
     }
 
     // MARK: Actions when no terminal is focused
@@ -193,9 +212,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard shortcut != hotKeyShortcut else { return }
         hotKeyShortcut = shortcut
         hotKey = nil
+        hotKeyProblem = nil
         let parsed = kukka_parse_shortcut(shortcut)
         guard parsed.valid else {
-            if !shortcut.isEmpty { NSLog("kukka: invalid hotkey.shortcut \(shortcut)") }
+            if !shortcut.isEmpty {
+                NSLog("kukka: invalid hotkey.shortcut \(shortcut)")
+                hotKeyProblem = "\(shortcut) is not a key that macOS can register. Record another one."
+            }
             return
         }
         var flags: NSEvent.ModifierFlags = []
@@ -206,10 +229,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKey = GlobalHotKey(keyCode: parsed.keycode, modifiers: flags) { [weak self] in
             self?.hotkeyWindow.toggle()
         }
-        if hotKey == nil { NSLog("kukka: could not register the hotkey window shortcut \(shortcut)") }
+        if hotKey == nil {
+            NSLog("kukka: could not register the hotkey window shortcut \(shortcut)")
+            let keys = ShortcutRecorder.RecorderButton.display(shortcut)
+            hotKeyProblem = "\(keys) does not work: another app uses it, or macOS does not allow it "
+                + "(add Control or Command). Record another one."
+        }
     }
 
     @IBAction func toggleHotkeyWindow(_ sender: Any?) { hotkeyWindow.toggle() }
+    func hideHotkeyWindow() { hotkeyWindow.hide() }
 
     // MARK: Command line tool
 

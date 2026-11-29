@@ -64,25 +64,41 @@ impl DeviceResources {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let background_samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|address_mode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("kukka background image"),
-                address_mode_u: address_mode,
-                address_mode_v: address_mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            })
-        });
-        let transparent = texture(device, "kukka no background image", [1, 1], IMAGE_FORMAT, wgpu::TextureUsages::empty());
+        let background_samplers =
+            [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|address_mode| {
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("kukka background image"),
+                    address_mode_u: address_mode,
+                    address_mode_v: address_mode,
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    ..Default::default()
+                })
+            });
+        let transparent = texture(
+            device,
+            "kukka no background image",
+            [1, 1],
+            IMAGE_FORMAT,
+            wgpu::TextureUsages::empty(),
+        );
         queue.write_texture(
             transparent.as_image_copy(),
             &[0; 4],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: None },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
-        let no_background = image_bind_group(device, &image_layout, &transparent, &background_samplers[0]);
+        let no_background =
+            image_bind_group(device, &image_layout, &transparent, &background_samplers[0]);
         let module = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let grid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("kukka grid"),
@@ -110,7 +126,10 @@ impl DeviceResources {
     /// The pipelines rendering to `format`, compiled on first use. Renderers asking while
     /// another thread compiles them wait for it.
     pub fn pipelines(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> Arc<Pipelines> {
-        let mut pipelines = self.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pipelines = self
+            .pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = pipelines.iter().find(|p| p.factory.format == format) {
             return found.clone();
         }
@@ -133,7 +152,10 @@ impl DeviceResources {
             rare: OnceLock::new(),
             factory,
         });
-        log::debug!("pipelines for {format:?} compiled in {:.1?}", started.elapsed());
+        log::debug!(
+            "pipelines for {format:?} compiled in {:.1?}",
+            started.elapsed()
+        );
         pipelines.push(created.clone());
         created
     }
@@ -150,8 +172,14 @@ pub(super) fn image_bind_group(
         label: Some("kukka image"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
         ],
     })
 }
@@ -182,10 +210,22 @@ pub(super) fn globals_bind_group(
         label: Some("kukka globals"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bg) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&alpha) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&color) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&bg),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&alpha),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&color),
+            },
         ],
     })
 }
@@ -193,7 +233,8 @@ pub(super) fn globals_bind_group(
 const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Sint16x2, 1 => Uint16x2, 2 => Uint16x2, 3 => Unorm8x4, 4 => Unorm8x4, 5 => Uint32
 ];
-const IMAGE_ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+const IMAGE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
 
 /// The pipelines of one output format: backgrounds and quads every frame draws, compiled
 /// with them, and the rest on first use.
@@ -234,7 +275,8 @@ impl Pipelines {
         self.rare.get_or_init(|| {
             let f = &self.factory;
             RarePipelines {
-                default_background: f.background("kukka default background", "fs_default_background"),
+                default_background: f
+                    .background("kukka default background", "fs_default_background"),
                 cell_background: f.background("kukka cell backgrounds", "fs_cell_background"),
                 image: f.instanced(
                     "kukka images",
@@ -266,34 +308,49 @@ impl Factory {
         topology: wgpu::PrimitiveTopology,
         blend: wgpu::BlendState,
     ) -> wgpu::RenderPipeline {
-        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &self.module,
-                entry_point: Some(vs),
-                compilation_options: Default::default(),
-                buffers,
-            },
-            primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &self.module,
-                entry_point: Some(fs),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: self.format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &self.module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
     }
 
     /// A full-screen triangle; backgrounds sample the background image, bound like an
     /// inline image.
     fn background(&self, label: &str, fs: &str) -> wgpu::RenderPipeline {
         let topology = wgpu::PrimitiveTopology::TriangleList;
-        self.pipeline(label, &self.images_layout, ("vs_background", fs), &[], topology, wgpu::BlendState::REPLACE)
+        self.pipeline(
+            label,
+            &self.images_layout,
+            ("vs_background", fs),
+            &[],
+            topology,
+            wgpu::BlendState::REPLACE,
+        )
     }
 
     /// Instanced quads: one instance of `stride` bytes per rectangle.
@@ -304,8 +361,19 @@ impl Factory {
         stages: (&str, &str),
         (stride, attributes): (u64, &'static [wgpu::VertexAttribute]),
     ) -> wgpu::RenderPipeline {
-        let buffer = wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Instance, attributes };
+        let buffer = wgpu::VertexBufferLayout {
+            array_stride: stride,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes,
+        };
         let topology = wgpu::PrimitiveTopology::TriangleStrip;
-        self.pipeline(label, layout, stages, &[Some(buffer)], topology, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
+        self.pipeline(
+            label,
+            layout,
+            stages,
+            &[Some(buffer)],
+            topology,
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        )
     }
 }

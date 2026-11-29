@@ -74,8 +74,10 @@ Rules:
 | `busy_panes(PaneScope::All / Window(id) / Tab(id)) -> Vec<PaneId>` | Panes where a program other than the shell runs ("2 programs are still running" before closing a window, a tab or quitting). |
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
+| `reload_config() -> bool` | Load the config file and the schemes it names again and apply them (`ConfigReloaded` or `ConfigFailed`). Call it after a change to a scheme file in use: the watcher sees only the config file. `false` without a file. |
 | `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
+| `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
 | `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
 | `session_handle(pane) -> Arc<Session>` | The same session as a shared handle for a render thread (below). |
@@ -152,17 +154,20 @@ pane in any direction adds the new pane to the same pinned subtree and focuses i
   Previously saved single-pane docks still restore.
 
 After the frontend sizes a pane view it calls `session.resize(GridSize { cols, rows,
-cell_width, cell_height, padding_x, padding_y })` with its font metrics. New panes start
-with an estimate (the source pane's size, halved for splits).
+cell_width, cell_height, padding_x, padding_y })` with its font metrics: the cells that fit
+the pane. While the pane shows [timestamps](#timestamps), the terminal grid
+(`session.size()`, `Frame::cols`) has `TIMESTAMP_COLUMNS` fewer columns; `session.pane_size()`
+gives the size the frontend gave. New panes start with an estimate (the source pane's
+`pane_size()`, halved for splits).
 
 ## Input
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt) and typing scrolls to the bottom. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
-| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
-| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
+| `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
+| `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
 | `scroll(pane, delta_lines: f64) -> MouseOutcome` | Precise (trackpad) scrolling; negative scrolls up into history. Fractions accumulate per pane until a whole line is reached. Routed like wheel notches: wheel reports at the last pointer position when the program enabled mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the viewport scrolls. Convert pixel deltas with the pane's cell height. |
 | `search_query(pane, &SearchQuery) -> SearchStatus`, `search(pane, text)` | The find bar: regex or literal search of screen and scrollback with every match highlighted, see [Search](#search). |
 
@@ -200,18 +205,57 @@ Every action has a stable id (the config-file spelling), an English title, its s
 and a state:
 
 ```rust
-ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, enabled, checked }>
+ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, enabled, unavailable, checked }>
 ws.action_info(action, target_pane) -> ActionInfo
 ws.perform_id("split:right", target_pane) -> Result<bool>   // or perform(Action, pane)
 ```
 
 `perform` returns whether it did anything; results that need platform UI arrive as events.
+
+Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspace:
+
+```rust
+ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
+ws.set_shortcut(action, Some(chord))?   // replace the shown chord; None: remove it
+ws.revert_shortcut(action)?             // the defaults again
+ws.add_shortcut(action, chord)?         // one more chord; it is the one that menus show
+ws.remove_shortcut(action, chord)?      // take one chord away, the others stay
+ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
+KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
+chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
+```
+
+The shown chord is the first of `chords` (`KeyBindings::chord_for`, what menus show).
+`[keybindings]` applies in file order, and a chord from the config comes before the
+defaults, a later entry before an earlier one. `set_shortcut` replaces only the shown
+chord: it removes the entries for it, writes `"unbind"` when it is a default chord, and
+writes `"<chord>" = "<action>"` at the end of the table (also for a default chord of the
+action), so the new chord is shown. The other chords of the action stay; an action that
+had the chord loses only that chord (a move). `add_shortcut` gives the action one more
+chord: it removes the entries for the chord (so another action loses it) and writes
+`"<chord>" = "<action>"` at the end of the table, so the new chord is the shown one and the
+other chords of the action, defaults too, stay; nothing happens when the action has the chord.
+`remove_shortcut` removes the entries for the chord and writes `"unbind"` when it is a default
+chord; nothing happens when the action does not have the chord. `revert_shortcut` removes the entries whose
+value is the action and the entries of its default chords, so all defaults come back. Entries are found in any spelling (`Control+T` is
+`ctrl+t`). Both write like `set_config` (comments kept, applied at once,
+`ConfigReloaded`); `ConfigFile::set_keybindings(&[KeybindingEdit])` does the same without
+a workspace, and `shortcuts::set_shortcut_edits` / `add_shortcut_edits` / `remove_shortcut_edits` /
+`revert_shortcut_edits` compute the edits. The C ABI (`crates/kukka-ffi/src/shortcuts.rs`):
+`kukka_app_shortcuts` (a `KukkaShortcutInfo` for each action: id, title, the chords in effect
+and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_shortcut_owner`,
+`kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
+letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
 `KeyChord::key_name()` and `KeyChord::mods` give the parts for native menu key equivalents
 (the key is the character it types, or a W3C code name such as `ArrowLeft` or `F11`).
 `enabled` and `checked` reflect the target pane's state (a selection for `copy`, an open
 search for `find_next`, a split tab for pane navigation, the zoom toggle, the selected
-tab for `select_tab:N`).
+tab for `select_tab:N`). When `enabled` is false, `unavailable: Option<Unavailable>` tells
+why (`OnePane`, `OneTab`, `NoSelection`, `PinnedPane` for `toggle_zoom` on a pinned pane,
+`TmuxPane` for `pin_pane` on a tmux pane...); its `to_string()` is a short English reason,
+for example "Needs two or more panes".
 
 | Id | Title | What happens |
 |---|---|---|
@@ -223,7 +267,7 @@ tab for `select_tab:N`).
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
-| `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Move Divider Left... | `LayoutChanged` |
+| `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
@@ -239,14 +283,14 @@ tab for `select_tab:N`).
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
-| `increase_font_size` `decrease_font_size` `reset_font_size` | Bigger... | `FontSizeChanged { window, points }` (per window, 6..72) |
+| `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
-| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`; `cmd+alt+,` / `ctrl+alt+,` |
+| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the pane's `OpenFile { path, .. }`; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
-| `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)`; `cmd+/` / `ctrl+shift+/` |
-| `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: search `actions(pane)` by title, run with `perform_id`; `cmd+shift+p` / `ctrl+shift+p` |
+| `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
+| `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: list `palette_items(query)`, run with `run_palette_item` (see [Command palette](#command-palette)); `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
@@ -255,10 +299,15 @@ tab for `select_tab:N`).
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts,
 `cmd+1..9`) and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`,
-`ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`,
-`alt+1..9`, `f3`, `f11`), so plain Ctrl keys keep reaching the shell. The full tables are
-`MAC_DEFAULTS` and `PC_DEFAULTS` in `crates/kukka-core/src/action.rs`; `[keybindings]` in
-the config overrides them.
+`ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so plain Ctrl
+keys keep reaching the shell. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on an
+Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
+panes; menus show these first. Windows does not, because the shell owns Win+D and
+Ctrl+Win+arrows (virtual desktops). `increase_font_size` has `cmd+plus` / `ctrl+plus`
+first (the `+` key, which needs no Shift on Nordic and German layouts), then `=` and
+`shift+=` for US layouts. The full tables are `MAC_DEFAULTS`,
+`PC_DEFAULTS` and `LINUX_DEFAULTS` (Linux uses it before `PC_DEFAULTS`) in
+`crates/kukka-core/src/action.rs`; `[keybindings]` in the config overrides them.
 
 ## Events
 
@@ -276,11 +325,22 @@ the config overrides them.
 | `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
-| `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. |
+| `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A profile rule switched the pane's profile, or its badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
+| `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
-`ChildExited` event.
+`ChildExited` event, unless the program ended at once: less than 3 s after its start
+(`Session::lifetime`) and before any input went to it (`Session::had_input`: typing, a
+paste, a mouse report, `Session::write`). Such a pane stays, with the output and a bold notice line
+(`workspace/ended.rs`). A command of the config gives its place to the login shell: a new
+pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), below the
+contents of the old one, and a config warning names the command (see [Problems](#problems)).
+The login shell, and with `close_on_exit = false` any program, stays ended: `key` takes
+Enter (start it again, a new pane in the same place) and Ctrl+D (close the pane) for it.
+A command given through `SpawnOptions::command` closes as before. Thus the pane id of a
+pane can change after its `ChildExited`: frontends drop the views of panes that leave the
+layout and make views for new ones, as for tmux.
 
 Inactive-pane dimming is drawn by the frontend, not baked into frames: over every pane that
 is not its tab's focused pane, a veil of the pane's background colour at opacity
@@ -388,22 +448,77 @@ trigger.
 ## Command palette
 
 ```rust
-ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label, kind, matched }>
+ws.palette_items(query) -> Vec<PaletteItem { id, title, subtitle, shortcut_label, kind, matched, enabled }>
 ws.run_palette_item(&item.id) -> Result<bool, PaletteError>
 ```
 
-One flat list of every enabled action (with its shortcut label), open tab, profile (opens a
-new tab with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
+One flat list of every action (with its shortcut label), open tab, profile (opens a new tab
+with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the scheme's
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
-An empty query lists everything in that order; otherwise titles are ranked by the frizbee
-fuzzy matcher (fzf-like scoring; space-separated words must all match; `'exact`, `^prefix`,
-`suffix$`, `!not`). Typo-tolerant matches (one typo per four query characters) are added,
-below the others, only when fewer than three items match exactly. `matched` holds the
+The palette also lists the actions that cannot run now, so that users see that they exist:
+`enabled` is false, the subtitle adds the reason (`Pane · Needs two or more panes`, from
+`ActionInfo::unavailable`), and `run_palette_item` does nothing for them (`Ok(false)`).
+Frontends draw these rows dimmed, let the selection move onto them, and keep the palette
+open when one is chosen. Tabs, profiles and colour schemes are always enabled.
+An empty query lists enabled actions, tabs, profiles and colour schemes in that order, then
+the disabled actions; otherwise titles are ranked by the frizbee fuzzy matcher (fzf-like
+scoring; space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+Typo-tolerant matches (one typo per four query characters) are added, below the others,
+only when fewer than three enabled items match exactly; disabled matches do not count, so
+the enabled results are the same as without them. In every result, the enabled items come
+first (in rank order) and the disabled ones after them (in rank order). `matched` holds the
 character indices of `title` to embolden and is never empty for a non-empty query. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
 `profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.
+
+For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
+indices of the matching titles, best first, by the same ranking (all indices for an empty
+query).
+
+A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
+call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
+after the pane `target`, `Action::NewWindow` a window, both with
+`SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
+and opens nothing for a profile that the config does not have (a menu from before a
+rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
+each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
+"new_window", pane, name)` (pane 0: a window).
+
+## Quoting of dropped paths
+
+```rust
+ws.dropped_paths(pane, paths) -> DroppedPaths { text, confirm }
+```
+
+What a frontend types for files dropped on a pane (all frontends call it; the C ABI is
+`kukka_app_dropped_paths(app, pane, paths, count, &confirm)`, free the text with
+`kukka_string_free`). A path that is not valid Unicode is skipped by the frontend: another
+name would reach the shell. `text` has each path quoted for the shell that reads it, joined
+with spaces; a trailing space is the frontend's choice. When `confirm` is set, ask before
+typing: the dialog says `shell_quote::WARNING` (C ABI `kukka_dropped_paths_warning`) and
+shows `shell_quote::preview(text)` (`kukka_text_preview`: control characters as `^A`, `\r`,
+`\n`, a long text cut in the middle); on yes call `paste_unchecked`, otherwise `paste`. The
+same `preview` belongs in the dialog of every other `NeedsConfirmation`. `confirm` is set
+when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit
+a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'` and
+U+2018 to U+201F in a path, whatever shell was detected: the detection can be wrong.
+
+- macOS and Linux: POSIX (sh, bash, zsh, fish). Safe words stay as they are, anything else
+  goes in single quotes. Nothing that fish reads as an escape stays inside the quotes: `'`
+  is `'\''` and `\` is `'\\'`. A word that starts with `=` is quoted (zsh expands it).
+- Windows: `Shell::detect` guesses the shell and only picks the quoting. ConPTY has no
+  foreground group, so `foreground_process` follows the newest child of each process, and
+  `descendants` lists the whole tree: `wsl` or `ssh` anywhere in it means POSIX, else the
+  foreground program decides. `cmd.exe`: double quotes around a path
+  with white space or a special character. `powershell.exe`,
+  `pwsh.exe`: single quotes, where nothing expands; `'` and the curly quotes U+2018 to
+  U+201B are doubled. `wsl.exe`, `ssh.exe`, `bash.exe` and other POSIX shells: the POSIX
+  rule (the path is not translated: `C:\x` stays a Windows path inside WSL). Any other
+  program: double quotes.
+- Without bracketed paste a control character other than tab needs confirmation in
+  `paste` too (`paste_is_safe`).
 
 ## Search
 
@@ -442,6 +557,20 @@ let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): liter
   arrives as `WorkspaceEvent::SearchUpdated { pane, status }` (session level:
   `Event::SearchUpdated`, only the latest is queued). `session.search_status()` reads it
   on demand.
+- The find panel is an overlay of the top right corner of the pane that it searches and
+  never changes the grid size (ADR 0003). While it shows, give the pane the area that it
+  covers: `session.set_search_cover(Some(SearchCover { left, bottom }))`, in device pixels
+  from the top left corner of the pane's surface (the panel hides what is right of `left`
+  and above `bottom`; the timestamp column is part of the surface); `None` when it closes.
+  The core turns it into cells with the pane's cell size and padding; a cell that the
+  panel covers in part counts as covered. `find_next`, `find_previous` and
+  `search_select` then scroll a selected match that has a cell under the panel so that it
+  shows on the first row below the panel (a match out of view goes to the middle row, or
+  below the panel if that is lower). Where the scrollback does not permit it (the first
+  screen of output, the alternate screen) the match stays under the panel:
+  `session.search_match_covered()` is true while the selected match shows under the
+  panel; make the panel translucent meanwhile (check it after each rendered frame, the
+  viewport can move).
 
 How it stays off the hot path: starting a search covers the screen and the newest 2 000
 rows of history at once (about a millisecond, so a short scrollback is complete
@@ -508,7 +637,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 - `ws.set_hover(pane, Some(cell))` underlines the openable link there: its cells carry
   `Attrs::HOVERED_LINK` in the next frames; `None` (or hovering another pane) removes it.
   `session.mouse_shape()` is then `MouseShape::Pointer`; otherwise it is what the program
-  asked for with OSC 22, else the text cursor.
+  asked for with OSC 22, else `MouseShape::Default` (the arrow) while the program has mouse
+  reporting on, else `MouseShape::Text` (the I-beam).
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
   a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
   or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
@@ -574,12 +704,23 @@ config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, b
 // launch: the last session when `[restore] enabled` (default on)
 let restored = ws.restore_on_launch()?;
 if restored.is_empty() { ws.open_window(None)?; }
-for window in restored { /* WindowOpened follows; place it at ws.window_frame(window) */ }
+for window in restored {
+    /* WindowOpened follows; place it at ws.window_frame(window), then show it as
+       ws.window_state(window) says (Normal, Maximized, Fullscreen) */
+}
 ws.finish_startup()?; // once the initial windows and the scripting server are ready
-// whenever a window moves or resizes
+// whenever a window moves or resizes while it is shown normally
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
-// quit: with each terminal's screen and scrollback when `[restore] contents` (default off);
-// with restore off, a saved session is removed instead
+// whenever it is maximized, made full screen or shown normally again
+ws.set_window_state(window, WindowState::Maximized);
+// the hotkey window is never saved; open it with `hotkey.profile` (also for its new tabs)
+let hotkey = ws.open_hotkey_window()?; // or ws.set_hotkey_window(window) for one made before
+// the desktop asks several windows to close at once (GNOME dock "Quit", Windows taskbar
+// "Close all windows"): every open window at once is a quit, else each one closes
+ws.close_windows(&[first, second])?;
+// quit, and when the app ends because its last window closed: with each terminal's screen
+// and scrollback when `[restore] contents` (default off); with restore off, a saved
+// session is removed instead
 ws.save_on_quit()?;
 ```
 
@@ -587,8 +728,25 @@ ws.save_on_quit()?;
 regardless of `restore.enabled`. Saving checks `restore.skip` against the foreground
 program before recording a pane or capturing its contents.
 
-- `session.toml` holds the windows (frame, font size, active tab), their tabs (title, zoom)
-  and each tab's split tree in pre-order with every pane's directory
+Which windows are saved:
+
+- Every open window, except the hotkey window and windows with only tmux tabs.
+- With none of them open: the last window that `close_window` closed (the close button,
+  Close Window, also after `confirm_close`). `close_window` keeps it, with its contents,
+  just before its sessions hang up; the open windows replace it, and a window that ends
+  through `close_pane` (`exit`, Close Tab) forgets it. This is for Linux and Windows,
+  where the app ends with its last window: call `save_on_quit()` after that window closed.
+  On macOS the app stays open, so nothing is kept and only the windows open at quit are
+  saved.
+- A cancelled close (`confirm_close(id, false)`) changes nothing.
+- `close_windows(windows)` tells "the user closed a window" from "the desktop quits the
+  app": some desktops quit an app by asking each of its windows to close. Give it the
+  close requests that arrive together. When they are every open saved window, and more than
+  one, it performs `quit` (one `ConfirmClose` for all running programs, then `Quit`, and all
+  windows are saved); otherwise it performs `close_window` on each one.
+
+- `session.toml` holds the windows (normal frame, state, font size, active tab), their
+  tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
   (`working_directory()`), profile and focus. Restored panes start their profile's shell
   in that directory.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
@@ -754,9 +912,11 @@ cursor stays on its text as output scrolls it.
 | `y`, Enter | Copy the selection (`CopyToClipboard`, on Linux also the primary selection) and end; Enter without one ends |
 | Escape | Drop the selection, or end; `q` and Ctrl-C end |
 
-Other keys are swallowed. Pasting ends copy mode, as does the program switching between the
-normal and the alternate screen. `Session::copy_mode()` tells whether it is on (also the
-`checked` state of the action); `Vt::copy_mode_cursor()` gives its position.
+Other keys are swallowed. Input that goes to the program while copy mode is on (a key from
+the broadcast group, a reported mouse press) does not clear the selection. Pasting ends
+copy mode, as does the program switching between the normal and the alternate screen.
+`Session::copy_mode()` tells whether it is on (also the `checked` state of the action);
+`Vt::copy_mode_cursor()` gives its position.
 
 ## Timestamps
 
@@ -766,20 +926,38 @@ history too. Rows written in the same second share one tracked position, so this
 30 ns per PTY read whatever the output (`cargo run --release -p kukka-vt --example
 feed_throughput`). Positions follow their rows as the history scrolls, is trimmed, cleared
 or reflows; a row the cursor came back to (a progress bar, a redraw) takes the newer time.
+Rows restored from a snapshot (`Vt::restore`) have no time; output after the restore has.
 
 ```rust
-session.set_timestamps(true);                // toggle_timestamps does this per pane
+session.set_timestamps(true);                // the workspace sets it, see below
 session.row_timestamps() -> Vec<(u16, String)>   // visible rows: (viewport row, local time)
 vt.row_times() -> Vec<(u16, i64)>             // the same in unix seconds
+config.timestamps(profile) -> bool            // the profile's `timestamps`, else terminal.timestamps
 ```
 
-While a pane shows them (`SessionConfig::timestamps` from the start, or the action), its
-frames carry them in `Frame::timestamps`: a dimmed foreground and the visible rows that have
-a time. kukka-render draws each at the right end of its row over the text, on the
-background, leaving out a time that repeats the row above.
+The workspace decides per pane: after `toggle_timestamps` in a pane, the toggled state until
+the pane closes; else `Config::timestamps` for the pane's profile (`SessionConfig::timestamps`
+when it starts). It applies a change at once: on a config reload (`set_config`, a file edit)
+and when automatic switching changes the pane's profile.
 
-Times read `14:03:59` today, `Mon 14:03:59` during the past week and `2026-10-12 14:03`
-before (local time zone, jiff).
+While a pane shows them, the pane gives `kukka_frame::TIMESTAMP_COLUMNS` (10) columns at
+its right to a timestamp column: the terminal grid is that much narrower, and the program
+gets the normal size change (SIGWINCH) when they turn on or off. The column shows only on
+the normal screen of a pane at least 20 columns wide that runs a program of its own: on the
+alternate screen a full-screen program gets the whole width again, and the panes of tmux
+windows (tmux control mode), whose size tmux decides, show no times. `fill_frame` applies
+the change (the timestamps state, the switch of screens), so a pane that is not drawn
+keeps its grid until it is.
+
+The frames of such a pane carry the times in `Frame::timestamps`: a dimmed foreground, the
+visible rows that have a time, and `repeat_mark` (`terminal.timestamp_repeat_mark`).
+kukka-render draws each in the timestamp column, right-aligned and smaller than the
+terminal text. A time that repeats the row above is left out: with `repeat_mark`, a ditto
+mark shows in its place ([rendering.md](rendering.md#frame-contract-as-the-renderer-reads-it)).
+
+Times read `14:03:59` today, `Mon 14:03` during the past week and `2026-10-12` before
+(local time zone, jiff): at most `TIMESTAMP_MAX_CHARS` (10) characters, so they fit the
+column.
 
 ## Rendering on another thread
 
@@ -830,14 +1008,16 @@ off until the next one.
 | Call | Does |
 |---|---|
 | `fill_frame(&mut Frame) -> Result<bool>` | Bring the pane's `Frame` up to date. Keep passing the same `Frame`: changed rows are rewritten and flagged `dirty`, the rest are untouched; `full_redraw` is set after resizes, scrolling, colour or theme changes. Colours are final (palette, bold-as-bright, inverse, faint, selection, minimum contrast). `cursor` is `None` when hidden or in the off blink phase; it is a hollow block while unfocused. `overlays` hold search matches and OSC 133 prompt marks (with exit status). `images`, `new_images` and `dropped_images` are the [inline images](#inline-images) (and the background image's pixels). `badge`, `flash` (the visual bell, fading over 200 ms; frames keep reporting a change and `needs_render()` stays set until it is back at 0), `background_image` and the `CursorGuide` overlay (`[terminal] cursor_guide`) are filled from the session's settings below; text under translucent fills keeps its minimum contrast against what the fill leaves (`Rgb::over`). Returns whether anything visible changed. While the program holds rendering (synchronized output, DECSET 2026) the frame is left alone for up to one second. |
-| `resize(GridSize)` | Reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). |
+| `resize(GridSize)` | The pane's size: reflow the grid and resize the PTY (SIGWINCH / ResizePseudoConsole). The grid is `TIMESTAMP_COLUMNS` narrower while the pane shows its timestamp column. |
+| `size()`, `pane_size()` | The terminal grid (what the program sees), and the pane's size as given to `resize`. |
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
 | `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
+| `set_timestamp_repeat_mark(bool)` | The ditto mark on rows that repeat the time above (`terminal.timestamp_repeat_mark`; the workspace sets it at each config reload). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |
-| `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the text cursor. |
+| `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the arrow while the program has mouse reporting on, else the I-beam. |
 | `scroll(Scroll::Lines/Pages/Top/Bottom/Prompt(n))` | Viewport scrolling. |
 | `scroll_lines(f64)` | Precise scrolling with wheel routing (what `Workspace::scroll` calls). |
 | `needs_render()` | Something visible changed since the last `fill_frame`. |
@@ -855,7 +1035,7 @@ off until the next one.
 | `select(start, end, block)`, `selection() -> Option<SelectionRange { start, end, block }>` | Set and read the selection in viewport cells (`selection` is cut to the viewport, `None` when out of view): accessibility selection APIs (ITextRangeProvider::Select, setSelectedTextRange, AT-SPI). |
 | `accessibility_text() -> AccessibilityText` | The viewport for screen readers: `text` (one line per row, trailing blanks left out except up to the cursor), `line_starts`, `cursor` and `selection` as offsets in Unicode scalar values (AT-SPI) and the same in UTF-16 units (`line_starts_utf16`, `cursor_utf16`, `selection_utf16`: NSAccessibility, UI Automation). Computed on demand. |
 | `content_generation() -> u64` | Changes whenever the visible text may have changed (output, resize, reset, scrolling): compare after frames to post UIA TextChanged or NSAccessibility value-changed notifications. |
-| `search_query`, `search`, `search_next(older)`, `search_status`, `search_active` | [Search](#search). |
+| `search_query`, `search`, `search_next(older)`, `search_status`, `search_active`, `set_search_cover`, `search_match_covered` | [Search](#search). |
 | `hyperlink_at(x, y)` | OSC 8 link under a surface position (cells carry `Attrs::HYPERLINK`). |
 | `title`, `cwd`, `child_pid`, `exit_status`, `hangup` | Session facts; dropping the session hangs up the child. |
 | `foreground_process() -> Option<ProcessInfo { pid, name }>` | The program in front: on Unix the leader of the terminal's foreground process group, on Windows the newest process at the end of the chain started under the shell; the shell itself when nothing else runs. |
@@ -897,11 +1077,32 @@ ws.config().option("font.size")   // one option
 
 `OptionKind`: `Bool`, `Integer { min, max }`, `Float { min, max }`, `Text`,
 `Choice(&[Choice { value, label }])`, `Color`, `FontFamily`, `Shortcut`, `ColorScheme`
-(offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in),
-`TextList`, `ColorList` (the 16 ANSI colours) and `Table` (edited in the file only).
+(offer `config::color_schemes(Some(&themes_dir))`: name, title, light/dark, built-in, file),
+`Profile` (the name of a `[profiles.<name>]` table: offer `config.profile_choices(&value)`,
+see below), `TextList`, `ColorList` (the 16 ANSI colours), `Environment` (environment
+variables: `terminal.env` and the `env` of a profile; the value is a `Table` of names and
+values, written as an inline table; names are not empty and have no `=` or control
+character), `Table` (edited in the file only) and `PercentOrCount { unit }` (`hotkey.height`
+and `hotkey.width`: a `Text` such as `"40%"`, 10 to 100, a share of the screen, or an
+`Integer` of `unit`, "rows" or "columns", 1 to 1000; `PercentOrCount::from_value` reads
+it; the default follows `hotkey.position`, see "Hotkey window" below).
 `ConfigValue`: `Unset` (absent from the file), `Bool`, `Integer(i64)`, `Float(f64)`,
-`Text`, `List(Vec<String>)`, `Table`; `ConfigValue::parse("14")` reads a TOML literal for
-string-only bridges.
+`Text`, `List(Vec<String>)`, `Table(Vec<(String, ConfigValue)>)`; `ConfigValue::parse("14")`
+reads a TOML literal for string-only bridges (`{ EDITOR = "vim" }` is a `Table`). A table
+value can be any value (`links.handlers` maps a scheme to a list); for a table of strings
+such as environment variables use `ConfigValue::variables(pairs)` and `as_variables()`.
+
+A `Profile` option (`default_profile`, `hotkey.profile`) is a choice, never free text: a
+name that is not a profile only causes a warning. `config.profile_choices(&option.value)`
+gives `ProfileChoices { profiles, missing, selected }`: `labels()` are "None", the profile
+names (sorted) and last "<name> (Missing)" when the value names no profile; `value(entry)`
+is what selecting an entry writes (`Unset` for "None", the name of a profile, `None` for
+the missing entry: write nothing); `note()` tells in one short paragraph what to do when
+there is no profile or the profile is missing, and sends the user to the Profiles page of
+the settings window (show it below the drop-down, with a way to that page). Profiles are
+made on that page (see "Profiles" below), in the file, or by an import from iTerm2 or
+Windows Terminal. The C ABI gives the same entries as `choices` of a
+`KUKKA_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
 
 Sections are declared with the `section!` macro in `config.rs`, which emits the serde
 struct, its `Default` and its schema from one declaration, so they cannot drift; tests
@@ -917,8 +1118,10 @@ ws.set_config("window.opacity", ConfigValue::Unset)?; // back to the default
 ```
 
 The value is validated against the schema (type, range, choice, colour, shortcut, existing
-scheme) and the whole file must still load; nothing is written otherwise
-(`ConfigError::Invalid { key, message }`, or `Parse` if the file is currently broken). The
+scheme, existing profile); nothing is written otherwise (`ConfigError::Invalid { key,
+message }`, or `Parse` if the file has a syntax error now). Entries of the file that kukka
+skips ([Problems](#problems)) do not stop a write and stay as they are, but for those of
+the option that the write replaces. The
 edit goes through `toml_edit`, so the user's comments, ordering and formatting stay; a
 replaced value keeps its trailing comment. A missing file is created from the template.
 The write is atomic (temporary file and rename, permissions kept, symlinks followed so a
@@ -926,17 +1129,246 @@ dotfiles link survives). The new config applies immediately (`ConfigReloaded` fo
 the watcher skips the write, so there is no reload loop. `ConfigFile` offers the same
 without a workspace (`load`, `set`, `watch`, `create_if_missing`).
 
+### Profiles
+
+A settings window makes and edits profiles through the core, with the same writer as
+`set_config` (comments kept, a file with a syntax error is not written, entries that kukka
+skips stay):
+
+```rust
+config::PROFILES_DESCRIPTION                     // what a profile is, for the page's top
+config.check_profile_name("My Work", None)?;     // Err("A profile with this name exists")
+ws.create_profile("My Work")?;                   // empty [profiles."My Work"] after the last profile
+ws.duplicate_profile("My Work", "My Work Copy")?;
+ws.rename_profile("My Work", "Office")?;         // also default_profile, hotkey.profile, triggers
+ws.delete_profile("Office")?;                    // removes those references and its triggers
+ws.config().profile_options("work")              // the fields as Vec<ConfigOption>
+ws.set_config("profiles.work.font_size", 16.0)?; // a field; ConfigValue::Unset removes it
+ws.set_profile_rules("work", &[ProfileRule { host: Some("*.prod".into()), ..Default::default() }])?;
+ws.config().profile_uses("work")                 // ProfileUses { default, hotkey, triggers, rules }
+```
+
+`Config::check_profile_name(name, renaming)` refuses an empty name, a space at the start or
+end, a control character, and the name of another profile in any case (`renaming` is the
+profile being renamed, so a change of case is allowed). Every other name is valid: the
+file quotes a name that is not a bare TOML key (`[profiles."My Work"]`). The `ConfigFile`
+methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profile`,
+`set_profile_rules`) check the name again and fail with `ConfigError::Invalid`.
+
+- Create and duplicate put the new table after the last profile; when it is the last table
+  of the file, below the comments that end the file (they belong to the table above).
+  Duplicate copies the settings and the `when` rules, not the triggers.
+- Rename keeps the table in its place with its comments, and changes `default_profile`,
+  `hotkey.profile` and the `profile` of `[[triggers]]` that name the old name. A change of
+  case only is allowed.
+- Delete removes the table, `default_profile` and `hotkey.profile` when they name it, and
+  the triggers that run only in it (they cannot run without it). Comments above the table
+  stay in the file (above the next table).
+- The workspace methods also give the open panes of the profile the new name, or the
+  default profile after a delete, then apply the config (`ConfigReloaded`).
+
+`Config::profile_options(name)` gives each field of the profile (all but `when`) as a
+`ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,
+`profiles.work.colors.background`), so `Config::option(key)`, `set_config(key, value)` and
+`kukka_app_config_get` / `kukka_app_set_config` work with it;
+`config::split_profile_key(key)` gives back the profile name and the field (`("My Work",
+"command")`), so no frontend parses the quotes. Its `section` is the group to
+show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
+font_family, font_size, badge, background_image, timestamps; `colors`: the colours of
+`[colors]`). `value` is what the profile sets (`Unset` when nothing, also for an empty
+table or colour list); `default` is what applies when the profile does not set the field:
+the value in effect of the general option (`theme.dark` for `dark_theme`, `font.size` for
+`font_size`), or `Unset` (badge, env, colours). `help` ends with "Not set: ..." when the
+profile does not set the field (the help of `env` tells instead that its variables are
+added to the general ones). A field of a profile that does not exist fails with
+"no profile named `x`".
+
+`ProfileRule::check()` tells why a rule of `when` cannot apply (no field, or a pattern that
+is not valid); `set_profile_rules` refuses such a rule with the key
+`profiles.<name>.when.<index>.<field>`. `ProfileUses::summary()` is a short text for a list
+of profiles ("Default profile, hotkey window, switches automatically, 2 triggers"), and
+`delete_text()` the body of the question before a delete.
+
+The C ABI gives the same to Swift (`crates/kukka-ffi/src/profiles.rs`):
+`kukka_profiles_description`, `kukka_app_profiles` (name and summary of each profile),
+`kukka_app_profile_options` (the fields as `KukkaConfigOption`, written with
+`kukka_app_set_config`), `kukka_app_check_profile_name` (NULL or why not),
+`kukka_app_create_profile`, `kukka_app_duplicate_profile`, `kukka_app_rename_profile`,
+`kukka_app_delete_profile` (false and an owned message on failure),
+`kukka_app_profile_delete_text`, `kukka_app_profile_rules` and
+`kukka_app_set_profile_rules` (`KukkaProfileRule`, NULL for a field that a rule does not
+set). `KUKKA_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `KukkaOptionKind`, so the
+others keep their numbers; its `min` and `max` are the limits of the number and `unit` (the
+last field of `KukkaConfigOption`) names what it counts.
+
+### Triggers and link rules as entries
+
+A settings window lists and edits `[[triggers]]` and `[[links.rules]]` as entries, with one
+code path for both lists (`config/entries.rs`). An `EntryKind` (`Trigger`, `LinkRule`)
+describes the list; an entry is `EntryValues = Vec<Option<String>>`, one text value for each
+field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend builds its form
+from the fields and needs no code for each kind.
+
+```rust
+kind.title() / description() / add_label() / noun() / empty_text()   // the texts of the list
+kind.fields() -> &[EntryField { key, title, help, kind, choices, default, only_when }]
+config.entries(kind) -> Vec<EntryValues>            // the list, in file order
+config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"
+config.check_entry(kind, &values) -> Vec<FieldProblem { field, message }>
+config::check_regex("(") -> Some("Invalid regex: unclosed group")   // also "The regex is empty"
+ws.add_entry(kind, &values)?        // at the end of the list
+ws.set_entry(kind, index, &values)? // change an entry
+ws.delete_entry(kind, index)?
+ws.move_entry(kind, from, to)?      // the entries between move by one
+```
+
+- `EntryFieldKind` says what the user edits: `Text`, `Regex` (check it while typing with
+  `check_regex`), `Color` (`#rrggbb` or a name), `Choice` (one of `choices`; `default` applies
+  when the value is `None`, so a form that has the default selected passes `None`), `Bool`,
+  `Profile` (a profile name or `None` for all). `only_when: Some((field, values))` says that
+  a field matters only while another field has one of the values (the colour of a trigger
+  only for `highlight`): the form hides it, and the core ignores its value when it is hidden.
+- The `text` of a trigger is shown and taken with backslash escapes: the form shows a line
+  break as `\n`, a carriage return as `\r`, a tab as `\t` and a backslash as `\\`, and the
+  core turns them back before it writes (`hunter2\n` becomes `text = "hunter2\n"`), so a
+  basic user can type a Return. Another backslash stays as typed. The help of the field says so.
+- Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
+  `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
+  `url` and `action` (select, url, email, file).
+- `check_entry` is what the config would say about the entry, with the profiles of the
+  config: a regex that is empty or does not compile, a colour that is no colour, `send_text`
+  without `text`, `set_user_var` without `var`, a profile that does not exist, a link rule
+  with `url` and `action`. The edits refuse an entry with a problem: `ConfigError::Invalid`
+  with the key `triggers.<index>.<field>` (`links.rules.<index>.<field>`); nothing is written.
+- An `index` is the place in `config.entries(kind)`. The items that kukka skips (ADR 0004)
+  are not in that list and stay in the file as written; the writer finds the right item of the
+  file. The order of the file is the order of the list: triggers all run in that order, and
+  the first link rule that matches wins.
+- The writes are `ConfigFile::add_entry`, `set_entry`, `delete_entry` and `move_entry`, which
+  the workspace methods call and then apply the config (`ConfigReloaded`), like
+  `set_profile_rules`. They keep the comments of the file: a changed field keeps the comment
+  after its value, a moved entry takes the comments above it with it, a removed entry leaves
+  its comments in the file (above the next table), a new entry goes after the last entry
+  of the list (below the comments that end the file) and a missing list is made. A list
+  that the file writes as `triggers = [{ ... }]` is edited as such.
+
+The C ABI gives the same to Swift (`crates/kukka-ffi/src/entries.rs`; `kind` is
+`KUKKA_ENTRY_TRIGGER` or `KUKKA_ENTRY_LINK_RULE`; an entry is an array of `count` strings
+with NULL for a value that is not set): `kukka_entry_text(kind, which)` (0 title, 1
+description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
+`KukkaEntryField` for each field), `kukka_app_entries` (a `KukkaEntry` for each entry: the
+values, the title and subtitle, and its first problem or NULL), `kukka_app_entry_summary`
+(title and subtitle of a draft), `kukka_app_check_entry` (calls back for each problem of a
+draft, returns true when there is none), `kukka_check_regex` (NULL or why not; owned),
+`kukka_app_add_entry`, `kukka_app_set_entry`, `kukka_app_delete_entry` and
+`kukka_app_move_entry` (false and an owned message on failure).
+
 ### Problems
 
-Config errors never crash. `ConfigFailed(ConfigDiagnostic)` means the file did not load
-(syntax, unknown key, wrong type) and the previous config stays in effect;
-`ConfigReloaded { warnings: Vec<ConfigDiagnostic> }` lists entries that were skipped
-(invalid colours, unknown shortcuts or actions, missing schemes or profiles, secret-looking
-environment variables). `ConfigDiagnostic { message, key, path, line, column }` points at
+Config errors never crash. `Config::parse` (and `ConfigFile::load`, `Config::load`) fails
+only on a TOML syntax error (`ConfigError::Parse`). Each other entry that kukka cannot use is
+skipped and the rest of the file applies (ADR 0004, `config/check.rs`): an unknown key or
+section, a value of the wrong type, a number outside the range of its option, a value that
+the kind of its option does not take (`PercentOrCount`). The skipped option has its default
+(a field of a profile: the general setting), also when the previous file had a good value
+for it. An item of `[[triggers]]`, `[[links.rules]]` or `profiles.<name>.when` with a fault is
+skipped as a whole. `config.load_problems()` lists the skipped entries in file order, with
+messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
+ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
+to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
+value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
+`config::is_color_override_section(section)` tells whether an option's `section` is
+`colors`, `dark_colors` or `light_colors` (also for the `colors` of a profile); a settings
+window shows no page of them and lists only the options that the file sets (C ABI
+`kukka_config_is_color_override_section`).
+`ConfigFile::set` and the other writes work while the file has skipped entries and keep them
+as written; a new value or a reset of an option replaces the skipped entries in it. The
+importers refuse a result with a skipped entry that the file did not have before.
+
+`ConfigFailed(ConfigDiagnostic)` means the file did not load (a syntax error, or it cannot
+be read) and the previous config stays in effect; until a load succeeds, the problem stays
+the first line of the warnings of each later `ConfigReloaded`.
+`ConfigReloaded { warnings: Vec<ConfigDiagnostic> }` lists the entries that were skipped:
+first `load_problems()`, then invalid colours, unknown shortcuts or actions, missing schemes
+or profiles, secret-looking environment variables, and commands that cannot start.
+`ConfigDiagnostic { message, key, path, line, column }` points at
 the offending key (1-based line and column); its `Display` is `path:line:column: message`.
-Show a non-modal banner and clear it on a `ConfigReloaded` without warnings.
+`key` is a dotted TOML key, written as the option keys are: a part that is not a bare key
+is quoted (`profiles."My Work".command`, `keybindings."cmd+t"`), so a settings row finds
+the problem of its option by its key.
+Show a non-modal banner and clear it on a `ConfigReloaded` without warnings. A file can have
+very many problems: show the first ones and a count of the rest (Linux and Windows show the
+first line and "(and N more)"), and log all of them.
 `Workspace::load` returns the startup diagnostics; `config.diagnostics(platform)` computes
-them for any config.
+them for any config. A watcher that cannot start adds "config hot reload is off: ..." as
+the last warning.
+
+The core also decides what the user can do about each problem without the file
+(`config/problems.rs`), so every frontend shows the same buttons with the same words.
+`ws.config_problems() -> Vec<ConfigProblem>` gives the problems of the last
+`ConfigReloaded` in banner order; while the file has a syntax error, only that error (kukka
+reads none of the file, the other warnings are of an older text). A `ConfigProblem` has the
+`diagnostic`; `text()` (the banner line, also its identity in the C ABI); `title()` (the
+message with a capital letter, for a problem list); `subtitle()` ("Line 5: `size = 40`":
+where it is and what its fix removes); `option` (the key of the option that it is about,
+or of the option that holds it: `terminal.env` for `terminal.env.A`); and `fix`, for an
+entry that kukka skips (`config.problem(diagnostic)` builds it from the check). A
+`ProblemFix` has its button `label` ("Remove" for an unknown key or section or for an entry
+that is not an option; for a wrong value of an option the words of the reset button of its
+row, "Reset to the Default", in a profile "Reset to the General Setting"; `resets()` tells
+which), a `description` for the tooltip (``Remove `size = 40` from [hotkey]``), the short
+`target`, and `confirm: Option<FixConfirmation>` (`heading`, `body`, `accept`) when
+settings without a fault go too: an unknown section with settings, an item of a list of
+tables with more than its faulty setting. Ask first then. `ProblemBanner::of(&problems)`
+gives the banner: `text` (the first problem and "(and N more)"), the `fix` of the first
+problem, and `more`, `BannerMore::OpenConfiguration` for one problem or
+`BannerMore::ShowProblems` (open the problem list of the settings) for more, with
+`label()`. `ws.fix_config_problem(&fix)` removes the entry from the file
+(`ConfigFile::fix`), as it is now: only when the file still has that faulty entry at that
+place (the same keys, an item of a list by its index in the file, and the same value). Else
+it returns `ConfigError::Changed`, writes nothing and loads the file again. The comment at
+the end of the line of the entry goes with it; the comments and blank lines above it go
+above the next entry, so they and the rest of the file stay. A success applies the file
+like `set_config` (`ConfigReloaded` follows). C ABI: `kukka_app_config_problems`,
+`kukka_app_config_banner`, `kukka_app_fix_config_problem` (by the text of the problem).
+
+A command that cannot start never stops a window from opening. After each config load the
+workspace checks the program of `terminal.command` and of each profile's `command` on a
+worker thread (`workspace/command_check.rs`; in Flatpak the host agent answers); a pane
+whose command does not start runs the login shell instead (`spawn_pane`), also in restored
+sessions, new tabs and splits. Both add a warning at the entry, for example
+``program `/no/such` does not exist; panes start your login shell instead``, and send
+`ConfigReloaded` again without a reload when the warnings change. Commands given through
+`SpawnOptions::command` (scripting, the editor of a link) are not replaced: their error
+goes to the caller. Settings windows check a new program before they write it:
+`config.find_program(profile, program) -> Result<PathBuf, ProgramError>` (`None`: the
+default profile) blocks, so call it on a worker thread with a clone of the config; `~/` is
+the home directory, a bare name is looked up in the `PATH` that the pane gets, a relative
+path with a directory is `ProgramError::Relative`. `config::COMMAND_OPTIONS` lists the
+list options whose first item is a program. `ProgramError` (`Empty`, `Relative`,
+`NotFound`, `NotInPath(path)`, `Directory`, `NotExecutable`, `Unchecked(reason)`) displays
+as the end of "the program ...".
+
+A command of the config that starts but ends at once (see [Events](#events)) gets a
+warning at its entry too, for example
+``command `/bin/zsh "echo toinen"` ended right after it started (exit status 127, last output `zsh: can't open input file: echo toinen`); panes start your login shell instead``.
+The line stays while the config has the same command (program and arguments) and goes
+with the next config change that gives another one. `ws.config_warnings_shown()` returns
+the warnings of the last `ConfigReloaded`, for a settings window that shows the problem of
+an option at its row (`ConfigDiagnostic::key`).
+
+Settings UIs write a list option with `config::schema::list_value(items, &option.default)`
+(C ABI `kukka_list_value(items, count, default_literal)`, a TOML literal or empty): items
+trimmed, empty items left out, no items remove the key (`Unset`), unless the default has
+items, then `[]`, because without the key the default items apply again. A UI must not
+decide this itself. They title the items of a list option with
+`config::schema::ListLabels::of(key)`: `title(index)` ("Path to command", "Argument 1" for
+`terminal.command` and `profiles.<name>.command`; "Family 1", "Feature 1" for the font and
+feature lists; "Item 1" for others) and `add(count)` for the button that adds one ("Add Path
+to Command" for an empty command, "Add Argument"). `config::split_command_line(text)` splits
+a program typed with its arguments (`zsh -l`) into items, or `None` for one word or text
+with quotes or backslashes; settings windows offer it when the whole text is not a program
+but its first word is.
 
 ### Fonts
 
@@ -961,7 +1393,41 @@ with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
 `config::import_itermcolors(bytes) -> ColorScheme { colors, light }` converts a preset, and
 `config::import_scheme(path, &themes_dir) -> Vec<String>` writes it as TOML scheme files and
 returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the
-resolved `Theme` via `config.theme(system_appearance, profile)`.
+resolved `Theme` via `config.theme(system_appearance, profile)`;
+`config.appearance_theme(appearance, profile)` gives the theme of one appearance whatever
+`theme.appearance` says (a preview of both schemes in use).
+
+Scheme editors: `config::load_color_schemes(themes_dir) -> Vec<(SchemeInfo, ColorScheme)>`
+is `color_schemes` with the colours of each scheme, and reads each file one time. A name
+resolves as in the config: `<name>.toml`, else `<name>.itermcolors`, else the built-in
+scheme. When that file does not load, the name is not in the list. Of a `ColorScheme`,
+`variant(appearance) -> &ColorLayer` is what the file sets, and `theme(appearance) ->
+Theme` is the colours of that variant alone over kukka's defaults (no `[colors]`
+overrides). `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
+`config::scheme_theme(...) -> Theme` do the same for one scheme by name.
+`config::SchemeColor` names one colour of a scheme (`Foreground`, `Background`, `Cursor`,
+`CursorText`, `Selection`, `SelectionText`, `Ansi(0..16)`): `written(&colors)` is what the
+file sets, `resolve(&theme)` is the colour as drawn on plain text. The `Theme` methods
+`text_index` (bold is bright), `selected`, `cursor_colors` and `ensure_contrast`
+(`minimum_contrast`) hold the rules that the frame builder uses. A scheme theme has the
+default `minimum_contrast` of 1.0 (off): set it from the config for a preview.
+`config::create_scheme(&themes_dir, name, &colors)` writes a new `<name>.toml` and refuses
+a name that `config::check_new_scheme` refuses: a built-in name, any `<name>.toml` /
+`<name>.itermcolors` file, readable or not, or a Windows device name on every platform
+(`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9` and the forms
+with ¹ ² ³, in any case, also before a dot: `nul.x`). When the write fails, no part of the
+file stays. `config::save_scheme` replaces `<name>.toml`, `config::set_scheme_color(&themes_dir,
+name, SchemeColor::Ansi(3), rgb)` changes one colour of it, and `config::delete_scheme`
+removes the file that `color_schemes` lists (`<name>.toml`, else `<name>.itermcolors`).
+`config::check_scheme_name(name)` accepts the same names on every platform: not empty, no
+leading dot, no control character and none of `/ \ : < > " | ? *`. `color_schemes` leaves
+out files with other names. Device names pass this check, so an existing `aux.toml` still
+loads on Linux and macOS. `config.uses_scheme(name)` tells whether `theme.dark`,
+`theme.light` or the `dark_theme` / `light_theme` of a profile names the scheme.
+`config.profiles_using_scheme(name) -> Vec<&str>` gives the names of the profiles that name
+it, in the order of `profiles`. The config reads these schemes when it loads, so after a
+change to such a file call `Workspace::reload_config`. The TOML format holds one variant, so a copy of an iTerm2
+preset with light and dark colours keeps one of them.
 
 ### Links and semantic history
 
@@ -973,15 +1439,29 @@ ones; `config.link_rules()` compiles them once and new sessions get them through
 the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
 system's handler; with `links.editor_in_terminal` run it in a new tab
 (`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
-detached process.
+detached process. The `open_config` action uses the same editor: with `links.editor` set,
+it sends the pane's `Event::OpenFile { path, line: None, column: None }` for the config
+file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
+
+`kukka_core::editors` is for the editor chooser of a settings window.
+`known_editors(platform)` is the table of known editors (name, programs to look for,
+arguments, terminal editor or not). `editor_programs(platform)` lists the programs to look
+for (`~/` expanded), and `installed_editors(platform, state)` gives an
+`EditorChoice { name, command, in_terminal }` for each editor whose program `state` finds
+(`ProgramState::Found`). `program_state(program, path)` finds a program in a `PATH` value
+of this process; a frontend in a sandbox asks the host. `check_command(command, state)`
+gives the reason why a `links.editor` value cannot run: a quote that is not closed, or a
+program that is missing or cannot run. `editor_for_program(platform, path)` turns a program
+that the user chose into the command of the known editor of that name (or of that macOS app
+bundle), and `program_command(path)` quotes any other program.
 
 ### Sections
 
 `[font]`, `[window]` (incl. `opacity`, `blur`, `padding`), `[terminal]`, `[theme]`,
 `[colors]` / `[dark_colors]` / `[light_colors]`, `[hotkey]` (`shortcut`, `position`,
-`screen`, `size`, `animation_ms`, `hide_on_focus_loss`, `all_workspaces`, `profile`),
-`[notifications]` (`desktop`, `long_command_seconds`, `only_when_unfocused`, `bell`,
-`bell_attention`), `[clipboard]` (`copy_on_select`, `confirm_paste`, `osc52_read` =
+`screen`, `height`, `width`, `animation_ms`, `hide_on_focus_loss`, `all_workspaces`,
+`profile`), `[notifications]` (`desktop`, `long_command_seconds`, `only_when_unfocused`,
+`bell`, `bell_attention`), `[clipboard]` (`copy_on_select`, `confirm_paste`, `osc52_read` =
 `ask`/`deny`/`allow`, `osc52_write`), `[profiles.<name>]` and `[keybindings]`. The hotkey,
 notification and OSC 52 options are read by frontends and the session code from
 `ws.config()`.
@@ -995,6 +1475,21 @@ Shift (`cmd+shift+]`, not `cmd+}`), or `enter`, `tab`, `escape`, `backspace`, `d
 
 Other access: `Config::load(path)`, `Config::parse(text, path)`, `Config::from_toml(text)`,
 `config.keybindings(platform)`, `config.session_config(profile, appearance, size)`.
+
+### Hotkey window
+
+`hotkey.height` and `hotkey.width` are a share of the screen or a number of rows and
+columns; not set, they follow `position` (`HotkeyPosition::default_size`,
+`HotkeyConfig::height_in_effect`). `hotkey_frame::hotkey_lengths(&config.hotkey, cells)`
+makes them `Length::Share` or `Length::Pixels`: `cells` (`Cells`) has the cell size of
+`ws.hotkey_font_config(window)` (the font of `hotkey.profile` at the window's zoom) at the
+scale of the target screen, from `kukka_render::cell_metrics`, and what the window adds
+(the padding on both sides, a tab strip that always shows). `hotkey_frame(position, height,
+width, work, screen)` gives the frame: never more than the work area, centred along its
+edge. Linux, Windows and the GNOME Shell extension (`frame.js`) use it; the shared cases are
+in `crates/kukka-core/src/hotkey_frame/cases.json`. `kukka_app_hotkey_frame` gives the
+whole frame to macOS (points, origin at the top left); the Swift frontend does not call it
+yet. ADR 0001 has the reasons.
 
 ## Pure layout model
 
@@ -1046,7 +1541,12 @@ calls `kukka_pty::set_ctty_helper(path)` once before the first spawn to use its 
 copy (`Kukka.app/Contents/Helpers/kukka-ctty-exec`) and never write one. Not `fork`: forking the multithreaded app process can kill the child on macOS
 (libSystem's atfork handlers abort when another thread is initialising a library). The
 default command is the login shell (`$SHELL`, else the password database, started with a
-leading dash); the environment gets
+leading dash). Before the spawn the program is found as `posix_spawnp` would, but in the
+`PATH` of the child's environment (a path with a `/` as it is); a program that is not found
+fails the spawn with a `ProgramError` inside the `io::Error`. `find_program(&Command) ->
+Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: as
+`CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
+agent's `FindProgram` request). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded

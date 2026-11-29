@@ -20,12 +20,18 @@ fn spawns_through_the_helper_the_app_ships() {
     let dir = std::env::temp_dir().join(format!("kukka-helper-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let helper = dir.join("stand-in");
-    std::fs::write(&helper, "#!/bin/sh\nprog=$1\nshift 2\nexec \"$prog\" \"$@\"\n").unwrap();
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nprog=$1\nshift 2\nexec \"$prog\" \"$@\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     set_ctty_helper(&helper).unwrap();
     assert!(set_ctty_helper(&helper).is_err(), "set twice");
 
-    let command = Command::new("/bin/sh").arg("-c").arg("echo through-helper; exit 4");
+    let command = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("echo through-helper; exit 4");
     let mut pty = spawn(&command, PtySize::new(80, 24)).unwrap();
     let mut output = Vec::new();
     let mut buf = [0u8; 4096];

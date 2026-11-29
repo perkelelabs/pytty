@@ -1,0 +1,91 @@
+# The page of a profile with the command editor, the program check and Ctrl+F of the
+# preferences, and the Manage Profiles row of the Hotkey Window page next to its notes.
+# Run with COMPOSITOR=x11: xdotool sends real X key events. Checks print
+# "profile-command-check <name>: ok|FAIL".
+# `worksh` is only in the PATH of profile "work", not in the general PATH.
+exec mkdir -p ~/.config/kukka /tmp/onlywork && printf '#!/bin/sh\nexec sh "$@"\n' > /tmp/onlywork/worksh && chmod +x /tmp/onlywork/worksh && printf '[terminal]\nenv = { PATH = "/usr/bin:/bin" }\n\n[profiles.work]\nenv = { PATH = "/tmp/onlywork:/usr/bin:/bin" }\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+# The command of a profile: the rows of the command editor of the main pages. Not set, it
+# says so as the other rows do.
+prefs profile:work
+prefs-subtitle command-not-set Command: Not set: uses the general setting.
+prefs-shows command-no-reset Command != Reset to the General Setting
+prefs-focus Command
+exec xdotool key space && sleep 0.3
+prefs-in-view add-path Add Path to Command
+prefs-row Add Path to Command
+exec xdotool type --delay 5 '/no/such/program' && xdotool key Return && sleep 0.5
+prefs-shows missing-program-red Path to command: the program does not exist = .error
+exec grep -q '^command' ~/.config/kukka/config.toml && { echo "profile-command-check missing-not-written: FAIL"; cat ~/.config/kukka/config.toml; } || echo "profile-command-check missing-not-written: ok"
+shot missing-program
+# A program that is only in the PATH of the profile is accepted.
+exec xdotool key ctrl+a && xdotool type --delay 5 'worksh' && xdotool key Return && sleep 0.8
+exec grep -q '^command = \["worksh"\]$' ~/.config/kukka/config.toml && echo "profile-command-check profile-path-accepted: ok" || { echo "profile-command-check profile-path-accepted: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-shows program-not-red Path to command != .error
+prefs-row Add Argument
+exec xdotool type --delay 5 'echo hi' && xdotool key Return && sleep 0.5
+exec grep -q '^command = \["worksh", "echo hi"\]$' ~/.config/kukka/config.toml && echo "profile-command-check argument-written: ok" || { echo "profile-command-check argument-written: FAIL"; cat ~/.config/kukka/config.toml; }
+prefs-in-view argument-1 Argument 1
+prefs-shows command-reset Command = Reset to the General Setting
+prefs-shows command-set-help Command != Not set
+prefs-focus Command
+shot command
+# Ctrl+F on the page of a profile opens the search; the results show over the page and
+# find a field of a profile; Esc closes the search first and the window stays, on the
+# Profiles page.
+prefs-focus Argument 1
+exec xdotool key ctrl+f && sleep 0.3
+prefs-search ctrl-f-profile-page open
+exec xdotool type --delay 5 'badge' && sleep 0.6
+prefs-shows search-finds-field Badge = Profiles › Appearance
+shot search-profile-page
+exec xdotool key Escape && sleep 0.3
+prefs-search escape-closes-search closed
+prefs-shows window-stays work = go-next-symbolic
+# Ctrl+F on the Profiles page.
+prefs profiles
+exec sleep 0.3
+prefs-focus work
+exec xdotool key ctrl+f && sleep 0.3
+prefs-search ctrl-f-profiles-page open
+exec xdotool type --delay 5 'automatic' && sleep 0.6
+prefs-shows search-finds-rules Automatic switching = Profiles › Rules
+exec xdotool key Escape && sleep 0.3
+prefs-search escape-closes-search-2 closed
+# The reset arrow of the command row: the command goes out of the profile, and the row
+# says "Not set" again.
+prefs profile:work
+prefs-click Command > Reset to the General Setting
+exec sleep 0.5; grep -q '^command' ~/.config/kukka/config.toml && { echo "profile-command-check command-reset-writes: FAIL"; cat ~/.config/kukka/config.toml; } || echo "profile-command-check command-reset-writes: ok"
+prefs-subtitle command-not-set-again Command: Not set: uses the general setting.
+prefs-shows command-reset-gone Command != Reset to the General Setting
+# The Hotkey Window page: Manage Profiles below the Profile row, next to the notes of the
+# position; it opens the Profiles page.
+prefs hotkey
+prefs-focus Manage Profiles
+shot hotkey
+prefs-row Manage Profiles
+exec sleep 0.3
+prefs-shows hotkey-manage-opens work = go-next-symbolic
+prefs-close
+# A default profile whose command ends right after it started: the pane shows the notice
+# and runs the login shell, the banner says why, and so does the command row of the page
+# of the profile, also for a name that TOML quotes.
+exec printf 'default_profile = "My Work"\n\n[profiles."My Work"]\ncommand = ["/bin/sh", "echo x"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+do new_tab
+check-text ended-notice This pane runs your login shell instead.
+check-text ended-output echo x: No such file or directory
+type echo marker-$((40+2))\n
+check-text ended-login-shell marker-42
+shot ended
+do preferences
+exec sleep 1
+prefs profile:My Work
+prefs-subtitle ended-on-profile-page Command: ended right after it started
+prefs-focus Command
+shot ended-profile-page
+exec echo "profile-command-check alive: ok"; echo "final config:"; cat ~/.config/kukka/config.toml

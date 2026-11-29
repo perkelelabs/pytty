@@ -1,0 +1,287 @@
+import Foundation
+import KukkaCore
+
+// The lists of triggers and link rules ("entries"), the shortcuts and the tables of
+// strings (environment variables) of the core, copied out of the C callbacks.
+
+/// A list of entries in the config.
+enum EntryKind: UInt32 {
+    case trigger = 0
+    case linkRule = 1
+
+    private func text(_ which: UInt32) -> String {
+        guard let raw = kukka_entry_text(rawValue, which) else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    var title: String { text(0) }
+    var description: String { text(1) }
+    var addLabel: String { text(2) }
+    /// What an entry is called in a sentence ("trigger").
+    var noun: String { text(3) }
+    var emptyText: String { text(4) }
+}
+
+struct EntryField: Identifiable {
+    var key: String
+    var title: String
+    var help: String
+    var kind: KukkaEntryFieldKind
+    var choices: [(value: String, label: String)]
+    var defaultValue: String?
+    /// Shown only while the field `onlyWhenField` has one of `onlyWhenValues`.
+    var onlyWhenField: String?
+    var onlyWhenValues: [String]
+    /// What a profile field says for "no profile": "All profiles".
+    var emptyLabel: String
+
+    var id: String { key }
+}
+
+struct EntryInfo {
+    /// One value for each field; nil is not set.
+    var values: [String?]
+    var title: String
+    var subtitle: String
+    var problem: String?
+}
+
+/// A rule of the `when` list of a profile; an empty field is not set.
+struct ProfileRuleInfo: Equatable {
+    var host = ""
+    var user = ""
+    var cwd = ""
+    var command = ""
+
+    var isBlank: Bool { host.isEmpty && user.isEmpty && cwd.isEmpty && command.isEmpty }
+}
+
+struct EntryProblem {
+    var field: String
+    var message: String
+}
+
+/// An action and the shortcuts it has.
+struct ShortcutInfo: Identifiable {
+    var action: String
+    var title: String
+    /// In the config's syntax (`super+t`), the one that menus show first.
+    var chords: [String]
+    var defaults: [String]
+    var overridden: Bool
+
+    var id: String { action }
+}
+
+private func strings(_ pointer: UnsafePointer<UnsafePointer<CChar>?>?, _ count: Int) -> [String] {
+    guard let pointer else { return [] }
+    return (0..<count).compactMap { pointer[$0].map { String(cString: $0) } }
+}
+
+private func optional(_ pointer: UnsafePointer<CChar>?) -> String? { pointer.map { String(cString: $0) } }
+
+/// Calls `body` with `values` as C strings (NULL for nil), valid during the call.
+private func withCValues<R>(_ values: [String?], _ body: (UnsafePointer<UnsafePointer<CChar>?>?, Int) -> R) -> R {
+    var copies: [UnsafeMutablePointer<CChar>?] = []
+    for value in values { copies.append(value.flatMap { strdup($0) }) }
+    defer { for copy in copies { free(copy) } }
+    let pointers: [UnsafePointer<CChar>?] = copies.map { $0.map { UnsafePointer($0) } }
+    return pointers.withUnsafeBufferPointer { body($0.baseAddress, pointers.count) }
+}
+
+extension Core {
+    static func entryFields(_ kind: EntryKind) -> [EntryField] {
+        var result: [EntryField] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_entry_fields(kind.rawValue, { userdata, field in
+                guard let userdata, let f = field?.pointee else { return }
+                let choices = UnsafeBufferPointer(start: f.choices, count: f.choice_count).map {
+                    (value: String(cString: $0.value), label: String(cString: $0.label))
+                }
+                userdata.assumingMemoryBound(to: [EntryField].self).pointee.append(
+                    EntryField(
+                        key: String(cString: f.key), title: String(cString: f.title), help: String(cString: f.help),
+                        kind: f.kind, choices: choices, defaultValue: optional(f.default_value),
+                        onlyWhenField: optional(f.only_when_field),
+                        onlyWhenValues: strings(f.only_when_values, f.only_when_count),
+                        emptyLabel: String(cString: f.empty_label)))
+            }, sink)
+        }
+        return result
+    }
+
+    func entries(_ kind: EntryKind) -> [EntryInfo] {
+        var result: [EntryInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_entries(handle, kind.rawValue, { userdata, entry in
+                guard let userdata, let e = entry?.pointee else { return }
+                let values = UnsafeBufferPointer(start: e.values, count: e.value_count).map { optional($0) }
+                userdata.assumingMemoryBound(to: [EntryInfo].self).pointee.append(
+                    EntryInfo(
+                        values: values, title: String(cString: e.title), subtitle: String(cString: e.subtitle),
+                        problem: optional(e.problem)))
+            }, sink)
+        }
+        return result
+    }
+
+    /// What a list shows for a draft: its title and subtitle.
+    func entrySummary(_ kind: EntryKind, _ values: [String?]) -> (title: String, subtitle: String) {
+        var result = ("", "")
+        withUnsafeMutablePointer(to: &result) { sink in
+            withCValues(values) { pointer, count in
+                kukka_app_entry_summary(handle, kind.rawValue, pointer, count, { userdata, title, subtitle in
+                    guard let userdata, let title, let subtitle else { return }
+                    userdata.assumingMemoryBound(to: (String, String).self).pointee =
+                        (String(cString: title), String(cString: subtitle))
+                }, sink)
+            }
+        }
+        return result
+    }
+
+    /// What a write of the draft would refuse, a message for each field.
+    func checkEntry(_ kind: EntryKind, _ values: [String?]) -> [EntryProblem] {
+        var result: [EntryProblem] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            _ = withCValues(values) { pointer, count in
+                kukka_app_check_entry(handle, kind.rawValue, pointer, count, { userdata, field, message in
+                    guard let userdata, let field, let message else { return }
+                    userdata.assumingMemoryBound(to: [EntryProblem].self).pointee.append(
+                        EntryProblem(field: String(cString: field), message: String(cString: message)))
+                }, sink)
+            }
+        }
+        return result
+    }
+
+    /// The writes return the error message on failure.
+    func addEntry(_ kind: EntryKind, _ values: [String?]) -> String? {
+        write { error in withCValues(values) { kukka_app_add_entry(handle, kind.rawValue, $0, $1, error) } }
+    }
+
+    func setEntry(_ kind: EntryKind, _ index: Int, _ values: [String?]) -> String? {
+        write { error in withCValues(values) { kukka_app_set_entry(handle, kind.rawValue, index, $0, $1, error) } }
+    }
+
+    func deleteEntry(_ kind: EntryKind, _ index: Int) -> String? {
+        write { kukka_app_delete_entry(handle, kind.rawValue, index, $0) }
+    }
+
+    func moveEntry(_ kind: EntryKind, from: Int, to: Int) -> String? {
+        write { kukka_app_move_entry(handle, kind.rawValue, from, to, $0) }
+    }
+
+    private func write(_ call: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Bool) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        if call(&error) { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "the change could not be written"
+    }
+
+    // MARK: Shortcuts
+
+    func shortcuts() -> [ShortcutInfo] {
+        var result: [ShortcutInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_shortcuts(handle, { userdata, info in
+                guard let userdata, let i = info?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ShortcutInfo].self).pointee.append(
+                    ShortcutInfo(
+                        action: String(cString: i.action), title: String(cString: i.title),
+                        chords: strings(i.chords, i.chord_count), defaults: strings(i.defaults, i.default_count),
+                        overridden: i.overridden))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The action that has `chord` now, as `ShortcutInfo.action`; nil when none.
+    func shortcutOwner(_ chord: String) -> String? {
+        guard let raw = kukka_app_shortcut_owner(handle, chord) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    func addShortcut(_ action: String, _ chord: String) -> String? {
+        write { kukka_app_add_shortcut(handle, action, chord, $0) }
+    }
+
+    func removeShortcut(_ action: String, _ chord: String) -> String? {
+        write { kukka_app_remove_shortcut(handle, action, chord, $0) }
+    }
+
+    func revertShortcut(_ action: String) -> String? {
+        write { kukka_app_revert_shortcut(handle, action, $0) }
+    }
+
+    // MARK: Automatic switching rules of a profile
+
+    func profileRules(_ name: String) -> [ProfileRuleInfo] {
+        var result: [ProfileRuleInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profile_rules(handle, name, { userdata, rule in
+                guard let userdata, let r = rule?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ProfileRuleInfo].self).pointee.append(
+                    ProfileRuleInfo(
+                        host: optional(r.host) ?? "", user: optional(r.user) ?? "", cwd: optional(r.cwd) ?? "",
+                        command: optional(r.command) ?? ""))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Replaces the rules; an empty field is not set. The error message on failure.
+    func setProfileRules(_ name: String, _ rules: [ProfileRuleInfo]) -> String? {
+        var fields: [UnsafeMutablePointer<CChar>?] = []
+        for rule in rules {
+            for text in [rule.host, rule.user, rule.cwd, rule.command] {
+                fields.append(text.isEmpty ? nil : strdup(text))
+            }
+        }
+        defer { for field in fields { free(field) } }
+        var c: [KukkaProfileRule] = []
+        for i in 0..<rules.count {
+            let at = i * 4
+            c.append(KukkaProfileRule(
+                host: fields[at].map { UnsafePointer($0) }, user: fields[at + 1].map { UnsafePointer($0) },
+                cwd: fields[at + 2].map { UnsafePointer($0) }, command: fields[at + 3].map { UnsafePointer($0) }))
+        }
+        return write { error in
+            c.withUnsafeBufferPointer { kukka_app_set_profile_rules(handle, name, $0.baseAddress, c.count, error) }
+        }
+    }
+
+    // MARK: Tables of strings
+
+    /// The variables of a table literal (`{ EDITOR = "vim" }`), in the order of the file.
+    static func tableItems(_ literal: String) -> [(name: String, value: String)] {
+        var result: [(name: String, value: String)] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_table_items(literal, { userdata, name, value in
+                guard let userdata, let name, let value else { return }
+                userdata.assumingMemoryBound(to: [(name: String, value: String)].self).pointee.append(
+                    (String(cString: name), String(cString: value)))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The literal of a table that `setConfig` writes; empty for no variable.
+    static func tableLiteral(_ items: [(name: String, value: String)]) -> String {
+        let names = items.map { strdup($0.name) }
+        let values = items.map { strdup($0.value) }
+        defer {
+            for pointer in names + values { free(pointer) }
+        }
+        let n: [UnsafePointer<CChar>?] = names.map { UnsafePointer($0) }
+        let v: [UnsafePointer<CChar>?] = values.map { UnsafePointer($0) }
+        let raw = n.withUnsafeBufferPointer { n in
+            v.withUnsafeBufferPointer { v in kukka_table_literal(n.baseAddress, v.baseAddress, items.count) }
+        }
+        guard let raw else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+}

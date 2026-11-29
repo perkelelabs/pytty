@@ -13,6 +13,7 @@ set -euo pipefail
 
 VERSION="1.25.260930003"
 SHA256="02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee"
+UA='kukka-dev (https://github.com/matti/kukka)'
 
 triple="${1:-x86_64-pc-windows-msvc}"
 profile="${2:-debug}"
@@ -37,7 +38,7 @@ sha256() {
 mkdir -p "$cache" "$out"
 if [[ ! -f "$pkg" ]] || [[ "$(sha256 "$pkg")" != "$SHA256" ]]; then
   url="https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$VERSION/microsoft.windows.console.conpty.$VERSION.nupkg"
-  curl -fsSL --retry 3 -o "$pkg.part" "$url"
+  curl -fsSL --retry 3 -A "$UA" -o "$pkg.part" "$url"
   actual="$(sha256 "$pkg.part")"
   if [[ "$actual" != "$SHA256" ]]; then
     echo "checksum mismatch for $url: $actual" >&2

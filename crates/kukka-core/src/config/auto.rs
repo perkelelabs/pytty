@@ -102,16 +102,10 @@ impl CompiledRules {
                 };
                 let mut glob = |field: &str,
                                 pattern: &Option<String>,
-                                case_insensitive: bool,
-                                separator: bool|
+                                case_insensitive: bool|
                  -> Option<GlobMatcher> {
-                    let pattern = pattern.as_deref()?;
-                    match GlobBuilder::new(pattern)
-                        .case_insensitive(case_insensitive)
-                        .literal_separator(separator)
-                        .build()
-                    {
-                        Ok(glob) => Some(glob.compile_matcher()),
+                    match name_glob(pattern.as_deref()?, case_insensitive) {
+                        Ok(glob) => Some(glob),
                         Err(err) => {
                             out.problems
                                 .push((keys(field), format!("invalid pattern: {err}")));
@@ -119,9 +113,9 @@ impl CompiledRules {
                         }
                     }
                 };
-                let host = glob("host", &rule.host, true, false);
-                let user = glob("user", &rule.user, false, false);
-                let command = glob("command", &rule.command, false, false);
+                let host = glob("host", &rule.host, true);
+                let user = glob("user", &rule.user, false);
+                let command = glob("command", &rule.command, false);
                 let cwd = rule
                     .cwd
                     .as_deref()
@@ -140,10 +134,7 @@ impl CompiledRules {
                     rule.command.is_some(),
                 ];
                 if set == [false; 4] {
-                    out.problems.push((
-                        keys("host"),
-                        "rule matches nothing: set host, user, cwd or command".into(),
-                    ));
+                    out.problems.push((keys("host"), MATCHES_NOTHING.into()));
                     continue;
                 }
                 let compiled = [
@@ -204,6 +195,41 @@ impl CompiledRule {
                 (Some(_), None) => false,
             }
     }
+}
+
+const MATCHES_NOTHING: &str = "rule matches nothing: set host, user, cwd or command";
+
+impl ProfileRule {
+    /// Why the rule cannot apply, as `(field, message)`: it sets no field (`field` is
+    /// empty), or a pattern is not valid.
+    pub fn check(&self) -> Result<(), (&'static str, String)> {
+        let invalid = |field, err: globset::Error| (field, format!("invalid pattern: {err}"));
+        let names = [
+            ("host", &self.host, true),
+            ("user", &self.user, false),
+            ("command", &self.command, false),
+        ];
+        for (field, pattern, case_insensitive) in names {
+            if let Some(pattern) = pattern {
+                name_glob(pattern, case_insensitive).map_err(|err| invalid(field, err))?;
+            }
+        }
+        if let Some(pattern) = &self.cwd {
+            cwd_globs(pattern).map_err(|err| invalid("cwd", err))?;
+        }
+        if *self == Self::default() {
+            return Err(("", MATCHES_NOTHING.into()));
+        }
+        Ok(())
+    }
+}
+
+/// The glob of a host, user or program name.
+fn name_glob(pattern: &str, case_insensitive: bool) -> Result<GlobMatcher, globset::Error> {
+    let glob = GlobBuilder::new(pattern)
+        .case_insensitive(case_insensitive)
+        .build()?;
+    Ok(glob.compile_matcher())
 }
 
 /// `dir/**` also matches `dir` itself.

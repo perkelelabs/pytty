@@ -2,10 +2,14 @@
 # Runs inside kukka-linux:dev, privileged (bubblewrap): builds the Flatpak from
 # apps/linux/flatpak/dev.kukka.Kukka.yml with runtimes from Flathub, exports
 # build/linux/packages/kukka.flatpak and lints the manifest and repo with flatpak-builder-lint.
+# The lint shows only new findings: apps/linux/flatpak/lint-exceptions.json excepts the known
+# ones (docs/linux.md#before-publishing). Findings do not stop the build, because Flathub can
+# add a check at any time.
 # Runtimes, build state and the repo live in /flatpak (a named volume), never in the repo.
 set -euo pipefail
 
 manifest=apps/linux/flatpak/dev.kukka.Kukka.yml
+exceptions=apps/linux/flatpak/lint-exceptions.json
 state=/flatpak
 out=/src/build/linux/packages
 mkdir -p "$out" "$state"
@@ -16,8 +20,17 @@ flatpak-builder --force-clean --install-deps-from=flathub --state-dir="$state/st
     --repo="$state/repo" --default-branch=stable "$state/build" "$manifest"
 flatpak build-bundle "$state/repo" "$out/kukka.flatpak" dev.kukka.Kukka stable
 
+# The linter downloads Flathub data with Python requests, which does not trust the
+# container's CA bundle (for example the CA of a TLS-inspecting proxy). Without it, the
+# linter silently uses its old bundled data.
+lint() {
+    flatpak run --filesystem=host-etc \
+        --env=REQUESTS_CA_BUNDLE=/run/host/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
+        --command=flatpak-builder-lint org.flatpak.Builder \
+        --exceptions --user-exceptions "$exceptions" "$@" || true
+}
 echo "== flatpak-builder-lint manifest"
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder --exceptions manifest "$manifest" || true
+lint manifest "$manifest"
 echo "== flatpak-builder-lint repo"
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder --exceptions repo "$state/repo" || true
+lint repo "$state/repo"
 ls -la "$out/kukka.flatpak"

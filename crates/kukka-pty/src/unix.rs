@@ -29,9 +29,21 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
-use crate::{Command, ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+use crate::{
+    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader, PtySize, PtyWriter,
+};
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
+    spawn_via(command, size, None)
+}
+
+/// [`spawn`] through `launcher`, a program that takes `--scope-exec PROGRAM ARGV0 ARG...`
+/// and starts the program (Linux; macOS always uses its own helper).
+pub(crate) fn spawn_via(
+    command: &Command,
+    size: PtySize,
+    launcher: Option<&Path>,
+) -> io::Result<Pty> {
     // macOS rejects O_CLOEXEC in posix_openpt, so set it right after (the child does not
     // inherit it either way: see `POSIX_SPAWN_CLOEXEC_DEFAULT` below).
     let master = open_master()?;
@@ -53,7 +65,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     termios::tcsetattr(&slave, OptionalActions::Now, &attrs)?;
     termios::tcsetwinsize(&master, winsize(size))?;
 
-    let pid = spawn_child(command, &slave_path)?;
+    let pid = spawn_child(command, &slave_path, launcher)?;
     // Without the parent's copy, reads see end of file once the child side is gone.
     drop(slave);
 
@@ -65,10 +77,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     };
     // Linux wraps both for Flatpak sessions; elsewhere the conversions change nothing.
     #[allow(clippy::useless_conversion)]
-    let (master, child) = (
-        PtyMaster(Master(master).into()),
-        crate::Child(child.into()),
-    );
+    let (master, child) = (PtyMaster(Master(master).into()), crate::Child(child.into()));
     Ok(Pty {
         reader: PtyReader(File::from(reader)),
         writer: PtyWriter(File::from(writer)),
@@ -139,7 +148,8 @@ const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short =
 const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0;
 
 /// Start the child with `tty` as its stdin, stdout, stderr and controlling terminal.
-fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
+fn spawn_child(command: &Command, tty: &CStr, launcher: Option<&Path>) -> io::Result<Pid> {
     let (program, argv0) = match command.program() {
         Some(program) => (program.to_owned(), program.to_owned()),
         None => {
@@ -158,14 +168,15 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         .working_dir()
         .map(|dir| c_string(dir.as_os_str()))
         .transpose()?;
+    // Found here, so a missing program fails the spawn with the reason that `find_program`
+    // gives (macOS: the helper runs the program).
+    let found = resolve_program(
+        &program,
+        command.working_dir().as_deref(),
+        child_path(&environment),
+    )?;
     #[cfg(target_os = "macos")]
     let spawned = {
-        // The helper runs the program, found here so a missing one fails the spawn.
-        let path = environment
-            .iter()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, value)| value.as_os_str());
-        let found = resolve_program(&program, command.working_dir().as_deref(), path)?;
         let program = c_string(found.as_os_str())?;
         let spawn = |helper: &Path| {
             let helper = c_string(helper.as_os_str())?;
@@ -186,7 +197,21 @@ fn spawn_child(command: &Command, tty: &CStr) -> io::Result<Pid> {
         }
     };
     #[cfg(not(target_os = "macos"))]
-    let spawned = posix_spawn_child(&c_string(&program)?, &argv, &envp, tty, cwd.as_deref());
+    let spawned = {
+        let program = c_string(found.as_os_str())?;
+        match launcher {
+            None => posix_spawn_child(&program, &argv, &envp, tty, cwd.as_deref()),
+            Some(launcher) => {
+                let launcher = c_string(launcher.as_os_str())?;
+                let argv: Vec<CString> =
+                    [launcher.clone(), CString::from(c"--scope-exec"), program]
+                        .into_iter()
+                        .chain(argv)
+                        .collect();
+                posix_spawn_child(&launcher, &argv, &envp, tty, cwd.as_deref())
+            }
+        }
+    };
     spawned
 }
 
@@ -196,7 +221,9 @@ pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::R
         .iter()
         .map(|arg| c_string(OsStr::new(arg)))
         .collect::<io::Result<Vec<_>>>()?;
-    let changes = env.iter().map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
+    let changes = env
+        .iter()
+        .map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
     let envp = env_strings(&environment(changes))?;
     let pid = posix_spawn_child(&argv[0], &argv, &envp, c"/dev/null", None)?;
     std::thread::Builder::new()
@@ -216,6 +243,26 @@ fn env_strings(vars: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
             c_string(&pair)
         })
         .collect()
+}
+
+pub(crate) fn find_program(command: &Command) -> Result<std::path::PathBuf, ProgramError> {
+    let Some(program) = command.program() else {
+        return Ok(user_shell().into());
+    };
+    let environment = environment(command.env_changes());
+    resolve_program(
+        program,
+        command.working_dir().as_deref(),
+        child_path(&environment),
+    )
+}
+
+/// The `PATH` of the child's environment.
+fn child_path(environment: &[(OsString, OsString)]) -> Option<&OsStr> {
+    environment
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.as_os_str())
 }
 
 /// `posix_spawn` (`posix_spawnp` for a bare name) in a new session, with `tty` as stdin,
@@ -339,9 +386,11 @@ fn ctty_exec(refresh: bool) -> io::Result<std::path::PathBuf> {
         ));
     }
     // FNV-1a: a new build gets a new name, so running sessions keep theirs.
-    let hash = CTTY_EXEC.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let hash = CTTY_EXEC
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     let path = dir.join(format!("ctty-exec-{hash:016x}"));
     if std::fs::read(&path).ok().as_deref() != Some(CTTY_EXEC) {
         let temporary = dir.join(format!("ctty-exec.{}.tmp", std::process::id()));
@@ -361,40 +410,43 @@ fn ctty_exec(refresh: bool) -> io::Result<std::path::PathBuf> {
 
 /// `program` as `posix_spawnp` would find it: a path with a `/` as it is (relative to the
 /// working directory the child gets), a bare name on `path` (the child's `PATH`).
-#[cfg(target_os = "macos")]
 fn resolve_program(
     program: &OsStr,
     cwd: Option<&Path>,
     path: Option<&OsStr>,
-) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let runnable = |candidate: &Path| {
-        candidate
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    let not_found = || {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{} not found", program.to_string_lossy()),
-        )
+) -> Result<std::path::PathBuf, ProgramError> {
+    if program.is_empty() {
+        return Err(ProgramError::Empty);
+    }
+    let in_cwd = |candidate: &Path| match cwd {
+        Some(cwd) if candidate.is_relative() => cwd.join(candidate),
+        _ => candidate.to_owned(),
     };
     if program.as_bytes().contains(&b'/') {
         let program = Path::new(program);
-        let in_cwd = match cwd {
-            Some(cwd) if program.is_relative() => cwd.join(program),
-            _ => program.to_owned(),
-        };
-        return runnable(&in_cwd).then(|| program.to_owned()).ok_or_else(not_found);
+        return runnable(&in_cwd(program)).map(|()| program.to_owned());
     }
     let path = path.unwrap_or(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
     std::env::split_paths(path)
-        .map(|dir| match cwd {
-            Some(cwd) if dir.is_relative() => cwd.join(dir).join(program),
-            _ => dir.join(program),
-        })
-        .find(|candidate| runnable(candidate))
-        .ok_or_else(not_found)
+        .map(|dir| in_cwd(&dir.join(program)))
+        .find(|candidate| runnable(candidate).is_ok())
+        .ok_or_else(|| ProgramError::NotInPath(path.to_string_lossy().into_owned()))
+}
+
+/// Whether this user can execute the file at `path`.
+fn runnable(path: &Path) -> Result<(), ProgramError> {
+    let meta = path.metadata().map_err(|err| match err.kind() {
+        io::ErrorKind::PermissionDenied => ProgramError::NotExecutable,
+        _ => ProgramError::NotFound,
+    })?;
+    if meta.is_dir() {
+        return Err(ProgramError::Directory);
+    }
+    if meta.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok() {
+        Ok(())
+    } else {
+        Err(ProgramError::NotExecutable)
+    }
 }
 
 /// The inherited environment with the command's changes applied in order.
@@ -682,6 +734,8 @@ fn retry_eintr<T>(mut f: impl FnMut() -> rustix::io::Result<T>) -> io::Result<T>
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -693,5 +747,63 @@ mod tests {
     #[test]
     fn user_shell_is_absolute() {
         assert!(Path::new(&user_shell()).is_absolute());
+    }
+
+    #[test]
+    fn finds_programs_or_says_why_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kukka-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for (name, mode) in [("tool", 0o755), ("notes", 0o644)] {
+            std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let find = |program: &str, cwd: Option<&Path>, path: Option<&str>| {
+            resolve_program(OsStr::new(program), cwd, path.map(OsStr::new))
+        };
+        let tool = dir.join("tool");
+        let dir_path = dir.to_str().unwrap();
+
+        assert_eq!(find(tool.to_str().unwrap(), None, None), Ok(tool.clone()));
+        assert_eq!(
+            find("sub/../tool", Some(&dir), None),
+            Ok(PathBuf::from("sub/../tool")),
+            "a relative path is in the child's working directory"
+        );
+        let search = format!("/no/such/dir:{dir_path}");
+        assert_eq!(find("tool", None, Some(&search)), Ok(tool));
+        assert_eq!(find("", None, None), Err(ProgramError::Empty));
+        assert_eq!(
+            find(&format!("{dir_path}/missing"), None, None),
+            Err(ProgramError::NotFound)
+        );
+        assert_eq!(find(dir_path, None, None), Err(ProgramError::Directory));
+        assert_eq!(
+            find(&format!("{dir_path}/notes"), None, None),
+            Err(ProgramError::NotExecutable)
+        );
+        assert_eq!(
+            find("notes", None, Some(dir_path)),
+            Err(ProgramError::NotInPath(dir_path.to_owned())),
+            "a file without execute permission is not a program in PATH"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `echo` as the launcher prints the arguments that the launcher gets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_gets_the_scope_exec_argument_form() {
+        use std::io::Read;
+
+        let command = Command::new("/bin/echo").args(["a b"]);
+        let mut pty =
+            spawn_via(&command, PtySize::new(80, 24), Some(Path::new("/bin/echo"))).unwrap();
+        let mut output = String::new();
+        // The read ends with an error once the child is gone, after it wrote everything.
+        let _ = pty.reader.read_to_string(&mut output);
+        assert_eq!(output.trim(), "--scope-exec /bin/echo /bin/echo a b");
     }
 }

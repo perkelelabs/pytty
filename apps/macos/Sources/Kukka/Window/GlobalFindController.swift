@@ -31,7 +31,8 @@ final class GlobalFindController: NSWindowController, NSWindowDelegate {
         panel.delegate = self
         panel.contentViewController = NSHostingController(rootView: GlobalFindView(
             model: model, search: { [weak self] in self?.search() },
-            reveal: { [weak self] in self?.reveal($0) }, title: { [weak windows] in windows?.title(of: $0) ?? "" }))
+            reveal: { [weak self] in self?.reveal($0) }, title: { [weak windows] in windows?.title(of: $0) ?? "" },
+            close: { [weak self] in self?.close() }))
     }
 
     @available(*, unavailable)
@@ -69,6 +70,8 @@ final class GlobalFindController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // At quit AppKit closes this window after `applicationWillTerminate` freed the core.
+        guard Core.shared != nil else { return }
         // Ends every pane's search and removes the highlights.
         _ = windows.core.searchAll(pattern: "", regex: false, caseSensitive: nil)
         model.results = []
@@ -80,6 +83,7 @@ private struct GlobalFindView: View {
     let search: () -> Void
     let reveal: (PaneID) -> Void
     let title: (PaneID) -> String
+    let close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,6 +92,7 @@ private struct GlobalFindView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(search)
                     .onChange(of: model.pattern) { search() }
+                    .onKeyPress(.escape) { close(); return .handled }
                 Toggle("Aa", isOn: $model.caseSensitive).toggleStyle(.button).help("Match Case")
                     .onChange(of: model.caseSensitive) { search() }
                 Toggle(".*", isOn: $model.regex).toggleStyle(.button).help("Regular Expression")

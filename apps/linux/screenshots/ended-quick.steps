@@ -1,0 +1,18 @@
+# The quick terminal (hotkey window) with a command that ends right after it started: the
+# quick terminal stays, runs the login shell under the notice, and does not close or start
+# the command again and again. Run with COMPOSITOR=x11, as quick-x11. Checks print
+# "ended-quick-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+do new_tab
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick shown visible
+check-text-all notices This pane runs your login shell instead.
+# Longer than the 3 s of an end at once: the quick terminal is still there with a shell.
+exec sleep 4
+expect-quick still-shown visible
+type-all echo shell-$((40+2))\n
+check-text-all shells shell-42
+windows

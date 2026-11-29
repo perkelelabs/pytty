@@ -1,0 +1,74 @@
+# Preferences search: a click on a result shows the page of the option and scrolls the
+# option into view, also when the page was never shown in this window. `prefs-row` on a
+# result clicks it (`Prefs::reveal`). Checks print "search-scroll-check <name>: ok|FAIL".
+do preferences
+exec sleep 1
+# A page that was not shown yet: "Copy on select" is far down on Terminal.
+prefs search:copy on select
+exec sleep 0.5
+prefs-row Copy on select
+exec sleep 0.5
+prefs-in-view first-jump Copy on select
+shot first-jump
+# A page that was shown before.
+prefs appearance
+prefs search:copy on select
+exec sleep 0.5
+prefs-row Copy on select
+exec sleep 0.5
+prefs-in-view shown-page Copy on select
+# An option at the top of the page that is shown: a list option (expander row).
+prefs search:command
+exec sleep 0.5
+prefs-row Command
+exec sleep 0.5
+prefs-in-view same-page-list Command
+shot same-page-list
+# Keyboard Shortcuts, not shown yet.
+prefs search:stop broadcasting
+exec sleep 0.5
+prefs-row Stop Broadcasting Input
+exec sleep 0.5
+prefs-in-view shortcuts Stop Broadcasting Input
+shot shortcuts
+# A list option with default items on Other, not shown yet.
+prefs search:features
+exec sleep 0.5
+prefs-row Features
+exec sleep 0.5
+prefs-in-view list-first-jump Features
+shot list
+# A page that was shown, then the window got narrower: the rows of the page are taller
+# now, and their old positions are wrong until the page is laid out again.
+prefs appearance
+prefs-resize 640 720
+exec sleep 0.5
+prefs search:copy on select
+exec sleep 0.5
+prefs-row Copy on select
+exec sleep 0.5
+prefs-in-view resized-page Copy on select
+prefs-resize 900 720
+exec sleep 0.5
+# A new window: its pages were not shown yet.
+prefs-close
+do preferences
+exec sleep 1
+prefs search:copy on select
+exec sleep 0.5
+prefs-row Copy on select
+exec sleep 0.5
+prefs-in-view reopen-first-jump Copy on select
+# The narrow layout of a new window: the page list, search, a click on the result.
+prefs-close
+do preferences
+exec sleep 1
+prefs-resize 400 720
+exec sleep 0.5
+prefs sidebar
+prefs search:copy on select
+exec sleep 0.5
+prefs-row Copy on select
+exec sleep 0.5
+prefs-in-view narrow-first-jump Copy on select
+shot narrow

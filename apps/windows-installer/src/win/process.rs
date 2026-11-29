@@ -50,7 +50,9 @@ pub fn running_in(dirs: &[&Path]) -> Vec<Running> {
         let pid = entry.th32ProcessID;
         if pid != me
             && let Some(exe) = image_path(pid)
-            && dirs.iter().any(|dir| is_inside(dir, &exe.display().to_string()))
+            && dirs
+                .iter()
+                .any(|dir| is_inside(dir, &exe.display().to_string()))
         {
             found.push(Running { pid, exe });
         }
@@ -69,7 +71,12 @@ fn image_path(pid: u32) -> Option<PathBuf> {
     let mut len = buf.len() as u32;
     // SAFETY: `buf` holds `len` characters.
     let ok = unsafe {
-        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
     }
     .is_ok();
     // SAFETY: the handle from above.

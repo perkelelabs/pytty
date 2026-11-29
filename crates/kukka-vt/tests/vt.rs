@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use kukka_vt::{
     CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, ProgramState,
-    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchQuery, SearchStatus,
-    SemanticMark, Vt, VtCell, VtColor, VtEvent,
+    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchCover, SearchQuery,
+    SearchStatus, SemanticMark, Vt, VtCell, VtColor, VtEvent,
 };
 
 /// Render every row and return the text of each, trailing blanks trimmed.
@@ -305,6 +305,18 @@ fn restores_contents_from_a_snapshot() {
 }
 
 #[test]
+fn restored_rows_have_no_time() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.feed(b"line 0\r\nline 1\r\n$ ");
+    let mut restored = Vt::restore(&vt.snapshot().unwrap()).unwrap();
+    assert!(restored.row_times().is_empty());
+    // The new shell's prompt: the restored rows above it still have no time.
+    restored.feed(b"$ ");
+    let rows: Vec<u16> = restored.row_times().iter().map(|(row, _)| *row).collect();
+    assert_eq!(rows, [3]);
+}
+
+#[test]
 fn compresses_idle_scrollback_without_losing_it() {
     let mut vt = long_history(20_000);
     let mut steps = 0;
@@ -387,22 +399,20 @@ fn pastes_bracketed_and_refuses_unsafe_text() {
 }
 
 #[test]
-fn paste_safety_is_the_engines() {
-    for bracketed in [false, true] {
-        let mut vt = Vt::new(80, 24).unwrap();
-        if bracketed {
-            vt.feed(b"\x1b[?2004h");
-        }
-        for text in ["ls", "ls\n", "a\nb", "a\rb", "a\x1b[201~b", "\x1b[200~", ""] {
-            let engine = vt.paste(text, false).is_ok();
-            vt.take_replies();
-            assert_eq!(
-                vt.paste_is_safe(text),
-                engine,
-                "{text:?}, bracketed: {bracketed}"
-            );
-        }
+fn unbracketed_paste_refuses_control_characters() {
+    let mut vt = Vt::new(80, 24).unwrap();
+    for text in ["a\x01\x0bb", "a\rb", "a\x7fb", "a\x1b[Ab", "a\nb"] {
+        assert!(!vt.paste_is_safe(text), "{text:?}");
+        assert!(matches!(
+            vt.paste(text, false),
+            Err(kukka_vt::Error::UnsafePaste)
+        ));
     }
+    assert!(vt.take_replies().is_empty());
+    assert!(vt.paste_is_safe("a\tb é"));
+    // Bracketed, the program takes the text literally.
+    vt.feed(b"\x1b[?2004h");
+    assert!(vt.paste_is_safe("a\x01\x0bb\rc"));
 }
 
 #[test]
@@ -656,6 +666,102 @@ fn follows_rows_rewritten_in_place() {
         highlights(&mut vt, &mut view),
         vec![(1, 0, 2, false), (2, 0, 2, true)]
     );
+}
+
+/// A grid of `cols` x `rows` cells of 10 x 20 device pixels with 4 pixels of padding, and a
+/// find panel that covers its top two rows and its right ten columns (both in part).
+fn find_panel_over(cols: u16, rows: u16) -> (Vt, SearchCover) {
+    let mut vt = Vt::new(cols, rows).unwrap();
+    vt.resize(GridSize {
+        cell_width: 10,
+        cell_height: 20,
+        padding_x: 4,
+        padding_y: 4,
+        ..GridSize::new(cols, rows)
+    })
+    .unwrap();
+    let cover = SearchCover {
+        left: 4 + u32::from(cols - 10) * 10 + 5,
+        bottom: 4 + 2 * 20 - 3,
+    };
+    (vt, cover)
+}
+
+#[test]
+fn scrolls_the_selected_match_clear_of_the_find_panel() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    let mut view = RenderView::new().unwrap();
+    vt.set_search_cover(Some(cover));
+    for i in 0..50 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    // The match ends at the right edge of the top row of the screen, under the panel.
+    vt.feed(format!("{:>40}\r\n", "needle").as_bytes());
+    for i in 0..8 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.feed(b"$ ");
+    let bottom = vt.scrollbar().offset;
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    // The view moved up by the two rows of the panel: the match is on the third row.
+    assert_eq!(vt.scrollbar().offset, bottom - 2);
+    assert_eq!(highlights(&mut vt, &mut view), vec![(2, 34, 39, true)]);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_on_the_first_screen_stays_under_the_find_panel() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    vt.set_search_cover(Some(cover));
+    // No scrollback above the match: the view cannot move.
+    vt.feed(format!("{:>40}\r\n$ ", "needle").as_bytes());
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    assert_eq!(vt.search_select(true).selected, Some(0));
+    assert_eq!(vt.scrollbar().offset, 0);
+    assert!(vt.search_match_covered());
+    // Closed, the panel covers nothing.
+    vt.set_search_cover(None);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_beside_the_find_panel_does_not_scroll() {
+    let (mut vt, cover) = find_panel_over(40, 10);
+    vt.set_search_cover(Some(cover));
+    for i in 0..50 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    // On the top row, but left of the panel.
+    vt.feed(b"needle at the left\r\n");
+    for i in 0..8 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.feed(b"$ ");
+    let bottom = vt.scrollbar().offset;
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    vt.search_select(true);
+    assert_eq!(vt.scrollbar().offset, bottom);
+    assert!(!vt.search_match_covered());
+}
+
+#[test]
+fn a_match_out_of_view_comes_below_the_find_panel() {
+    // Three rows: the middle row is under the panel, so the match comes to the last one.
+    let (mut vt, cover) = find_panel_over(40, 3);
+    let mut view = RenderView::new().unwrap();
+    vt.set_search_cover(Some(cover));
+    for i in 0..20 {
+        vt.feed(format!("line {i}\r\n").as_bytes());
+    }
+    vt.feed(format!("{:>40}\r\n", "needle").as_bytes());
+    for i in 0..20 {
+        vt.feed(format!("tail {i}\r\n").as_bytes());
+    }
+    vt.search(&SearchQuery::literal("needle")).unwrap();
+    vt.search_select(true);
+    assert_eq!(highlights(&mut vt, &mut view), vec![(2, 34, 39, true)]);
+    assert!(!vt.search_match_covered());
 }
 
 #[test]

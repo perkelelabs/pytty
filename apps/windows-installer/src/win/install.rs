@@ -12,8 +12,8 @@ use super::log::log;
 use super::{Report, coded, fsops, process, reg, shell};
 use crate::cli::Exit;
 use crate::files::{foreign, same_path};
-use crate::payload::{APP, Payload, REQUIRED, native_path};
 use crate::pathenv;
+use crate::payload::{APP, Payload, REQUIRED, native_path};
 use crate::registry::{self, FILES, UNINSTALL, VERBS};
 use crate::version::{self, Change};
 
@@ -68,7 +68,10 @@ impl Plan {
         };
         // Drops a trailing separator, so the name and parent below are what they look like.
         let dir: PathBuf = dir.components().collect();
-        ensure!(dir.to_str().is_some(), "the install folder's name is not valid Unicode");
+        ensure!(
+            dir.to_str().is_some(),
+            "the install folder's name is not valid Unicode"
+        );
         ensure!(
             dir.file_name().is_some() && dir.parent().is_some(),
             "{} cannot be the install folder",
@@ -90,9 +93,12 @@ impl Plan {
 
     /// The registered install, when it is somewhere else (`--dir` moves it).
     fn moved_from(&self) -> Option<&Installed> {
-        self.installed
-            .as_ref()
-            .filter(|old| !same_path(&old.dir.display().to_string(), &self.dir.display().to_string()))
+        self.installed.as_ref().filter(|old| {
+            !same_path(
+                &old.dir.display().to_string(),
+                &self.dir.display().to_string(),
+            )
+        })
     }
 
     /// Folders a running kukka must not run from.
@@ -138,7 +144,10 @@ pub fn install(payload: &Payload, plan: &Plan, report: &dyn Report) -> Result<()
     let dir = plan.dir.as_path();
     let dir_text = dir.display().to_string();
     let parent = dir.parent().context("the install folder has no parent")?;
-    let name = dir.file_name().context("the install folder has no name")?.to_string_lossy();
+    let name = dir
+        .file_name()
+        .context("the install folder has no name")?
+        .to_string_lossy();
     let staging = parent.join(format!("{name}.kukka-setup-new"));
     let backup = parent.join(format!("{name}.kukka-setup-old"));
     recover(dir, &staging, &backup)?;
@@ -203,7 +212,11 @@ fn recover(dir: &Path, staging: &Path, backup: &Path) -> Result<()> {
             log!("removing {}, left by an earlier run", backup.display());
             fsops::remove_dir_all(backup)?;
         } else {
-            log!("restoring {} from {}, left by an interrupted run", dir.display(), backup.display());
+            log!(
+                "restoring {} from {}, left by an interrupted run",
+                dir.display(),
+                backup.display()
+            );
             fsops::rename(backup, dir)?;
         }
     }
@@ -244,21 +257,35 @@ fn carry_over(payload: &Payload, plan: &Plan, backup: &Path, txn: &mut Txn) -> R
     let recorded = plan
         .installed
         .iter()
-        .filter(|old| same_path(&old.dir.display().to_string(), &plan.dir.display().to_string()))
+        .filter(|old| {
+            same_path(
+                &old.dir.display().to_string(),
+                &plan.dir.display().to_string(),
+            )
+        })
         .flat_map(|old| old.files.iter().map(String::as_str));
-    let ours = payload.entries().iter().map(|e| e.path.as_str()).chain(recorded);
+    let ours = payload
+        .entries()
+        .iter()
+        .map(|e| e.path.as_str())
+        .chain(recorded);
     let keep = foreign(&found, ours);
     for path in &keep {
         let from = native_path(backup, path);
         let to = native_path(&plan.dir, path);
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
         }
         fsops::rename(&from, &to)?;
         txn.push(Undo::Rename { from: to, to: from });
     }
     if !keep.is_empty() {
-        log!("kept {} files setup did not install: {}", keep.len(), keep.join(", "));
+        log!(
+            "kept {} files setup did not install: {}",
+            keep.len(),
+            keep.join(", ")
+        );
     }
     Ok(())
 }
@@ -341,9 +368,18 @@ fn remove_moved(old: &Installed) {
 /// How to take one step back.
 enum Undo {
     RemoveDir(PathBuf),
-    Rename { from: PathBuf, to: PathBuf },
-    File { path: PathBuf, contents: Option<Vec<u8>> },
-    Registry { path: &'static str, snapshot: Option<reg::Snapshot> },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    File {
+        path: PathBuf,
+        contents: Option<Vec<u8>>,
+    },
+    Registry {
+        path: &'static str,
+        snapshot: Option<reg::Snapshot>,
+    },
     Path(reg::UserPath),
 }
 
@@ -355,8 +391,12 @@ impl Undo {
             Undo::File {
                 path,
                 contents: Some(bytes),
-            } => fs::write(&path, bytes).with_context(|| format!("cannot restore {}", path.display())),
-            Undo::File { path, contents: None } => match fs::remove_file(&path) {
+            } => fs::write(&path, bytes)
+                .with_context(|| format!("cannot restore {}", path.display())),
+            Undo::File {
+                path,
+                contents: None,
+            } => match fs::remove_file(&path) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     Err(err).with_context(|| format!("cannot remove {}", path.display()))
                 }

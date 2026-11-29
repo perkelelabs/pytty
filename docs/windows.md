@@ -25,8 +25,11 @@ link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 Tab strip geometry follows Windows Terminal / WinUI 3 TabView: 40 DIP strip, tabs 80-240 DIP
 wide with an 8 DIP drag gap above them, selected tab merges into the terminal area (rounded top
 corners plus bottom "ears"), separators between unselected tabs, `+` button, then at least
-46 DIP of free drag space before the caption buttons. Layout and hit testing are pure Rust in
-`src/chrome.rs` and unit-tested on any host.
+46 DIP of free drag space before the caption buttons. Below the strip, the config problem
+banner (40 DIP, the colours of a WinUI InfoBar with a warning) shows while the config has
+problems, with the button of the fix of its first problem left of its second button (both
+as wide as their labels). Layout and hit testing are pure Rust in `src/chrome.rs` and unit-tested on any
+host.
 
 ## Non-client area (the important trick)
 
@@ -111,11 +114,13 @@ tab.
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
-| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association); destroy all windows |
+| Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen), from `ProblemBanner::of(ws.config_problems())` as on Linux: a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others, the button of the fix of the first problem ("Remove", "Reset to the Default"; `ChromeHit::BannerFix`), and "Open Configuration" (`open_config`) for one problem or "Show Problems" (the Problems page of the settings) for more. A fix that removes settings without a fault asks first in a task dialog (`dialogs::confirm_fix`, Cancel is the default); a fix that finds the file changed shows the reason in a task dialog and writes nothing. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
+| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
-| `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while that pane is focused in the foreground window if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
+| `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while the pane is in view (`Workspace::pane_in_view`: its window has the keyboard focus, its tab is selected and it is the focused pane) if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
+| `WithdrawNotifications` | The toasts of a pane that came into view or closed leave the notification center (ADR 0002); `App::shutdown` removes the rest |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
-| `ClipboardReadRequest` (OSC 52 read) | With `confirm` a Yes/No box asks first; then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
+| `ClipboardReadRequest` (OSC 52 read) | With `confirm` a task dialog asks first (Allow / Deny; Deny is the default, Esc denies); then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
 | `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent. A pinned pane counts for the selected tab's dot only, not for every tab (it is in view whichever tab is selected, as the core's `tab_showing` says; `tab_model::status_panes`); OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
@@ -126,9 +131,9 @@ tab.
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
-| Native close (`WM_CLOSE`) | `close_window`, which answers with `WindowClosed` |
+| Native close (`WM_CLOSE`) | The app collects the close requests of 100 ms and gives them to the core's `close_windows`: one window closes as with `close_window` (answered with `WindowClosed`); a request for every open window (the taskbar's "Close all windows" asks each one) is a `quit`, so all windows come back at the next launch. The batch is not verified on Windows |
 | Closing with programs running | The core decides (`window.confirm_close`): its `close_pane` / `close_tab` / `close_window` / `quit` on busy targets emit `Ui { ui: ConfirmClose(id) }` instead of closing. The window shows a task dialog (warning icon, "Close <window>?", the foreground programs from `close_request(id).busy`, Cancel as default) and answers `confirm_close(id, proceed)`. Native closes go through the same path: the close button and Alt+F4 perform `close_window`, the tab close button and middle click `close_tab`; a confirmed quit arrives as `Quit` and is not asked again |
-| Session restore (`[restore]`) | At launch `restore_on_launch()`, else one new window; restored windows go back to `window_frame` (physical pixels, kept current with `set_window_frame` on `WM_WINDOWPOSCHANGED` while not maximized or full screen). `save_on_quit()` on `Quit`, before the last window closes, and at logoff (`WM_QUERYENDSESSION`); both apply `[restore]` in the core. Debug-script runs never restore |
+| Session restore (`[restore]`) | At launch `restore_on_launch()`, else one new window; restored windows go back to `window_frame` (physical pixels, kept current with `set_window_frame` on `WM_WINDOWPOSCHANGED` while not maximized or full screen), then to `window_state` (`SW_SHOWMAXIMIZED`, or full screen; kept current with `set_window_state`, a minimized window keeps its state). `save_on_quit()` on `Quit` (before the windows are destroyed), after the core closed the last normal window (the app ends with it; the core keeps that window for the save, so the close button restores like Quit), and at logoff (`WM_QUERYENDSESSION`); both apply `[restore]` in the core. The dropdown is marked with `set_hotkey_window` and never saved. Debug-script runs never restore |
 
 ## Input
 
@@ -141,12 +146,12 @@ tab.
 | Alt as Meta | `Alt+x` arrives as `WM_SYSKEYDOWN` + `WM_SYSCHAR`; delivered with `ALT`, the core encodes ESC-prefix / kitty. Lone Alt and F10 never enter menu mode. `Alt+F4` and `Alt+Space` stay native |
 | Text without keys | `WM_CHAR` (surrogate pairs joined), `WM_UNICHAR` (answers `UNICODE_NOCHAR` with TRUE): emoji panel, `SendInput` unicode; sent as `KeyEvent::text(KeyCode::Unidentified, ..)` |
 | IME | IMM32 (see decision below). `WM_IME_SETCONTEXT` clears `ISC_SHOWUICOMPOSITIONWINDOW`; the preedit goes to the focused pane with `Session::set_preedit(text, caret byte offset)` (the IME's caret is converted from UTF-16 units) and the renderer draws `Frame::preedit` at the cursor; commit text goes to the terminal; composition and candidate windows are placed at the cursor cell from the last frame (`CFS_EXCLUDE`), and an open composition is cancelled (and cleared in the old pane) when focus moves to another pane or tab |
-| Links | While Ctrl (`ws.link_modifier()`) is held, pointer motion and Ctrl going down or up call `set_hover(pane, cell)` so the link under the pointer is underlined; Ctrl-click calls `open_link` instead of selecting (`OpenUrl` / `OpenFile` follow). The pointer follows `Session::mouse_shape()`: a hand over links, else the program's OSC 22 shape mapped to the system cursors, else the I-beam |
-| Mouse | `SetCapture` while a button is held so drags keep reporting; motion is sent with the held button; I-beam over panes, size cursors over dividers |
+| Links | While Ctrl (`ws.link_modifier()`) is held, pointer motion and Ctrl going down or up call `set_hover(pane, cell)` so the link under the pointer is underlined; Ctrl-click calls `open_link` instead of selecting (`OpenUrl` / `OpenFile` follow). The pointer follows `Session::mouse_shape()`: a hand over links, else the program's OSC 22 shape mapped to the system cursors, else the arrow while the program has mouse reporting on, else the I-beam |
+| Mouse | `SetCapture` while a button is held so drags keep reporting; motion is sent with the held button; the pane's pointer over panes (see Links), size cursors over dividers |
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
 | Drag and drop | OLE `IDropTarget` (files via `CF_HDROP`, text via `CF_UNICODETEXT`) with the shell's `IDropTargetHelper` drag image; paths are quoted when they contain spaces |
-| Global hotkey | `hotkey.shortcut` (core chord syntax, default `ctrl+grave`) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). Registration fails visibly in the log when another app owns the chord |
+| Global hotkey | `hotkey.shortcut` (core chord syntax; empty by default: no hotkey) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). When another app owns the chord or the layout has no such key, the log and the status line of Settings say so |
 
 ### IME decision: IMM32, not TSF
 
@@ -165,7 +170,11 @@ code; revisit only if users hit gaps.
   on first hotkey press as its own core window, no caption buttons, strip is not a drag area.
   `[hotkey]` drives it (`src/dropdown.rs`, unit-tested): `position` top/bottom/left/right
   (docked to that edge of the work area), `center` or `fullscreen` (monitor rect); `screen`
-  with the pointer, with the focused window, or primary; `size` percent of the work area. It
+  with the pointer, with the focused window, or primary; `height` and `width` a share of the
+  work area or rows and columns (`dropdown::place` with `hotkey_lengths`: the cells of the
+  font of the hotkey window at the DPI of that monitor, `GetDpiForMonitor`, with the padding,
+  and the tab strip on top of the rows), never more than the work area and centred along the
+  edge. It keeps that frame at `WM_DPICHANGED`. It
   slides in from its edge and out again over `animation_ms`: the window is positioned and laid
   out while hidden, the root visual is parked outside it, then a DComp cubic animation
   (ease-out in, ease-in out) runs on the compositor, so no UI-thread timer drives frames; the
@@ -174,8 +183,10 @@ code; revisit only if users hit gaps.
   Windows" off (`SPI_GETCLIENTAREAANIMATION`) just show and hide. `hide_on_focus_loss` hides it
   on deactivation (not when focus moves into its own find bar). `WS_THICKFRAME` with an empty
   frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
-  a resize handle; the new size is written to `hotkey.size` with `set_config`. Not yet:
-  `hotkey.profile`, `all_workspaces` (virtual desktops).
+  a resize handle; the new size is written with `set_config` to `hotkey.height` (top, bottom)
+  or `hotkey.width` (left, right), in the unit that the option has (`dropdown::resized`: a
+  percentage, or the rows or columns that fit). It opens with `hotkey.profile`
+  (`Workspace::open_hotkey_window`). Not yet: `all_workspaces` (virtual desktops).
 - **Fullscreen** (core action `toggle_fullscreen`, `F11` by default): saves style and
   placement, switches to `WS_POPUP` over the monitor rect, hides the strip.
 
@@ -223,11 +234,30 @@ highlights) and returns focus to the terminal. The count follows `SearchUpdated`
 `search_status()` poll while the bar is open (output keeps arriving). Highlights are frame
 overlays drawn by the renderer.
 
+The bar is an overlay of its pane and never changes the grid size (ADR 0003). `find_layout.rs`
+(tested on every host) places it 8 DIP from the top and right edges of the pane, 424 by 36
+DIP, or the pane's width and height less the margins. The field takes what the other controls
+leave; when it would get less than 100 DIP, controls hide in the order of the Linux find
+panel: `Aa`, `.*`, the count, previous and next, close. `place_find` gives the pane the area
+that the bar covers (`Session::set_search_cover`, physical pixels at the window's DPI), so
+`find_next` scrolls a match clear of the bar; the cover goes when the bar closes or moves to
+another pane. While `search_match_covered()` is true (the scrollback could not move the
+match: a first screen, the alternate screen) the bar is translucent, 35 % opacity as on
+Linux: it gets `WS_EX_LAYERED` with `SetLayeredWindowAttributes` only meanwhile, so the opaque
+bar keeps its normal look. The window checks it after `SearchUpdated` (find next and previous
+report after their scroll), on a new query, on each placement and with the 250 ms count poll
+(a scroll by the user). The find action in another pane moves the bar there with its text and
+clears the old pane's highlights; a focus move leaves it on its pane.
+
 The terminal window has no GDI surface (`WS_EX_NOREDIRECTIONBITMAP`), so child controls would
 be invisible: the bar is an owned popup that follows its pane (re-placed after every layout,
 move and DPI change, hidden while the pane's tab is not selected or the dropdown is hidden).
 The owner keeps its active title bar while focus is in its bar, and the dropdown does not hide
-when focus moves into it. Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
+when focus moves into it. For the core the window also stays focused while its own find bar or
+palette has the keyboard focus (`report_focus`: `WM_KILLFOCUS` to one of them is not reported,
+`WM_APP_ACTIVE` reports when the focus leaves them for another app), so `pane_in_view` stays
+true and a finished command posts no desktop toast for the pane in front of the user
+(ADR 0002). Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
 themes (as Explorer and the file dialog do) plus `WM_CTLCOLOR*`; Win11 small rounded corners;
 icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`).
 Debug-script steps: `find <text>`, `findnext`, `findprev`, `findclose`; `shot` composites the
@@ -243,34 +273,156 @@ list box with rounded selection and the accent pill; top-level options are "Gene
 Terminal's settings exist) on the left; the section title and option cards (rounded,
 title, help wrapped to as many lines as it needs with the card growing to fit, control on the right) in a scrolling page on the right; a status line
 for errors. Controls by `OptionKind`: `Bool` checkbox, `Integer` edit + up-down (range from the
-schema), `Float`/`Text`/`Shortcut` edit, `TextList` comma-separated edit, `Choice` drop-down
+schema), `Float`/`Text` edit, `Shortcut` recorder button (below), `TextList` comma-separated edit, `Choice` drop-down
 list (labels from the schema), `ColorScheme` drop-down of `color_schemes()` (built-in and
-`themes\`), `FontFamily` editable combo of the system's monospaced families (DirectWrite
-`IsMonospacedFont`), `Color` hex edit + swatch opening the system colour picker
-(`ChooseColorW`), `ColorList`/`Table` "Edit in config file". Empty fields mean "default" (cue
-banner shows it) and write `Unset`. Changes commit on selection, click, Enter or leaving the
-field through `Workspace::set_config` (validated, comments kept, applied at once); a rejected
-value shows the core's message and the field reverts. `ConfigReloaded` refreshes every field
-except the focused one; `ConfigFailed` shows the file's problem with line and column. Tab
+`themes\`), `Profile` drop-down of `config.profile_choices()` ("None", the profiles of the
+config, a missing name as "(Missing)", which writes nothing) and a "Manage profiles" button
+that shows the Profiles page; when there is no profile or it is missing, the help adds what
+to do (`ProfileChoices::note`, in the error colour for a missing one), `FontFamily` editable
+combo of the system's monospaced families (DirectWrite `IsMonospacedFont`), `Color` hex edit
++ swatch opening the system colour picker (`ChooseColorW`), `PercentOrCount` (Height and Width
+of the hotkey window) a number edit + a drop-down of its unit ("%", "rows" or "columns"; the
+empty field shows the default of the selected position, and another unit with a number in the
+field writes that number in the new unit), `Environment` (`terminal.env`, the `env` of a
+profile) a multi-line edit with one `NAME=value` on each line (`settings_model::env_text`,
+`parse_env`: blank lines skipped, sorted by name; a line without `NAME=` is refused in the
+status line; the core checks the names), written when the edit loses the focus. `ColorList`
+and `Table` options have no row (`settings_model::sections` drops them: colours come from
+schemes, link rules have their own page). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
+what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
+`terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
+selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
+comments kept, applied at once); a rejected value shows the core's message and the field
+reverts. A `terminal.command` with a new program (its first item;
+`settings_model::program_to_check`) is written only after `Config::find_program` finds it,
+on a worker thread that posts `WM_APP + 1` back to the window; else the status line says
+why (``terminal.command: the program `x` is not in PATH (...)``), nothing is written and
+the field keeps the text. A program typed with its arguments in the first item
+(`pwsh -NoLogo`), whose first word is a program, gets how to write it: "Separate the
+program and each argument with a comma: pwsh, -NoLogo" (`settings_model::program_problem`).
+The status line shows the line of a command that cannot start or that ended right after
+it started (the pane runs the default shell, see [config](config.md#commands)) when the
+window opens and after each reload, unless the hotkey has a problem. `ConfigReloaded` refreshes every field
+except the focused one (a profile drop-down also when focused: a selection can remove its
+"(Missing)" entry); `ConfigFailed` shows the file's problem with line and column. Tab
 navigation through `IsDialogMessageW` in the message loop; dark mode through the
 `DarkMode_Explorer`/`DarkMode_CFD` control themes; per-monitor DPI rebuilds the page.
+
+The Profiles page (after Terminal in the navigation list, `settings_model::profile_page`)
+edits one profile at a time. Its first card is a drop-down of the profiles (the page edits
+the selected one) with `config::PROFILES_DESCRIPTION` as help and a "New profile" button,
+which makes a profile with a free name ("New Profile", "New Profile 2"...) through
+`ws.create_profile` and focuses its name. The second card is the name: an edit that renames
+the profile when it loses the focus or on Enter (`ws.rename_profile`; a name that
+`Config::check_profile_name` refuses shows in the status line and the edit shows the old
+name again), and "Delete…", a task dialog with `ProfileUses::delete_text` before
+`ws.delete_profile`. Then the fields of `config.profile_options(name)` with the controls of
+the other pages; they write `set_config("profiles.<name>.<field>", value)`. A field that the
+profile does not set shows the general setting: an empty edit (cue banner "Not set:
+<general value>"), the third state of a checkbox (`BS_AUTO3STATE`), or the first entry "Not
+set (<general scheme>)" of a scheme drop-down; selecting these writes `Unset`. A change of
+the profiles (also in the file) builds the page again; the rebuild is posted
+(`WM_APP + 2`), so that no control is destroyed while it handles its own notification.
+Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the
+file only.
+
+The Triggers and Link Rules pages (after Profiles; `settings_model::entry_page`, one list
+editor for both `EntryKind`s, everything from the core: `kind.fields()`, `config.entries`,
+`entry_summary`, `check_entry`, `ws.add_entry/set_entry/delete_entry/move_entry`) work like
+the Profiles page. The first card is a drop-down of the entries (their `entry_summary`
+titles) with the list's description as help (`kind.empty_text()` while the list is empty) and
+"New trigger" / "New link rule", which makes an empty draft with the first field focused.
+A saved entry has an "Order" card ("Move up", "Move down", disabled at the ends) and a
+"Remove…" card (a task dialog before `ws.delete_entry`). Then one card for each field of the
+entry that its `only_when` shows: text and regex fields are edits, colours edit + swatch,
+choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`.
+Changes of a saved entry are written when the field loses the focus or the choice changes
+(`ws.set_entry`), only when `check_entry` finds no problem. While the user types, and after
+each change, the help of a field with a problem shows the core's message in the error colour
+(`Row::problem`). A choice that shows or hides fields builds the page again (the rebuild
+keeps the scroll position, and the form's values stay in `Settings::entry` while they are
+invalid). A draft is written by its "Add trigger" / "Add link rule" button (`ws.add_entry`);
+with a problem it shows the problems instead. The page follows a change of the file
+(`lists_changed`).
+
+The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a card for each action of
+`ws.shortcuts()` (its default in the help) with a button that shows all its shortcuts, or
+"Off". The button opens a menu (`shortcut_choices`): "Change <shortcut>…" and "Remove
+<shortcut>" for each shortcut, "Add another shortcut…" (or "Set a shortcut…" without one) and
+"Revert to the default" while the config changes the action. Change and Add record the next
+key press with the recorder of the hotkey (Escape cancels, Backspace removes the shortcut
+being changed; a key that types text without Ctrl, Alt or Win is refused). The first shortcut
+is changed with `ws.set_shortcut`, another with `remove_shortcut` and `add_shortcut`; a
+shortcut that another action had moves to this one, and the status line says so.
+
+The sections `colors`, `dark_colors` and `light_colors` are no pages (`settings_model::sections`
+drops the options of `config::is_color_override_section`; the Profiles page drops the `colors` of
+the profile). When the config sets colours there, the Theme page (and the Profiles page, for the
+colours of the profile) ends with one card for each, titled with the colour and its section, with
+a "Remove" button (`settings_model::color_rows`, key `#color:<option key>`) that calls
+`set_config(key, Unset)` and builds the page again. The list is built when the page is shown, so
+a change of the file is seen at the next visit of the page.
+
+The Problems page (`settings_model::problem_cards`, unit-tested) is first in the navigation
+list, as "Problems (N)", only while the config has problems (`Workspace::config_problems`);
+the window opens on the first other page, and "Show Problems" of the banner opens it. A card
+per problem: the title says where the problem is and what its fix removes
+(`ConfigProblem::subtitle`, "Line 5: `size = 40`"), the help is the problem in the words of
+the banner, and the button is the fix ("Remove", "Reset to the Default"), else "Show
+setting" for a problem of an option, else "Open config file". A problem with a fix and an
+option also gets "Show setting", which selects the page of the option (a field of a profile:
+the Profiles page with that profile), scrolls to its card and focuses its control. After
+each reload the cards follow the problems; the rebuild is posted, as on the Profiles page,
+and the page leaves the list with its last problem.
+
+The `Shortcut` button (`hotkey.shortcut`) shows the shortcut (`Ctrl+``, or "Off"). A click
+or Enter starts the recording: a subclass of the button asks for all keys (`WM_GETDLGCODE`,
+so `IsDialogMessageW` passes Tab, Enter and Escape) and builds the key press as the terminal
+does (`input::key_down`, then `KeyChord::from_key_event`). Escape cancels, Backspace or
+Delete writes `""` (off), a modifier alone waits for the key, and a key that types text
+without Ctrl, Alt or Win is refused in the status line. The status line then names the kukka
+shortcut that the hotkey takes first, or why the hotkey does not work: `App::register_hotkey`
+keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
+layout, and the status line shows it while Settings is open.
+
+The editor (`links.editor`) also has its own control: a wider card with the
+command edit and a button that shows the current choice ("System Default", the name of a
+known editor, or "Custom"). The button opens a menu: System Default, the known editors that
+are installed (`kukka_core::editors`, found in `PATH` as `std::process::Command` finds
+them: VS Code as `code.cmd`), "Browse for a Program..." (the shell's Open dialog). A known
+editor also writes `links.editor_in_terminal` (on for a terminal editor, else removed);
+System Default removes both. A chosen program of a known editor gets that editor's
+arguments, another program is quoted. A typed or chosen command whose program is not found
+is not written: the status line gives the reason (`editors::check_command`).
 
 Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
 
+The window menu also has "New Window with Profile" and "New Tab with Profile" above
+"Settings": popup submenus with an item per profile of the config, then "Manage profiles…"
+(the settings on the Profiles page), alone without a profile. A right-click on the new-tab
+button (+) opens the list of "New Tab with Profile". The items call
+`ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette does.
+The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF000, as
+`WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
+"…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
+
 ## Command palette, shortcuts, Find in All Panes
 
-One popup (`src/win/palette.rs`, filtering in `src/palette_model.rs`, unit-tested): a search
+One popup (`src/win/palette.rs`): a search
 field over an owner-drawn list, centred under the tab strip, closed by Esc or by clicking
 elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it.
 
 - **Command palette** (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`,
   re-queried on every keystroke (actions with their shortcut labels, open tabs, profiles,
   colour schemes, ranked by the core's fuzzy matcher); the `matched` characters of each title
-  are drawn bold; Enter runs `run_palette_item(id)`.
+  are drawn bold; Enter runs `run_palette_item(id)`. A disabled action (`enabled` false, last
+  in the list) has its title in Fluent's disabled text colour and the reason (its subtitle)
+  before its shortcut; the selection can move onto it, and Enter or a double-click does
+  nothing and keeps the popup open.
 - **Keyboard shortcuts** (`show_shortcuts`): every bound action with all its shortcuts, sorted,
-  filtered locally by a fuzzy subsequence match that prefers word starts (`palette_model.rs`).
+  filtered with the core's `palette::filter_titles` (the palette's ranking).
 - **Find in All Panes** (`find_globally`): each edit calls `search_all` (literal, smart case);
   rows are panes with matches (title, count, `+` while history is still searched, the
   newest match's preview line), refreshed on every `SearchUpdated` from `search_results()`;
@@ -318,7 +470,11 @@ unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `Dis
 `IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
 shortcut is needed (kukka-setup writes the same key and a shortcut carrying the same id, see
 [Packaging](#packaging), so the zip works as well as an installed copy). Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
-with a `ToastGeneric` title/body, tagged per pane so a newer one replaces the older;
+with a `ToastGeneric` title/body, in the group `kukka` with the tag
+`pane-notification-<id>` of `Workspace::register_notification`, so each toast of a pane
+stays until `WithdrawNotifications` removes it with
+`ToastNotificationHistory::RemoveGroupedTagWithId` (tag, group and the AppUserModelID; not
+tried on Windows yet). A `kukka notify` toast has the tag `pane-<focused pane>` and stays.
 `ToastNotification::Activated` posts `WM_APP+4` to the window.
 
 ## ConPTY
@@ -503,10 +659,9 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
   another window or onto a tab; a context menu on the bar.
-- Tooltips on the find bar's buttons; a shortcut recorder and colour list editing in
-  Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
+- Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
-  `hotkey.profile`, `all_workspaces`.
+  `all_workspaces`.
 
 ## Source map
 
@@ -518,7 +673,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/palette_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
@@ -592,7 +747,9 @@ The app-level steps run even when the test step failed.
   loads, the workspace opens a window, the native window is created, the shell is spawned
   through the kernel32 pseudo console and exits at once with status 0 (Wine gives ConPTY
   clients no console handles, so no output arrives), `close_on_exit` closes the pane, the core
-  sends `WindowClosed`, the app quits cleanly. With the sideloaded `conpty.dll` Wine fails the
+  sends `WindowClosed`, the app quits cleanly. (Result before 2026-11-23: now a login shell
+  that ends at once keeps its pane with a notice, so the window stays until the smoke
+  time ends; not run again.) With the sideloaded `conpty.dll` Wine fails the
   spawn with `STATUS_INVALID_PARAMETER`; the app shows its error box and exits. Also Wine-only:
   `RegisterDragDrop` fails with `E_NOINTERFACE` (the same `#[implement(IDropTarget)]` pattern
   works on Windows, e.g. in Zed), and `windows::core::Error::new` aborts (Wine lacks

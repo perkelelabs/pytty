@@ -1,4 +1,4 @@
-# Linux frontend
+for drivers without `VK_EXT_image_drm_format_modifier` # Linux frontend
 
 `apps/linux` (crate `kukka-linux`, installed binary `kukka`, app id `dev.kukka.Kukka`, same as
 the macOS bundle id). Rust + `gtk4` 0.11 + `libadwaita` 0.9, targeting GTK 4.22 and
@@ -24,20 +24,36 @@ config; GTK mirrors it:
 | File | What |
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
-| `src/shell.rs` | POSIX quoting for dropped file paths |
+| `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
-| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal (layer-shell) |
-| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, regex find bar, toasts, `win.do('<core action>')` |
-| `src/ui/tab.rs` | `TabContent`: one core tab; places its panes and dividers at `Workspace::tab_rects` |
+| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
+| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
+| `src/ui/tab.rs` | `TabContent`: one split tree (a core tab, or the pinned group); places its panes and dividers at `Workspace::tab_rects`, and the find panel over the searched pane |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
-| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts |
-| `src/ui/preferences.rs` | `AdwPreferencesDialog` generated from the config schema |
-| `src/ui/hotkey.rs` | GlobalShortcuts portal client (ashpd) |
+| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu |
+| `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
+| `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
+| `src/ui/config_banner.rs` | The config problem banner of each window: the first problem, the button of its fix and "Open Configuration" or "Show Problems" (`ProblemBanner`), with the CSS nodes and layout of `AdwBanner` |
+| `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
+| `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
+| `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
+| `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
+| `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
+| `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
+| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
+| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
+| `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
+| `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
+| `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
+| `src/ui/scheme_preview.rs` | Sample session in a scheme's colours, palette swatches, run-time CSS for both |
+| `src/ui/hotkey.rs` | Global hotkey: GlobalShortcuts portal client (ashpd), else a GNOME custom shortcut; the toggle commands |
+| `src/ui/quick.rs` | Quick terminal: `[hotkey]` on each kind of desktop (layer-shell, X11 through Xlib, GNOME and other Wayland desktops), the slide, and `Desktop::note` for the rows of options without effect |
 | `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
 | `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
 | `../../docker/a11y-check.py` | AT-SPI check run from the `a11y` preset |
@@ -51,14 +67,16 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
     AdwToolbarView
       AdwHeaderBar                             new tab | AdwWindowTitle (active tab title) | AdwTabButton, primary menu
       AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
-      GtkSearchBar                             find: entry, "n of m", regex and case toggles, previous/next
       AdwToastOverlay
         PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
           AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
             TabContent                         one per core TabId
               PaneView                           one per core PaneId of the tab, at tab_rects
               GtkSeparator + grip                one per split, drag -> set_split_ratio
-          TabContent                           the pinned group and its internal dividers
+              FindPanel                          over the searched pane's terminal: entry, "n of m",
+                                                 regex and case toggles, previous/next, close (ADR 0003)
+          TabContent                           the pinned group and its internal dividers (and the
+                                               find panel while it searches a pinned pane)
           GtkSeparator + grip                  between it and the tabs, drag -> set_split_ratio
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
@@ -103,23 +121,270 @@ adds a terminal and a draggable divider to that subtree in every tab.
   active tab's title bar setting. As with a single pinned pane, their status is visible
   in the dock and does not mark any tab in the Linux tab bar.
 
-Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generated from
-`ws.actions()` and their core shortcuts) and `AdwAboutDialog`.
+Dialogs are `AdwDialog`s (`AdwAboutDialog`, the command palette, Find in All Panes).
+Preferences are a separate window, so the terminal stays in view and shows each change:
+
+```
+AdwWindow "Preferences"                       one at a time; the action presents the open one
+  AdwToastOverlay                              errors from set_config and scheme files
+    AdwNavigationSplitView                     collapses below 600sp (breakpoint)
+      sidebar: AdwToolbarView                  header with a search toggle, GtkSearchBar
+        AdwViewSwitcherSidebar                 the pages of the AdwViewStack; page mode when collapsed
+      content: AdwNavigationView               scheme and profile pages are pushed here
+        AdwToolbarView > GtkStack              the AdwViewStack, or the search results
+          AdwPreferencesPage                   Problems (only while the config has problems),
+                                               Appearance, Color Schemes, Terminal, Profiles,
+                                               Hotkey Window, Keyboard Shortcuts, Other
+```
+
+Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
+the search entry (also when the search is open). Its shortcut controller on the window
+runs in the bubble phase: a text field does not use Ctrl+F, so the key comes through from
+an entry row, and the shortcut recorder dialog takes keys in the capture phase first.
+Typing in an entry row stays in the row (the search bar captures keys only when the focus
+is not in a text field). The results are on the root page of the content side: when the
+search gets text, a scheme or profile page that is open goes back to it. Escape in
+Preferences closes the search first (also when the focus is not in the search entry), then
+goes back from a scheme or profile page, then closes the window.
+
+Search in Preferences finds the option rows and the rows of the Keyboard Shortcuts page by
+title, page and section. A click on a result (`Prefs::reveal`) closes the search, shows the
+page of the row and gives the focus to the row, and the page scrolls to the focus row. The
+scroll uses the position of the row, which the page gets in its layout: a page that was
+never shown in this window has no position yet, and a hidden page keeps its old positions
+when the window size changes. Thus the row gets the focus after the next frame
+(`after-paint` of the frame clock), not at once. For a list option (an expander row) the
+page scrolls to its header, so its items can be below the visible part.
 
 ## Configuration
 
 - **Preferences are generated from the schema.** `ws.config().options()` lists every option
   with its section, title, help, kind, default and value; `preferences.rs` only decides which
-  sections go on which page (Appearance, Terminal, Hotkey Window, Other) and maps each
+  sections go on which page (Appearance, Terminal, Hotkey Window, Other), leaves out
+  `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
-  `Choice` and `ColorScheme` (from `color_schemes`) to `AdwComboRow`, `Color` to a
-  `GtkColorDialogButton`, `FontFamily` to a monospace-filtered `GtkFontDialogButton`,
-  `Text`/`Shortcut`/`TextList` to `AdwEntryRow`; colour lists and tables are edited in
-  the file. Every edit is `ws.set_config(key, value)`: validated, written with the user's
-  comments kept, applied at once (`ConfigReloaded`). Errors show as a toast in the dialog.
+  `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
+  `Color` to a `GtkColorDialogButton`, `FontFamily` to a monospace-filtered
+  `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
+  row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
+  hotkey"), `TextList` to a list editor, `Environment` to an environment editor and
+  `Profile` to a profile picker (see below); a table has the Triggers or Link Rules editor and the colour
+  lists have no row (colours come from schemes). Every edit is `ws.set_config(key,
+  value)`: validated, written with the user's comments kept, applied at once
+  (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
+  `ConfigFailed` the window updates the scheme pickers, the scheme cards, the open scheme
+  page, the preview, the colour override row, the list and environment editors, the
+  profile pickers, the Profiles page and the shortcut rows; the other rows keep what they
+  showed. After a rejected edit, a scheme picker shows the scheme in use again. A scheme
+  picker writes in an idle callback after the selection, as the profile picker does.
+- **Profile picker** (`profile_picker.rs`): a `Profile` option (`default_profile`,
+  `hotkey.profile`) names a `[profiles.<name>]` table. It is an `AdwComboRow` of
+  `ws.config().profile_choices(value)`: "None" (writes `ConfigValue::Unset`), the profiles
+  of the config, and last the name of the config when no profile has it, as
+  "<name> (Missing)". That entry writes nothing, and the row then has the style class
+  `error`. There is no free text, because a name that is not a profile only causes a
+  warning (the banner). The subtitle of the drop-down is `ProfileChoices::note` when the
+  config has no profiles or names a missing one ("There are no profiles yet. Create one on
+  the Profiles page."), else the help of the option. An `AdwButtonRow` "Manage Profiles"
+  below it opens the Profiles page: profiles are made in one place only. Every refresh
+  reads the profiles again, so a profile added in the file shows at once. The write runs
+  in an idle callback after the selection: the refresh that follows can replace the
+  entries, and GTK must not lose the model while it handles the selection.
+- **Profiles page** (`profiles_page.rs`), after Terminal in the sidebar: the description is
+  `config::PROFILES_DESCRIPTION` (what a profile is and where it is used). A list of the
+  profiles of the config, each with `ProfileUses::summary` as subtitle ("Default profile,
+  switches automatically"), and "New Profile". The name dialog (`color_schemes::name_dialog`,
+  shared with the Color Schemes page) checks the name with `Config::check_profile_name` at
+  each key press and enables "Create" only for a valid name; `ws.create_profile` writes it
+  and the page of the new profile opens. The page of a profile (`prefs profile:<name>`)
+  has "Rename…", "Duplicate…" and "Delete" (an `AdwAlertDialog` with
+  `ProfileUses::delete_text`), then a group per section of `Config::profile_options`: each
+  field has the row of the main pages for its kind (`option_row`, `SchemePicker`,
+  `ListEditor`, `EnvEditor`) and writes `set_config("profiles.<name>.<field>", value)`. A
+  row shows the value in effect: the profile's value, else the general value
+  (`option.default`); a text field that the profile does not set is empty and its title
+  ends with "(not set)". The help of the option ends with "Not set: ..." for a field that
+  the profile does not set (`ListEditor::set_help` for the command row, which shows the
+  problem of the command in place of the help, for example a program that ended right
+  after it started). A set field has a reset button (`edit-undo-symbolic`) that
+  writes `Unset`, also a field whose value kukka skips (`Config::is_set`): the row shows
+  the general setting, and the button removes the value. The rows of `option_row` show a
+  value from outside only when they are built again: a refresh builds the page again in
+  place when such a row must show another value than it wrote (a reset, a change in the
+  file). Profile colours are chosen through
+  schemes: the page has no colour rows, only the colour override row of the Appearance page
+  for the `colors` of the profile. "Automatic Switching" (`profile_rules.rs`) has an
+  `AdwExpanderRow` per rule with "Host", "User", "Directory" and "Program" entry rows; a
+  field is applied with Enter, and all rules are written with `ws.set_profile_rules`
+  (rules without a field are left out). A pattern that the core refuses shows on its row
+  in the error style. Search finds the page, "New Profile" and the field titles
+  ("Profiles › Appearance"); the search result shows the Profiles page.
+- **Triggers and Link Rules pages** (`entry_editor.rs`). `EntryEditor` serves both lists
+  of tables, because the core describes the fields (`EntryKind::fields`, see
+  [core-api.md](core-api.md#triggers-and-link-rules-as-entries)). The Triggers page is
+  after Profiles in the sidebar; Link Rules is the page after it (the
+  `links.rules` option of the schema has no row on Other). The page
+  shows the description of the list and an `AdwExpanderRow` per entry, titled with the
+  summary of its values (`Config::entry_summary`: the regular expression, "Highlight"),
+  with up, down and remove buttons as suffixes and a row per field: an `AdwEntryRow` for
+  text, a regular expression and a colour, an `AdwComboRow` for a choice and for the
+  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A field that
+  `only_when` hides is not shown (the colours of a trigger only for Highlight). "Add
+  Trigger" and "Add Link Rule" open an empty entry (a draft) that is written when saved.
+  Each change asks the core (`Config::check_entry`): a field with a problem has the
+  error style, the problem shows in a row with the message (after the first change of
+  the entry), and "Save" is off while there is a problem or nothing changed. Save writes
+  `ws.set_entry` or, for a draft, `ws.add_entry`; the refresh builds the rows again when
+  the list of the config changed (the expanded entry stays open), and a draft stays.
+  Remove asks first (`AdwAlertDialog`; a draft goes at once), then `ws.delete_entry`;
+  up and down call `ws.move_entry`. Search finds "Triggers" and "Link Rules".
+- **Environment editor** (`env_editor.rs`): an `Environment` option is an
+  `AdwExpanderRow` with a row "NAME=value" per variable, a Remove button and "Add
+  Variable". A row is written when it is applied (all variables as one table) and when it
+  is removed; a row without `=` gets the error style and is not written.
+- **List editor** (`list_editor.rs`): a `TextList` option (`terminal.command`, the font
+  lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
+  suffix. It has one `AdwEntryRow` for each item, in list order, with a Remove button, and
+  an "Add" row at the end, which adds an empty item and gives it the focus. The titles come
+  from `kukka_core::config::schema::ListLabels::of(key)`: a command (`terminal.command`,
+  `profiles.<name>.command`) has "Path to command", then "Argument 1", "Argument 2", and
+  its button says "Add Path to Command" for an empty list, else "Add Argument". The other
+  lists number a noun of their own ("Family 1", "Feature 1", "File 1", "Variation 1",
+  "Add Family"); an unknown key gets "Item 1" and "Add Item". The help of the option is the
+  subtitle; while the config problem banner has a line for the key of the option
+  (`Workspace::config_warnings_shown`, for example a command that ended right after it
+  started), that line is the subtitle, with a warning icon in front.
+  The row starts open when the list has items. The text of an item is one array
+  item of the file: a comma or a space does not divide it. The list is written when an item
+  is applied (Enter or the apply button) and when an item is removed, not while the user
+  types, because a write is applied at once. Items are trimmed, an item without text is
+  removed. An empty list removes the key (`ConfigValue::Unset`) when the default of the
+  option is an empty list. When the default has items (`shell_integration.features`), an
+  empty list writes `[]`, because without the key the default items apply again. A `[]` in
+  the file shows as an empty list, not as the default items. An item that is not applied
+  is not written when another item is applied.
+  On a refresh the editor compares the list of the config with the list that it shows, and
+  it builds the item rows again only when the two are different. Thus its own writes and
+  changes of other options keep the focus and a half-typed item. A change of the same list
+  in the file replaces the rows, and an item that is not applied is lost.
+  For a command (`kukka_core::config::COMMAND_OPTIONS`: `terminal.command`, and
+  `profiles.<name>.command` with the `PATH` of that profile), a write that changes the
+  program (the first item, also after a removal) waits for `Config::find_program` on a
+  worker thread (`gio::spawn_blocking`): in the Flatpak it asks the host. When the program
+  cannot start, nothing is written, and the row of the program gets the `error` style, the
+  reason in its title ("Path to command: the program does not exist"), the same text as
+  tooltip (a long PATH does not fit) and the invalid accessible state. A change of its text
+  clears the error. Arguments are not checked: an argument can be any text. A program typed
+  with its arguments (`zsh -l`; `config::split_command_line`: words between spaces, none
+  with quotes or backslashes) whose first word is found gets a "Split into Arguments"
+  button; it puts the words in the program row and new argument rows (in front of the
+  arguments that are there) and writes them.
+- **Editor chooser** (`editor_chooser.rs`, Other > Links): `links.editor` is an
+  `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
+  the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
+  it, the "Command" entry row shows the command of the selection (hidden for System
+  Default) and has a "Choose Program" button (`GtkFileDialog`). The chooser also owns the
+  "Editor runs in a tab" switch: a known editor writes `links.editor_in_terminal` (on for
+  a terminal editor, removed for the others), System Default removes both keys, and the
+  switch is dimmed while no editor is set. A custom command (applied in the entry, or a
+  program from the file chooser) is written only after its program is found on the host;
+  else a row under the entry gives the reason (`editors::check_command`) and the entry
+  gets the `error` style. A chosen program of a known editor (`/usr/bin/nvim`,
+  `vim.basic`) gets the arguments of that editor (`editors::editor_for_program`); another
+  program is quoted. The installed editors are found with one host command when the window
+  opens (`host::program_states`: `/bin/sh` with `command -v` for names, `test -f -x` for
+  paths, through `flatpak-spawn --host` inside Flatpak, so the host's `PATH` applies, as
+  for the editor itself). On a refresh the chooser shows the config again only when one of
+  its two options changed. A command from the file that is no known editor shows as Custom
+  Command, with the reason when its program is missing. The chooser does not use
+  `Config::find_program` (the check of `terminal.command`): that check is for a pane
+  (`terminal.env`, a leading `~` expanded) and asks the host agent once for each program,
+  but a detached editor starts in the environment of `flatpak-spawn --host` and its `~`
+  is not expanded.
+- **Scheme list**: the window keeps one list of the schemes with their parsed colours
+  (`config::load_color_schemes`, one read per file), and the scheme pages and dialogs use
+  it. An edit through `set_config` changes no scheme file, so the refreshes that follow
+  it keep the list and update only `theme.dark` / `theme.light`. Each other refresh (the
+  config watcher, Reload Configuration, a scheme edit, create or delete) reads the files
+  again.
+- **Markup**: `AdwActionRow` titles and subtitles, `AdwPreferencesGroup` descriptions and
+  `AdwToast` titles parse Pango markup by default (libadwaita 1.9). Text from files and
+  programs (colour values, paths, errors, notifications) is escaped with
+  `glib::markup_escape_text` or shown with `use-markup` off. `AdwComboRow` and
+  `AdwAlertDialog` show plain text by default.
+- **Appearance page**: a sample session in the dark and the light scheme in use
+  (`Config::appearance_theme`, so the colours of `config.toml` are included) is at the top,
+  then `[theme]`, `[font]`, `[window]`. Colours are chosen through schemes: duplicate a
+  scheme or add a new one on the Color Schemes page, then edit it. The window has no rows
+  for `[colors]`, `[dark_colors]` and `[light_colors]` (the rule is `config::is_color_override_section`
+of the core), also not on "Other" or in search.
+  If the config sets options of these sections (for example a config that an earlier
+  window wrote), one row below the sample names them (for example `colors.foreground`) and
+  tells that they replace the colours of the schemes in use. The row starts with a warning
+  icon (`dialog-warning-symbolic`, style class `warning`). Its "Remove" button calls
+  `set_config(key, Unset)` for each of them, as an edit does; the row is hidden when the
+  config sets none. The row finds them in `ws.config().options()`: an option is set when
+  its value is not its default (an absent `palette` is an empty list, not `Unset`).
+  The page of a profile has the same row for the `colors` of the profile. The samples use
+  the rules of the frame builder
+  (`Theme::selected`, `cursor_colors`, `ensure_contrast`), so `terminal.minimum_contrast`
+  shows in this preview. A scheme page shows the scheme alone, without the config.
+- **Color Schemes page** (`color_schemes.rs`): every scheme of the scheme list as a card
+  (its background, 16 ANSI swatches, its name in its text colour), user schemes first, tagged
+  "Dark Mode" / "Light Mode" when `theme.dark` / `theme.light` names it. A scheme's page shows
+  the sample session and every colour, "Use in Dark Mode" / "Use in Light Mode" (`set_config`)
+  and "Duplicate…". "Add New" copies `kukka-dark`. New schemes go through
+  `config::create_scheme`, which never replaces a file; the name dialog checks the name with
+  the same `config::check_new_scheme`. User TOML schemes are edited in place
+  (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted after a
+  confirmation. The delete decides what to do when the user confirms: if no built-in scheme
+  has the name, `theme.dark` / `theme.light` that name the scheme are set back to the
+  default first, and the file (`config::delete_scheme`) goes only if that worked. If the
+  config still uses the name after the delete (a profile, or the built-in scheme that the
+  file hid), the window calls `ws.reload_config()`. A profile keeps the name in the file:
+  kukka uses its default scheme for it and shows the problem banner. The dialog tells this
+  before the delete. Built-in schemes and `.itermcolors` files are read only; their page
+  shows swatches, and a refresh that finds other colours in the file builds the page again
+  in place. The config watcher does not see `themes/`, so after a change to a scheme that
+  the config uses (`Config::uses_scheme`, which includes the profiles) the window calls
+  `ws.reload_config()`. An open scheme page closes when its scheme is gone, or when the name
+  now belongs to another file (for example a built-in scheme after the delete of a user
+  file of the same name). A scheme picker whose scheme is gone shows it as "(Missing)" and
+  writes nothing for it.
+- **Config file row**: the Terminal page ends with the path of the config file
+  (`ws.config_path()`) and two buttons (`preferences::config_file_buttons`): "Copy Path"
+  puts the path on the clipboard (toast "Path copied"), "Open in Text Editor" runs
+  `open_config`. The core writes the commented template if the file is missing. With
+  `links.editor` set, the editor opens the file (as a click on a path does, see Links);
+  else the frontend opens it with `GtkFileLauncher` (inside Flatpak the OpenURI portal,
+  which uses the default application of `application/toml`, not `$EDITOR`). If that
+  fails, a toast gives the path and the error (in Preferences if the window is open, else
+  in a terminal window). The Keyboard Shortcuts page shows the same path and buttons.
 - **Problems** (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`)
-  show as an `AdwBanner` in every window (`path:line:column: message`, "Open
-  Configuration" runs `open_config`) and clear on the next clean load.
+  show in a banner in every window, the quick terminal too, and clear on the next clean
+  load. The banner (`config_banner.rs`) shows `ProblemBanner::of(ws.config_problems())`:
+  the first problem (`path:line:column: message`) and "(and N more)", the button of the
+  fix of the first problem ("Remove", "Reset to the Default"), and "Open Configuration"
+  (`open_config`) for one problem or "Show Problems" for more. `AdwBanner` has one button
+  only, so the banner copies its CSS nodes (`banner > revealer > widget`) and its layout:
+  the buttons beside the bold, centred text when all fits on one line, else centred below
+  it. The text has at most three lines, as in `AdwBanner`; its tooltip has the whole text.
+  The size of the quick terminal does not count the banner (`quick::window_frame`, ADR
+  0001). A fix that removes settings without a fault asks first in an `AdwAlertDialog` with
+  the words of the core (`FixConfirmation`); `Workspace::fix_config_problem` writes the
+  file, and the `ConfigReloaded` that follows updates every window. A file that changed
+  since the problem showed gives a toast, and nothing is written.
+- **Problems page** (`problems_page.rs`), first in the sidebar with the number of problems,
+  only while the config has problems; "Show Problems" of the banner opens it, Preferences
+  from the menu still opens Appearance. A row per problem: the title is the message of the
+  banner with a capital letter, the subtitle `ConfigProblem::subtitle` ("Line 5:
+  `size = 40`"), and the button of the fix. A problem of an option has an arrow and leads to
+  the row of the option (`Prefs::reveal_option`; a field of a profile: the page of the
+  profile). In a narrow window (the split view collapsed) the buttons show an icon:
+  `edit-undo-symbolic` for a reset, as the reset buttons of the option rows,
+  `user-trash-symbolic` for a removal. "Open Configuration" is a button row below the list.
+  When the last problem goes while the page shows, it says "No Problems" until another page
+  shows; then the page leaves the sidebar.
 - **Fonts**: `ws.font_config(window)`; the frontend has no font mapping of its own.
 - **Appearance**: `theme.appearance` drives `AdwStyleManager` (system, force dark, force
   light) for the chrome; while it follows the system, `notify::dark` feeds
@@ -130,10 +395,19 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   has none).
 - **Notifications** (`[notifications]`): OSC 9/777 notifications and the core's own
   long-command notices (it times OSC 133 `C` to `D` and posts a `Notification`) become a
-  `GNotification` when the pane is not in view (window inactive or another pane focused), a
-  toast otherwise unless `only_when_unfocused`. `bell` plays the system bell
-  (`gtk_widget_error_bell`), flashes the pane, both or neither; `bell_attention` sends a
-  notification for bells in background panes (GTK 4 has no urgency hint).
+  `GNotification` when the pane is not in view (`Workspace::pane_in_view`: window inactive,
+  tab not selected or another pane focused), a toast otherwise unless
+  `only_when_unfocused`. `bell` plays the system bell (`gtk_widget_error_bell`), flashes the
+  pane, both or neither; `bell_attention` sends a notification for bells in background
+  panes (GTK 4 has no urgency hint). Each notification of a pane has its own id from
+  `Workspace::register_notification`; `WithdrawNotifications` (the pane came into view or
+  closed) calls `withdraw_notification`, and `shutdown` removes the rest (ADR 0002), so the
+  notification list of the desktop and the counter of the dock keep none for a pane that
+  the user has seen. A click runs `app.show-pane` (the pane id as target): the window of the
+  pane comes to the front, with its tab and the pane focused; the hidden hotkey window
+  shows. In the Flatpak the same ids go through the notification portal
+  (`AddNotification`, `RemoveNotification`); xdg-desktop-portal-gtk passes them to GNOME
+  Shell. `kukka notify` is about no pane and stays until the user clears it.
 - **Tab status** (`StatusChanged`, `Progress`): each tab shows its most urgent pane status
   from `session.status()`: blocked (question icon), error or failed progress (error icon),
   done (check mark), working or OSC 9;4 progress (spinner, percentage as tooltip); the
@@ -154,9 +428,29 @@ Dialogs are `AdwDialog`s: `AdwPreferencesDialog`, `AdwShortcutsDialog` (generate
   sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
   and is not asked again.
 - **Session restore**: the first activation calls the core's `restore_on_launch()` (it
-  checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
-  clients no position); otherwise it opens a new window. Window size changes go to
-  `set_window_frame`; `shutdown` calls `save_on_quit()`.
+  checks `[restore]`); otherwise it opens a new window. A restored window gets its normal
+  size from `window_frame` and its state from `window_state` (`maximize()`, `fullscreen()`)
+  before it is presented (X11 maps it at once; Wayland gives clients no position). Window
+  size changes (`default-width`/`default-height`, which GTK does not change while the window
+  is maximized, full screen or tiled) go to `set_window_frame`, `maximized` and
+  `fullscreened` go to `set_window_state`; `shutdown` calls `save_on_quit()`. The app ends
+  when its last window closes, and the core keeps that window for the save, so the close
+  button restores like Quit. The quick terminal is marked with `set_hotkey_window` and never
+  saved. An open quick terminal keeps the app running after the last terminal window
+  closes; a later quit still saves that window, unless a new one opened.
+- **Quit from the desktop**: GNOME Shell's "Quit" (app menu, Alt+Tab) activates the
+  exported `app.quit` action (`shell_app_request_quit` in `src/shell-app.c`, GNOME Shell 46).
+  The Ubuntu Dock's "Quit" and GNOME Shell without that action ask each window to close
+  (`closeAllWindows` in the dock's `appIcons.js`). The close requests of one main-loop turn
+  go to the core together (`close_windows`), which takes a request for every open window as
+  a quit: one question about running programs, and all windows come back.
+- **Session end**: GTK quits the app when the desktop session ends (GTK 4.20 and later
+  through the Inhibit portal; older GTK with `register-session`). SIGTERM, SIGHUP and SIGINT
+  quit too (GLib's signal source, `g_unix_signal_add`): `shutdown` then saves the session.
+- **New window size**: the terminal measures its natural size with the cell size of its
+  current scale (the renderer gets a new scale at once, not at the next frame) and rounds
+  the padding to device pixels as the renderer does, so a new window holds exactly
+  `window.columns` x `window.rows` at any scale (Mutter at 1, 1.25, 1.5, 1.75 and 2).
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
   silently. A `GtkFileDialog` save dialog opens in Downloads with the program's file name
   (last path component only); cancelling discards the data.
@@ -202,10 +496,86 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
   accelerators; a window-level key controller does the same lookup when focus is outside a
   terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
+- **Super shortcuts.** Only on Linux, Super+D splits right and Super+Shift+D splits down,
+  as Cmd+D and Cmd+Shift+D do on macOS (Super is the Cmd key on an Apple keyboard).
+  Super+Alt+Right and Super+Alt+Left select the next and previous tab. Ctrl+Super+arrows
+  resize the focused pane: GNOME on Ubuntu 24.04 binds Ctrl+Shift+Alt+Down (move the
+  window one workspace down), and it binds no Ctrl+Super+arrow. The Ctrl-based chords
+  (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab, Ctrl+Shift+Alt+arrows) also stay. Menus, the palette and
+  Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so kukka never gets it:
+  - Ubuntu: the `ubuntu-settings` package binds Super+D, Ctrl+Super+D and Ctrl+Alt+D to
+    "Hide all normal windows" (`show-desktop`). The Keyboard Shortcuts page shows this on
+    the Split Right row, and its "Remove from GNOME" button removes `<Super>d` only. The
+    same with a command:
+    `gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Primary><Super>d', '<Primary><Alt>d']"`
+  - KDE Plasma: Meta+D is "Peek at Desktop". Remove it in System Settings, Shortcuts.
+  - Upstream GNOME (for example Fedora) does not bind Super+D.
+- **Keyboard Shortcuts page** (`shortcuts_page.rs`; the `show_shortcuts` action,
+  Ctrl+Shift+/, opens the preferences on it). It replaces the read-only
+  `AdwShortcutsDialog`, which cannot hold buttons. One `AdwActionRow` per action of
+  `ws.shortcuts()` (grouped as `menus::SHORTCUT_SECTIONS`, the rest under "Other"), with
+  the shortcuts in effect as keycaps in the core's `shortcut_label` order, or "Disabled".
+  The first one is the shown shortcut (the one that menus show). Preferences search finds
+  the rows by action title. At the top, a small selectable label gives the config file
+  path (`ws.config_path()`, inside Flatpak the host's file) with the buttons of the config
+  file row ("Copy Path", "Open in Text Editor"). A row has a plus button ("Add Another
+  Shortcut"), and each shortcut has a cross button ("Remove <shortcut>"), so no task of
+  the page needs the file.
+  - **Record.** A click on a row opens an `AdwAlertDialog` that records the next key
+    press and replaces only the shown shortcut; the other shortcuts of the action stay.
+    Escape cancels, Backspace removes the shown shortcut (`set_shortcut(action, None)`),
+    a modifier key alone is ignored. A key controller in the capture phase gets the keys
+    first; `keys::chord` turns the GDK event into a core chord with
+    `KeyChord::from_key_event`. While the dialog is open it asks the compositor to pause
+    the system shortcuts (`gdk::Toplevel::inhibit_system_shortcuts`), else GNOME Shell
+    takes Super+D before kukka sees it; GNOME can ask the user first. A shortcut that
+    `KeyChord::blocks_typing` (a letter without Ctrl, Alt or Super, a plain Enter or
+    arrow) is refused. Without a conflict the dialog calls `ws.set_shortcut` and closes.
+    The plus button opens the same dialog in add mode ("Add Shortcut for ...", Backspace
+    does nothing) and calls `ws.add_shortcut`; the cross calls `ws.remove_shortcut`. The
+    added shortcut is the one that menus show (the last entry, see
+    [config.md](config.md#keybindings)). A chord that the action has needs no write.
+    When another action has the chord (`ws.shortcut_owner`), the dialog names it and
+    offers "Move Here", which moves only that chord. When GNOME uses the chord, it names the GNOME shortcuts and offers
+    "Remove from GNOME" (all of them) and "Set Anyway".
+  - **Revert.** A row whose shortcuts differ from the defaults
+    (`ShortcutInfo::is_overridden`) has a Revert button (`edit-undo-symbolic`):
+    `ws.revert_shortcut(action)` removes the action's entries from `[keybindings]`,
+    `"unbind"` entries too, so all its defaults come back. All writes keep the comments of the file (see
+    [config.md](config.md#keybindings)).
+  - **GNOME conflicts** (`gnome_keys.rs`). When the window opens, when the page is shown
+    and after a change, a worker thread (`gio::spawn_blocking`) runs the host's
+    `gsettings list-recursively` for the schemas that the Rektangel extension reads:
+    `org.gnome.desktop.wm.keybindings`, `org.gnome.mutter.keybindings`,
+    `org.gnome.mutter.wayland.keybindings`, `org.gnome.shell.keybindings`,
+    `org.gnome.settings-daemon.plugins.media-keys` (also its custom shortcuts) and
+    `org.freedesktop.ibus.panel.emoji`. A schema that the host does not have is left out,
+    so other desktops show no conflicts. The command is `env
+    PATH=/usr/bin:/bin:/run/current-system/sw/bin gsettings`, so it is the desktop's own
+    `gsettings`. Another one that comes first in the user's `PATH` can have no dconf:
+    Homebrew's shows the schema defaults and writes
+    `~/.config/glib-2.0/settings/keyfile`, which GNOME does not read (found 2026-11-17:
+    "Remove from GNOME" had no effect on a host with Homebrew's GLib). Accelerators
+    compare by modifiers and lowercase keyval; `Above_Tab` is the key above Tab in the
+    current layout. The GNOME name is the
+    schema key's summary when this process has the schema ("Hide all normal windows"),
+    else the key name ("Switch to workspace left"). A row with a conflict shows it as
+    its subtitle ("Super+D is used by GNOME: Hide all normal windows") and gets a warning
+    button whose popover has a "Remove from GNOME" button per GNOME setting. So the
+    defaults that GNOME takes are visible: on stock GNOME Ctrl+Alt+Left/Right and
+    Super+Alt+Left/Right switch workspaces, on Ubuntu Super+D shows the desktop.
+  - **Remove from GNOME** writes the host's settings, only after that click: `gsettings
+    get`, then `gsettings set` of the same list without the accelerator, so the other
+    accelerators of that GNOME shortcut stay. For a media-keys `<name>-static` key the
+    `<name>` key is written again, because gnome-settings-daemon applies a change only
+    when `<name>` changes. A toast names what was removed and offers Undo (writes the old
+    list back). Custom shortcuts of GNOME Settings are shown but not changed: the user
+    knows them by name in Settings > Keyboard.
 - **Input method.** Bound keys (`lookup_key`) never reach the IME. Other keys go through
   `GtkIMMulticontext::filter_keypress` first: text committed during it becomes the key
   event's `text`; filtered keys without a commit are composing (dead keys, pre-edit) and stop
-  there; asynchronous commits are written as text. Pre-edit is drawn underlined at the
+  there; asynchronous commits go to `Session::key` as text without a key, so they scroll to
+  the bottom and clear the selection as typed keys do. Pre-edit is drawn underlined at the
   core's cursor cell, which is also the IME candidate-window position.
 - **Menus** (`menus.rs`) list core action ids; items activate `win.do('<id>')` with the
   core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt
@@ -216,15 +586,48 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   that perform the core action; every sync sets their check mark and sensitivity from
   `action_info` for the focused pane. Frontend-only items: About, Move to
   New Window, the tab overview button.
+  The primary menu has "New Window with Profile" and "New Tab with Profile" after New Window
+  and New Tab: a submenu with an item per profile of the config (`win.new-tab-profile` /
+  `win.new-window-profile` with the name as target, which call
+  `ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette
+  does), then a section with "Manage Profiles…" (`win.manage-profiles`: the preferences on
+  the Profiles page), alone without a profile. A `_` of a name is doubled (GTK reads one as
+  a mnemonic), and a name longer than 40 characters is cut with "…". The window builds the
+  menu again on each `ConfigReloaded`, so a profile made, renamed or deleted on the Profiles
+  page or in the file shows at once. Debug steps `menu-items`, `menu-activate`, `menu-open`,
+  `menu-close`; preset `new-tab-profile` (sway: `grim` saves the open menu).
 - **Command palette** (`palette.rs`, Ctrl+Shift+P): the core's `palette_items(query)`
-  (enabled actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
+  (actions, open tabs, profiles, colour schemes; fuzzy-ranked by the core) in a
   `GtkListView`, re-queried on every keystroke. Matched characters (`matched`) are bold,
   shortcuts are keycaps in the core's `shortcut_label` order (Ctrl+Shift+O); Up/Down move
-  the selection from the search field, Enter or a click runs `run_palette_item`.
+  the selection from the search field, Enter or a click runs `run_palette_item`. A disabled
+  action (`enabled` false, last in the list) has its title and keycaps in `dim-label` and
+  the reason in its subtitle; it is not insensitive, so the selection can move onto it,
+  and Enter or a click on it does nothing and keeps the dialog open. Escape
+  closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
+  dialog on that signal (Find in All Panes too).
+- **Find panel** (`find` action, `find_panel.rs`, ADR 0003): a panel over the top right
+  corner of the pane that it searches, 8 px from its edges, 432 px wide where the pane
+  leaves room, else the pane's width less the margins. It is a child of the `TabContent` of
+  that pane, not a bar: to open and close it changes no grid size. Its field takes what the
+  other controls leave; below 100 px for the field, the controls go in this order: Match
+  Case, Regular Expression, the count, previous/next, close. Every edit or toggle calls
+  `search_query`; Enter and the arrow buttons run `find_next` / `find_previous` on the
+  searched pane; Escape (in the field or on a button) and the close button close it, clear
+  the highlights and give the focus back to the terminal. On each allocation `TabContent`
+  gives the searched pane the area that the panel covers (`Session::set_search_cover`, in
+  device pixels), so `find_next` scrolls a match clear of the panel; on each rendered frame
+  the panel is translucent (35 % opacity) while `search_match_covered()` is true (the
+  scrollback did not permit to scroll the match clear). One panel per window: a focus move
+  to another pane leaves it on the pane it searches; the find action in another pane moves
+  it there, searches that pane with the same text and clears the old pane's highlights. It
+  shows only with the tab of its pane, and closes when its pane closes or its tab goes to
+  another window. With the timestamp column, it covers the times of the top rows.
 - **Find in All Panes** (`global_find.rs`): `search_all` on every edit (after the search
   delay), one row per pane with its match count and the newest match in context (bold);
   activating a row calls `reveal_match`. `SearchUpdated` refreshes the rows from
-  `search_results()` while panes search their history.
+  `search_results()` while panes search their history. It is an `AdwDialog` over the
+  window, so it does not change the grid size either.
 ## Terminal pane
 
 - **Crash containment.** The frame tick runs rendering under `catch_unwind`: a panic there
@@ -234,11 +637,23 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `PaneRenderer`. `Notify::Pane` calls `queue_frame()`, which installs a one-shot frame
   clock tick; the tick resizes if needed, calls `fill_frame` only when `needs_render()`,
   renders, and swaps the texture. Idle panes cost nothing.
+- **Trim.** Each render restarts a one-shot timer (`TRIM_DELAY_MS`, 1 s). When a pane has
+  not rendered for that long, the timer returns the released dmabufs to the renderer and
+  calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
+  old frames soon (not measured), so after 1 s only the shown frame is held. The spare
+  prevents a new buffer after each pause in typing. Then the timer starts a second one-shot
+  timer: when the pane has not rendered for `DROP_SPARE_DELAY_MS` (30 s), it calls
+  `Renderer::drop_spare`, and the pane keeps only the frame GTK shows. The next frame
+  creates a buffer again (about 1 ms more for a 4010x3236 pane on radv). The timers hold
+  the pane weakly and do not render or draw. A render stops the pending timer. After the
+  second timer, no timer runs until the next render. `KUKKA_LOG=debug` shows each step and
+  what GTK holds at that time (see "Debug log").
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
-  drained before the next render; the pane sits in `GtkGraphicsOffload`. Fallback
-  (`KUKKA_RENDER=offscreen`, or the driver cannot export, e.g. no `/dev/udmabuf`):
-  offscreen render + `read_pixels` into a `GdkMemoryTexture`.
+  drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
+  (`KUKKA_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
+  `/dev/udmabuf`): offscreen render + `read_pixels` into a `GdkMemoryTexture`. `KUKKA_LOG=warn`
+  shows the reason, `KUKKA_LOG=debug` shows the export path (see "Debug log").
 - **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,
   updated on `notify::scale`). The renderer computes the grid (`grid_size_for`, padding from
   `[window] padding`), and `Session::resize` gets cols, rows, cell size and padding. Font
@@ -259,8 +674,11 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
   `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
   `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
-  `perform_with(NewTab, SpawnOptions { command })`), or `GtkFileLauncher` when no editor is
-  set. The pointer follows `session.mouse_shape()` (a hand over links, OSC 22 shapes).
+  `perform_with(NewTab, SpawnOptions { command })`, else as a detached process with
+  `host::spawn`: inside Flatpak through `flatpak-spawn --host`, because the editor is a
+  host program), or `GtkFileLauncher` when no editor is set. When the editor cannot start,
+  a toast says why. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
+  OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
   reporting, alternate-screen arrows).
@@ -297,6 +715,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   only has dmabuf *import* (needs `VK_EXT_image_drm_format_modifier`), so export stays ours.
   Real GPUs should prefer an optimal-tiling image with a DRM modifier
   (`VK_EXT_image_drm_format_modifier`) negotiated against `gdk_display_get_dmabuf_formats()`.
+  The recipe with `LINEAR` tiling works on lavapipe only, see the radv findings below.
 - **GTK side works**: GDK advertises 160 dmabuf formats including `AB24` (ABGR8888, i.e.
   Vulkan RGBA8) with the LINEAR modifier; `GdkDmabufTextureBuilder` builds the texture and its
   pixels match (GL and Vulkan GSK renderers, and cairo via the mmap downloader).
@@ -314,36 +733,429 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   is below 1). Map after the GPU finishes (`device.poll`) on the frame tick; the copy is
   milliseconds on lavapipe for a full window.
 
+### radv findings (Radeon 8060S, Mesa 25.2.8 on the host, 26.2.5 in the Flatpak runtime)
+
+- **radv does not export `LINEAR` tiling.** For the `DMA_BUF` handle type,
+  `radv_get_external_image_format_properties` (`src/amd/vulkan/radv_formats.c`) reports the
+  format as not supported unless the tiling is `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT`.
+  Thus the lavapipe recipe above failed with "Requested format is not supported on this
+  device", and the app used the `GdkMemoryTexture` fallback.
+- **Export with the LINEAR modifier works.** wgpu-hal 30 enables
+  `VK_EXT_image_drm_format_modifier`, `VK_EXT_external_memory_dma_buf` and
+  `VK_KHR_external_memory_fd` on each device that has them, also when no feature asks for
+  them. The exporter creates the image with `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` and a
+  one-entry `VkImageDrmFormatModifierListCreateInfoEXT` (`DRM_FORMAT_MOD_LINEAR`). It reads
+  the modifier back with `vkGetImageDrmFormatModifierPropertiesEXT`, and offset and stride
+  with `VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT`. Drivers without the extension keep `LINEAR`
+  tiling, for example lavapipe in the fedora:44 container. lavapipe of the host Mesa 25.2.8
+  has the extension and uses modifier tiling.
+- **radv modifiers of `R8G8B8A8_SRGB`**: `0x02000000186abb04` and `0x020000001866bb04` (2
+  planes), `0x0200000018667b04` and `0x0200000018637b04` (3 planes), `0x0200000018601b04`,
+  `0x0200000000000a04` and `0x0` (LINEAR) with 1 plane. All of them have `COLOR_ATTACHMENT`
+  and `TRANSFER_SRC`. The extra planes hold DCC compression metadata. A future modifier
+  negotiation with GDK must handle them.
+- **Memory type.** The first memory type that radv allows for the image is `DEVICE_LOCAL`
+  without `HOST_VISIBLE`, and `mmap` of a dmabuf on that memory fails with `EPERM`. Thus the
+  exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
+  CPU readers can map the dmabuf.
+- **GTK shows these dmabufs correctly under headless weston** (2026-11-22,
+  `KUKKA_GPU=1 KUKKA_LOG=trace just screenshot tour`: the fedora:44 container with the render
+  node of the host, radv of Mesa 26.2.6). The screenshots are correct. GTK releases the
+  previous frame approximately 2 ms after it gets the next frame, thus each pane keeps 2
+  buffers. Mutter is not verified yet.
+
 ## Quick terminal and global hotkey
 
-Research (2026-10): a global hotkey on Linux has two halves, with different support.
+Research (2026-10, GNOME part 2026-11): a global hotkey on Linux has two halves, triggering
+and placement, with different support on each desktop.
 
 1. **Triggering from anywhere**: the xdg-desktop-portal **GlobalShortcuts** portal (v2).
    Supported by GNOME 48+, KDE Plasma 5.27+, Hyprland (with xdg-desktop-portal-hyprland).
    Not supported by wlroots compositors (Sway, river: xdg-desktop-portal-wlr has no
-   implementation). The app proposes a trigger (we suggest F12); the desktop shows an approval
+   implementation). The app proposes `hotkey.shortcut` as the trigger; the desktop shows an approval
    dialog and owns the final binding, which the user changes in desktop settings (or through
    `ConfigureShortcuts`, portal v2). `Activated` carries an `activation_token` we pass to
    `gtk_window_set_startup_id` so Wayland focus-stealing prevention lets the window take focus.
-   The trigger is `hotkey.shortcut` (default `ctrl+grave`, converted to the XDG format,
-   e.g. `CTRL+grave`); the session is re-created when it changes, and an empty shortcut
-   turns it off. Preferences > Hotkey Window shows the portal status.
-2. **Fallback everywhere** (Sway, X11 WMs, or portal disabled): `kukka --toggle-quick-terminal`
-   asks the running instance over the scripting socket (or starts kukka showing the quick
-   terminal), so it can be bound as a custom shortcut in any desktop. The desktop file also
-   exposes it as a jump-list action (`app.toggle-quick-terminal` over D-Bus).
-3. **Drop-down placement**: Wayland gives clients no window positioning, so a quake-style
-   panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland support but
-   **GNOME/Mutter does not** (Ghostty documents the same limitation). Where
-   `gtk_layer_is_supported()` (`gtk4-layer-shell` 0.8 over the C library 1.3), the quick
-   terminal is a layer surface on the top layer, keyboard on demand, anchored per
-   `hotkey.position` (an edge spanning the screen, centred, or full screen) and sized by
-   `hotkey.size` percent of the monitor; `hotkey.screen = primary` pins it to the first
-   monitor, `pointer`/`focused` leave it to the compositor. Elsewhere (GNOME, X11) it is a
-   plain window of the same size, placed by the window manager (GTK 4 cannot position
-   windows on X11 either). On X11 the layer-shell probe is skipped: gtk4-layer-shell asserts
-   on a non-Wayland display. `hide_on_focus_loss` hides it on deactivation everywhere.
-   `animation_ms` and `all_workspaces` need compositor support we do not have yet.
+   The trigger is `hotkey.shortcut` (core syntax, converted to the XDG format, e.g.
+   `ctrl+grave` to `CTRL+grave`); it is empty by default, so no session is made and no
+   desktop asks anything until the user records a shortcut. The session is re-created when
+   it changes, and an empty shortcut turns it off. Preferences > Hotkey Window shows the status: which way the hotkey is
+   active, or why it is not.
+2. **GNOME without the portal** (GNOME 46 and older; for example Ubuntu 24.04 has
+   xdg-desktop-portal-gnome 46.2, whose `gnome.portal` lists no
+   `org.freedesktop.impl.portal.GlobalShortcuts`, so the portal frontend has no
+   `org.freedesktop.portal.GlobalShortcuts` interface and ashpd returns
+   `PortalNotFound`). When the portal or its session cannot be made,
+   `XDG_CURRENT_DESKTOP` names GNOME and the config file sets `hotkey.shortcut`
+   (the recorder writes the line), kukka keeps
+   one custom shortcut of GNOME Settings (`gnome_keys::set_hotkey`), which
+   gnome-settings-daemon runs: path
+   `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/`,
+   name "kukka Hotkey Window", binding `hotkey.shortcut` as a GTK accelerator
+   (`<Control>grave`). The command is `gapplication action dev.kukka.Kukka
+   toggle-quick-terminal` in the Flatpak (the app action over D-Bus; D-Bus activation
+   starts kukka when it does not run, and no sandbox starts per press), else this program
+   with `--toggle-quick-terminal`. kukka writes the binding, the command and the name first,
+   then adds its path to the end of `custom-keybindings`; the other custom shortcuts and
+   their order stay. A change of `hotkey.shortcut` writes it again; an empty shortcut (also no
+   `shortcut` line: the default) or an active portal removes the path from the list and
+   resets the three keys. kukka adds a GNOME shortcut only for a shortcut that the user
+   recorded or wrote: that is a lasting change of another program's settings, which stays
+   after an uninstall. Writes go through the same host
+   `gsettings` as the Keyboard Shortcuts page (`env PATH=<system directories>`, see "GNOME
+   shortcuts from the Flatpak"), on a worker thread, one change at a time. The status says
+   "Active: Ctrl+` through a GNOME custom shortcut", the `gsettings` error, or without a
+   `shortcut` line "Off: record a shortcut below to turn the hotkey window on". The shortcut stays when kukka
+   quits, so the hotkey also starts kukka; remove it with an empty shortcut (Backspace in
+   the recorder), with Revert, or in Settings > Keyboard. gnome-settings-daemon 46 starts the command without a startup notification
+   ID (`G_APP_INFO_CREATE_NONE`), so the press brings no activation token. In the Mutter 46
+   source, a window that maps without a timestamp takes the focus, but an activation
+   without a valid token only marks a visible window as "demands attention". Thus a hidden
+   quick terminal shows with the focus, and one that is visible behind another window does
+   not come to the front. With `hide_on_focus_loss` (the default) the quick terminal is
+   always hidden before a press shows it. (Read from the source, not yet tested on a GNOME
+   session.)
+3. **Fallback everywhere else** (Sway, X11 WMs, or portal disabled): `kukka
+   --toggle-quick-terminal` asks the running instance over the scripting socket (or starts
+   kukka showing the quick terminal), so it can be bound as a custom shortcut in any
+   desktop. In the Flatpak the command is `flatpak run dev.kukka.Kukka
+   --toggle-quick-terminal` (the host has no `kukka`). The "Toggle Command" row of the
+   Hotkey Window page shows the command of this install with a copy button. The desktop
+   file also exposes it as a jump-list action (`app.toggle-quick-terminal` over D-Bus).
+4. **Recording the shortcut**: the Shortcut row of the Hotkey Window page is the row of the
+   Keyboard Shortcuts page (`ShortcutsPage::hotkey_row`, a `Target::Hotkey`): a click opens
+   the same dialog, Escape cancels, Backspace writes `shortcut = ""` (off), a recorded key
+   is always written. Revert removes the line: the hotkey window is off again (the default
+   is empty), kukka drops the portal session or removes its GNOME custom shortcut, and the
+   Status row says that it is off. The dialog names GNOME's shortcuts that use the chord,
+   but not kukka's own custom shortcut, and a kukka action that has the chord ("The
+   hotkey takes it first"; Set Anyway).
+5. **Drop-down placement** (`src/ui/quick.rs`). Wayland gives clients no window position;
+   a quake-style panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland
+   support but **GNOME/Mutter does not** (Ghostty documents the same limit). What each
+   `[hotkey]` option does, by `quick::Desktop` (decided once from the GDK backend,
+   `gtk_layer_is_supported()` and `XDG_CURRENT_DESKTOP`):
+
+   | Option | layer-shell (KDE, Sway, Hyprland) | X11 (any EWMH window manager) | GNOME on Wayland, other Wayland |
+   |---|---|---|---|
+   | `position` | anchors: its edge, and the two edges across when the window is as wide (or high) as the screen; a smaller window is anchored to its edge only and the compositor centres it; all four edges for `fullscreen` | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
+   | `height`, `width` | a share of the screen, or rows and columns | a share of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`), or rows and columns | a share of the screen, or rows and columns; Mutter keeps the window in the work area |
+   | `screen` | `primary` is the first monitor of GDK (on layer-shell its order can change between runs; on X11 it is the primary monitor); `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
+   | `animation_ms` | slide: the margin of the anchored edge | slide: the window moves in from its edge | no effect: the compositor animates the window |
+   | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
+   | `hide_on_focus_loss` | yes | yes | yes |
+
+   With kukka's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
+   for `animation_ms`: there is no slide; 0 turns GNOME's open and close animations off for
+   the window, more than 0 keeps them.
+
+   `animation_ms = 0` turns the slide off: kukka sets no slide (`quick::slide_state` is
+   `none`), so the window shows when it maps and hides at once (`set_visible(false)`). In
+   the preferences the Animation row shows 0 as "Off" (`quick::show_off`: the spin row
+   takes letters, its `output` signal writes "Off" and `input` reads it back). The default
+   stays 150.
+
+   `height` and `width` in rows and columns become logical pixels in kukka
+   (`quick::lengths`, the core's `hotkey_lengths`): the cell size of the font of the hotkey
+   window (`hotkey.profile` at the window's zoom, `Workspace::hotkey_font_config`) at the
+   scale of the screen (`gdk::Monitor::scale`, from `kukka_render::cell_metrics`), plus the
+   padding on both sides and what the window always adds (`quick::window_frame`: the CSS
+   border and padding of the window, 5 pixels at each side on X11 without a compositor, and
+   the area of the top bars, 6 pixels with every bar hidden), in whole logical pixels that
+   hold the cells, as the terminal widget measures itself. The tab bar and the config
+   problem banner are not counted: the tab bar shows only with two tabs or more, and both
+   take rows from the terminal while they show, so the window keeps its size (ADR 0001).
+   The find panel is an overlay of its pane (ADR 0003) and adds nothing. The size follows a
+   change of the options, the profile and the zoom of the hotkey window (`FontSizeChanged`
+   calls `quick::config_changed`) at once while the window shows, and the screen that the
+   window enters (`enter-monitor`). In the preferences, Height and Width are spin rows with
+   a drop-down of the unit ("%", "rows" or "columns") and a reset button when the file sets
+   them, also to a value that kukka skips (`ExtentRow`, `src/ui/extent_row.rs`); not set or
+   skipped, they show the default of the selected position.
+
+   The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
+   do its new tabs; another profile in the preferences applies at once to its open tabs that
+   used the old one (`Workspace::follow_hotkey_profile`: colours, font, timestamps).
+   On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
+   bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
+   `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no
+   API for the pointer or another app's window, so `quick::x11` uses Xlib through `x11-dl`
+   (`gdk4-x11` with its `xlib` feature, which `ashpd` already builds): `XMoveWindow` on the
+   window's XID after each map, as the window manager places each new map itself. The slide
+   moves the window on X11, and on layer-shell the margin of the anchored edge, from one
+   pixel row in view (a surface out of view gets no frame callbacks, and GTK's frame clock
+   would stop) to 0, eased, over `animation_ms`; it hides the same way. It does not slide
+   from an edge that another screen touches (`quick::slide_stays_on`): the slide starts
+   with the window just outside its screen, and that part would show on the other screen.
+   X11 moves the window there, and Sway draws the part of a layer surface outside its
+   output on the output next to it (preset `quick-screens`, two outputs; also with a window
+   of 20 rows at the centre of the right edge). The window then
+   shows and hides at once, as with 0. On layer-shell with Screen "Pointer" or "Focused"
+   the compositor chooses the output, so kukka checks the screen that it guessed.
+   A change of the
+   config applies at once to a quick terminal on screen (`quick::config_changed` from
+   `ConfigReloaded`), and to a hidden one when it shows. On GNOME and other Wayland
+   desktops the size follows the screen that the window enters (`enter-monitor`), and the
+   size from before full screen comes back first when the window leaves it, so kukka sets
+   its size again after that.
+
+   **GNOME (Mutter 46, the source of Ubuntu 24.04's mutter 46.2)**: a client cannot choose
+   the place of a new toplevel. `meta_window_place` (`src/core/place.c`) centres a Wayland
+   window over its transient parent (`xdg_toplevel.set_parent`, lines 845 to 879), centres
+   dialogs and, with `center-new-windows`, normal windows (`window_place_centered`,
+   lines 378 to 388), and else tries the window centred in the work area, then below or to
+   the right of other windows, then cascades from the top-left corner (`find_first_fit`,
+   lines 559 to 685; lines 966 to 973). The monitor is the one with the pointer
+   (`meta_backend_native_get_current_logical_monitor`, `src/backends/native/
+   meta-backend-native.c` lines 261 to 271). Auto-maximize never applies, as Mutter
+   marks every Wayland window undecorated (`src/wayland/meta-window-wayland.c` line 853;
+   `place.c` line 941). `constrain_fully_onscreen` (`src/core/constraints.c`, lines 1733
+   to 1758) shrinks a new window that asks for more than the work area to fit in it. Requests that
+   look like ways to place a window, and why kukka does not use them: `xdg_positioner` is
+   only for popups, which need a parent surface, take the keyboard only with a grab, and
+   close on a click elsewhere; `xdg_toplevel.set_maximized` fills the whole work area and
+   Mutter ignores the maximum size of a maximized window (`constraints.c` line 1245); the
+   tiled states are only sent by the compositor, there is no request for them;
+   `xdg_toplevel.set_fullscreen(output)` moves the window to that monitor
+   (`src/wayland/meta-wayland-xdg-shell.c` lines 493 to 520), but only for full screen;
+   `gtk_surface1.set_modal` makes a modal dialog, which Mutter centres, a side effect of a
+   modal hint that kukka must not depend on. GNOME 46 has no D-Bus or portal interface
+   that places another app's window (`org.gnome.Shell.Eval` works only in unsafe mode).
+   Measured with headless GNOME Shell 50.6 (`COMPOSITOR=gnome`, `quick-gnome` preset):
+   main c0ac456 put the quick terminal in the centre for each position and did not go
+   full screen (`fullscreen` gave 0,32 1600x968, a normal window); now the size follows
+   the position (`top` 1600x400, `left` 640x968 in the 1600x968 work area), `fullscreen`
+   is the full-screen state, and on a second screen the size is that screen's. GNOME 50
+   places a window differently from 46 (it cascades from the centre), and a window that
+   maps without an activation token gets the focus only now and then; the preset gives it
+   the focus through the shell. In the preferences, the rows of `position`, `screen`,
+   `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
+   (`Desktop::note`); while the extension is active, only `animation_ms` has a note:
+   "GNOME animates it unless it is Off."
+6. **GNOME Shell extension "kukka Hotkey Window"** (`apps/linux/gnome-shell-extension/`,
+   UUID `hotkey-window@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
+   in GNOME Shell, which can move a window, and puts the hotkey window where `[hotkey]` says.
+
+   **Only GNOME on Wayland**: `Desktop::uses_extension` (`src/ui/quick.rs`, unit-tested
+   for GNOME, KDE, Sway, Hyprland, GNOME on X11 and an unknown Wayland desktop) is true for
+   `Desktop::Gnome` only. Everywhere else kukka serves no D-Bus object, runs no host
+   command for the extension, shows no row and writes no log line about it; GNOME on X11
+   gets the Xlib placement. No package installs the extension: the files are in the kukka
+   binary (`include_str!`) until the user selects Install. `metadata.json` lists GNOME Shell
+   versions only. The extension stays idle where kukka serves no object (GNOME on X11).
+
+   **D-Bus contract.** kukka is the service on its own name `dev.kukka.Kukka` (no new
+   Flatpak permission: the D-Bus proxy of Flatpak lets any peer outside the sandbox call
+   methods of the app and lets the app send signals, `flatpak-proxy.c` of xdg-dbus-proxy,
+   lines 85 to 105 and 2999 to 3028, main branch). Object `/dev/kukka/Kukka/QuickTerminal`, interface
+   `dev.kukka.Kukka.QuickTerminal`:
+
+   | Member | Direction | Content |
+   |---|---|---|
+   | Property `Version` | read | `u`, 2: the contract |
+   | Method `GetPlacement` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
+   | Signal `PlacementChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
+   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads; an extension of contract 1 does not send it), `shell` (`s`, the GNOME Shell version) |
+   | Method `Goodbye` | extension to kukka | none |
+
+   The extension watches the name (never with auto start), reads `Version`, says `Hello`
+   and reads the placement. kukka owns its name a moment before it serves the object: an
+   extension that asked too early asks again on the first `PlacementChanged`. kukka knows
+   that the extension is active between `Hello` and `Goodbye`, or until the sender leaves
+   the bus. A new key in the `a{sv}` needs no new `Version`; a change that an old extension
+   cannot use does, and the preferences then offer Update (the extension's `VERSION` is
+   older than kukka's, or its files differ). The constants in `extension.js` and
+   `gnome_extension.rs` are checked against each other by a unit test.
+
+   **Contract 2** (a height and a width in place of the one percentage of contract 1). An
+   extension of contract 1 that a user installed earlier keeps running with a new kukka
+   until the user selects Update and logs in again: it reads `Version` 2, says `Hello`
+   (version 1, no `contract`), then reads no placement and moves no window. kukka counts
+   only an extension of its own contract as active (`gnome_extension::active`): so kukka
+   sets the size, GNOME places the window, the notes of the rows say so, and the extension
+   row offers Update (the installed files differ). The new extension sends its `contract`
+   in `Hello`.
+
+   **The window.** GTK 4 gives Mutter the application id, the window object path
+   (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
+   `AdwApplicationWindow`) and the unique bus name of each new toplevel
+   (`gtk_surface1.set_dbus_properties`, gtk 4.22.5 `gdk/wayland/gdktoplevel-wayland.c`
+   lines 1016 to 1018 and 2443 to 2467, `gtk/gtkapplication-wayland.c` line 139), again for
+   each show, as GTK makes a new toplevel then. Mutter 46 makes the `MetaWindow` at
+   `get_toplevel` (`src/wayland/meta-wayland-xdg-shell.c` line 2122) and emits
+   `window-created` at once, before the properties; they come with
+   `notify::gtk-window-object-path` (`src/core/window.c` lines 7274 to 7310). The
+   extension accepts a window only when the three values are the ones of the kukka that
+   owns `dev.kukka.Kukka` and of the placement's `window`. It then: chooses the monitor
+   (`screen`: pointer, the monitor of the focus window, or primary), computes the frame in
+   the monitor's work area with `frame.js` (the core's rule, see below), moves the window
+   to that monitor and its frame, keeps it above, sticks or unsticks it
+   (`all_workspaces`), and at map places it again and gives it the focus
+   (`Main.activateWindow`). In full screen it only chooses the monitor; kukka asks for the
+   state. It places the window again on `PlacementChanged`, when the monitors or work
+   areas change, and when the window leaves full screen. The first visible frame is at
+   the right place: the extension moves the window in the `map` signal, before GNOME
+   draws it. Its size is kukka's own guess (the share of the whole screen) for one round
+   trip (about 0.1 s): Mutter 46 sends the first configure with 0x0 and takes the
+   extension's size only after the first buffer (`WAYLAND_DEBUG` trace in the evidence).
+   No slide: GNOME's open animation ends with `_mapWindowDone`, which removes the window
+   actor's transitions and resets its translation (gnome-shell 46.0
+   `js/ui/windowManager.js` lines 1534 to 1545), so a slide would stop after 0.15 s.
+
+   **The screen.** Mutter opens each new window on the monitor with the pointer
+   (`meta_backend_get_current_logical_monitor`, `src/core/place.c`), and each show of the
+   hotkey window is a new window. No frame may show the window on another monitor (preset
+   `extension-screen`). Mutter moves a Wayland window at once only when its size stays: a
+   move with a new size waits until kukka answers with a buffer of that size, one round
+   trip (`src/wayland/meta-window-wayland.c` lines 393 to 448). So the extension first
+   moves the window with its present size into the work area of the target monitor
+   (`move_frame`; the constraints never change the size of a move, `src/core/constraints.c`
+   `do_screen_and_monitor_relative_constraints`), then asks for the frame
+   (`move_resize_frame`). It does not use `move_to_monitor` for a window that is not full
+   screen: that call starts GNOME's size change animation (`META_SIZE_CHANGE_MONITOR_MOVE`,
+   `src/core/window.c` line 4173; gnome-shell 46.0 `js/ui/windowManager.js` lines 1287 to
+   1411), which keeps a copy of the window on the old monitor and moves the window from
+   there in 250 ms, also with Animation Off (the open animation used the skipped effect).
+   Before its first buffer Mutter does not move a Wayland window (`meta-window-wayland.c`
+   lines 401 to 405), so the move in the `map` signal is the one that counts. When the
+   first size of the window (the signal `size-changed` of its first buffer, which comes
+   before the map: the show waits for `META_QUEUE_CALC_SHOWING`,
+   `src/wayland/meta-wayland-shell-surface.c` line 227) is larger than the work area of the
+   target monitor, no move can put it fully there before kukka's answer. Then the
+   extension asks GNOME to skip the open animation of this show, sets the opacity of the
+   window actor to 0 at the map, and sets it back to 255 when the frame is on the target
+   monitor, or after 500 ms at the latest. A full-screen window is on its monitor from its
+   first buffer: Mutter does not place it (`place_window_if_needed` in `constraints.c`), and
+   the extension moved it there with `move_to_monitor` before that buffer. Measured for
+   each painted frame (`kukkaWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
+   46.0: before this, 10 of the 13 shows of `extension-screen` had frames on the other
+   monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
+   animation runs on the target monitor.
+
+   **Animation off.** With `animation_ms = 0` the extension calls
+   `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`): the window manager
+   puts the actor in `_skippedActors`, and its next effect (open, close, size change)
+   checks `_shouldAnimateActor`, which takes the actor out of the set and plays nothing
+   (gnome-shell 46.0 `js/ui/windowManager.js` lines 1091, 1136 to 1147, open 1487, close
+   1559, size change 1288). The open animation is connected before any extension, so the
+   extension asks when it takes the window, before the map; the change to full screen
+   before the map (`meta_window_make_fullscreen`, mutter 46.2 `src/core/window.c` line
+   3347) uses up a skip, so it asks again on `notify::fullscreen`; and it asks on the
+   window's signal `unmanaging`, which Mutter sends before it removes the window and GNOME
+   starts its close animation (`window.c` lines 1405 and 1416). With more than 0 GNOME
+   plays its own animations: open 150 ms (opacity and scale from the bottom centre), close
+   150 ms. Measured with `--force-animations` (`extension-animation`, GNOME 50.6 and
+   46.0): with 0 the window is fully opaque with scale 1 at its frame when it maps and in
+   the first frame after, and its actor goes 0 ms after `unmanaging`, on both. With 150 it
+   maps at opacity 0 and scale 0.01x0.05 on both; its actor goes 152 ms after
+   `unmanaging` on GNOME 50 (close animation), but 17 ms (one frame) on GNOME 46, which
+   plays no close animation for it (not checked why; `_shouldAnimateActor` plays nothing
+   for an actor without a texture).
+
+   **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (a height
+   and a width that are each a share of the work area or pixels, never more than the work
+   area; a window smaller than the work area along its edge is at the centre of that edge;
+   sizes and offsets rounded half away from zero, the offset never negative), which Linux
+   and Windows use. kukka sends the extension the height and the width as it resolved them
+   (a share, or the logical pixels of the rows and columns), so the extension needs no font.
+   Without fractional scaling Mutter lays out the monitors in physical pixels: the extension
+   reads `layout-mode` of `org.gnome.Mutter.DisplayConfig.GetCurrentState` (an asynchronous
+   call at enable and when the monitors change; 2 is physical) and then multiplies the
+   pixels of kukka by the scale of the monitor. GDK gives such a monitor the scale 1, so
+   kukka takes the scale of the window's surface on it (`quick::screen_scale`); at the first
+   show on such a monitor the size is right one round trip after the window maps. Preset
+   `hotkey-size-scale`: the logical and the physical layout at scale 2.
+   `frame.js` is a copy for the extension: `gjs -m
+   apps/linux/gnome-shell-extension/test-frame.js` checks it against
+   `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test. The macOS
+   frontend (`HotkeyGeometry`) still has the rule of one share in Swift: it does not read
+   `height` and `width` yet.
+
+   **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
+   one timer only (the 500 ms limit of a hidden window, see **The screen**), which it
+   removes when the window shows or goes and in `disable()`; each signal and reply handler
+   catches and logs its errors (a cancelled call is no error); nothing is made before
+   `enable()`; `disable()` sends `Goodbye`, cancels the pending calls, removes the name
+   watch and each signal, and shows a hidden window again. GNOME disables extensions on
+   the lock screen; enable after disable works any number of times (preset
+   `extension-gnome`).
+
+   **Install, update, turn on, remove** run only after a click in Preferences > Hotkey
+   Window, on a worker thread, through the host's programs (`flatpak-spawn --host env
+   PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the three files to
+   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/hotkey-window@kukka.dev/` (each
+   through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
+   enabled-extensions` (and takes it from `disabled-extensions`); Remove takes it from the
+   list and deletes that directory. GNOME Shell reads the extension directories only at
+   its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
+   a new or updated extension starts at the next login; `gnome-extensions enable` cannot
+   turn on an extension that the running shell does not know (`EnableExtension` returns
+   false, `extensionSystem.js` lines 275 to 293). A loaded extension turns on at once when
+   the list changes. Update writes the files again. The row reads the state with the
+   host's `gnome-shell --version`, `gnome-extensions info`, `gsettings` and the installed
+   files (compared with the files in the binary); kukka writes nothing at start or at a
+   config reload.
+
+   **The row** "GNOME Shell Extension" (Preferences > Hotkey Window, own group under the
+   shortcut status) shows on GNOME on Wayland while the Status row says "Active" (the
+   hotkey window is enabled; `hotkey::is_active`). `gnome_extension::row_state` (unit
+   tested) gives its text and button: not installed (Install), installed but not loaded
+   ("Log out and log in again to start the extension.", Remove), turned off (Turn On),
+   active ("The extension places the window.", Remove), older files or an older running
+   extension (Update), a GNOME version that is not in `metadata.json`, or GNOME with all
+   extensions turned off (no button), an error of GNOME or of the check (Install).
+
+   **A new GNOME release** (each six months): run `COMPOSITOR=gnome
+   KUKKA_GNOME_EXTENSION=on just screenshot extension-gnome` with the new GNOME Shell in
+   the image (Fedora's next release), or check in the new GNOME Shell and Mutter source
+   that each API below still exists; then add the major version to `shell-version` in
+   `metadata.json` and to `SHELL_VERSIONS` in `gnome_extension.rs` (a unit test checks that
+   they agree). APIs that the extension uses, with their place in the 46 source: Mutter
+   `meta_window_get_gtk_application_id`, `_get_gtk_window_object_path`,
+   `_get_gtk_unique_bus_name` (`src/core/window.c` lines 6678, 6714, 6690), `_stick`,
+   `_unstick` (4985, 4998), `_make_above` (3275), `_is_above` (7603, checks only),
+   `_is_fullscreen` (2802), `_get_monitor` (3639), `_move_to_monitor` (4142),
+   `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), `_move_frame` (4023),
+   `_get_frame_rect` (4486), the signals
+   `unmanaged` (640), `unmanaging` (632), `notify::fullscreen` (492),
+   `notify::gtk-window-object-path` (562), `position-changed` (659) and `size-changed`
+   (692), `meta_window_get_compositor_private`; `meta_display_get_primary_monitor`, `_get_current_monitor`,
+   `_get_monitor_geometry`, the property `focus-window` (`src/core/display.c` lines 3356,
+   3313, 3382, 2619), the signals `window-created` (362) and `workareas-changed` (557);
+   GNOME Shell `global.window_manager` signal `map` (`src/shell-wm.c` line 97),
+   `Main.activateWindow` (`js/ui/main.js` line 821), `Main.wm.skipNextEffect`
+   (`js/ui/windowManager.js` line 1091), `Main.layoutManager`
+   `monitors-changed` (`js/ui/layout.js` line 197), `Config.PACKAGE_VERSION`, the
+   `Extension` class (`js/extensions/extension.js` line 7); Gio `bus_watch_name`,
+   `DBus.session.call` and `signal_subscribe`; GLib `timeout_add` and `source_remove`; the
+   Clutter property `opacity` of the window actor. Each of them is also in the 47.0, 48.0 and
+   49.0 sources, and the harness runs 50.6.
+
+   **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
+   sides, the frame table); `test-frame.js` with gjs; presets on headless GNOME Shell 50
+   (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
+   `extension-install`, `extension-rows` with `on` (the Hotkey Window page with the row in
+   each state, stand-in programs for a broken GNOME, the search, and `prefs-cut`: no label
+   cut short with "..."), `extension-animation` with `on` (show and hide with 0, 150 and
+   full screen, measured in the shell by `kukkaWatchEffects` of
+   `docker/gnome-shell-test.js`), `extension-screen` with `on` (each painted frame of each
+   show, by `kukkaWatchFrames`: no frame on a monitor other than the target, for Screen
+   "Primary", "Focused" and "Pointer", Right, Full Screen, Off and 150, the first show and
+   later ones; its `.steps2` is the first show with 150 in a second launch of kukka), and
+   `hotkey-size-screens` with `on` (the same probe for a window of 160 columns that fits one
+   screen and not the other: Screen "Primary" and "Focused", both ways, Off and 150; for
+   a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
+   primary monitor, as Mutter makes the monitor with the most pixels primary), and
+   `extension-scale` with `on` at monitor scale 1, 1.5
+   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
+   screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
+   `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
+   `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
+   `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
+   a check that the log of GNOME Shell has no "JS ERROR" and no line of the extension. The
+   preferences search finds the row only while it shows. `quick`, `quick-x11` and
+   `quick-gnome` check kukka's own slide with `quick-slide` (none with 0, and none on
+   GNOME).
 
 ## X11
 
@@ -360,8 +1172,10 @@ EGL (llvmpipe), and the pane still gets the dmabuf texture path.
   line. ibus commits a finished pre-edit *during* `filter_keypress` of a key it does not
   take, so that text goes to the shell before the key (`TerminalWidget::on_key`).
 - **Hotkey fallback**: an openbox key binding (Ctrl+grave) runs `kukka
-  --toggle-quick-terminal`: the first press shows the quick terminal (plain window, 45 %
-  of the screen high, focused), the second hides it.
+  --toggle-quick-terminal`: the first press shows the quick terminal (45 % of the screen
+  high, at the top, focused), the second hides it. The `quick-x11` preset checks the place
+  of each position from the X server (`xdotool`), the taskbar and desktop hints (`xprop`),
+  a change in the preferences while it is open, and the slide.
 
 ## Packaging and Flatpak
 
@@ -380,11 +1194,95 @@ code and passes each PTY master back with `SCM_RIGHTS`. Reading, writing and res
 use the descriptor directly; foreground process, process working directory, the default
 shell and exit statuses come from the agent, because host PIDs are invisible in the
 sandbox. The agent is a static musl binary, so it runs against any host's libc. If it does
-not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=dri`,
-`--device=all` (host PTYs), Wayland/X11, `--talk-name=org.freedesktop.Flatpak`
-(`flatpak-spawn --host`) and `--filesystem=xdg-config/kukka:create` (the host's config; the
-core prefers `$HOST_XDG_CONFIG_HOME` in Flatpak). `KUKKA_PTY_NATIVE=1` forces in-sandbox
+not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=all`
+(GPU rendering and host PTYs; it includes `dri`), Wayland/X11,
+`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`) and
+`--filesystem=xdg-config/kukka:create` (the host's config; the core prefers
+`$HOST_XDG_CONFIG_HOME` in Flatpak).
+
+**GNOME shortcuts from the Flatpak.** The Keyboard Shortcuts page runs
+`flatpak-spawn --host env PATH=<system directories> gsettings ...` (the same without
+`flatpak-spawn --host` outside Flatpak). `flatpak-spawn --env=PATH=...` is not sufficient:
+the Flatpak session helper finds the program with its own `PATH`. This needs no new
+permission: `--talk-name=org.freedesktop.Flatpak` is there for the host shells, and with it
+the app can already run any command on the host as the user. The page reads GNOME's
+shortcuts with it, and writes one GNOME setting only when the user clicks "Remove from
+GNOME" (or Undo). Without the GlobalShortcuts portal, kukka also writes its own custom
+shortcut for the hotkey window with it (see "Quick terminal and global hotkey"); it never
+changes another custom shortcut. The other way, dconf access (`--filesystem=xdg-run/dconf`,
+`--filesystem=~/.config/dconf`, `--talk-name=ca.desrt.dconf`,
+`--env=DCONF_USER_CONFIG_DIR=.config/dconf`), is a new and wide permission (write access to
+every desktop setting) and does not work alone: the GNOME runtime has no mutter,
+gnome-shell and gnome-settings-daemon schemas, and the distribution's defaults (Ubuntu's
+Super+D) are in the host's schemas, not in the dconf database. If kukka ever drops the
+host permission, the page can still show kukka's own conflicts, but not GNOME's.
+Verified (2026-11-16) with the installed bundle in the `kukka-linux` container (the
+container is the "host"): the page names `show-desktop` as "Hide all normal windows" (the
+runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
+`['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
+
+**The link editor in the Flatpak.** `links.editor` names a host program (`code`, `nvim`):
+the sandbox has only the GNOME runtime (it has `nano`, but no `code` or `vim`). Before
+this change kukka started a detached editor inside the sandbox, so `editor = "code"`
+failed with "No such file or directory" in the log and nothing opened; only
+`editor_in_terminal` (a tab, thus the host agent) worked. Now `host::spawn` runs the
+editor with `flatpak-spawn --host`. The Flatpak session helper finds the program in its own
+`PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin` first);
+the editor chooser looks for programs with the same `PATH` (`flatpak-spawn --host /bin/sh
+-c ...`), and so do terminal tabs (the host agent runs from the same helper). A program
+from the file chooser portal comes as a path in the document portal
+(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the chooser asks the portal for its host path
+(`org.freedesktop.portal.Documents.GetHostPaths`, xdg-desktop-portal 1.17 and later). Not
+verified in a real Flatpak (the screenshot presets run the native binary).
+
+**The config file in the Flatpak.** Inside the sandbox, `XDG_CONFIG_HOME` is
+`~/.var/app/dev.kukka.Kukka/config`. Flatpak mounts the host directory of
+`xdg-config/kukka` two times: at its host path (`~/.config/kukka`) and at `kukka` in that
+private directory. Both mounts show the same files, but on the host the private
+`~/.var/app/dev.kukka.Kukka/config/kukka` is empty. Thus kukka uses the host path to load,
+watch, show and open the file, and for the `themes/` directory next to it
+(`Config::default_path`): `$HOST_XDG_CONFIG_HOME/kukka`, else `$HOME/.config/kukka`.
+Flatpak finds the `xdg-config` directory with the host's `XDG_CONFIG_HOME` (else
+`~/.config`), and it sets `HOST_XDG_CONFIG_HOME` only when the host sets
+`XDG_CONFIG_HOME`. Thus the two always agree, also for a custom host config directory. If
+that directory is not in the sandbox (the permission was removed), kukka uses the private
+directory: then it is a plain directory of the app, at the same path on the host.
+"Open in Text Editor" needs the host path: `GtkFileLauncher` sends a file descriptor to
+the OpenURI portal, and the portal refuses the file if the path of the descriptor does
+not show the same file on the host. `~/.var/app/dev.kukka.Kukka` holds only the private
+data of the app: state (`.local/state/kukka`: session restore, recent searches), cache
+and GTK settings. It does not hold the config. Verified (2026-11-17) with the installed
+bundle in the `kukka-linux` container, with `xdg-desktop-portal-gtk` and one text editor
+added: the Terminal page shows `/root/.config/kukka/config.toml` and the portal gives that
+path to the editor. With `KUKKA_CONFIG` set to the private path (the earlier behaviour),
+the portal refuses the file and the toast says "The application launch failed". With
+`XDG_CONFIG_HOME=/root/dots` on the host, the page shows and opens
+`/root/dots/kukka/config.toml`.
+
+**Pane scopes in the Flatpak.** The session helper runs `kukka-host-agent` in
+`flatpak-session-helper.service`, which has `PartOf=graphical-session.target`. At logout
+systemd stops that unit and kills each process in its control group, also a detached daemon
+such as a tmux or herdr server. `systemd-oomd` also kills a whole control group, thus it
+killed all panes together. Therefore the agent starts each pane program through
+`kukka-host-agent --scope-exec PROGRAM ARGV0 [ARG...]`. This mode asks the systemd user
+manager (`busctl --user ... StartTransientUnit`) for a transient scope
+`kukka-spawn-<uuid>.scope` in the slice `app-dev.kukka.Kukka.slice`. It waits at most 500 ms
+for its own control group to change, then replaces itself with the program (`exec`). The PID
+stays the same, so the protocol does not change. A scope has no `PartOf`, like the
+`vte-spawn-*.scope` of the VTE terminals, so the logout does not stop it. One drop-in file
+for the slice can limit all Kukka panes.
+
+- No `/run/systemd/system` on the host: the agent gives no launcher and starts the program
+  directly.
+- The `busctl` call fails, or 500 ms pass without a scope: the program starts in the control
+  group of the session helper, as before. A pane never fails because of the scope.
+- Without `loginctl enable-linger`, the user manager stops after the last session ends, and
+  the scopes stop with it.
+- Native packages (deb, rpm) do not use the launcher.
+
+The tests are in `crates/kukka-host-agent/tests/`: one without a user manager (the
+fallback), and one with a user manager (the scope), which skips itself in Docker.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
@@ -393,17 +1291,94 @@ extension.
 
 ### Before publishing
 
-Open items for a Flathub (or other public) release; `flatpak-builder-lint` reports all of
-them, everything else lints clean. Deferred while the repository is private.
+Open items for a Flathub (or other public) release. Deferred while the repository is
+private. `flatpak-builder-lint` finds three of them; the check names are in parentheses.
+`apps/linux/flatpak/lint-exceptions.json` excepts these checks, thus the build shows
+only new findings. When you fix an item, remove its checks from that file.
 
-- **App id domain**: `dev.kukka.Kukka` implies `kukka.dev`, which must be reachable and
-  verifiable by Flathub; otherwise the id becomes `io.github.matti.kukka` (and the macOS
-  bundle id, desktop file, D-Bus names and icons follow).
-- **Flathub exceptions**: `--talk-name=org.freedesktop.Flatpak` (shells on the host; Ptyxis
-  and Ghostty have the same exception) and `--filesystem=xdg-config/kukka:create` (the host's
-  config file).
-- **Screenshots**: the AppStream metainfo needs `<screenshots>` with publicly hosted images.
+- **App id domain** (`appid-url-not-reachable`): `dev.kukka.Kukka` implies `kukka.dev`,
+  which must be reachable and verifiable by Flathub; otherwise the id becomes
+  `io.github.matti.kukka` (and the macOS bundle id, desktop file, D-Bus names and icons
+  follow).
+- **Flathub exceptions** (`finish-args-flatpak-spawn-access`):
+  `--talk-name=org.freedesktop.Flatpak` (shells on the host, and the host's `gsettings`
+  for the shortcut editor; Ptyxis and Ghostty have the same exception) and
+  `--filesystem=xdg-config/kukka:create` (the host's config file).
+- **Screenshots** (`metainfo-missing-screenshots`,
+  `appstream-screenshots-not-mirrored-in-ostree`): the AppStream metainfo needs
+  `<screenshots>` with publicly hosted images.
 - **Release metadata**: maintainer contact for the deb (left out on purpose so far).
+
+## Debug log
+
+The Rust crates write diagnostic records with the `log` macros. By default kukka has no
+logger: the records go nowhere and the macros cost almost nothing. Set `KUKKA_LOG` to
+`error`, `warn`, `info`, `debug` or `trace` (any letter case) to write the records to
+stderr, one line for each record:
+
+```
+kukka 1.819 DEBUG kukka_linux::ui::terminal: trim timer fires: pane 1 912x552, dmabuf false
+```
+
+The number is the time in seconds since kukka started. The logger shows only the records
+of kukka's crates (targets that start with `kukka`), because wgpu and naga write too many
+lines at `debug`. An empty value or `off` sets no logger. A different value writes one
+line to stderr and sets no logger. `scripts/linux.sh` gives `KUKKA_LOG` to the container,
+for example `KUKKA_LOG=debug just screenshot tour`.
+
+Lines about the dmabuf pool (see "Trim" in "Terminal pane"). `#<n>` is the number of the
+pool, unique in the process. A pane gets a new pool when it gets a new renderer. Buffer ids
+are counted for each pool. `<w>x<h>` is the size of the frames in device pixels.
+
+| Level | Line | Shows |
+|---|---|---|
+| `debug` | `trim timer fires: pane <id> <w>x<h>, dmabuf <true\|false>` | The trim timer of a pane ran (frontend) |
+| `debug` | `drop spare timer fires: pane <id> <w>x<h>, dmabuf <true\|false>` | The second timer of a pane ran, 30 s after its last render (frontend) |
+| `debug` | `dmabuf pool #<n> <w>x<h> trim: 4 buffers, 2 held [3, 4], current 4 held, 1 free, 3 remain` | What one trim found and kept. It shows also when the trim drops nothing |
+| `debug` | `dmabuf pool #<n> <w>x<h> drop spare: 2 buffers, 1 held [6], current 6 held, 1 free, 1 remain` | What the second step found and kept. It shows also when it drops nothing |
+| `debug` | `dmabuf pool #<n> <w>x<h> grows to <k> buffers, created in <t> ms`, `... shrinks to <k> buffers` | The pool made or dropped a buffer. `<t>` is the time to create the buffer (allocate and export) |
+| `warn` | `dmabuf pool #<n> <w>x<h>: all dmabufs in use, overwriting one GTK may still show` | GTK holds all buffers |
+| `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: renders into <id>, held [...], <k> buffers` | One line for each frame |
+| `trace` | `GTK releases dmabuf <id> (<w>x<h>)` | GTK called the release callback of a texture (frontend) |
+| `trace` | `dmabuf pool #<n> <w>x<h> frame <f>: GTK released <id>` | The pool got the release, before the next frame or trim |
+
+Lines about the texture path of a new pane renderer:
+
+| Level | Line | Shows |
+|---|---|---|
+| `warn` | `dmabuf rendering unavailable (<reason>); using offscreen` | The pane uses the `GdkMemoryTexture` fallback, and why (frontend) |
+| `debug` | `dmabuf export: Modifier tiling, modifier 0x0, stride <s>` | The export uses DRM modifier tiling (radv) with this modifier. `Linear tiling` is the path for drivers without `VK_EXT_image_drm_format_modifier` (lavapipe) |
+| `debug` | `dmabuf export: no modifier tiling: <reason>` | Why the export does not use modifier tiling |
+
+"Held" buffers are the buffers that GTK did not release. GTK releases a texture when the
+compositor sends `wl_buffer.release` for it. The trim keeps the held buffers, the current
+frame and one spare. The drop spare step keeps the held buffers and the current frame. Thus,
+if a trim line shows `4 remain` with 3 or 4 held, GTK or the compositor keeps the old
+frames. If no trim line shows for a pane, its timer did not run.
+
+The installed Flatpak:
+
+```
+flatpak override --user --env=KUKKA_LOG=debug dev.kukka.Kukka
+```
+
+Then quit kukka (close all windows) and start it again. A kukka that runs keeps its
+environment: a new start only opens a window in it. When GNOME starts kukka, the user
+journal gets its stderr. The logger lines have the identifier `dev.kukka.Kukka` (the
+Flatpak app id):
+
+```
+journalctl --user -t dev.kukka.Kukka -f
+```
+
+Or select the lines of one process with `journalctl --user _PID=<pid>`. Only the GLib
+messages of kukka (for example `g_warning`) have the identifier `kukka`.
+
+To stop the log, remove the variable and restart kukka:
+
+```
+flatpak override --user --unset-env=KUKKA_LOG dev.kukka.Kukka
+```
 
 ## Verification
 
@@ -413,25 +1388,163 @@ scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/to
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
 scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
-scripts/linux.sh screenshot find             # regex search with highlights and "n of m"
-scripts/linux.sh screenshot prefs "" light   # schema-generated preferences (light style)
-scripts/linux.sh screenshot config-error     # broken config -> banner, old config stays
+scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
+                                             # of it, translucent on a first screen, a split, a
+                                             # narrow window, timestamps, light (find-*.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot find-quick  # the find panel in the quick terminal
+scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
+                                             # (build/linux/prefs-*-preferences.png)
+scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays
+COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
+                                             # applies; banner in each window and the quick
+                                             # terminal; preferences write and fix; relaunch
+COMPOSITOR=x11 scripts/linux.sh screenshot config-fix   # the fixes of the banner (also in the quick
+                                             # terminal) and of the Problems page, the
+                                             # questions, the file text, narrow windows
+scripts/linux.sh screenshot config-file      # config file row: Copy Path (pasted into the
+                                             # terminal), Open in Text Editor (no editor in the
+                                             # container: the toast gives the error), Shortcuts page
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
-COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal, build/linux/quick-output.png
+COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal: slide, sizes per
+                                             # position, notes (build/linux/quick-output*.png)
+COMPOSITOR=sway scripts/linux.sh screenshot quick-screens  # two outputs: no slide from the edge
+                                             # next to the other output (quick-screens-*.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot quick-x11  # quick terminal on X11: place per position,
+                                             # hints, hot reload, slide (quick-x11-*.png)
+COMPOSITOR=gnome scripts/linux.sh screenshot quick-gnome  # headless GNOME Shell: size per position,
+                                             # full screen, second screen, notes (quick-gnome-*.png)
+COMPOSITOR=gnome scripts/linux.sh screenshot notifications  # GNOME Shell's notification list
+                                             # (docker/notifications.sh): none stay for a tab
+                                             # that is selected (also after the user closed
+                                             # one), a clicked notification, a closed pane,
+                                             # the hotkey window that shows, a quit
+                                             # (.steps2); notifications-list.png
+COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
+                                             # quick terminal at a scale (also 2400x1500 at 1.5)
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome
+                                             # the GNOME Shell extension places the window:
+                                             # positions, screens, hot reload, off and on;
+                                             # also extension-later (KUKKA_GNOME_EXTENSION=off),
+                                             # extension-install (no variable), and
+                                             # extension-absent (COMPOSITOR=sway
+                                             # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
+                                             # KUKKA_DESKTOP=GNOME); just screenshot-gnome46
+                                             # <preset> runs them on GNOME Shell 46
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
+                                             # each frame of each show is on the target
+                                             # screen (no frame on the other screen)
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
+                                             # height and width in rows and columns with
+                                             # the extension, on a wide and a narrow screen;
+                                             # also hotkey-size-screens (no frame on the
+                                             # other screen), hotkey-size-x11 (COMPOSITOR=x11),
+                                             # hotkey-size-sway (COMPOSITOR=sway),
+                                             # hotkey-size-scale (scale 2, also with
+                                             # KUKKA_LAYOUT=physical), hotkey-profile-times
+                                             # (COMPOSITOR=x11: no times in the hotkey window
+                                             # through its profile) and extension-old (an
+                                             # extension of contract 1; not in CI)
+scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
+                                             # quick-sigterm, quick-last (last normal window
+                                             # closed, then app.quit): never saved
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
-scripts/linux.sh screenshot palette          # command palette filtered by "split"
+COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
+                                             # "pane" (disabled actions dimmed, last), the
+                                             # end of the full list, Enter on a disabled row
 scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
 scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask.png, then closed
 scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
+                                             # full-screen program (no times); prints
+                                             # "timestamps-check <name>: ok|FAIL"
+scripts/linux.sh screenshot timestamps-launch  # the option at start, restored contents (no
+                                             # times on the restored rows), relaunch check
+scripts/linux.sh screenshot timestamps-column  # the timestamp column: a line as wide as the
+                                             # grid stays whole, a burst, the toggle, a new
+                                             # window, a split, tmux at full width; prints
+                                             # "timestamps-column-check <name>: ok|FAIL"
+scripts/linux.sh screenshot timestamps-ended   # a command that ends at once: the login shell
+                                             # has the column and the narrower grid
+COMPOSITOR=x11 scripts/linux.sh screenshot timestamps-quick  # the quick terminal with times
+COMPOSITOR=mutter scripts/linux.sh screenshot timestamps-restore  # dock Quit, three relaunches:
+                                             # the saved size and the same grid each time
+scripts/linux.sh screenshot timestamps-less    # less with LESS=-RFX (normal screen: times) and
+                                             # without -X (alternate screen: no times)
+scripts/linux.sh screenshot last-window      # close button + confirm, relaunch: size, tabs and
+                                             # screen back; "last-window-relaunch-check
+                                             # <name>: ok|FAIL" (weston sizes)
+scripts/linux.sh screenshot quit-all         # "Quit" in the GNOME dock with three windows and a
+                                             # program: one question, all windows come back
+scripts/linux.sh screenshot quit-action      # app.quit over D-Bus (GNOME Shell's Quit) asks first
+scripts/linux.sh screenshot sigterm          # SIGTERM saves both windows; relaunch check
+COMPOSITOR=mutter scripts/linux.sh screenshot window-size   # new window 100x30 cells, then
+                                             # the same size over three launches (also with
+                                             # KUKKA_SCALE=2 KUKKA_MONITORS=3200x2000)
+COMPOSITOR=mutter scripts/linux.sh screenshot window-state  # maximized over three launches,
+                                             # normal size kept
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
 COMPOSITOR=sway KUKKA_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see below
 COMPOSITOR=x11 scripts/linux.sh screenshot x11  # Xvfb + openbox: keys, X selections, ibus, hotkey (## X11)
+COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page: xdotool keys into the
+                                             # record dialog, Revert, Move Here, Backspace, Remove from
+                                             # GNOME (gsettings + dconf in the container, and a
+                                             # no-op gsettings first in PATH); prints
+                                             # "shortcuts-check <name>: ok|FAIL"
+COMPOSITOR=x11 KUKKA_DESKTOP=GNOME scripts/linux.sh screenshot hotkey  # Hotkey Window page:
+                                             # the recorder, no GNOME write for the default
+                                             # alone, kukka's GNOME custom shortcut (a
+                                             # stand-in media-keys schema, a user's custom
+                                             # shortcut that must stay), its command toggling
+                                             # the quick terminal (focus, hide, focus loss),
+                                             # gapplication, Backspace (off), Revert, a
+                                             # gsettings error; "hotkey-check <name>: ok|FAIL"
+scripts/linux.sh screenshot hotkey-wayland   # weston (no layer-shell): gapplication and the
+                                             # CLI show the quick terminal as a plain window
+COMPOSITOR=x11 scripts/linux.sh screenshot lists  # list options of the preferences: xdotool types
+                                             # items, Enter, Tab to Remove, a reload while an
+                                             # item is typed, all Features removed;
+                                             # prints "lists-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot bad-command  # terminal.command that cannot start:
+                                             # errors on the Command row (nothing written), a
+                                             # reload -> banner, new tab and split run the login
+                                             # shell, relaunch opens the window (.steps2);
+                                             # prints "bad-command-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot command-args  # command rows ("Path to command",
+                                             # "Argument 1"), "Split into Arguments", Ctrl+F
+                                             # and Escape in the preferences; a command that
+                                             # ends at once: new tab, split, the problem on the
+                                             # Command row, a held pane (Enter, Ctrl+D) and a
+                                             # relaunch (.steps2); prints
+                                             # "command-args-check <name>: ok|FAIL"
+scripts/linux.sh screenshot ended-quit        # a command that ends at once in two windows,
+                                             # dock Quit (close-all), relaunch: both windows
+                                             # back with the notice and a shell
+COMPOSITOR=mutter scripts/linux.sh screenshot ended-state  # the pane in the place of a
+                                             # command that ended at once keeps the window
+                                             # maximized, also after a relaunch
+COMPOSITOR=x11 scripts/linux.sh screenshot ended-quick  # the quick terminal with that
+                                             # command: it stays, no loop, a shell answers
+                                             # after 4 s ("ended-*-check <name>: ok|FAIL")
+COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Links) with fake
+                                             # `code` and `nvim`: known editors, a Ctrl-click
+                                             # at a line, custom commands that are refused,
+                                             # the file chooser (xclip and xdotool), Open in
+                                             # Text Editor; prints "editor-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
+                                             # result scrolls the row into view (a new window,
+                                             # a shown page, Keyboard Shortcuts, a list option,
+                                             # a resized window, the narrow layout); prints
+                                             # "search-scroll-check <name>: ok|FAIL"
+scripts/linux.sh screenshot profiles         # profile options of the preferences: no profiles,
+                                             # two profiles (added in the file while the window
+                                             # is open), a missing profile and its repair with
+                                             # "None"; prints "profiles-check <name>: ok|FAIL"
 scripts/linux.sh bench                       # release build, performance phases (docs/performance.md#linux)
 ```
 
@@ -448,18 +1561,54 @@ and the grid fills the pane (`stty size`: 52x176 at 1, 40x144 at 1.25, 32x121 at
 
 `screenshot` starts headless weston (desktop shell, so windows can be resized; no
 layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-shell;
-`grim` captures the whole output), or with `COMPOSITOR=x11` Xvfb and openbox
-(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), runs the
-debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps) and
+`grim` captures the whole output), with `COMPOSITOR=x11` Xvfb and openbox
+(`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), with
+`COMPOSITOR=mutter` headless Mutter, GNOME's compositor (window placement, size limits and
+automatic maximize as on GNOME; image `kukka-linux-gnome:dev`, see below; one virtual
+monitor per size in `KUKKA_MONITORS`, default
+`1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
+address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or with
+`COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
+its animations (`--force-animations`: it turns them off with software rendering); the app
+runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
+installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes its files from another directory of the repository, such as an older version for `extension-old`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+`KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
+the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
+mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
+frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen), runs the
+debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
+`XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
-`find` / `find-regex`, `resize w h`, `exec <shell command>`, `save-texture <path>` (the
+`find` / `find-regex`, `find-close`, `find-panel` (checks the place and state of the find
+panel), `in-quick <step>` (a step on the quick terminal), `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
-`shot <name>`. A
-`<name>.steps2` file runs a second launch in the same container (session restore). Screenshots wait until no pane has a
+`close-window` (the close button; saves the final screenshot first), `close-all` (every
+window asked to close at once, as the GNOME dock's "Quit" does), `window-state
+maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
+`check-size` / `check-grid` (print `<name>-check <what>: ok|FAIL`), `shot <name>`. A
+`<name>.steps2` file runs a second launch in the same container (session restore); its line
+`# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
+`<name>-relaunch2`... Screenshots wait until no pane has a
 frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
+
+Both GNOME options run in the image `kukka-linux-gnome:dev` (`docker/linux-gnome.Dockerfile`:
+Mutter and GNOME Shell on top of the main image, which keeps its tag). Mutter brings
+gnome-settings-daemon and its schemas; in the main image they made the `hotkey` preset's
+check `gsettings-error` fail, as that check removes the stand-in schema and expects an
+error. Which one: `mutter` starts fast; use it for checks that the app makes itself (window
+size, state, grid, quit), where GNOME's placement and size rules matter but the top bar
+does not. `gnome` adds the whole shell: use it when a check needs the top bar's work area,
+the frame of a window as the shell sees it, the keyboard focus (a virtual keyboard), the
+pointer on a second screen, or a capture of the screen (`quick-gnome`). `just
+screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset against GNOME
+Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
+`docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
+its own container; they share the runtime directory (Wayland socket, session bus, log), the
+dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
+kukka against the same shell, as with `just screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled
@@ -470,6 +1619,33 @@ tab, and a window resize with reflow.
 
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
-- Session restore cannot place windows: Wayland lets clients choose only their size.
-- Scaling has been verified on headless sway with the software renderer only; real GPUs
-  and GNOME's fractional scaling remain to be checked.
+- Session restore cannot place windows: Wayland lets clients choose only their size, and
+  GTK 4 has no call that moves a window on X11 (kukka does not use Xlib for it).
+- Scaling has been verified on headless sway, and the size of a new window on headless
+  Mutter at 1, 1.25, 1.5, 1.75 and 2, with the software renderer only; real GPUs and a
+  real GNOME session remain to be checked.
+- Keypad keys cannot be recorded in the shortcut editor (the shortcut syntax has no names
+  for them).
+- GNOME conflicts are read when the page opens or is shown, and after a removal; a change
+  in GNOME Settings while the page is open shows after the next of these. Only GNOME
+  schemas are read: KDE, Sway and others show kukka's own conflicts only.
+- The GNOME check compares accelerators by keyval: a GNOME accelerator written with a
+  shifted symbol (`<Control>question`) does not match kukka's `ctrl+shift+/`.
+- The 16 ANSI colours and the single colours of a profile have no editor: the page selects
+  its colour schemes, and removes the colours that the file sets.
+- The GNOME custom shortcut of the hotkey window was tested with gsettings and dconf in the
+  container only, not on a GNOME Shell session. When the user removes it in GNOME
+  Settings, the status still says "Active" until kukka starts again or the shortcut
+  changes; then kukka adds it again (the file still sets the shortcut). A Flatpak
+  uninstall leaves it in GNOME Settings (remove it there, or turn the hotkey off first).
+- The Flatpak shows a pointer that is too large (2x at scale 2) on GNOME 46, for example
+  Ubuntu 24.04, when a monitor scale is more than 1. Mutter 46 does not have the cursor-shape
+  protocol, and it ignores `wp_viewporter` on cursor surfaces. GTK 4.16 and later load the
+  cursor image at the monitor scale and make it smaller only with the viewport. This
+  occurs in all GTK 4.16+ Flatpak apps; Mutter 47.4 and later are correct (mutter!3859).
+  kukka has no workaround: the workaround makes the pointer image soft.
+- In the Flatpak, the host agent is a static musl binary, and musl does not load NSS
+  modules. When the environment of the Flatpak session helper has no `SHELL`, the agent
+  reads the login shell from `/etc/passwd` only, so a user from LDAP, SSSD or
+  systemd-homed gets `/bin/sh` (ADR 0018). Set `terminal.command` to use another shell.
+  Not tested.

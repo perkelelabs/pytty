@@ -23,6 +23,11 @@ impl Rgb {
         Self { r, g, b }
     }
 
+    /// `#rrggbb`, as config files write colours.
+    pub fn to_hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
     /// WCAG relative luminance, 0.0 (black) to 1.0 (white).
     pub fn luminance(self) -> f32 {
         let [r, g, b] = self.linear();
@@ -40,7 +45,11 @@ impl Rgb {
     pub fn mix(self, to: Rgb, t: f32) -> Rgb {
         let t = t.clamp(0.0, 1.0);
         // In 0..=255 after clamping, so the casts are exact.
-        let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+        let lerp = |a: u8, b: u8| {
+            (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
         Rgb::new(lerp(self.r, to.r), lerp(self.g, to.g), lerp(self.b, to.b))
     }
 
@@ -60,7 +69,11 @@ impl Rgb {
         if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
             return self;
         }
-        let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) { Rgb::WHITE } else { Rgb::BLACK };
+        let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) {
+            Rgb::WHITE
+        } else {
+            Rgb::BLACK
+        };
         if target.contrast(bg) < min_ratio {
             return target;
         }
@@ -80,19 +93,31 @@ impl Rgb {
 
     /// Channels in linear light, 0.0 to 1.0.
     fn linear(self) -> [f32; 3] {
-        [srgb_to_linear(self.r), srgb_to_linear(self.g), srgb_to_linear(self.b)]
+        [
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        ]
     }
 }
 
 /// An 8-bit sRGB channel in linear light, 0.0 to 1.0.
 pub fn srgb_to_linear(v: u8) -> f32 {
     let v = f32::from(v) / 255.0;
-    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Linear light (0.0 to 1.0) as an 8-bit sRGB channel, rounded.
 pub fn linear_to_srgb(v: f32) -> u8 {
-    let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
     // In 0..=255 after clamping, so the cast is exact.
     (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
@@ -196,7 +221,9 @@ pub enum OverlayKind {
     SearchMatch,
     ActiveSearchMatch,
     /// Shell-integration prompt mark in the left gutter.
-    PromptMark { success: Option<bool> },
+    PromptMark {
+        success: Option<bool>,
+    },
     TriggerHighlight,
     /// The cursor's row (iTerm2's cursor guide), filled across the whole pane width.
     CursorGuide,
@@ -304,24 +331,37 @@ pub struct Frame {
     /// The pane gets broadcast input (iTerm2's Broadcast Input): the renderer stripes it.
     pub broadcast: bool,
     /// When each visible row was last written (iTerm2's Show Timestamps), while the pane shows
-    /// them; `None` otherwise.
+    /// its timestamp column; `None` otherwise. The column is [`TIMESTAMP_COLUMNS`] wide, right
+    /// of the grid's last column: the pane is that much wider than `cols`.
     pub timestamps: Option<Timestamps>,
 }
 
-/// Row times, drawn at the right end of their rows over the text, on the frame background.
-/// A row showing the same time as the row right above it gets none drawn.
+/// Columns that a pane gives to its timestamp column while it shows
+/// ([`Frame::timestamps`]): the grid ends at their left, and the times are drawn in them.
+pub const TIMESTAMP_COLUMNS: u16 = 10;
+
+/// The longest time text, in characters, that the timestamp column takes.
+pub const TIMESTAMP_MAX_CHARS: usize = 10;
+
+/// Row times, drawn in the timestamp column right of the grid: right-aligned, on the row's
+/// baseline, smaller than the terminal text. A row showing the same time as the row right
+/// above it gets no time drawn: a repeat mark with `repeat_mark`, else nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timestamps {
     /// Text colour (a dimmed foreground).
     pub color: Rgb,
     /// Rows with a time, top to bottom; rows never written are left out.
     pub rows: Vec<RowTimestamp>,
+    /// A row that repeats the time above gets a repeat mark (iTerm2's ditto mark: two thin
+    /// vertical lines the height of the row, under the middle of a time of day).
+    pub repeat_mark: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowTimestamp {
     pub row: u16,
-    /// Local time as the core formats it ("14:03:59", "Mon 14:03:59", "2026-10-12 14:03").
+    /// Local time as the core formats it ("14:03:59", "Mon 14:03", "2026-10-12"), at most
+    /// [`TIMESTAMP_MAX_CHARS`] characters.
     pub text: CompactString,
 }
 
@@ -399,7 +439,10 @@ mod tests {
         assert_eq!(dim.ensure_contrast(bg, 1.0), dim);
         // Darker than a dark background: through its luminance towards white.
         let below = Rgb::new(10, 10, 10).ensure_contrast(Rgb::new(60, 60, 60), 4.5);
-        assert!(below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2, "{below:?}");
+        assert!(
+            below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2,
+            "{below:?}"
+        );
     }
 
     #[test]
@@ -409,6 +452,9 @@ mod tests {
         assert_eq!(red.over(blue, 0), blue);
         // Half of white over black is 0.5 in linear light: 188 in sRGB, not 128.
         assert_eq!(Rgb::WHITE.over(Rgb::BLACK, 128), Rgb::new(188, 188, 188));
-        assert_eq!(Rgb::new(0x81, 0xa2, 0xbe).mix(Rgb::BLACK, 0.5), Rgb::new(0x41, 0x51, 0x5f));
+        assert_eq!(
+            Rgb::new(0x81, 0xa2, 0xbe).mix(Rgb::BLACK, 0.5),
+            Rgb::new(0x41, 0x51, 0x5f)
+        );
     }
 }

@@ -64,8 +64,12 @@ impl BadgeCache {
             return None;
         };
         // Cells scale with the font size, up to rounding.
-        let max = [surface.0 as f32 * MAX_SHARE[0], surface.1 as f32 * MAX_SHARE[1]];
-        let fit = (max[0] / (cols * m.cell_width as usize) as f32).min(max[1] / (lines * m.cell_height as usize) as f32);
+        let max = [
+            surface.0 as f32 * MAX_SHARE[0],
+            surface.1 as f32 * MAX_SHARE[1],
+        ];
+        let fit = (max[0] / (cols * m.cell_width as usize) as f32)
+            .min(max[1] / (lines * m.cell_height as usize) as f32);
         let points = (config.size * fit).clamp(POINTS.0, POINTS.1);
         let current = self.raster.as_ref().is_some_and(|r| {
             r.badge == *badge
@@ -77,7 +81,9 @@ impl BadgeCache {
         if !current {
             let raster_points = (points * HEADROOM).min(POINTS.1);
             let lines = layout(&badge.text);
-            let Some((size, rgba)) = rasterize(badge, &lines, cols, config, raster_points, scale_factor) else {
+            let Some((size, rgba)) =
+                rasterize(badge, &lines, cols, config, raster_points, scale_factor)
+            else {
                 self.raster = None;
                 backend.set_badge(None);
                 return None;
@@ -93,7 +99,10 @@ impl BadgeCache {
         }
         let raster = self.raster.as_ref()?;
         let shrink = (points / raster.points).min(1.0);
-        let (w, h) = (raster.size[0] as f32 * shrink, raster.size[1] as f32 * shrink);
+        let (w, h) = (
+            raster.size[0] as f32 * shrink,
+            raster.size[1] as f32 * shrink,
+        );
         let margin = (MARGIN * scale_factor).round();
         let (left, top) = match badge.position {
             BadgePosition::TopLeft => (true, true),
@@ -101,8 +110,16 @@ impl BadgeCache {
             BadgePosition::BottomLeft => (true, false),
             BadgePosition::BottomRight => (false, false),
         };
-        let x = if left { margin } else { (surface.0 as f32 - margin - w).round() };
-        let y = if top { margin } else { (surface.1 as f32 - margin - h).round() };
+        let x = if left {
+            margin
+        } else {
+            (surface.0 as f32 - margin - w).round()
+        };
+        let y = if top {
+            margin
+        } else {
+            (surface.1 as f32 - margin - h).round()
+        };
         Some([x, y, w, h])
     }
 }
@@ -111,9 +128,14 @@ impl BadgeCache {
 /// (without allocating, for every frame).
 fn extent(text: &str) -> (usize, usize) {
     let width = |line: &str| -> usize {
-        line.graphemes(true).filter(|g| !g.chars().all(char::is_control)).map(|g| 1 + usize::from(g.width() >= 2)).sum()
+        line.graphemes(true)
+            .filter(|g| !g.chars().all(char::is_control))
+            .map(|g| 1 + usize::from(g.width() >= 2))
+            .sum()
     };
-    text.lines().fold((0, 0), |(cols, lines), line| (cols.max(width(line)), lines + 1))
+    text.lines().fold((0, 0), |(cols, lines), line| {
+        (cols.max(width(line)), lines + 1)
+    })
 }
 
 /// `text` split into lines of cells; control characters are dropped.
@@ -123,7 +145,10 @@ fn layout(text: &str) -> Vec<Line<'_>> {
             let cells: Vec<RunCell<'_>> = line
                 .graphemes(true)
                 .filter(|g| !g.chars().all(char::is_control))
-                .map(|g| RunCell { text: g, wide: g.width() >= 2 })
+                .map(|g| RunCell {
+                    text: g,
+                    wide: g.width() >= 2,
+                })
                 .collect();
             let cols = cells.iter().map(|cell| 1 + usize::from(cell.wide)).sum();
             Line { cells, cols }
@@ -141,29 +166,51 @@ fn rasterize(
     points: f32,
     scale_factor: f32,
 ) -> Option<([u32; 2], Vec<u8>)> {
-    let config = FontConfig { size: points, ..font.clone() };
-    let mut fonts = Fonts::new(&config, scale_factor).inspect_err(|err| log::warn!("badge font: {err}")).ok()?;
+    let config = FontConfig {
+        size: points,
+        ..font.clone()
+    };
+    let mut fonts = Fonts::new(&config, scale_factor)
+        .inspect_err(|err| log::warn!("badge font: {err}"))
+        .ok()?;
     let m = *fonts.metrics();
     let (cw, ch) = (m.cell_width as usize, m.cell_height as usize);
     let size = [(cols * cw) as u32, (lines.len() * ch) as u32];
     let mut canvas = vec![0; size[0] as usize * size[1] as usize * 4];
-    let right = matches!(badge.position, BadgePosition::TopRight | BadgePosition::BottomRight);
+    let right = matches!(
+        badge.position,
+        BadgePosition::TopRight | BadgePosition::BottomRight
+    );
     let color = [badge.color.r, badge.color.g, badge.color.b];
     for (row, line) in lines.iter().enumerate() {
         let mut col = if right { cols - line.cols } else { 0 };
         let mut rest = &line.cells[..];
         while let Some(first) = rest.first() {
             let face = fonts.face_for(first.text, FontStyle::Bold);
-            let len = 1 + rest[1..].iter().take_while(|cell| fonts.face_for(cell.text, FontStyle::Bold) == face).count();
+            let len = 1 + rest[1..]
+                .iter()
+                .take_while(|cell| fonts.face_for(cell.text, FontStyle::Bold) == face)
+                .count();
             let (run, next) = rest.split_at(len);
             let glyphs = fonts.shape(face, run).to_vec();
             for glyph in glyphs {
-                let Some(bitmap) = fonts.rasterize(face, glyph.glyph, glyph.fit) else { continue };
+                let Some(bitmap) = fonts.rasterize(face, glyph.glyph, glyph.fit) else {
+                    continue;
+                };
                 let pen = (col + glyph.col as usize) as i32 * cw as i32 + glyph.x;
                 let baseline = (row * ch) as i32 + m.baseline as i32 - glyph.y;
-                draw(&mut canvas, size[0] as usize, &bitmap, [pen + bitmap.left, baseline - bitmap.top], color);
+                draw(
+                    &mut canvas,
+                    size[0] as usize,
+                    &bitmap,
+                    [pen + bitmap.left, baseline - bitmap.top],
+                    color,
+                );
             }
-            col += run.iter().map(|cell| 1 + usize::from(cell.wide)).sum::<usize>();
+            col += run
+                .iter()
+                .map(|cell| 1 + usize::from(cell.wide))
+                .sum::<usize>();
             rest = next;
         }
     }
@@ -178,10 +225,24 @@ fn rasterize(
 fn draw(canvas: &mut [u8], width: usize, bitmap: &GlyphBitmap, at: [i32; 2], color: [u8; 3]) {
     let height = canvas.len() / 4 / width;
     let bpp = bitmap.format.bytes_per_pixel();
-    for (r, src_row) in bitmap.data.chunks_exact(bitmap.width as usize * bpp).enumerate() {
-        let Some(y) = usize::try_from(at[1] + r as i32).ok().filter(|&y| y < height) else { continue };
+    for (r, src_row) in bitmap
+        .data
+        .chunks_exact(bitmap.width as usize * bpp)
+        .enumerate()
+    {
+        let Some(y) = usize::try_from(at[1] + r as i32)
+            .ok()
+            .filter(|&y| y < height)
+        else {
+            continue;
+        };
         for (c, texel) in src_row.chunks_exact(bpp).enumerate() {
-            let Some(x) = usize::try_from(at[0] + c as i32).ok().filter(|&x| x < width) else { continue };
+            let Some(x) = usize::try_from(at[0] + c as i32)
+                .ok()
+                .filter(|&x| x < width)
+            else {
+                continue;
+            };
             let src = match bitmap.format {
                 BitmapFormat::Alpha => [color[0], color[1], color[2], texel[0]],
                 BitmapFormat::Rgba => [texel[0], texel[1], texel[2], texel[3]],

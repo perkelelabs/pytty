@@ -11,11 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
+use kukka_core::config::{BannerMore, ProblemBanner};
 use kukka_core::frame_types::Rgb;
+use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
+use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchQuery, Session, TabId, WindowId,
-    WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchCover, SearchQuery, Session,
+    TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -28,7 +31,7 @@ use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_F4, VK_SPACE,
@@ -38,7 +41,7 @@ use windows::core::{PCWSTR, Result};
 
 use super::app::App;
 use super::compositor::{Gpu, Layer, WindowTree};
-use super::dragdrop::{DropTarget, Dropped, paths_as_text};
+use super::dragdrop::{DropTarget, Dropped};
 use super::findbar::FindBar;
 use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
@@ -49,10 +52,11 @@ use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
 use super::uia;
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
-use super::{clipboard, frame};
-use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
+use super::{clipboard, dialogs, frame};
+use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
 use crate::pane_bar::{self, BarHit, PaneBars, PaneDrag};
+use crate::profile_menu::{self, Opens};
 use crate::tab_model;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, UiaReturnRawElementProvider, UiaRootObjectId,
@@ -132,6 +136,9 @@ struct State {
     fullscreen: Option<Fullscreen>,
     active: bool,
     focused: bool,
+    /// The keyboard focus as last told to the core (`report_focus`): also true while the
+    /// window's own find bar or palette has the focus.
+    core_focused: bool,
     theme: Theme,
     snapshot: Option<WindowSnapshot>,
     chrome: ChromeLayout,
@@ -180,6 +187,9 @@ struct State {
     dropdown_hiding: bool,
     /// Size the window to `[window] columns/rows` once the first renderer knows its cells.
     fit_pending: bool,
+    /// The config problem banner (`ProblemBanner::of` the config problems); `None`: no
+    /// banner.
+    banner: Option<ProblemBanner>,
 }
 
 impl State {
@@ -218,6 +228,7 @@ impl State {
             selected,
             caption_buttons: kind == WindowKind::Normal,
             visible: self.fullscreen.is_none(),
+            banner: self.banner.as_ref().map(BannerButtons::of),
         });
     }
 
@@ -277,6 +288,10 @@ pub struct Window {
     /// content generation it last announced.
     uia: RefCell<Option<IRawElementProviderSimple>>,
     uia_generation: Cell<u64>,
+    /// The submenus "New Tab with Profile" and "New Window with Profile" of the window menu,
+    /// and the profile names that their items open, by index.
+    profile_menus: Cell<Option<(HMENU, HMENU)>>,
+    profile_names: RefCell<Vec<String>>,
 }
 
 impl Window {
@@ -293,6 +308,8 @@ impl Window {
                 fullscreen: None,
                 active: true,
                 focused: false,
+                // A new core window is focused.
+                core_focused: true,
                 theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
                 snapshot: None,
                 chrome: ChromeLayout::default(),
@@ -327,6 +344,7 @@ impl Window {
                 slide_away: None,
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
+                banner: app.config_banner(),
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
@@ -336,6 +354,8 @@ impl Window {
             palette: RefCell::new(None),
             uia: RefCell::new(None),
             uia_generation: Cell::new(0),
+            profile_menus: Cell::new(None),
+            profile_names: RefCell::default(),
         });
 
         let (style, ex_style) = match kind {
@@ -400,16 +420,35 @@ impl Window {
                     windows::core::w!("NonRudeHWND"),
                     Some(windows::Win32::Foundation::HANDLE(1 as _)),
                 );
-                // "Settings" in the window menu (Alt+Space, right-click on the tab strip).
+                // "New Window with Profile", "New Tab with Profile" and "Settings" in the
+                // window menu (Alt+Space, right-click on the tab strip).
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    if let (Ok(tab), Ok(new_window)) = (CreatePopupMenu(), CreatePopupMenu()) {
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            new_window.0 as usize,
+                            windows::core::w!("New Window with Profile"),
+                        );
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            tab.0 as usize,
+                            windows::core::w!("New Tab with Profile"),
+                        );
+                        window.profile_menus.set(Some((tab, new_window)));
+                        window.fill_profile_menus();
+                    }
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
                 }
                 // A tab dragged out of another window: put the new window's first tab under
                 // the pointer.
                 let saved = app.ws().window_frame(core);
+                // Before SetWindowPos, which records the normal state.
+                let state = app.ws().window_state(core);
                 let (x, y, keep_pos) = match app.take_next_window_position() {
                     Some(at) => (
                         at.x - s.px(48.0) as i32,
@@ -444,7 +483,15 @@ impl Window {
                         );
                     }
                 }
-                let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+                // The saved frame is the normal one; the state comes back on top of it.
+                let show = match state {
+                    WindowState::Maximized => SW_SHOWMAXIMIZED,
+                    _ => SW_SHOWDEFAULT,
+                };
+                let _ = ShowWindow(hwnd, show);
+                if state == WindowState::Fullscreen {
+                    window.toggle_fullscreen();
+                }
             }
         }
         log!(
@@ -545,6 +592,21 @@ impl Window {
 
     /// Font size or font config changed: renderers whose font differs are re-fonted, re-grid.
     pub fn font_changed(&self) {
+        self.sync_panes();
+        self.invalidate();
+    }
+
+    /// Show the config problem banner below the tab strip, or remove it for `None`. The
+    /// banner takes its rows from the panes.
+    pub fn show_config_banner(&self, banner: Option<ProblemBanner>) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.banner == banner {
+                return;
+            }
+            st.banner = banner;
+            st.relayout_chrome(self.kind);
+        }
         self.sync_panes();
         self.invalidate();
     }
@@ -797,7 +859,7 @@ impl Window {
 
         for (pane, grid) in resized {
             if let Some(session) = live.get(&pane)
-                && session.size() != grid
+                && session.pane_size() != grid
                 && let Err(err) = session.resize(grid)
             {
                 log!("resize pane {} failed: {err}", pane.get());
@@ -1155,6 +1217,7 @@ impl Window {
                 maximized: st.maximized,
                 palette: &palette,
                 indicators: &indicators,
+                banner: st.banner.as_ref(),
             };
             gfx.tree.chrome.draw(gpu, w, strip_h as u32, |dc| {
                 paint::chrome(dc, &gpu.d2d_factory, &gfx.fonts, &view)
@@ -1337,7 +1400,8 @@ impl Window {
         self.invalidate();
     }
 
-    /// Hotkey window: slide in at `[hotkey] position` / `screen` / `size`, or slide out.
+    /// Hotkey window: slide in at `[hotkey] position` / `screen` / `height` / `width`, or slide
+    /// out.
     pub fn toggle_dropdown(&self) {
         let hwnd = self.hwnd();
         // SAFETY: plain queries.
@@ -1350,10 +1414,11 @@ impl Window {
         let _ = unsafe { KillTimer(Some(hwnd), TIMER_DROPDOWN_HIDE) };
         self.state.borrow_mut().dropdown_hiding = false;
         let cfg = self.app.ws().config().hotkey.clone();
-        let Some((work, monitor)) = dropdown_monitor(cfg.screen) else {
+        let Some((work, monitor, dpi)) = dropdown_monitor(cfg.screen) else {
             return;
         };
-        let placement = crate::dropdown::place(cfg.position, cfg.size, work, monitor);
+        let lengths = hotkey_lengths(&cfg, self.dropdown_cells(dpi));
+        let placement = crate::dropdown::place(cfg.position, lengths, work, monitor);
         let animate = slide_enabled(cfg.animation_ms) && placement.away.is_some();
         {
             let mut st = self.state.borrow_mut();
@@ -1393,6 +1458,34 @@ impl Window {
             None => self.with_tree(|tree| tree.set_offset(0.0, 0.0)),
         }
         self.place_find();
+    }
+
+    /// The cells of the hotkey window's font at `dpi` with its padding and its tab strip, in
+    /// physical pixels: how its rows and columns become the size of the window.
+    fn dropdown_cells(&self, dpi: u32) -> Cells {
+        let scale = Scale::from_dpi(dpi);
+        let (font, padding) = {
+            let ws = self.app.ws();
+            (
+                ws.hotkey_font_config(Some(self.core)),
+                f32::from(ws.config().window.padding),
+            )
+        };
+        let (width, height) = match kukka_render::cell_metrics(&font, scale.0) {
+            Ok(m) => (m.cell_width, m.cell_height),
+            Err(err) => {
+                log!("hotkey window cells: {err}");
+                (8, 16)
+            }
+        };
+        let padding = 2 * (padding * scale.0).round() as u32;
+        Cells {
+            width,
+            height,
+            extra_width: padding,
+            extra_height: padding + scale.px(crate::chrome::STRIP_HEIGHT) as u32,
+            scale: 1.0,
+        }
     }
 
     fn hide_dropdown(&self) {
@@ -1452,12 +1545,13 @@ impl Window {
             }
         }
         let previous = self.find_pane.replace(Some(pane));
-        if previous.is_some_and(|p| p != pane) {
-            // Moving to another pane: clear the old pane's highlights.
-            let _ = self
-                .app
-                .ws()
-                .search_query(previous.expect("checked"), &SearchQuery::default());
+        if let Some(previous) = previous.filter(|p| *p != pane) {
+            // Moving to another pane: clear the old pane's highlights and cover.
+            let mut ws = self.app.ws();
+            let _ = ws.search_query(previous, &SearchQuery::default());
+            if let Some(session) = ws.session(previous) {
+                session.set_search_cover(None);
+            }
         }
         self.place_find();
         let bar = self.find.borrow().clone();
@@ -1497,6 +1591,7 @@ impl Window {
             status.as_ref(),
             q.pattern.is_empty(),
         ));
+        self.refresh_find_see_through();
         self.app.wake_renderer();
     }
 
@@ -1520,6 +1615,22 @@ impl Window {
             let empty = bar.query().pattern.is_empty();
             bar.set_count(&crate::labels::search_count(Some(status), empty));
         }
+        self.refresh_find_see_through();
+    }
+
+    /// The bar is translucent while the selected match shows under it: the scrollback did not
+    /// permit to scroll the match clear (ADR 0003). Find next and previous report through
+    /// `find_status` after their scroll; the count timer catches a scroll by the user.
+    fn refresh_find_see_through(&self) {
+        let (Some(pane), Some(bar)) = (self.find_pane.get(), self.find.borrow().clone()) else {
+            return;
+        };
+        let covered = self
+            .app
+            .ws()
+            .session(pane)
+            .is_some_and(|s| s.search_match_covered());
+        bar.set_see_through(covered);
     }
 
     fn refresh_find_count(&self) {
@@ -1537,9 +1648,16 @@ impl Window {
         let Some(pane) = self.find_pane.take() else {
             return;
         };
-        let _ = self.app.ws().search_query(pane, &SearchQuery::default());
+        {
+            let mut ws = self.app.ws();
+            let _ = ws.search_query(pane, &SearchQuery::default());
+            if let Some(session) = ws.session(pane) {
+                session.set_search_cover(None);
+            }
+        }
         if let Some(bar) = self.find.borrow().as_ref() {
             bar.hide();
+            bar.set_see_through(false);
         }
         // SAFETY: timer and focus on our own window.
         unsafe {
@@ -1550,7 +1668,9 @@ impl Window {
         self.app.wake_renderer();
     }
 
-    /// Keep the bar at its pane's top right; hide it while that pane is not visible.
+    /// Keep the bar at its pane's top right, no wider than the pane, and give the pane the
+    /// area that it covers (ADR 0003); hide it while that pane is not visible. Every layout
+    /// pass (split, resize, DPI change) ends here.
     fn place_find(&self) {
         let Some(bar) = self.find.borrow().clone() else {
             return;
@@ -1561,23 +1681,33 @@ impl Window {
             let top = st.chrome.height();
             // SAFETY: plain query.
             let shown = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
-            shown.then(|| RECT {
-                left: view.rect.x as i32,
-                top: (top + view.rect.y) as i32,
-                right: view.rect.right() as i32,
-                bottom: (top + view.rect.bottom()) as i32,
+            shown.then(|| {
+                let area = Rect::new(view.rect.x, top + view.rect.y, view.rect.w, view.rect.h);
+                (pane, area)
             })
         });
         match target {
-            Some(rect) => {
+            Some((pane, area)) => {
                 let (dark, dpi) = {
                     let st = self.state.borrow();
                     (st.theme.dark, st.dpi)
                 };
                 bar.set_style(dark, dpi);
-                bar.place(self.hwnd(), rect);
+                let (left, bottom) = bar.place(self.hwnd(), area);
+                if let Some(session) = self.app.ws().session(pane) {
+                    session.set_search_cover(Some(SearchCover { left, bottom }));
+                }
+                self.refresh_find_see_through();
             }
             None => bar.hide(),
+        }
+    }
+
+    /// Tell the core whether this window has the keyboard focus, once per change: a second
+    /// report would send a second focus event to the program in the pane.
+    fn report_focus(&self, focused: bool) {
+        if std::mem::replace(&mut self.state.borrow_mut().core_focused, focused) != focused {
+            self.app.ws().set_window_focused(self.core, focused);
         }
     }
 
@@ -1656,6 +1786,7 @@ impl Window {
                     matched: Vec::new(),
                     detail,
                     action: EntryAction::Perform(a.id),
+                    enabled: true,
                 }
             })
             .collect();
@@ -1666,20 +1797,23 @@ impl Window {
     }
 
     /// The core's command palette: actions, open tabs, profiles and colour schemes, ranked
-    /// by its fuzzy matcher, with the matched characters to embolden.
+    /// by its fuzzy matcher, with the matched characters to embolden. Disabled actions come
+    /// last; their detail tells why (the subtitle) before the shortcut.
     fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
         self.app
             .ws()
             .palette_items(query)
             .into_iter()
             .map(|item| PaletteEntry {
-                detail: item
-                    .shortcut_label
-                    .clone()
-                    .unwrap_or_else(|| item.subtitle.clone()),
+                detail: match item.shortcut_label {
+                    Some(shortcut) if item.enabled => shortcut,
+                    Some(shortcut) => format!("{} \u{b7} {shortcut}", item.subtitle),
+                    None => item.subtitle,
+                },
                 title: item.title,
                 matched: item.matched,
                 action: EntryAction::PaletteItem(item.id),
+                enabled: item.enabled,
             })
             .collect()
     }
@@ -1737,6 +1871,7 @@ impl Window {
                         matched: Vec::new(),
                         detail: m.first_match_preview.map(|p| p.text).unwrap_or_default(),
                         action: EntryAction::Reveal(m.pane),
+                        enabled: true,
                     }
                 })
                 .collect()
@@ -1777,13 +1912,6 @@ impl Window {
             let _ = SetForegroundWindow(self.hwnd());
             let _ = SetFocus(Some(self.hwnd()));
         }
-    }
-
-    /// The user is looking at `pane`: this window is in front and the pane is focused.
-    pub fn is_showing(&self, pane: PaneId) -> bool {
-        // SAFETY: plain query.
-        let foreground = unsafe { GetForegroundWindow() } == self.hwnd();
-        foreground && self.focused_pane() == Some(pane)
     }
 
     /// A toast was clicked: bring its pane forward (`ActivateWindow` raises the window).
@@ -1872,14 +2000,22 @@ impl Window {
     }
 
     fn on_drop(&self, dropped: Dropped) {
-        let text = match dropped {
-            Dropped::Paths(paths) => paths_as_text(&paths),
-            Dropped::Text(text) => text,
+        let Some(pane) = self.focused_pane() else {
+            return;
         };
-        if let Some(pane) = self.focused_pane() {
-            self.app.paste(pane, &text);
-            self.app.wake_renderer();
+        match dropped {
+            Dropped::Paths(paths) => {
+                // A name that is not valid Unicode would reach the shell as another name.
+                let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+                if !paths.is_empty() {
+                    let dropped = self.app.ws().dropped_paths(pane, paths);
+                    self.app
+                        .paste_confirmed(pane, &dropped.text, dropped.confirm);
+                }
+            }
+            Dropped::Text(text) => self.app.paste(pane, &text),
         }
+        self.app.wake_renderer();
     }
 
     fn set_hover(&self, hover: ChromeHit) {
@@ -1980,7 +2116,10 @@ impl Window {
                     }
                     return;
                 }
-                ChromeHit::TabClose(_) | ChromeHit::NewTab => {
+                ChromeHit::TabClose(_)
+                | ChromeHit::NewTab
+                | ChromeHit::BannerFix
+                | ChromeHit::BannerButton => {
                     self.state.borrow_mut().pressed = hit;
                     self.invalidate();
                     return;
@@ -2195,6 +2334,10 @@ impl Window {
         if self.bar_release(x, y) {
             return;
         }
+        if button == MouseButton::Right && self.state.borrow().chrome.hit(x, y) == ChromeHit::NewTab
+        {
+            return self.show_tab_profile_menu(x, y);
+        }
         if button == MouseButton::Left {
             let (pressed, hit) = {
                 let mut st = self.state.borrow_mut();
@@ -2205,6 +2348,34 @@ impl Window {
                     return self.close_tab(a);
                 }
                 (ChromeHit::NewTab, ChromeHit::NewTab) => return self.perform("new_tab", None),
+                (ChromeHit::BannerFix, ChromeHit::BannerFix) => {
+                    self.invalidate();
+                    let fix = self
+                        .state
+                        .borrow()
+                        .banner
+                        .as_ref()
+                        .and_then(|b| b.fix.clone());
+                    if let Some(fix) = fix
+                        && let Err(err) = self.app.fix_config_problem(self.hwnd(), &fix)
+                    {
+                        dialogs::notice(
+                            self.hwnd(),
+                            "The configuration file did not change",
+                            &err.to_string(),
+                            true,
+                        );
+                    }
+                    return;
+                }
+                (ChromeHit::BannerButton, ChromeHit::BannerButton) => {
+                    self.invalidate();
+                    let more = self.state.borrow().banner.as_ref().map(|b| b.more);
+                    return match more {
+                        Some(BannerMore::ShowProblems) => self.app.show_problems(),
+                        _ => self.perform("open_config", None),
+                    };
+                }
                 (ChromeHit::None, _) => {}
                 _ => return self.invalidate(),
             }
@@ -2238,6 +2409,7 @@ impl Window {
         let hit = self.state.borrow().chrome.hit(x, y);
         self.set_hover(match hit {
             ChromeHit::Tab(_) | ChromeHit::TabClose(_) | ChromeHit::NewTab => hit,
+            ChromeHit::BannerFix | ChromeHit::BannerButton => hit,
             _ => ChromeHit::None,
         });
         if hit != ChromeHit::None {
@@ -2302,8 +2474,8 @@ impl Window {
         }
     }
 
-    /// The pointer for where it is: a pane drag, dividers, chrome, else what the pane's session asks
-    /// for (hand over a link, the program's OSC 22 shape, else the text cursor).
+    /// The pointer for where it is: a pane drag, dividers, chrome, else what the pane's
+    /// session asks for (`Session::mouse_shape`).
     fn update_cursor(&self) {
         let mut pt = POINT::default();
         // SAFETY: cursor queries for our own window.
@@ -2356,7 +2528,7 @@ impl Window {
         }
         let (target, current) = {
             let st = self.state.borrow();
-            let strip = st.chrome.height();
+            let strip = st.chrome.strip_height();
             let near_strip = y >= -strip && y < 2.0 * strip;
             let current = st
                 .snapshot
@@ -2466,6 +2638,26 @@ impl Window {
         }
     }
 
+    /// Maximized and full screen are states for session restore, on top of the normal
+    /// frame. A minimized window keeps the state it had.
+    fn remember_state(&self) {
+        let hwnd = self.hwnd();
+        // SAFETY: plain queries on our own window.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            return;
+        }
+        let state = if self.state.borrow().fullscreen.is_some() {
+            WindowState::Fullscreen
+        } else if unsafe { IsZoomed(hwnd) }.as_bool() {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        };
+        if let Some(mut ws) = self.app.try_ws() {
+            ws.set_window_state(self.core, state);
+        }
+    }
+
     fn on_wheel(&self, wp: WPARAM, lp: LPARAM, horizontal: bool) {
         let delta = wparam_hiword_signed(wp);
         // Wheel messages carry screen coordinates.
@@ -2500,10 +2692,106 @@ impl Window {
         }
     }
 
-    /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed.
+    /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed, and
+    /// the profiles.
     pub fn config_changed(&self) {
         self.font_changed();
         self.refresh_theme();
+        self.fill_profile_menus();
+    }
+
+    /// The items of "New Tab with Profile" and "New Window with Profile": the profiles of the
+    /// config, then "Manage profiles…" (alone when there is no profile).
+    fn fill_profile_menus(&self) {
+        let Some((tab, new_window)) = self.profile_menus.get() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .app
+            .ws()
+            .config()
+            .profiles
+            .keys()
+            .take(profile_menu::ITEMS)
+            .cloned()
+            .collect();
+        for (menu, opens) in [(tab, Opens::Tab), (new_window, Opens::Window)] {
+            // SAFETY: menu calls on our own submenus, on the UI thread.
+            unsafe {
+                while GetMenuItemCount(Some(menu)) > 0 {
+                    if DeleteMenu(menu, 0, MF_BYPOSITION).is_err() {
+                        break;
+                    }
+                }
+                for (index, name) in names.iter().enumerate() {
+                    if let Some(id) = profile_menu::command(opens, index) {
+                        let text = wide(&profile_menu::label(name));
+                        let _ = AppendMenuW(menu, MF_STRING, id, pcwstr(&text));
+                    }
+                }
+                if !names.is_empty() {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    profile_menu::MANAGE,
+                    windows::core::w!("Manage profiles…"),
+                );
+            }
+        }
+        *self.profile_names.borrow_mut() = names;
+    }
+
+    /// A command of the profile submenus (window menu or the menu of the new-tab button).
+    /// False for another command.
+    fn profile_command(&self, command: usize) -> bool {
+        if command == profile_menu::MANAGE {
+            self.app.open_profiles();
+            return true;
+        }
+        let Some((opens, index)) = profile_menu::item(command) else {
+            return false;
+        };
+        let name = self.profile_names.borrow().get(index).cloned();
+        if let Some(name) = name {
+            let action = match opens {
+                Opens::Tab => kukka_core::Action::NewTab,
+                Opens::Window => kukka_core::Action::NewWindow,
+            };
+            let pane = self.focused_pane();
+            let result = self.app.ws().open_with_profile(action, pane, &name);
+            if let Err(err) = result {
+                log!("{action:?} with profile {name}: {err}");
+            }
+            self.app.pump();
+        }
+        true
+    }
+
+    /// Right-click on the new-tab button: the items of "New Tab with Profile".
+    fn show_tab_profile_menu(&self, x: f32, y: f32) {
+        let Some((tab, _)) = self.profile_menus.get() else {
+            return;
+        };
+        let mut point = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a popup menu of our own window, on the UI thread.
+        let command = unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut point);
+            TrackPopupMenu(
+                tab,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                None,
+                self.hwnd(),
+                None,
+            )
+        };
+        self.profile_command(command.0 as usize);
     }
 
     fn refresh_theme(&self) {
@@ -2706,6 +2994,7 @@ impl Window {
                 self.app.open_settings();
                 Some(LRESULT(0))
             }
+            WM_SYSCOMMAND if self.profile_command(wp.0 & 0xFFF0) => Some(LRESULT(0)),
             WM_APP_ACTIVE => {
                 // SAFETY: plain query.
                 let foreground = unsafe { GetForegroundWindow() };
@@ -2714,6 +3003,11 @@ impl Window {
                     std::mem::replace(&mut self.state.borrow_mut().active, active) != active;
                 if changed {
                     self.invalidate();
+                }
+                // Our own popup has the keyboard focus, or another app has it (ADR 0002);
+                // the window's own focus changes come with WM_SETFOCUS / WM_KILLFOCUS.
+                if foreground != hwnd {
+                    self.report_focus(active);
                 }
                 Some(LRESULT(0))
             }
@@ -2738,7 +3032,8 @@ impl Window {
             }
             WM_EXITSIZEMOVE if self.kind == WindowKind::Quake => {
                 // Keep the size the user dragged the dropdown to: it goes into the config.
-                let position = self.app.ws().config().hotkey.position;
+                let config = self.app.ws().config().hotkey.clone();
+                let cells = self.dropdown_cells(self.state.borrow().dpi);
                 let mut rect = RECT::default();
                 let mut info = MONITORINFO {
                     cbSize: size_of::<MONITORINFO>() as u32,
@@ -2754,12 +3049,16 @@ impl Window {
                         .as_bool()
                 };
                 if ok
-                    && let Some(percent) =
-                        crate::dropdown::percent_for(position, rect_of(rect), rect_of(info.rcWork))
+                    && let Some((key, size)) = crate::dropdown::resized(
+                        &config,
+                        rect_of(rect),
+                        rect_of(info.rcWork),
+                        cells,
+                    )
                 {
-                    let result = self.app.ws().set_config("hotkey.size", i64::from(percent));
+                    let result = self.app.ws().set_config(key, size.to_value());
                     if let Err(err) = result {
-                        log!("saving hotkey.size failed: {err}");
+                        log!("saving {key} failed: {err}");
                     }
                     self.app.pump();
                 }
@@ -2927,18 +3226,22 @@ impl Window {
                         view.rect = Rect::default();
                     }
                 }
+                // The dropdown keeps its frame: `toggle_dropdown` sized its rows and columns
+                // for the DPI of the monitor that it moved to.
                 // SAFETY: lParam is the suggested RECT supplied by the system.
-                unsafe {
-                    let r = &*(lp.0 as *const RECT);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
+                if self.kind == WindowKind::Normal {
+                    unsafe {
+                        let r = &*(lp.0 as *const RECT);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                 }
                 self.sync_panes();
                 self.invalidate();
@@ -3009,7 +3312,15 @@ impl Window {
                 if !focused {
                     self.cancel_pane_drag();
                 }
-                self.app.ws().set_window_focused(self.core, focused);
+                // Focus that goes into our own find bar or palette (wParam: the window that
+                // gets it, maybe a control of the popup) leaves the window focused for the
+                // core: the user still looks at the pane (ADR 0002). `WM_APP_ACTIVE` reports
+                // when the focus leaves them for another app.
+                // SAFETY: plain query.
+                let to = unsafe { GetAncestor(HWND(wp.0 as _), GA_ROOT) };
+                if focused || !self.is_own_popup(to) {
+                    self.report_focus(focused);
+                }
                 self.app.wake_renderer();
                 self.update_blink_timer();
                 self.invalidate();
@@ -3021,14 +3332,12 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CLOSE => {
-                // Closing the last window quits: keep it for the next launch first.
-                if self.app.normal_window_count() <= 1 {
-                    self.app.save_session();
-                }
-                // The core's close_window asks first when programs still run
-                // (`AppUi::ConfirmClose`), then answers with WindowClosed -> destroy().
+                // The core closes the window (`App::request_close`), asking first when
+                // programs still run (`AppUi::ConfirmClose`), then answers with
+                // WindowClosed -> destroy(). The core keeps the last window for the save in
+                // `window_destroyed`.
                 match self.focused_pane() {
-                    Some(pane) => self.perform("close_window", Some(pane)),
+                    Some(_) => self.app.request_close(self.core),
                     None => {
                         self.app.ws().close_window(self.core);
                         self.app.pump();
@@ -3043,6 +3352,7 @@ impl Window {
             }
             WM_WINDOWPOSCHANGED if self.kind == WindowKind::Normal => {
                 self.remember_frame();
+                self.remember_state();
                 None
             }
             WM_DESTROY => {
@@ -3163,8 +3473,8 @@ fn rect_of(r: RECT) -> Rect {
     )
 }
 
-/// Work area and full rectangle of the monitor `[hotkey] screen` names.
-fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect)> {
+/// Work area, full rectangle and DPI of the monitor `[hotkey] screen` names.
+fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect, u32)> {
     use kukka_core::config::HotkeyScreen;
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -3183,9 +3493,11 @@ fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, R
             }
             HotkeyScreen::Primary => MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
         };
+        let (mut dpi, mut dpi_y) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
         GetMonitorInfoW(monitor, &mut info)
             .as_bool()
-            .then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor)))
+            .then(|| (rect_of(info.rcWork), rect_of(info.rcMonitor), dpi))
     }
 }
 

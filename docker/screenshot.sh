@@ -9,17 +9,32 @@ out="$1"
 app="${KUKKA_APP:-${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux}"
 source "$(dirname "$0")/session.sh"
 
+# The app gets a session bus of its own, except under GNOME Shell: there it shares the
+# shell's bus, as on a GNOME desktop (the GNOME Shell extension talks to kukka on it).
+with_bus() {
+    if [[ -n "${KUKKA_SHELL_BUS:-}" ]]; then
+        DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" "$@"
+    else
+        dbus-run-session -- "$@"
+    fi
+}
+
 if [[ -n "${KUKKA_FLATPAK:-}" ]]; then
     # The installed Flatpak: its environment and writable paths have to be passed in.
     KUKKA_SCREENSHOT="$out" timeout 120 dbus-run-session -- flatpak run \
         --filesystem="$(dirname "$out")" --env=KUKKA_SCREENSHOT="$out" \
         --env=KUKKA_DEBUG_SCRIPT="${KUKKA_DEBUG_SCRIPT:-}" --env=GTK_A11Y="$GTK_A11Y" dev.kukka.Kukka
 else
-    KUKKA_SCREENSHOT="$out" timeout 90 dbus-run-session -- "$app"
+    KUKKA_SCREENSHOT="$out" with_bus timeout 90 "$app"
 fi
 test -s "$out"
-# A second launch in the same container (same state directory): session restore checks.
+# Later launches in the same container (same state directory): session restore checks.
+# KUKKA_RELAUNCHES runs the second script that many times (close and open cycles).
 if [[ -n "${KUKKA_DEBUG_SCRIPT2:-}" ]]; then
-    KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-relaunch.png" \
-        timeout 90 dbus-run-session -- "$app"
+    for run in $(seq "${KUKKA_RELAUNCHES:-1}"); do
+        suffix=relaunch
+        [[ "$run" == 1 ]] || suffix="relaunch$run"
+        KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-$suffix.png" \
+            with_bus timeout 90 "$app"
+    done
 fi

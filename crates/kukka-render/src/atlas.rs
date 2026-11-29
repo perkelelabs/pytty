@@ -11,7 +11,17 @@ use crate::backend::{AtlasKind, AtlasStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GlyphKey {
-    Glyph { face: FaceId, glyph: u32, fit: Option<Fit> },
+    Glyph {
+        face: FaceId,
+        glyph: u32,
+        fit: Option<Fit>,
+    },
+    /// A glyph at `percent` % of the font size (timestamps).
+    Scaled {
+        face: FaceId,
+        glyph: u32,
+        percent: u8,
+    },
     Sprite(Sprite),
 }
 
@@ -111,7 +121,11 @@ impl GlyphAtlas {
     fn with_sizes(initial: [u32; 2], max_size: u32) -> Self {
         let atlas = |size: u32| {
             let size = size.min(max_size);
-            Atlas { size, allocator: BucketedAtlasAllocator::new(size2(size as i32, size as i32)), resized: true }
+            Atlas {
+                size,
+                allocator: BucketedAtlasAllocator::new(size2(size as i32, size as i32)),
+                resized: true,
+            }
         };
         Self {
             atlases: [atlas(initial[0]), atlas(initial[1])],
@@ -130,7 +144,11 @@ impl GlyphAtlas {
     }
 
     /// The atlas position of `key`, rasterizing it on first use.
-    pub fn get(&mut self, key: GlyphKey, fonts: &mut Fonts) -> Result<Option<AtlasGlyph>, AtlasFull> {
+    pub fn get(
+        &mut self,
+        key: GlyphKey,
+        fonts: &mut Fonts,
+    ) -> Result<Option<AtlasGlyph>, AtlasFull> {
         let slot = recent_slot(&key);
         if let Some(recent) = &mut self.recent[slot]
             && recent.key == key
@@ -147,6 +165,11 @@ impl GlyphAtlas {
         self.rasterized += 1;
         let bitmap = match key {
             GlyphKey::Glyph { face, glyph, fit } => fonts.rasterize(face, glyph, fit),
+            GlyphKey::Scaled {
+                face,
+                glyph,
+                percent,
+            } => fonts.rasterize_scaled(face, glyph, f32::from(percent) / 100.0),
             GlyphKey::Sprite(sprite) => fonts.sprite(sprite),
         };
         let glyph = match bitmap {
@@ -159,7 +182,12 @@ impl GlyphAtlas {
                 let (w, h) = (bitmap.width, bitmap.height);
                 let alloc = self.allocate(kind, w, h)?;
                 let origin = [alloc.rectangle.min.x as u32, alloc.rectangle.min.y as u32];
-                self.pending.push(Upload { kind, origin, size: [w, h], data: bitmap.data });
+                self.pending.push(Upload {
+                    kind,
+                    origin,
+                    size: [w, h],
+                    data: bitmap.data,
+                });
                 let glyph = AtlasGlyph {
                     kind,
                     uv: [origin[0] as u16, origin[1] as u16],
@@ -170,7 +198,13 @@ impl GlyphAtlas {
                 Some((glyph, alloc.id))
             }
         };
-        self.entries.insert(key, Entry { glyph, last_used: self.frame });
+        self.entries.insert(
+            key,
+            Entry {
+                glyph,
+                last_used: self.frame,
+            },
+        );
         let glyph = glyph.map(|(glyph, _)| glyph);
         self.remember(slot, key, glyph);
         Ok(glyph)
@@ -178,8 +212,11 @@ impl GlyphAtlas {
 
     /// Puts a glyph in its recent slot, handing the use of the one it replaces to its entry.
     fn remember(&mut self, slot: usize, key: GlyphKey, glyph: Option<AtlasGlyph>) {
-        if let Some(old) = self.recent[slot].replace(Recent { key, glyph, last_used: self.frame })
-            && let Some(entry) = self.entries.get_mut(&old.key)
+        if let Some(old) = self.recent[slot].replace(Recent {
+            key,
+            glyph,
+            last_used: self.frame,
+        }) && let Some(entry) = self.entries.get_mut(&old.key)
         {
             entry.last_used = entry.last_used.max(old.last_used);
         }
@@ -194,7 +231,12 @@ impl GlyphAtlas {
         }
     }
 
-    fn allocate(&mut self, kind: AtlasKind, w: u32, h: u32) -> Result<etagere::Allocation, AtlasFull> {
+    fn allocate(
+        &mut self,
+        kind: AtlasKind,
+        w: u32,
+        h: u32,
+    ) -> Result<etagere::Allocation, AtlasFull> {
         let atlas = &mut self.atlases[kind as usize];
         loop {
             if let Some(alloc) = atlas.allocator.allocate(size2(w as i32, h as i32)) {
@@ -204,7 +246,9 @@ impl GlyphAtlas {
                 return Err(AtlasFull);
             }
             atlas.size = (atlas.size * 2).min(self.max_size);
-            atlas.allocator.grow(size2(atlas.size as i32, atlas.size as i32));
+            atlas
+                .allocator
+                .grow(size2(atlas.size as i32, atlas.size as i32));
             atlas.resized = true;
         }
     }
@@ -243,7 +287,10 @@ impl GlyphAtlas {
     /// Sends texture growth and new glyphs to the GPU, at once.
     pub fn flush(&mut self, store: &mut dyn AtlasStore) {
         let mut sent = false;
-        for (kind, atlas) in [AtlasKind::Alpha, AtlasKind::Color].into_iter().zip(&mut self.atlases) {
+        for (kind, atlas) in [AtlasKind::Alpha, AtlasKind::Color]
+            .into_iter()
+            .zip(&mut self.atlases)
+        {
             if atlas.resized {
                 store.resize(kind, atlas.size);
                 atlas.resized = false;
@@ -280,7 +327,9 @@ mod tests {
     fn fonts() -> Fonts {
         let config = FontConfig {
             families: vec!["JetBrains Mono".into()],
-            font_files: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts")],
+            font_files: vec![
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kukka-text/testdata/fonts"),
+            ],
             size: 24.0,
             thicken: Some(false),
             ..FontConfig::default()
@@ -294,14 +343,22 @@ mod tests {
         let face = fonts.face_for("a", FontStyle::Regular);
         let mut atlas = GlyphAtlas::with_sizes([128, 128], 256);
         atlas.begin_frame();
-        let key = |glyph| GlyphKey::Glyph { face, glyph, fit: None };
+        let key = |glyph| GlyphKey::Glyph {
+            face,
+            glyph,
+            fit: None,
+        };
         let mut stored = 0;
         let mut glyph = 1;
         while atlas.get(key(glyph), &mut fonts).is_ok() {
             stored += 1;
             glyph += 1;
         }
-        assert_eq!(atlas.atlases[AtlasKind::Alpha as usize].size, 256, "grew to the limit before failing");
+        assert_eq!(
+            atlas.atlases[AtlasKind::Alpha as usize].size,
+            256,
+            "grew to the limit before failing"
+        );
         assert!(stored > 4, "only {stored} glyphs fit");
 
         // Older glyphs go first.
@@ -312,10 +369,16 @@ mod tests {
         let (before, epoch) = (atlas.entries.len(), atlas.epoch);
         atlas.evict();
         assert!(atlas.entries.len() < before && atlas.epoch > epoch);
-        assert!(atlas.entries.contains_key(&key(glyph - 1)), "recently used glyph survives");
+        assert!(
+            atlas.entries.contains_key(&key(glyph - 1)),
+            "recently used glyph survives"
+        );
 
         atlas.clear();
         assert!(atlas.entries.is_empty());
-        assert!(atlas.get(key(glyph), &mut fonts).unwrap().is_some(), "room again after clearing");
+        assert!(
+            atlas.get(key(glyph), &mut fonts).unwrap().is_some(),
+            "room again after clearing"
+        );
     }
 }

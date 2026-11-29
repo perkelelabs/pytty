@@ -9,21 +9,66 @@
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
-//! | `windows` | Print every window's id, visibility, mapping and size |
+//! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
+//! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
+//! | `windows` | Print every window's id, visibility, mapping and size, the size of its content, its tabs and its focused terminal, and each monitor with its scale |
 //! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus, title bar |
 //! | `pin-button` | Click the pin button in the focused pane's title bar |
 //! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
+//! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
+//! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
+//! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
+//! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
+//! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
+//! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
+//! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
+//! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
+//! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
+//! | `config-problem <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when a config problem of the banner contains `text` within 15 s |
+//! | `banner <what> hidden` / `banner <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the config problem banner of this window (with `in-quick`: of the quick terminal) is hidden, or shows and its text contains `text` |
+//! | `banner-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the config problem banner of this window have the labels `labels`, separated by `\|` (`none`: no button) |
+//! | `banner-click <label>` | Click the button labelled `label` of the config problem banner of this window |
+//! | `problems <what> <texts>` / `problems <what> none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the Problems page of the open preferences window has one row for each of `texts` (separated by `\|`), in order, and the title of each row contains its text; or no row |
+//! | `problems-page <what> shown\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the Problems page of the open preferences window is in its sidebar (`shown`) or not |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
-//! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs) |
-//! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...) |
+//! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
+//! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
+//! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
-//! | `find <text>` / `find-regex <pattern>` | Search with the find bar |
+//! | `find <text>` / `find-regex <pattern>` | Search with the find panel (it opens on the focused pane when closed) |
+//! | `find-close` | Close the find panel as Escape does |
+//! | `find-panel <what> open\|clear\|see-through\|closed [focused\|unfocused]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the find panel is closed, or open at the top right corner of the pane that it searches with the margin, inside the pane, and opaque with the selected match (if any) clear of it (`open`), opaque with a selected match clear of it (`clear`) or translucent with the selected match under it (`see-through`); with `focused` the searched pane has the focus, with `unfocused` not |
+//! | `in-quick <step>` | Run `step` on the quick terminal (hotkey window) in place of the first window |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
-//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png` |
+//! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
+//! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
+//! | `prefs-click <title> > <button>` | Click the button labelled `button` (or with that tooltip) in the row titled `title` |
+//! | `prefs-text <title> = <text>` | Put `text` in the entry row titled `title` and apply it, or `text` as the value of the spin row titled `title` |
+//! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
+//! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
+//! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
+//! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` / `shortcut-add <id>` / `shortcut-drop <id> <n>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, click the popover's first "Remove from GNOME" button, click its Add button (a dialog records the shortcut), or click the cross of its shortcut `n` (from 0) |
+//! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
+//! | `quick-slide <what> none\|ready\|running` | Print `<stem>-check <what>: ok\|FAIL`: ok when kukka's own slide of the quick terminal is in this state now (`quick::slide_state`): `none` shows and hides it at once |
+//! | `quick-size <what> <w>x<h>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal has this size (logical pixels) within 5 s |
+//! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
+//! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
+//! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
+//! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title`, or in the drop-down of that row (the unit of Height and Width) |
+//! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
+//! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
+//! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
+//! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
+//! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
+//! | `menu-activate <submenu> > <item>` | Activate the item labelled `item` of the submenu titled `submenu` of the main menu |
+//! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
+//! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
+//! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
+//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
@@ -33,13 +78,17 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
 use kukka_core::{MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane;
 use super::window::KukkaWindow;
+use super::{preferences, quick};
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// A new size takes a round trip to the compositor.
+const QUICK_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(16);
 /// Consecutive quiet polls (no pending frame or event) before a screenshot.
 const SETTLE_POLLS: u32 = 6;
@@ -49,6 +98,8 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const MAX_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
 thread_local! {
+    /// The popover of `menu-open`, until `menu-close`.
+    static MENU_POPOVER: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
     /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
     static FRAMES: RefCell<Option<Vec<(PaneId, Instant, Duration)>>> = const { RefCell::new(None) };
 }
@@ -97,10 +148,28 @@ pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
 }
 
 async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Path>) {
-    for line in script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in script
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let (step, arg) = line.split_once(' ').unwrap_or((line, ""));
         settle(win).await;
-        let Some(app) = KukkaApplication::get() else { return };
+        let Some(app) = KukkaApplication::get() else {
+            return;
+        };
+        let quick = match step {
+            "in-quick" if app.quick_window().is_none() => {
+                eprintln!("KUKKA_DEBUG_SCRIPT: {line:?}: no quick terminal");
+                continue;
+            }
+            "in-quick" => app.quick_window(),
+            _ => None,
+        };
+        let (win, (step, arg)) = match &quick {
+            Some(quick) => (quick, arg.split_once(' ').unwrap_or((arg, ""))),
+            None => (win, (step, arg)),
+        };
         match step {
             "do" => app.perform(arg, win.focused_pane()),
             "gaction" => {
@@ -117,9 +186,108 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
                 }
             }
+            "type-all" => {
+                for pane in app
+                    .kukka_windows()
+                    .iter()
+                    .filter_map(KukkaWindow::focused_pane)
+                {
+                    with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
+                }
+            }
+            "check-text-all" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || {
+                    let windows = app.kukka_windows();
+                    let all = windows.iter().all(|w| {
+                        w.focused_terminal()
+                            .is_some_and(|t| t.screen_text().contains(text))
+                    });
+                    (all && !windows.is_empty(), windows.len())
+                };
+                while !shows().0 && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let (ok, windows) = shows();
+                check(screenshot, what, ok, &format!("windows={windows}: {text}"));
+            }
+            "config-problem" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || app.diagnostics().iter().any(|p| p.contains(text));
+                while !shows() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shows(), &app.diagnostics().join("|"));
+            }
+            "banner" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let ok = || match win.banner_text() {
+                    None => text == "hidden",
+                    Some(shown) => text != "hidden" && shown.contains(text),
+                };
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let shown = win.banner_text().unwrap_or_else(|| "hidden".into());
+                check(screenshot, what, ok(), &shown);
+            }
+            "banner-buttons" => {
+                let (what, labels) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let buttons = win.banner().map(|b| b.buttons()).unwrap_or_default();
+                    if buttons.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        buttons.join("|")
+                    }
+                };
+                let start = Instant::now();
+                while shown() != labels && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == labels, &shown());
+            }
+            "banner-click" => {
+                if !win.banner().is_some_and(|b| b.click(arg)) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: banner-click {arg:?}: no such button");
+                }
+            }
+            "problems" => {
+                let (what, texts) = arg.split_once(' ').unwrap_or((arg, ""));
+                let wanted: Vec<&str> = match texts {
+                    "none" => Vec::new(),
+                    texts => texts.split('|').collect(),
+                };
+                let shown = || preferences::debug_problems().unwrap_or_default();
+                let ok = || {
+                    let shown = shown();
+                    shown.len() == wanted.len()
+                        && shown
+                            .iter()
+                            .zip(&wanted)
+                            .all(|(row, text)| row.contains(text))
+                };
+                let start = Instant::now();
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, ok(), &shown().join("|"));
+            }
+            "problems-page" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = preferences::debug_problems_shown();
+                let detail = format!("{shown:?}");
+                check(screenshot, what, shown == Some(want == "shown"), &detail);
+            }
             "expect" => {
                 let start = Instant::now();
-                while !win.focused_terminal().is_some_and(|t| t.screen_text().contains(arg)) {
+                while !win
+                    .focused_terminal()
+                    .is_some_and(|t| t.screen_text().contains(arg))
+                {
                     if start.elapsed() > EXPECT_TIMEOUT {
                         eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {arg:?}");
                         break;
@@ -132,7 +300,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let start = Instant::now();
                 loop {
                     let windows = app.kukka_windows();
-                    let drawn = windows.iter().flat_map(KukkaWindow::terminals).all(|t| !t.is_mapped() || t.has_texture());
+                    let drawn = windows
+                        .iter()
+                        .flat_map(KukkaWindow::terminals)
+                        .all(|t| !t.is_mapped() || t.has_texture());
                     if windows.len() >= want && drawn {
                         break;
                     }
@@ -143,21 +314,208 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
             }
+            "close-window" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                win.close();
+            }
+            "close-all" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                for window in app.kukka_windows() {
+                    window.close();
+                }
+            }
+            "sigterm" => {
+                if let Some(path) = screenshot {
+                    shot(win, path).await;
+                }
+                // SAFETY: a signal to this process; the app handles it in the main loop.
+                unsafe { libc::kill(std::process::id() as libc::pid_t, libc::SIGTERM) };
+            }
+            "window-state" => match arg {
+                "maximize" => win.maximize(),
+                "unmaximize" => win.unmaximize(),
+                "fullscreen" => win.fullscreen(),
+                "unfullscreen" => win.unfullscreen(),
+                _ => eprintln!("KUKKA_DEBUG_SCRIPT: window-state {arg:?}"),
+            },
+            "check-size" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    let (width, height) = win.default_size();
+                    format!("{width}x{height} {}", window_state(win))
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
+            "check-grid" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    app.kukka_windows()
+                        .into_iter()
+                        .max_by_key(|w| w.id().map(|id| id.get()))
+                        .and_then(|newest| newest.focused_pane())
+                        .and_then(|pane| with_ws(|ws| ws.session(pane).map(|s| s.size())))
+                        .map_or_else(String::new, |g| format!("{}x{}", g.cols, g.rows))
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
+            "check-window" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let windows = app.kukka_windows();
+                let tabs: i32 = windows.iter().map(|w| w.tab_view().n_pages()).sum();
+                let panes: usize = windows.iter().map(|w| w.terminals().len()).sum();
+                let actual = format!(
+                    "windows={} tabs={tabs} panes={panes} size={}x{}",
+                    windows.len(),
+                    win.width(),
+                    win.height()
+                );
+                check(screenshot, what, actual == expected, &actual);
+            }
+            "check-text" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let shows = || {
+                    win.focused_terminal()
+                        .is_some_and(|t| t.screen_text().contains(text))
+                };
+                while !shows() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shows(), text);
+            }
             "save-texture" => {
-                if let Some(Err(err)) = win.focused_terminal().map(|t| t.save_texture(std::path::Path::new(arg))) {
+                if let Some(Err(err)) = win
+                    .focused_terminal()
+                    .map(|t| t.save_texture(std::path::Path::new(arg)))
+                {
                     eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
                 }
             }
+            "timestamps" | "timestamps-quick" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
+                let on = want != "off";
+                // (rows with a time, frame columns, pane columns) of the last frame.
+                let state = || {
+                    let t = if step == "timestamps-quick" {
+                        app.quick_window()?.focused_terminal()?
+                    } else {
+                        win.focused_terminal()?
+                    };
+                    let (rows, cols) = {
+                        let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
+                        let frame = imp.frame.borrow();
+                        let rows = frame.timestamps.as_ref().map(|s| s.rows.clone());
+                        (rows, frame.cols)
+                    };
+                    let pane = t.pane()?;
+                    let pane_cols = with_ws(|ws| ws.session(pane).map(|s| s.pane_size().cols))?;
+                    Some((rows, cols, pane_cols))
+                };
+                // Times on at least one row and their column beside the grid, or no times
+                // and the grid as wide as the pane.
+                let ok = |state: &Option<(Option<Vec<RowTimestamp>>, u16, u16)>| {
+                    state.as_ref().is_some_and(|(rows, cols, pane_cols)| {
+                        let timed = rows.as_ref().map_or(0, Vec::len);
+                        let column = if on { TIMESTAMP_COLUMNS } else { 0 };
+                        (timed > 0) == on && cols + column == *pane_cols
+                    })
+                };
+                let start = Instant::now();
+                while !ok(&state()) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let state = state();
+                let detail = match &state {
+                    Some((rows, cols, pane_cols)) => format!(
+                        "{} rows with a time{}, grid {cols} of {pane_cols} columns",
+                        rows.as_ref().map_or(0, Vec::len),
+                        rows.as_ref()
+                            .and_then(|rows| rows.first())
+                            .map(|r| format!(", row {} at {}", r.row, r.text))
+                            .unwrap_or_default()
+                    ),
+                    None => "no pane".into(),
+                };
+                check(screenshot, what, ok(&state), &detail);
+            }
+            "timestamp-marks" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, "on"));
+                let on = want != "off";
+                // (repeat marks on, rows that repeat the time of the row above).
+                let marks = || {
+                    let t = win.focused_terminal()?;
+                    let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&t);
+                    let frame = imp.frame.borrow();
+                    let stamps = frame.timestamps.as_ref()?;
+                    let repeats = stamps
+                        .rows
+                        .windows(2)
+                        .filter(|pair| {
+                            pair[0].row + 1 == pair[1].row && pair[0].text == pair[1].text
+                        })
+                        .count();
+                    Some((stamps.repeat_mark, repeats))
+                };
+                // Marks on with rows to mark, or marks off.
+                let ok = |marks: Option<(bool, usize)>| {
+                    marks.is_some_and(|(mark, repeats)| mark == on && (!on || repeats > 0))
+                };
+                let start = Instant::now();
+                while !ok(marks()) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let detail = marks().map_or("no timestamps".into(), |(mark, repeats)| {
+                    format!("repeat_mark={mark}, {repeats} rows repeat the time above")
+                });
+                check(screenshot, what, ok(marks()), &detail);
+            }
             "windows" => {
                 for w in app.kukka_windows() {
+                    let (normal_width, normal_height) = w.default_size();
+                    let size = |widget: Option<gtk::Widget>| {
+                        widget.map_or_else(String::new, |w| format!("{}x{}", w.width(), w.height()))
+                    };
                     eprintln!(
-                        "window {:?}: visible={} mapped={} size={}x{} classes={:?}",
+                        "window {:?}: visible={} mapped={} size={}x{} normal={normal_width}x{normal_height} {} classes={:?} content={} tabs={} terminal={}",
                         w.id(),
                         w.is_visible(),
                         w.is_mapped(),
                         w.width(),
                         w.height(),
-                        w.css_classes()
+                        window_state(&w),
+                        w.css_classes(),
+                        size(w.content()),
+                        size(Some(w.tab_view().clone().upcast())),
+                        size(w.focused_terminal().map(Cast::upcast)),
+                    );
+                }
+                let monitors = gtk::gdk::Display::default().map(|d| d.monitors());
+                for monitor in monitors
+                    .iter()
+                    .flat_map(|list| list.iter::<gtk::gdk::Monitor>().flatten())
+                {
+                    let g = monitor.geometry();
+                    eprintln!(
+                        "monitor {:?}: {},{} {}x{} scale={} scale_factor={}",
+                        monitor.connector(),
+                        g.x(),
+                        g.y(),
+                        g.width(),
+                        g.height(),
+                        monitor.scale(),
+                        monitor.scale_factor()
                     );
                 }
             }
@@ -165,15 +523,27 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let tabs = win.tab_view();
                 let selected = tabs.selected_page().map_or(-1, |p| tabs.page_position(&p));
                 let pinned = win.pinned_panes();
-                eprintln!("panes: tab {} of {}, focused {:?}, pinned {:?}", selected + 1, tabs.n_pages(), win.focused_pane(), pinned);
+                eprintln!(
+                    "panes: tab {} of {}, focused {:?}, pinned {:?}",
+                    selected + 1,
+                    tabs.n_pages(),
+                    win.focused_pane(),
+                    pinned
+                );
                 let mut terminals = win.terminals();
                 terminals.sort_by_key(super::terminal::TerminalWidget::pane);
                 for term in terminals {
-                    let bounds = term.compute_bounds(win).unwrap_or_else(gtk::graphene::Rect::zero);
+                    let bounds = term
+                        .compute_bounds(win)
+                        .unwrap_or_else(gtk::graphene::Rect::zero);
                     eprintln!(
                         "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={} bar={}",
                         term.pane(),
-                        if term.pane().is_some_and(|pane| pinned.contains(&pane)) { " pinned" } else { "" },
+                        if term.pane().is_some_and(|pane| pinned.contains(&pane)) {
+                            " pinned"
+                        } else {
+                            ""
+                        },
                         bounds.width(),
                         bounds.height(),
                         bounds.x(),
@@ -191,19 +561,33 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     );
                 }
             }
-            "pin-button" => match win.focused_terminal().as_ref().and_then(pane::pin_button).filter(|b| b.is_mapped()) {
+            "pin-button" => match win
+                .focused_terminal()
+                .as_ref()
+                .and_then(pane::pin_button)
+                .filter(|b| b.is_mapped())
+            {
                 Some(button) => button.emit_clicked(),
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: the focused pane shows no pin button"),
             },
             "move-pane" => {
                 let mut terminals = win.terminals();
                 terminals.sort_by_key(super::terminal::TerminalWidget::pane);
-                let v: Vec<f32> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-                let target = v.first().and_then(|n| terminals.get((*n as usize).checked_sub(1)?)).and_then(super::terminal::TerminalWidget::pane);
+                let v: Vec<f32> = arg
+                    .split_whitespace()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                let target = v
+                    .first()
+                    .and_then(|n| terminals.get((*n as usize).checked_sub(1)?))
+                    .and_then(super::terminal::TerminalWidget::pane);
                 match (win.focused_pane(), target, v.as_slice()) {
                     (Some(source), Some(target), &[_, x, y]) => {
                         let moved = pane::drop_pane(source, target, x, y);
-                        eprintln!("move-pane: {source:?} onto {target:?} at {x},{y}: {}", if moved { "moved" } else { "refused" });
+                        eprintln!(
+                            "move-pane: {source:?} onto {target:?} at {x},{y}: {}",
+                            if moved { "moved" } else { "refused" }
+                        );
                         app.pump();
                     }
                     _ => eprintln!("KUKKA_DEBUG_SCRIPT: move-pane <n> <fx> <fy>"),
@@ -211,7 +595,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "select" => select(win, arg),
             "hover" | "ctrl-click" => {
-                let v: Vec<u16> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                let v: Vec<u16> = arg
+                    .split_whitespace()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
                 if let (Some(term), &[col, row]) = (win.focused_terminal(), v.as_slice()) {
                     if step == "hover" {
                         term.hover_cell(col, row, true);
@@ -221,14 +608,23 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 app.pump();
             }
-            "dialog-response" => match win.visible_dialog().and_downcast::<adw::AlertDialog>() {
+            "dialog-response" => match win
+                .visible_dialog()
+                .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                .and_downcast::<adw::AlertDialog>()
+            {
                 Some(dialog) => {
                     dialog.emit_by_name::<()>("response", &[&arg]);
                     dialog.close();
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no alert dialog open"),
             },
-            "dialog-text" => match gtk::prelude::RootExt::focus(win).and_downcast::<gtk::Text>() {
+            "dialog-text" => match gtk::prelude::RootExt::focus(win)
+                .and_downcast::<gtk::Text>()
+                .or_else(|| {
+                    let prefs = preferences::debug_window()?;
+                    gtk::prelude::RootExt::focus(&prefs).and_downcast::<gtk::Text>()
+                }) {
                 Some(text) => {
                     text.set_text(arg);
                     // Search fields fire `search-changed` after their search delay (150 ms).
@@ -236,7 +632,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no focused text field"),
             },
-            "preedit" => win.focused_terminal().iter().for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
+            "preedit" => win
+                .focused_terminal()
+                .iter()
+                .for_each(|t| t.set_preedit(Some(arg), arg.chars().count())),
             "commit" => win.focused_terminal().iter().for_each(|t| {
                 t.set_preedit(None, 0);
                 t.commit_text(arg);
@@ -247,22 +646,656 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("KUKKA_DEBUG_SCRIPT: stats {arg}: {err}");
                 }
             }
-            "find" | "find-regex" => win.find_text(arg, step == "find-regex"),
-            "resize" => {
+            "find" | "find-regex" => {
+                win.find_text(arg, step == "find-regex");
+                // Else the field's delayed `search-changed` searches again after a
+                // `find_next` of the next step, and the selection goes.
+                glib::timeout_future(SEARCH_DELAY).await;
+            }
+            "find-close" => match win
+                .find_panel()
+                .and_then(|(_, panel)| panel.first_child())
+                .and_downcast::<gtk::SearchEntry>()
+            {
+                // What Escape in the field does.
+                Some(entry) => entry.emit_by_name::<()>("stop-search", &[]),
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: find-close: the find panel is closed"),
+            },
+            "find-panel" => {
+                let mut words = arg.split_whitespace();
+                let what = words.next().unwrap_or_default();
+                let want = words.next().unwrap_or("open");
+                let focus = words.next();
+                let start = Instant::now();
+                let (ok, detail) = loop {
+                    let (ok, detail) = find_panel_state(win, want, focus);
+                    if ok || start.elapsed() > EXPECT_TIMEOUT {
+                        break (ok, detail);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                check(screenshot, what, ok, &detail);
+            }
+            "resize" | "prefs-resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
                 if let (Some(w), Some(h)) = (size.next(), size.next()) {
-                    win.set_default_size(w, h);
+                    match step {
+                        "resize" => win.set_default_size(w, h),
+                        _ => preferences::debug_window()
+                            .iter()
+                            .for_each(|p| p.set_default_size(w, h)),
+                    }
                 }
+            }
+            "menu-items" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, expected) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let shown = main_submenu(win, title).map_or_else(
+                    || "no such submenu".to_owned(),
+                    |m| menu_labels(&m).join("|"),
+                );
+                check(screenshot, what, shown == expected, &shown);
+            }
+            "menu-activate" => {
+                let (title, label) = arg.split_once(" > ").unwrap_or((arg, ""));
+                match main_submenu(win, title).and_then(|m| menu_item_action(&m, label)) {
+                    Some((action, target)) => {
+                        if let Err(err) = WidgetExt::activate_action(win, &action, target.as_ref())
+                        {
+                            eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: {err}");
+                        }
+                        app.pump();
+                    }
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: no such item"),
+                }
+            }
+            "menu-open" if arg.is_empty() => win.menu_button().popup(),
+            "menu-open" => match main_submenu(win, arg) {
+                Some(model) => {
+                    let popover = gtk::PopoverMenu::from_model(Some(&model));
+                    popover.set_parent(&win.menu_button());
+                    popover.popup();
+                    MENU_POPOVER.with_borrow_mut(|open| *open = Some(popover));
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-open {arg:?}: no such submenu"),
+            },
+            "menu-close" => {
+                win.menu_button().popdown();
+                if let Some(popover) = MENU_POPOVER.with_borrow_mut(Option::take) {
+                    popover.popdown();
+                    popover.unparent();
+                }
+            }
+            "prefs" => preferences::debug_show(arg),
+            "prefs-close" => preferences::debug_window().iter().for_each(|p| p.close()),
+            "prefs-search" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (ok, detail) = search_state(want == "open");
+                check(screenshot, what, ok, &detail);
+            }
+            "prefs-row" => match preferences_row(arg) {
+                Some(row) => {
+                    if let Some(row) = row.downcast_ref::<adw::ButtonRow>() {
+                        row.emit_by_name::<()>("activated", &[]);
+                    } else {
+                        row.activate();
+                    }
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+            },
+            "dialog-shows" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (text, wanted) = match (rest.strip_prefix("!= "), rest.strip_prefix("= ")) {
+                    (Some(text), _) => (text, false),
+                    (None, Some(text)) => (text, true),
+                    _ => (rest, true),
+                };
+                let shown = win
+                    .visible_dialog()
+                    .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                    .map(|dialog| shown_text(dialog.upcast_ref()));
+                let ok = shown
+                    .as_deref()
+                    .map_or(!wanted, |shown| shown.contains(text) == wanted);
+                check(screenshot, what, ok, &format!("{shown:?}"));
+            }
+            "prefs-click" => {
+                let (title, button) = arg.split_once(" > ").unwrap_or((arg, ""));
+                let found = preferences_row(title).and_then(|row| {
+                    find(&row, &|w| {
+                        w.is_mapped()
+                            && (w.downcast_ref::<gtk::Button>().is_some_and(|b| {
+                                b.label().as_deref() == Some(button)
+                                    || b.tooltip_text().as_deref() == Some(button)
+                            }) || w
+                                .downcast_ref::<adw::ButtonContent>()
+                                .is_some_and(|content| content.label() == button))
+                    })
+                });
+                let found = found.and_then(|w| match w.downcast::<adw::ButtonContent>() {
+                    Ok(content) => content.parent(),
+                    Err(widget) => Some(widget),
+                });
+                match found.and_downcast::<gtk::Button>() {
+                    Some(button) => button.emit_clicked(),
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-click {arg:?}: no such button"),
+                }
+            }
+            "prefs-text" => {
+                let (title, text) = arg.split_once(" = ").unwrap_or((arg, ""));
+                let row = preferences_row(title);
+                if let Some(row) = row.as_ref().and_then(|r| r.downcast_ref::<adw::EntryRow>()) {
+                    row.set_text(text);
+                    row.emit_by_name::<()>("apply", &[]);
+                } else if let (Some(row), Ok(value)) = (
+                    row.as_ref().and_then(|r| r.downcast_ref::<adw::SpinRow>()),
+                    text.parse(),
+                ) {
+                    row.set_value(value);
+                } else {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: prefs-text {arg:?}: no entry or spin row");
+                }
+            }
+            "prefs-focus" => match preferences_row(arg) {
+                Some(row) => {
+                    row.grab_focus();
+                }
+                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+            },
+            "prefs-in-view" => {
+                let (what, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let stem = screenshot
+                    .and_then(|path| path.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let result = match preferences_row(title) {
+                    Some(row) => in_view(&row),
+                    None => Err("no mapped row".into()),
+                };
+                match result {
+                    Ok(detail) => eprintln!("{stem}-check {what}: ok ({detail})"),
+                    Err(detail) => eprintln!("{stem}-check {what}: FAIL ({detail})"),
+                }
+            }
+            "prefs-subtitle" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, text) = rest.split_once(':').unwrap_or((rest, ""));
+                let text = text.trim();
+                let start = Instant::now();
+                let (done, subtitle) = loop {
+                    let subtitle = preferences_row(title).and_then(|row| {
+                        let subtitle = match row.downcast::<adw::ActionRow>() {
+                            Ok(row) => row.subtitle().unwrap_or_default(),
+                            Err(row) => row.downcast::<adw::ExpanderRow>().ok()?.subtitle(),
+                        };
+                        Some(subtitle.to_string())
+                    });
+                    let done = subtitle.as_deref().is_some_and(|s| {
+                        if text.is_empty() {
+                            s.is_empty()
+                        } else {
+                            s.contains(text)
+                        }
+                    });
+                    if done || start.elapsed() > EXPECT_TIMEOUT {
+                        break (done, subtitle);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                let result = if done { "ok" } else { "FAIL" };
+                eprintln!("{}-check {what}: {result} ({subtitle:?})", stem(screenshot));
+            }
+            "expect-quick" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let (done, visible, active) = loop {
+                    let (visible, active) = app
+                        .quick_window()
+                        .map_or((false, false), |w| (w.is_visible(), w.is_active()));
+                    let done = match want {
+                        "shown" => visible && active,
+                        "visible" => visible,
+                        _ => !visible,
+                    };
+                    if done || start.elapsed() > EXPECT_TIMEOUT {
+                        break (done, visible, active);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                let result = if done { "ok" } else { "FAIL" };
+                eprintln!(
+                    "{}-check {what}: {result} (visible={visible} active={active})",
+                    stem(screenshot)
+                );
+            }
+            "quick-slide" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let state = quick::slide_state();
+                check(screenshot, what, state == want, state);
+            }
+            "quick-size" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let size = loop {
+                    let size = app
+                        .quick_window()
+                        .map(|w| format!("{}x{}", w.width(), w.height()));
+                    if size.as_deref() == Some(want) || start.elapsed() > QUICK_SIZE_TIMEOUT {
+                        break size.unwrap_or_else(|| "no quick terminal".into());
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                check(screenshot, what, size == want, &size);
+            }
+            "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" | "shortcut-add"
+            | "shortcut-drop" => {
+                // `shortcut-drop <id> <n>` clicks the cross of shortcut `n` (from 0).
+                let (arg, what) = match (step.trim_start_matches("shortcut-"), arg.split_once(' '))
+                {
+                    ("drop", Some((id, n))) => (id, format!("drop:{n}")),
+                    (what, _) => (arg, what.to_owned()),
+                };
+                if !preferences::debug_shortcut_click(arg, &what) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such button");
+                }
+            }
+            "prefs-color" => {
+                let (color, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let button = preferences_row(title)
+                    .and_then(|row| find(&row, &|w| w.is::<gtk::ColorDialogButton>()))
+                    .and_downcast::<gtk::ColorDialogButton>();
+                match (button, gtk::gdk::RGBA::parse(color)) {
+                    (Some(button), Ok(rgba)) => button.set_rgba(&rgba),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-color {arg:?}"),
+                }
+            }
+            "prefs-select" => {
+                let (entry, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let row = preferences_row(title).and_downcast::<adw::ComboRow>();
+                match (row, entry.parse()) {
+                    (Some(row), Ok(entry)) => row.set_selected(entry),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-select {arg:?}"),
+                }
+            }
+            "prefs-shows" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, text, wanted) = match rest.split_once(" != ") {
+                    Some((title, text)) => (title, text, false),
+                    None => {
+                        let (title, text) = rest.split_once(" = ").unwrap_or((rest, ""));
+                        (title, text, true)
+                    }
+                };
+                let stem = screenshot
+                    .and_then(|path| path.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // A row that is not shown shows nothing.
+                let shown = preferences_row(title).map(|row| shown_text(&row));
+                let ok = shown
+                    .as_deref()
+                    .map_or(!wanted, |shown| shown.contains(text) == wanted);
+                if ok {
+                    eprintln!("{stem}-check {what}: ok");
+                } else {
+                    eprintln!("{stem}-check {what}: FAIL ({shown:?})");
+                }
+            }
+            "prefs-value" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, want) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let shown = preferences_row(title)
+                    .and_dynamic_cast::<gtk::Editable>()
+                    .map_or_else(|_| "no text field".into(), |row| row.text().to_string());
+                check(screenshot, what, shown == want, &shown);
+            }
+            "prefs-cut" => {
+                let cut = preferences::debug_window()
+                    .map(|window| cut_labels(window.upcast_ref()))
+                    .unwrap_or_default();
+                check(screenshot, arg, cut.is_empty(), &cut.join("|"));
+            }
+            "prefs-choose" => {
+                let (title, item) = arg.split_once('=').unwrap_or((arg, ""));
+                let found = preferences_row(title);
+                let row = found.clone().and_downcast::<adw::ComboRow>();
+                // Else a drop-down in the row: the unit of Height and Width.
+                let unit = found
+                    .and_then(|row| find(&row, &|w| w.is::<gtk::DropDown>()))
+                    .and_downcast::<gtk::DropDown>();
+                let items = match (&row, &unit) {
+                    (Some(row), _) => combo_items(row),
+                    (None, Some(unit)) => drop_down_items(unit),
+                    (None, None) => Vec::new(),
+                };
+                let index = items.iter().position(|i| i == item).map(|i| i as u32);
+                match (row, unit, index) {
+                    (Some(row), _, Some(index)) => row.set_selected(index),
+                    (None, Some(unit), Some(index)) => unit.set_selected(index),
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-choose {arg:?}: no such item"),
+                }
+            }
+            "prefs-combo" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (title, expected) = rest.split_once('=').unwrap_or((rest, ""));
+                let shown = preferences_row(title)
+                    .and_downcast::<adw::ComboRow>()
+                    .map(|row| {
+                        let selected = row.selected() as usize;
+                        let items = combo_items(&row).into_iter().enumerate();
+                        items
+                            .map(|(i, item)| {
+                                if i == selected {
+                                    format!("[{item}]")
+                                } else {
+                                    item
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .unwrap_or_else(|| "no combo row".into());
+                check(screenshot, what, shown == expected, &shown);
             }
             "shot" => {
                 if let Some(base) = screenshot {
-                    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let stem = base
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     shot(win, &base.with_file_name(format!("{stem}-{arg}.png"))).await;
                 }
             }
             _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
         }
     }
+}
+
+/// The label of item `index` of `model`.
+fn menu_label(model: &gio::MenuModel, index: i32) -> Option<String> {
+    let label = model.item_attribute_value(index, "label", Some(glib::VariantTy::STRING))?;
+    label.str().map(str::to_owned)
+}
+
+/// The submenu titled `title` of the main menu of `win`, also inside a section.
+fn main_submenu(win: &KukkaWindow, title: &str) -> Option<gio::MenuModel> {
+    fn find(model: &gio::MenuModel, title: &str) -> Option<gio::MenuModel> {
+        (0..model.n_items()).find_map(|i| {
+            if let Some(section) = model.item_link(i, "section") {
+                return find(&section, title);
+            }
+            let submenu = model.item_link(i, "submenu")?;
+            (menu_label(model, i).as_deref() == Some(title)).then_some(submenu)
+        })
+    }
+    find(&win.menu_button().menu_model()?, title)
+}
+
+/// The labels of the items of `model`, with `-` between its sections.
+fn menu_labels(model: &gio::MenuModel) -> Vec<String> {
+    let mut labels = Vec::new();
+    for i in 0..model.n_items() {
+        match model.item_link(i, "section") {
+            Some(section) => {
+                if !labels.is_empty() {
+                    labels.push("-".to_owned());
+                }
+                labels.extend(menu_labels(&section));
+            }
+            None => labels.extend(menu_label(model, i)),
+        }
+    }
+    labels
+}
+
+/// The action and the target of the item labelled `label` of `model`, also in a section.
+fn menu_item_action(
+    model: &gio::MenuModel,
+    label: &str,
+) -> Option<(String, Option<glib::Variant>)> {
+    (0..model.n_items()).find_map(|i| {
+        if let Some(section) = model.item_link(i, "section") {
+            return menu_item_action(&section, label);
+        }
+        if menu_label(model, i).as_deref() != Some(label) {
+            return None;
+        }
+        let action = model.item_attribute_value(i, "action", Some(glib::VariantTy::STRING))?;
+        let target = model.item_attribute_value(i, "target", None);
+        Some((action.str()?.to_owned(), target))
+    })
+}
+
+/// The file stem of the screenshot, which starts the lines of the checks.
+fn stem(screenshot: Option<&std::path::Path>) -> String {
+    screenshot
+        .and_then(|path| path.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The mapped row titled `title`, or button labelled `title` (an icon button: with that
+/// tooltip), in the open preferences window (dialogs included).
+fn preferences_row(title: &str) -> Option<gtk::Widget> {
+    let window = preferences::debug_window()?;
+    let found = find(window.upcast_ref(), &|w| {
+        w.is_mapped()
+            && (w
+                .downcast_ref::<adw::PreferencesRow>()
+                .is_some_and(|row| row.title() == title)
+                || w.downcast_ref::<adw::ButtonContent>()
+                    .is_some_and(|content| content.label() == title)
+                || w.downcast_ref::<gtk::Button>().is_some_and(|button| {
+                    button.label().as_deref() == Some(title)
+                        || button.tooltip_text().as_deref() == Some(title)
+                }))
+    })?;
+    match found.downcast_ref::<adw::ButtonContent>() {
+        Some(content) => content.parent(),
+        None => Some(found),
+    }
+}
+
+/// Whether `row` is in the visible part of its scrolled window. When the focus is in the
+/// row, the focus widget is measured (the header of an expander row, which is what the
+/// page scrolls to). A widget taller than the view needs only its top part in view. The
+/// text gives the positions in the view.
+fn in_view(row: &gtk::Widget) -> Result<String, String> {
+    let scrolled = row
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .ok_or("no scrolled window")?;
+    let focus = gtk::prelude::RootExt::focus(&row.root().ok_or("no root")?)
+        .filter(|focus| focus == row || focus.is_ancestor(row));
+    let bounds = focus
+        .as_ref()
+        .unwrap_or(row)
+        .compute_bounds(&scrolled)
+        .ok_or("no bounds in the scrolled window")?;
+    let view = scrolled.height() as f32;
+    let (top, height) = (bounds.y(), bounds.height());
+    let measured = if focus.is_some() { "focus" } else { "row" };
+    let detail = format!(
+        "{measured} {top:.0}..{:.0}, view 0..{view:.0}",
+        top + height
+    );
+    if height > 0.0 && top >= 0.0 && top + height.min(view) <= view {
+        Ok(detail)
+    } else {
+        Err(detail)
+    }
+}
+
+/// For `find-panel`: whether the find panel of `win` is in state `want` (`closed`, `open`,
+/// `clear` or `see-through`) and, with `focus` (`focused` or `unfocused`), whether the searched
+/// pane has the focus; and the geometry, in logical pixels of the searched pane.
+fn find_panel_state(win: &KukkaWindow, want: &str, focus: Option<&str>) -> (bool, String) {
+    let Some((pane, panel)) = win.find_panel() else {
+        return (want == "closed", "closed".into());
+    };
+    let Some(term) = win.terminals().into_iter().find(|t| t.pane() == Some(pane)) else {
+        return (false, "no view of the searched pane".into());
+    };
+    let Some(at) = panel.compute_bounds(&term) else {
+        return (false, "the panel is not placed".into());
+    };
+    let (width, height) = (term.width() as f32, term.height() as f32);
+    let margin = super::tab::FIND_MARGIN as f32;
+    let right = width - at.x() - at.width();
+    let corner = (right - margin).abs() <= 1.0 && (at.y() - margin).abs() <= 1.0;
+    let inside = at.x() >= margin - 1.0 && at.y() + at.height() <= height;
+    let covered = with_ws(|ws| ws.session(pane).map(|s| s.search_match_covered()));
+    let see_through = panel.is_see_through();
+    let selected = {
+        let imp = gtk::subclass::prelude::ObjectSubclassIsExt::imp(&term);
+        let frame = imp.frame.borrow();
+        frame
+            .overlays
+            .iter()
+            .find(|o| o.kind == kukka_core::frame_types::OverlayKind::ActiveSearchMatch)
+            .map(|o| (o.rect.row, o.rect.col))
+    };
+    let focused = win.focused_pane() == Some(pane);
+    let state = match want {
+        "open" => !see_through && covered == Some(false),
+        "clear" => !see_through && covered == Some(false) && selected.is_some(),
+        "see-through" => see_through && covered == Some(true) && selected.is_some(),
+        _ => false,
+    };
+    let ok = panel.is_mapped()
+        && corner
+        && inside
+        && state
+        && focus.is_none_or(|f| (f == "focused") == focused);
+    let detail = format!(
+        "pane {width}x{height}, panel at {},{} {}x{}, mapped={}, see-through={see_through}, \
+         selected match (row, col) {selected:?} covered={covered:?}, searched pane focused={focused}",
+        at.x(),
+        at.y(),
+        at.width(),
+        at.height(),
+        panel.is_mapped()
+    );
+    (ok, detail)
+}
+
+fn window_state(win: &KukkaWindow) -> &'static str {
+    if win.is_fullscreen() {
+        "fullscreen"
+    } else if win.is_maximized() {
+        "maximized"
+    } else {
+        "normal"
+    }
+}
+
+/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
+fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
+    let stem = screenshot
+        .and_then(|path| path.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let result = if ok { "ok" } else { "FAIL" };
+    eprintln!("{stem}-check {what}: {result} ({detail})");
+}
+
+/// The texts of the shown labels under `widget` that Pango cuts short with "...".
+fn cut_labels(widget: &gtk::Widget) -> Vec<String> {
+    let mut cut = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if widget.is_mapped() {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>()
+                && label.layout().is_ellipsized()
+            {
+                cut.push(label.text().into());
+            }
+            cut.extend(cut_labels(&widget));
+        }
+        child = widget.next_sibling();
+    }
+    cut
+}
+
+/// The labels of the items of a combo row with a string list.
+fn combo_items(row: &adw::ComboRow) -> Vec<String> {
+    let Some(model) = row.model() else {
+        return Vec::new();
+    };
+    (0..model.n_items())
+        .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
+        .map(|item| item.string().into())
+        .collect()
+}
+
+/// The labels of the items of a drop-down of strings.
+fn drop_down_items(unit: &gtk::DropDown) -> Vec<String> {
+    let Some(model) = unit.model() else {
+        return Vec::new();
+    };
+    (0..model.n_items())
+        .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
+        .map(|item| item.string().into())
+        .collect()
+}
+
+/// For `prefs-search`: whether the preferences window is open and its search is `open`
+/// with the focus in the search entry, or closed; and what it is.
+fn search_state(open: bool) -> (bool, String) {
+    let Some(window) = preferences::debug_window() else {
+        return (false, "no preferences window".to_owned());
+    };
+    let bar =
+        find(window.upcast_ref(), &|w| w.is::<gtk::SearchBar>()).and_downcast::<gtk::SearchBar>();
+    let searching = bar.is_some_and(|bar| bar.is_search_mode());
+    let in_entry = gtk::prelude::GtkWindowExt::focus(&window)
+        .and_then(|focus| focus.ancestor(gtk::SearchEntry::static_type()))
+        .is_some();
+    let ok = if open {
+        searching && in_entry
+    } else {
+        !searching
+    };
+    (ok, format!("search={searching} focus-in-entry={in_entry}"))
+}
+
+/// The first widget under `root` (depth first) that `matches`.
+fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gtk::Widget> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if matches(&widget) {
+            return Some(widget);
+        }
+        if let Some(found) = find(&widget, matches) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// What `row` shows, for `prefs-shows`: its style classes as `.class`, then for each mapped
+/// widget in it the text of a label, the icon name of an image and the tooltip, separated
+/// by ` | `.
+fn shown_text(row: &gtk::Widget) -> String {
+    fn labels(widget: &gtk::Widget, out: &mut Vec<String>) {
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if widget.is_mapped() {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    out.push(label.text().into());
+                }
+                if let Some(image) = widget.downcast_ref::<gtk::Image>() {
+                    out.extend(image.icon_name().map(Into::into));
+                }
+                out.extend(widget.tooltip_text().map(Into::into));
+                labels(&widget, out);
+            }
+            child = widget.next_sibling();
+        }
+    }
+    let mut parts: Vec<String> = row.css_classes().iter().map(|c| format!(".{c}")).collect();
+    labels(row, &mut parts);
+    parts.join(" | ")
 }
 
 async fn exec(command: &str) {
@@ -280,7 +1313,9 @@ async fn exec(command: &str) {
 /// texture handoff) and the interval between a pane's consecutive frames while it keeps
 /// rendering (its frame rate as seen on screen).
 fn frame_stats() -> String {
-    let frames = FRAMES.with_borrow_mut(|frames| frames.as_mut().map(std::mem::take)).unwrap_or_default();
+    let frames = FRAMES
+        .with_borrow_mut(|frames| frames.as_mut().map(std::mem::take))
+        .unwrap_or_default();
     let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
         return "no frames\n".into();
     };
@@ -292,8 +1327,16 @@ fn frame_stats() -> String {
     let intervals: Vec<Duration> = panes
         .iter()
         .flat_map(|pane| {
-            let starts: Vec<Instant> = frames.iter().filter(|f| f.0 == *pane).map(|f| f.1).collect();
-            starts.windows(2).map(|w| w[1] - w[0]).filter(|d| *d < MAX_FRAME_INTERVAL).collect::<Vec<_>>()
+            let starts: Vec<Instant> = frames
+                .iter()
+                .filter(|f| f.0 == *pane)
+                .map(|f| f.1)
+                .collect();
+            starts
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|d| *d < MAX_FRAME_INTERVAL)
+                .collect::<Vec<_>>()
         })
         .collect();
     format!(
@@ -311,8 +1354,14 @@ fn percentiles(mut samples: Vec<Duration>) -> String {
         return "(none)".into();
     }
     samples.sort_unstable();
-    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1e3;
-    format!("p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms", at(0.5), at(0.99), at(1.0))
+    let at =
+        |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1e3;
+    format!(
+        "p50 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+        at(0.5),
+        at(0.99),
+        at(1.0)
+    )
 }
 
 /// `\n` (sent as Enter, i.e. CR), `\t`, `\e` and `\\`; anything else stays as written.
@@ -341,15 +1390,26 @@ fn unescape(s: &str) -> String {
 
 /// Drag-selects between two cells of the focused pane through the core's mouse handling.
 fn select(win: &KukkaWindow, arg: &str) {
-    let v: Vec<f64> = arg.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    let (Some(term), &[c1, r1, c2, r2]) = (win.focused_terminal(), v.as_slice()) else { return };
+    let v: Vec<f64> = arg
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let (Some(term), &[c1, r1, c2, r2]) = (win.focused_terminal(), v.as_slice()) else {
+        return;
+    };
     let ((cw, ch), padding) = term.cell_geometry();
     let at = |c: f64, r: f64| (padding + (c + 0.5) * cw, padding + (r + 0.5) * ch);
     let state = gtk::gdk::ModifierType::empty();
     let (x1, y1) = at(c1, r1);
     let (x2, y2) = at(c2, r2);
     term.send_mouse(MouseAction::Press, Some(MouseButton::Left), x1, y1, state);
-    term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), (x1 + x2) / 2.0, (y1 + y2) / 2.0, state);
+    term.send_mouse(
+        MouseAction::Motion,
+        Some(MouseButton::Left),
+        (x1 + x2) / 2.0,
+        (y1 + y2) / 2.0,
+        state,
+    );
     term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), x2, y2, state);
     term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
 }
@@ -360,8 +1420,13 @@ async fn settle(_win: &KukkaWindow) {
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
         glib::timeout_future(POLL).await;
-        let windows = KukkaApplication::get().map(|app| app.kukka_windows()).unwrap_or_default();
-        let busy = windows.iter().flat_map(KukkaWindow::terminals).any(|t| t.is_mapped() && t.frame_pending());
+        let windows = KukkaApplication::get()
+            .map(|app| app.kukka_windows())
+            .unwrap_or_default();
+        let busy = windows
+            .iter()
+            .flat_map(KukkaWindow::terminals)
+            .any(|t| t.is_mapped() && t.frame_pending());
         quiet = if busy { 0 } else { quiet + 1 };
     }
 }
@@ -370,6 +1435,13 @@ async fn shot(win: &KukkaWindow, path: &std::path::Path) {
     settle(win).await;
     if let Err(err) = save_png(win.upcast_ref(), path) {
         eprintln!("KUKKA_SCREENSHOT: {err}");
+    }
+    if let Some(prefs) = preferences::debug_window().filter(|p| p.is_mapped()) {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let path = path.with_file_name(format!("{stem}-preferences.png"));
+        if let Err(err) = save_png(prefs.upcast_ref(), &path) {
+            eprintln!("KUKKA_SCREENSHOT: {err}");
+        }
     }
 }
 
@@ -389,7 +1461,10 @@ mod tests {
     #[test]
     fn unescape() {
         assert_eq!(super::unescape(r"ls\n"), "ls\r");
-        assert_eq!(super::unescape(r"printf '\\e[1m\\n'\n"), "printf '\\e[1m\\n'\r");
+        assert_eq!(
+            super::unescape(r"printf '\\e[1m\\n'\n"),
+            "printf '\\e[1m\\n'\r"
+        );
         assert_eq!(super::unescape(r"a\qb\"), "a\\qb\\");
     }
 }

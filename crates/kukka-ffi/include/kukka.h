@@ -10,7 +10,32 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 12
+#define KUKKA_ABI_VERSION 13
+
+/**
+ * `kind` of the entry functions: `[[triggers]]`.
+ */
+#define KUKKA_ENTRY_TRIGGER 0
+
+/**
+ * `kind` of the entry functions: `[[links.rules]]`.
+ */
+#define KUKKA_ENTRY_LINK_RULE 1
+
+/**
+ * A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
+ */
+#define KUKKA_WINDOW_NORMAL 0
+
+/**
+ * A maximized window.
+ */
+#define KUKKA_WINDOW_MAXIMIZED 1
+
+/**
+ * A full screen window.
+ */
+#define KUKKA_WINDOW_FULLSCREEN 2
 
 /**
  * Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
@@ -95,7 +120,52 @@ typedef enum {
    * Edited in the file only.
    */
   KUKKA_OPTION_KIND_TABLE,
+  /**
+   * The name of a `[profiles.<name>]` table. `choices`: "None" (value ""), the profiles
+   * of the config, then the name the value gives when no profile has it (`missing`).
+   * Added after `Table`, so the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_PROFILE,
+  /**
+   * Environment variables: the value is an inline table of strings, such as
+   * `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_ENVIRONMENT,
+  /**
+   * A percentage text such as `"40%"` (10 to 100) or a whole number of `unit` in
+   * `min..=max`, such as `30`: the height and width of the hotkey window. Added last, so
+   * the other values keep their numbers.
+   */
+  KUKKA_OPTION_KIND_PERCENT_OR_COUNT,
 } KukkaOptionKind;
+
+/**
+ * What the user types into a field.
+ */
+typedef enum {
+  KUKKA_ENTRY_FIELD_KIND_TEXT,
+  /**
+   * A regular expression: check it while typing with `kukka_check_regex`.
+   */
+  KUKKA_ENTRY_FIELD_KIND_REGEX,
+  /**
+   * A colour such as `#5c1f1f` or `red`.
+   */
+  KUKKA_ENTRY_FIELD_KIND_COLOR,
+  /**
+   * One of `choices`; `default_value` applies when the field is NULL. A form that has the
+   * default selected passes NULL.
+   */
+  KUKKA_ENTRY_FIELD_KIND_CHOICE,
+  /**
+   * A switch: "true", or NULL for off.
+   */
+  KUKKA_ENTRY_FIELD_KIND_BOOL,
+  /**
+   * The name of a profile (`kukka_app_profiles`), or NULL for all.
+   */
+  KUKKA_ENTRY_FIELD_KIND_PROFILE,
+} KukkaEntryFieldKind;
 
 typedef enum {
   /**
@@ -219,11 +289,16 @@ typedef enum {
    * silently.
    */
   KUKKA_EVENT_KIND_DOWNLOAD,
+  /**
+   * Remove the desktop notification `count` (`kukka_app_register_notification`) from the
+   * desktop: its pane came into view or closed. One event for each notification.
+   */
+  KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION,
 } KukkaEventKind;
 
 /**
  * The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
- * (OSC 22), else the I-beam.
+ * (OSC 22), the arrow while the program has mouse reporting on, else the I-beam.
  */
 typedef enum {
   KUKKA_MOUSE_SHAPE_TEXT,
@@ -319,6 +394,20 @@ typedef enum {
   KUKKA_MOUSE_BUTTON_BACK,
   KUKKA_MOUSE_BUTTON_FORWARD,
 } KukkaMouseButton;
+
+/**
+ * The second button of the config problem banner.
+ */
+typedef enum {
+  /**
+   * Open the config file (`open_config`): the banner has the only problem.
+   */
+  KUKKA_BANNER_MORE_OPEN_CONFIGURATION,
+  /**
+   * Show the problem list of the Settings window: there are more problems.
+   */
+  KUKKA_BANNER_MORE_SHOW_PROBLEMS,
+} KukkaBannerMore;
 
 typedef enum {
   /**
@@ -480,6 +569,19 @@ typedef struct {
   size_t choice_count;
   const char *default_value;
   const char *value;
+  /**
+   * `PROFILE`: what the user can do when no profile exists or `missing` is true; empty
+   * otherwise.
+   */
+  const char *note;
+  /**
+   * `PROFILE`: the value names a profile that does not exist (show it as an error).
+   */
+  bool missing;
+  /**
+   * `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; empty otherwise.
+   */
+  const char *unit;
 } KukkaConfigOption;
 
 typedef void (*KukkaConfigOptionCallback)(void *userdata, const KukkaConfigOption *option);
@@ -510,6 +612,88 @@ typedef struct {
   uint16_t keycode;
   uint16_t mods;
 } KukkaShortcut;
+
+/**
+ * One editor. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name in the menu; NULL for a program that is no known editor.
+   */
+  const char *name;
+  /**
+   * The `links.editor` value.
+   */
+  const char *command;
+  /**
+   * The `links.editor_in_terminal` value. Not for a program that is no known editor:
+   * keep the current value then.
+   */
+  bool in_terminal;
+} KukkaEditor;
+
+typedef void (*KukkaEditorCallback)(void *userdata, const KukkaEditor *editor);
+
+/**
+ * One field of an entry. Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * The key in the file; the `field` of a problem.
+   */
+  const char *key;
+  const char *title;
+  const char *help;
+  KukkaEntryFieldKind kind;
+  const KukkaChoice *choices;
+  size_t choice_count;
+  const char *default_value;
+  /**
+   * NULL, or the key of another field: show this field only while that field has one of
+   * `only_when_values` (its `default_value` when it is NULL), and pass NULL for it
+   * otherwise.
+   */
+  const char *only_when_field;
+  const char *const *only_when_values;
+  size_t only_when_count;
+  /**
+   * What a field without a value says in its picker (a profile field: "All profiles");
+   * empty for the other fields. Added last.
+   */
+  const char *empty_label;
+} KukkaEntryField;
+
+typedef void (*KukkaEntryFieldCallback)(void *userdata, const KukkaEntryField *field);
+
+/**
+ * One entry. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * One value for each field of `kukka_entry_fields`; NULL for a field that is not set.
+   */
+  const char *const *values;
+  size_t value_count;
+  /**
+   * What a list shows for the entry.
+   */
+  const char *title;
+  const char *subtitle;
+  /**
+   * NULL when the entry is fine; else the first problem and the key of its field.
+   */
+  const char *problem;
+  const char *problem_field;
+} KukkaEntry;
+
+typedef void (*KukkaEntryCallback)(void *userdata, const KukkaEntry *entry);
+
+typedef void (*KukkaTextPairCallback)(void *userdata, const char *first, const char *second);
+
+/**
+ * A problem of a field of a draft: the key of the field and the message.
+ */
+typedef void (*KukkaFieldProblemCallback)(void *userdata, const char *field, const char *message);
 
 /**
  * One event. Strings are valid only during the callback.
@@ -613,6 +797,11 @@ typedef struct {
    */
   const uint32_t *matched;
   size_t matched_count;
+  /**
+   * False for an action that cannot run now (`subtitle` tells why): draw it dimmed, and
+   * keep the palette open when it is chosen (`kukka_app_run_palette_item` does nothing).
+   */
+  bool enabled;
 } KukkaPaletteItem;
 
 typedef void (*KukkaPaletteCallback)(void *userdata, const KukkaPaletteItem *item);
@@ -751,12 +940,103 @@ typedef struct {
   uint64_t content_present;
 } KukkaSurfaceTimeline;
 
+typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
+
 /**
  * Receives one log entry. `level`: 1 error, 2 warning, 3 info, 4 debug. `target` (the
  * module that logged) and `message` are NUL-terminated UTF-8, valid only during the call.
  * Called on any thread.
  */
 typedef void (*KukkaLogSink)(uint8_t level, const char *target, const char *message);
+
+/**
+ * One config problem. Strings valid during the callback; an empty string means "none".
+ */
+typedef struct {
+  /**
+   * `path:line:column: message`, as the banner shows it. It names the problem for
+   * `kukka_app_fix_config_problem`.
+   */
+  const char *text;
+  /**
+   * The problem in the problem list: the message with a capital letter.
+   */
+  const char *title;
+  /**
+   * The line below the title in the list, such as "Line 5: `size = 40`".
+   */
+  const char *subtitle;
+  /**
+   * The label of the fix button: "Remove", "Reset to the Default" or "Reset to the General
+   * Setting". Empty: the problem has no fix (show no button).
+   */
+  const char *fix_label;
+  /**
+   * What the fix removes, for the tooltip of its button.
+   */
+  const char *fix_description;
+  /**
+   * Not empty: ask with this heading, `confirm_body` and a button `confirm_accept`
+   * (destructive) next to Cancel before the fix.
+   */
+  const char *confirm_heading;
+  const char *confirm_body;
+  const char *confirm_accept;
+  /**
+   * The key of the option that the problem is about (`font.size`,
+   * `profiles.work.font_size`): the problem list leads to its row. Empty: none.
+   */
+  const char *option;
+} KukkaConfigProblem;
+
+typedef void (*KukkaConfigProblemCallback)(void *userdata, const KukkaConfigProblem *problem);
+
+/**
+ * The config problem banner. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The first problem, and "(and N more)" for the others.
+   */
+  const char *text;
+  /**
+   * The first problem: its fix is the fix button of the banner.
+   */
+  KukkaConfigProblem first;
+  KukkaBannerMore more;
+  /**
+   * "Open Configuration" or "Show Problems".
+   */
+  const char *more_label;
+} KukkaConfigBanner;
+
+typedef void (*KukkaConfigBannerCallback)(void *userdata, const KukkaConfigBanner *banner);
+
+/**
+ * One profile of the config. Strings valid during the callback.
+ */
+typedef struct {
+  const char *name;
+  /**
+   * What uses the profile ("Default profile, hotkey window"); empty when only the menus
+   * and the command palette can use it.
+   */
+  const char *summary;
+} KukkaProfile;
+
+typedef void (*KukkaProfileCallback)(void *userdata, const KukkaProfile *profile);
+
+/**
+ * One rule of a profile's `when` list: NULL for a field that the rule does not set.
+ */
+typedef struct {
+  const char *host;
+  const char *user;
+  const char *cwd;
+  const char *command;
+} KukkaProfileRule;
+
+typedef void (*KukkaProfileRuleCallback)(void *userdata, const KukkaProfileRule *rule);
 
 typedef struct {
   uint64_t total_matches;
@@ -769,6 +1049,33 @@ typedef struct {
    */
   bool truncated;
 } KukkaSearchStatus;
+
+/**
+ * One action. Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * The action as the config file writes it, such as `split:right`.
+   */
+  const char *action;
+  const char *title;
+  /**
+   * The shortcuts in effect, the one that menus show first.
+   */
+  const char *const *chords;
+  size_t chord_count;
+  /**
+   * The platform's default shortcuts.
+   */
+  const char *const *defaults;
+  size_t default_count;
+  /**
+   * The config changes the shortcuts of the action: offer `kukka_app_revert_shortcut`.
+   */
+  bool overridden;
+} KukkaShortcutInfo;
+
+typedef void (*KukkaShortcutInfoCallback)(void *userdata, const KukkaShortcutInfo *info);
 
 /**
  * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
@@ -979,6 +1286,26 @@ uint64_t kukka_app_focused_pane(KukkaApp *app, uint64_t window);
 void kukka_app_set_window_focused(KukkaApp *app, uint64_t window, bool focused);
 
 /**
+ * Whether the user looks at `pane`: its window has the keyboard focus, its tab is selected
+ * and it is the focused pane. A notification of a pane in view needs no desktop
+ * notification.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_pane_in_view(KukkaApp *app, uint64_t pane);
+
+/**
+ * The id to show a desktop notification about `pane` with, or 0 when the pane is gone
+ * (show nothing then). A `WITHDRAW_NOTIFICATION` event names it again when the pane comes
+ * into view or closes; `kukka_app_take_notifications` at quit.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_register_notification(KukkaApp *app, uint64_t pane);
+
+/**
  * Focus a pane, selecting its tab. Returns whether the layout changed.
  *
  * # Safety
@@ -1156,6 +1483,27 @@ void kukka_app_config_options(KukkaApp *app, KukkaConfigOptionCallback callback,
 char *kukka_app_config_get(KukkaApp *app, const char *key);
 
 /**
+ * Whether `section` (`KukkaConfigOption::section`) holds colour overrides (`colors`,
+ * `dark_colors`, `light_colors`, also in a profile). A settings window shows no page of
+ * these; it lists only the options the file sets, each with a remove button.
+ *
+ * # Safety
+ * `section` is a valid string.
+ */
+bool kukka_config_is_color_override_section(const char *section);
+
+/**
+ * Whether the config file sets option `key` (a dotted key, as `KukkaConfigOption::key`),
+ * also to its default or to a value that kukka skips (a config problem). The value of
+ * such an option is empty, so a settings row shows a reset button when this is true;
+ * `kukka_app_set_config(app, key, "")` removes the entry.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `key` is a valid string.
+ */
+bool kukka_app_config_is_set(KukkaApp *app, const char *key);
+
+/**
  * Sets one option in the config file (comments kept) and applies it; `value` is a TOML
  * literal, empty to reset to the default. On failure returns false and, if `error` is not
  * NULL, stores an owned message there (`kukka_string_free`).
@@ -1201,6 +1549,143 @@ bool kukka_app_chrome_is_dark(KukkaApp *app, bool system_dark);
 KukkaShortcut kukka_parse_shortcut(const char *text);
 
 /**
+ * Calls `callback` for each known editor that is installed (found in `PATH` or at its
+ * usual place), in the order of the menu.
+ *
+ * # Safety
+ * `callback` is valid.
+ */
+void kukka_installed_editors(KukkaEditorCallback callback, void *userdata);
+
+/**
+ * Why `command` cannot be the `links.editor` value, for example "Cannot find the program
+ * “x”" (owned, `kukka_string_free`); NULL when it can run (or it is empty: the system's
+ * handler).
+ *
+ * # Safety
+ * `command` is NULL or a valid string.
+ */
+char *kukka_editor_problem(const char *command);
+
+/**
+ * Calls `callback` once with the `links.editor` value for `program`, a path that the user
+ * chose: the command of the known editor with a program of that name (with its
+ * `in_terminal`), else the quoted program alone (`name` NULL). Nothing for NULL.
+ *
+ * # Safety
+ * `program` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_editor_for_program(const char *program, KukkaEditorCallback callback, void *userdata);
+
+/**
+ * A fixed text of a list: its title ("Triggers"), `description` for the top of its page,
+ * the label of the button that adds an entry, what an entry is called in a sentence
+ * ("trigger"), and what the list says when it is empty. `which`: 0 title, 1 description, 2
+ * add label, 3 noun, 4 empty text. Owned (`kukka_string_free`); NULL for an unknown `kind` or
+ * `which`.
+ */
+char *kukka_entry_text(uint32_t kind, uint32_t which);
+
+/**
+ * Calls `callback` for each field of an entry of `kind`, in the order to show them.
+ *
+ * # Safety
+ * `callback` is valid.
+ */
+void kukka_entry_fields(uint32_t kind, KukkaEntryFieldCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each entry of the list in the config, in file order.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_entries(KukkaApp *app, uint32_t kind, KukkaEntryCallback callback, void *userdata);
+
+/**
+ * Calls `callback` once with the title and the subtitle that a list shows for a draft of an
+ * entry that has `count` `values`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `values` points to `count` NULL or valid
+ * strings; `callback` is valid.
+ */
+void kukka_app_entry_summary(KukkaApp *app,
+                             uint32_t kind,
+                             const char *const *values,
+                             size_t count,
+                             KukkaTextPairCallback callback,
+                             void *userdata);
+
+/**
+ * Calls `callback` for each problem of a draft of an entry (key of the field, message): what
+ * the write would refuse. Returns true when there is none.
+ *
+ * # Safety
+ * As `kukka_app_entry_summary`; `callback` can be NULL.
+ */
+bool kukka_app_check_entry(KukkaApp *app,
+                           uint32_t kind,
+                           const char *const *values,
+                           size_t count,
+                           KukkaFieldProblemCallback callback,
+                           void *userdata);
+
+/**
+ * What is wrong with regular expression `text` ("Invalid regex: unclosed group", "The regex
+ * is empty"), owned (`kukka_string_free`); NULL when it is fine.
+ *
+ * # Safety
+ * `text` is NULL or a valid string.
+ */
+char *kukka_check_regex(const char *text);
+
+/**
+ * Adds an entry at the end of the list and applies the config. On failure returns false and,
+ * if `error` is not NULL, stores an owned message there (`kukka_string_free`): the key of
+ * the field and why, such as "triggers.0.regex: Invalid regex: unclosed group".
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `values` points to `count` NULL or valid
+ * strings; `error` is NULL or writable.
+ */
+bool kukka_app_add_entry(KukkaApp *app,
+                         uint32_t kind,
+                         const char *const *values,
+                         size_t count,
+                         char **error);
+
+/**
+ * Replaces entry `index`, like `kukka_app_add_entry`.
+ *
+ * # Safety
+ * As `kukka_app_add_entry`.
+ */
+bool kukka_app_set_entry(KukkaApp *app,
+                         uint32_t kind,
+                         size_t index,
+                         const char *const *values,
+                         size_t count,
+                         char **error);
+
+/**
+ * Removes entry `index`, like `kukka_app_add_entry`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_delete_entry(KukkaApp *app, uint32_t kind, size_t index, char **error);
+
+/**
+ * Moves entry `from` to the index `to`; the entries between move by one. Like
+ * `kukka_app_add_entry`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_move_entry(KukkaApp *app, uint32_t kind, size_t from, size_t to, char **error);
+
+/**
  * Drains everything that happened (layout, session events, clipboard, config reloads) and
  * calls `callback` for each. Call it on every notify with `pane` == 0 and after redrawing
  * a pane (session events ride on pane notifications).
@@ -1210,6 +1695,15 @@ KukkaShortcut kukka_parse_shortcut(const char *text);
  * free the app.
  */
 void kukka_app_poll_events(KukkaApp *app, KukkaEventCallback callback, void *userdata);
+
+/**
+ * At quit: calls `callback` with a `WITHDRAW_NOTIFICATION` event for each desktop
+ * notification that is still on the desktop. Remove them before the app ends.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_take_notifications(KukkaApp *app, KukkaEventCallback callback, void *userdata);
 
 /**
  * Pointer motion over a pane: with the link modifier (Cmd) held, underlines the link at
@@ -1314,6 +1808,42 @@ void kukka_app_set_window_frame(KukkaApp *app,
 KukkaWindowFrame kukka_app_window_frame(KukkaApp *app, uint64_t window);
 
 /**
+ * The frame of the hotkey window `window` (0: before it exists) on a screen: `[hotkey]`
+ * `position`, `height` and `width` (their defaults follow the position) by the core's rule
+ * (`kukka_core::hotkey_frame`). Rows and columns are the cells of the window's font (the
+ * font of `hotkey.profile` at the window's zoom) at `scale` device pixels per point, with
+ * the padding. `work` is the visible part of the screen (without the menu bar and the
+ * Dock) and `screen` the whole screen, in points with the origin at the top left (y grows
+ * down): flip AppKit rectangles before and after the call. The result is in the same
+ * coordinates; `valid` is always true.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaWindowFrame kukka_app_hotkey_frame(KukkaApp *app,
+                                        uint64_t window,
+                                        KukkaWindowFrame work,
+                                        KukkaWindowFrame screen,
+                                        float scale);
+
+/**
+ * Remembers how a window is shown (`KUKKA_WINDOW_*`) for session restore. Full screen and
+ * maximized are states: the frame (`kukka_app_set_window_frame`) keeps the normal size.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_state(KukkaApp *app, uint64_t window, uint32_t state);
+
+/**
+ * How a restored window was shown (`KUKKA_WINDOW_*`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint32_t kukka_app_window_state(KukkaApp *app, uint64_t window);
+
+/**
  * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
  * when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
  * for each); 0 means open a fresh window.
@@ -1339,6 +1869,24 @@ void kukka_app_finish_startup(KukkaApp *app);
  * `app` is a live `KukkaApp` (main thread).
  */
 void kukka_app_save_on_quit(KukkaApp *app);
+
+/**
+ * Marks the hotkey window: it is not saved with the session (the hotkey opens a new one).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_hotkey_window(KukkaApp *app, uint64_t window);
+
+/**
+ * Opens the hotkey window, marked as with `kukka_app_set_hotkey_window`: its session uses
+ * `hotkey.profile`, and so do its later tabs. Returns its id, or 0 when the shell could not
+ * start. `WINDOW_OPENED` and `LAYOUT_CHANGED` events follow.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_open_hotkey_window(KukkaApp *app);
 
 /**
  * Starts `pattern` in every pane (empty ends every search) and reports each pane's
@@ -1375,8 +1923,41 @@ void kukka_app_search_results(KukkaApp *app, KukkaPaneMatchesCallback callback, 
 bool kukka_app_reveal_match(KukkaApp *app, uint64_t pane, size_t index);
 
 /**
- * Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
- * best first; empty lists everything). Cheap: call it on every keystroke.
+ * The text to type for `count` files dropped on `pane` (`Workspace::dropped_paths`), owned
+ * (free with `kukka_string_free`), without a trailing space. `*confirm` tells to show the
+ * text and ask, then `kukka_app_paste_unchecked`; otherwise `kukka_app_paste`. Paths that
+ * are NULL or not UTF-8 are skipped; NULL when none is left.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `paths` points to `count` strings (each NULL or
+ * NUL-terminated); `confirm` is a valid pointer.
+ */
+char *kukka_app_dropped_paths(KukkaApp *app,
+                              uint64_t pane,
+                              const char *const *paths,
+                              size_t count,
+                              bool *confirm);
+
+/**
+ * `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
+ * visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
+ * `text` is NULL or not UTF-8.
+ *
+ * # Safety
+ * `text` is NULL or a valid NUL-terminated string.
+ */
+char *kukka_text_preview(const char *text);
+
+/**
+ * What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
+ * `kukka_string_free`).
+ */
+char *kukka_dropped_paths_warning(void);
+
+/**
+ * Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
+ * empty lists everything). Disabled actions come after every enabled item. Cheap: call it
+ * on every keystroke.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
@@ -1387,7 +1968,8 @@ void kukka_app_palette_items(KukkaApp *app,
                              void *userdata);
 
 /**
- * Runs a palette item on the focused pane. False (logged) for an unknown id.
+ * Runs a palette item on the focused pane. False (logged) for an unknown id, and false
+ * for a disabled action, which does nothing.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
@@ -1541,11 +2123,230 @@ void kukka_surface_debug_record_presents(KukkaSurface *surface, bool on);
 char *kukka_surface_debug_presents_take(KukkaSurface *surface);
 
 /**
+ * The title of item `index` (from 0) of the list option `key`: "Path to command", then
+ * "Argument 1", "Argument 2" for a command (`terminal.command`, `profiles.<name>.command`),
+ * "Family 1" for `font.fallback`, "Item 1" for an unknown key (owned,
+ * `kukka_string_free`).
+ *
+ * # Safety
+ * `key` is NULL or a valid string.
+ */
+char *kukka_list_item_title(const char *key, size_t index);
+
+/**
+ * The label of the button that adds an item to the `count` items of the list option `key`:
+ * "Add Path to Command" for an empty command, "Add Argument" (owned, `kukka_string_free`).
+ *
+ * # Safety
+ * `key` is NULL or a valid string.
+ */
+char *kukka_list_add_label(const char *key, size_t count);
+
+/**
+ * Calls `callback` with each item of `literal`, a list of strings as a TOML literal, as
+ * `KukkaConfigOption` gives values (`["/bin/zsh", "-l"]`); the item is valid during the
+ * call. Nothing for another value.
+ *
+ * # Safety
+ * `literal` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_list_items(const char *literal, KukkaListItemCallback callback, void *userdata);
+
+/**
+ * The value to write for the `count` items of a list option whose default is the TOML
+ * literal `default_value` (`config::schema::list_value`): the items trimmed, without empty
+ * ones. A TOML literal (`["/bin/zsh", "-l"]`, or `[]` when the default has items and no
+ * item is left), or an empty string for no items: the key goes. Pass it to
+ * `kukka_app_set_config`; owned, `kukka_string_free`. NULL items are skipped.
+ *
+ * # Safety
+ * `items` points to `count` strings (each NULL or NUL-terminated); `default_value` is NULL
+ * or a valid string.
+ */
+char *kukka_list_value(const char *const *items, size_t count, const char *default_value);
+
+/**
+ * Calls `callback` with the name and the value of each variable of `literal`, a table of
+ * strings as a TOML literal, as `KukkaConfigOption` gives values of the `ENVIRONMENT` kind
+ * (`{ EDITOR = "vim" }`); both valid during the call. Nothing for another value.
+ *
+ * # Safety
+ * `literal` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_table_items(const char *literal, KukkaTextPairCallback callback, void *userdata);
+
+/**
+ * The TOML literal of a table of strings with `count` `names` and `values`, for
+ * `kukka_app_set_config`: `{ EDITOR = "vim" }` (owned, `kukka_string_free`). Empty for no
+ * variable, which removes the key.
+ *
+ * # Safety
+ * `names` and `values` point to `count` valid strings.
+ */
+char *kukka_table_literal(const char *const *names, const char *const *values, size_t count);
+
+/**
  * Sends everything the core, the renderer and this library log to `sink` from now on:
  * errors, warnings and info, and debug entries too with `debug`. Call once, before
  * `kukka_app_new`; later calls change nothing. Without it the entries go nowhere.
  */
 void kukka_log_install(KukkaLogSink sink, bool debug);
+
+/**
+ * Calls `callback` for each config problem, in the order of the banner, for the problem
+ * list of the Settings window (`Workspace::config_problems`). While the file has a syntax
+ * error there is only that problem. Call it again after `CONFIG_RELOADED` and
+ * `CONFIG_FAILED`: the list updates live.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_config_problems(KukkaApp *app, KukkaConfigProblemCallback callback, void *userdata);
+
+/**
+ * Calls `callback` once with the config problem banner of every terminal window (the
+ * hotkey window too); not at all when the config has no problems: hide the banner then.
+ * Call it after `CONFIG_RELOADED` and `CONFIG_FAILED`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_config_banner(KukkaApp *app, KukkaConfigBannerCallback callback, void *userdata);
+
+/**
+ * Applies the fix of the config problem whose `KukkaConfigProblem::text` is `problem`: it
+ * removes the entry from the config file and applies the file (`CONFIG_RELOADED` follows,
+ * for the banner of every window and the problem list). Ask first when the problem has a
+ * `confirm_heading`. On failure returns false and, if `error` is not NULL, stores an owned
+ * message there (`kukka_string_free`): the problem is gone, or the file changed since the
+ * problem was shown (kukka then reads the file again and writes nothing).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `problem` is a valid string; `error` is NULL or
+ * writable.
+ */
+bool kukka_app_fix_config_problem(KukkaApp *app, const char *problem, char **error);
+
+/**
+ * What a profile is and where kukka uses one, for the top of a profiles page (owned,
+ * `kukka_string_free`).
+ */
+char *kukka_profiles_description(void);
+
+/**
+ * Calls `callback` for each profile of the config, sorted by name.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_profiles(KukkaApp *app, KukkaProfileCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each field of profile `name` as a config option (key
+ * `profiles.<name>.<field>`, `section` the group to show it in, `default_value` what applies
+ * when the profile does not set the field). Nothing for a profile that does not exist.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `callback` is valid.
+ */
+void kukka_app_profile_options(KukkaApp *app,
+                               const char *name,
+                               KukkaConfigOptionCallback callback,
+                               void *userdata);
+
+/**
+ * Why a new profile, or profile `renaming` (NULL: none) after a rename, cannot be called
+ * `name` (owned, `kukka_string_free`); NULL when it can.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string, `renaming` NULL or a
+ * valid string.
+ */
+char *kukka_app_check_profile_name(KukkaApp *app, const char *name, const char *renaming);
+
+/**
+ * Adds an empty profile and applies the config. On failure returns false and, if `error` is
+ * not NULL, stores an owned message there (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `error` is NULL or
+ * writable.
+ */
+bool kukka_app_create_profile(KukkaApp *app, const char *name, char **error);
+
+/**
+ * Adds a copy of profile `source` called `name`, like `kukka_app_create_profile`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `source` is a valid string.
+ */
+bool kukka_app_duplicate_profile(KukkaApp *app, const char *source, const char *name, char **error);
+
+/**
+ * Renames profile `old` to `new`, also where the config names it, like
+ * `kukka_app_create_profile`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `old` and `new` are valid strings.
+ */
+bool kukka_app_rename_profile(KukkaApp *app, const char *old, const char *new_, char **error);
+
+/**
+ * Deletes profile `name` and the references to it, like `kukka_app_create_profile`. Ask
+ * first with `kukka_app_profile_delete_text`.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`.
+ */
+bool kukka_app_delete_profile(KukkaApp *app, const char *name, char **error);
+
+/**
+ * What a delete of profile `name` changes, for the question before it (owned,
+ * `kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string.
+ */
+char *kukka_app_profile_delete_text(KukkaApp *app, const char *name);
+
+/**
+ * Opens a new tab after `pane` (`action` "new_tab") or a new window ("new_window") whose
+ * session uses profile `name`: the items of "New Tab with Profile" and "New Window with
+ * Profile". `pane` 0 opens a window. False for a profile that the config does not have, an
+ * unknown action, or a failure (logged).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `action` and `name` are valid strings.
+ */
+bool kukka_app_open_with_profile(KukkaApp *app,
+                                 const char *action,
+                                 uint64_t pane,
+                                 const char *name);
+
+/**
+ * Calls `callback` for each `when` rule of profile `name`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is a valid string; `callback` is valid.
+ */
+void kukka_app_profile_rules(KukkaApp *app,
+                             const char *name,
+                             KukkaProfileRuleCallback callback,
+                             void *userdata);
+
+/**
+ * Replaces the `when` rules of profile `name` with `count` rules at `rules` (0: none), like
+ * `kukka_app_create_profile`. A rule must set a field, and its patterns must be valid.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`; `rules` points to `count` rules whose fields are NULL or
+ * valid strings.
+ */
+bool kukka_app_set_profile_rules(KukkaApp *app,
+                                 const char *name,
+                                 const KukkaProfileRule *rules,
+                                 size_t count,
+                                 char **error);
 
 /**
  * Searches `pane` for `pattern` and highlights every match (drawn by the renderer); an
@@ -1573,6 +2374,76 @@ bool kukka_app_search(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread).
  */
 KukkaSearchStatus kukka_app_search_status(KukkaApp *app, uint64_t pane);
+
+/**
+ * The find bar shows over the top right corner of `pane` (ADR 0003): it hides what is right
+ * of `left` and above `bottom`, in device pixels from the top left corner of the pane's
+ * surface. Find next and previous then scroll the selected match clear of it where the
+ * scrollback permits. `present` false (the bar closed) clears the cover.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_search_cover(KukkaApp *app,
+                                uint64_t pane,
+                                uint32_t left,
+                                uint32_t bottom,
+                                bool present);
+
+/**
+ * The selected match of `pane` shows under the find bar: the frontend makes the bar
+ * translucent. Check it after a search update, a new query, a new cover and a scroll.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_search_match_covered(KukkaApp *app, uint64_t pane);
+
+/**
+ * Calls `callback` for each action that can have a shortcut, in the order of the menus.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_shortcuts(KukkaApp *app, KukkaShortcutInfoCallback callback, void *userdata);
+
+/**
+ * The action that has `chord` now, as `KukkaShortcutInfo::action` writes it (owned,
+ * `kukka_string_free`); NULL when no action has it, or `chord` is no shortcut. A shortcut
+ * editor shows it as a conflict: adding `chord` to another action takes it from this one.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+ */
+char *kukka_app_shortcut_owner(KukkaApp *app, const char *chord);
+
+/**
+ * Gives `action` one more shortcut and applies the config. Another action that has `chord`
+ * loses only that chord. The new shortcut is the one that menus show. On failure returns
+ * false and, if `error` is not NULL, stores an owned message there (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `action` and `chord` are valid strings; `error`
+ * is NULL or writable.
+ */
+bool kukka_app_add_shortcut(KukkaApp *app, const char *action, const char *chord, char **error);
+
+/**
+ * Takes `chord` away from `action` and keeps its other shortcuts, like
+ * `kukka_app_add_shortcut`. True, with no change, when the action has no such shortcut.
+ *
+ * # Safety
+ * As `kukka_app_add_shortcut`.
+ */
+bool kukka_app_remove_shortcut(KukkaApp *app, const char *action, const char *chord, char **error);
+
+/**
+ * Gives `action` its default shortcuts again, like `kukka_app_add_shortcut`.
+ *
+ * # Safety
+ * As `kukka_app_add_shortcut`, without `chord`.
+ */
+bool kukka_app_revert_shortcut(KukkaApp *app, const char *action, char **error);
 
 /**
  * The window's tabs and split trees, or NULL for an unknown window. Free with

@@ -17,13 +17,28 @@ pub(super) struct ImageEntry {
 impl WgpuBackend {
     /// A texture holding `rgba` (sRGB, straight alpha, rows of `row_pixels`), cropped to
     /// `size`, with mipmaps if asked for.
-    pub(super) fn create_image(&mut self, label: &str, size: [u32; 2], row_pixels: u32, rgba: &[u8], mipmapped: bool) -> wgpu::Texture {
-        let levels = if mipmapped { u32::BITS - size[0].max(size[1]).max(1).leading_zeros() } else { 1 };
+    pub(super) fn create_image(
+        &mut self,
+        label: &str,
+        size: [u32; 2],
+        row_pixels: u32,
+        rgba: &[u8],
+        mipmapped: bool,
+    ) -> wgpu::Texture {
+        let levels = if mipmapped {
+            u32::BITS - size[0].max(size[1]).max(1).leading_zeros()
+        } else {
+            1
+        };
         let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         if levels > 1 {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
-        let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: extent,
@@ -40,13 +55,23 @@ impl WgpuBackend {
         self.queue.write_texture(
             texture.as_image_copy(),
             premultiplied.as_deref().unwrap_or(rgba),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row_pixels * 4), rows_per_image: None },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_pixels * 4),
+                rows_per_image: None,
+            },
             extent,
         );
         if levels > 1 {
             // Submitted right away: another renderer may draw the shared image first.
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka mipmaps") });
-            self.gpu.mipmapper().generate(&self.device, &mut encoder, &texture);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("kukka mipmaps"),
+                });
+            self.gpu
+                .mipmapper()
+                .generate(&self.device, &mut encoder, &texture);
             let _queue = self.gpu.lock_queue();
             self.queue.submit([encoder.finish()]);
         }
@@ -63,23 +88,51 @@ impl WgpuBackend {
         let uploaded = match shared {
             Some(shared) => shared,
             None => {
-                let size = [image.width.min(self.max_texture_size), image.height.min(self.max_texture_size)];
+                let size = [
+                    image.width.min(self.max_texture_size),
+                    image.height.min(self.max_texture_size),
+                ];
                 let len = (image.width * image.height * 4) as usize;
                 if size.contains(&0) || image.rgba.len() < len {
                     log::warn!("ignoring malformed image {}", image.id);
                     return;
                 }
-                let texture = self.create_image("kukka image", size, image.width, &image.rgba[..len], mipmapped);
-                let shared = Arc::new(GpuImage { texture, size, source });
+                let texture = self.create_image(
+                    "kukka image",
+                    size,
+                    image.width,
+                    &image.rgba[..len],
+                    mipmapped,
+                );
+                let shared = Arc::new(GpuImage {
+                    texture,
+                    size,
+                    source,
+                });
                 self.gpu.share_image(image.id, &shared);
                 shared
             }
         };
         let resources = self.gpu.resources();
-        let bind_group = image_bind_group(&self.device, &resources.image_layout, &uploaded.texture, &resources.sampler);
-        if self.background.as_ref().is_some_and(|&(background, ..)| background == image.id) {
+        let bind_group = image_bind_group(
+            &self.device,
+            &resources.image_layout,
+            &uploaded.texture,
+            &resources.sampler,
+        );
+        if self
+            .background
+            .as_ref()
+            .is_some_and(|&(background, ..)| background == image.id)
+        {
             self.background = None;
         }
-        self.images.insert(image.id, ImageEntry { image: uploaded, bind_group });
+        self.images.insert(
+            image.id,
+            ImageEntry {
+                image: uploaded,
+                bind_group,
+            },
+        );
     }
 }

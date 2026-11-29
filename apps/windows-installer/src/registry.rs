@@ -104,7 +104,10 @@ pub fn uninstall_entry(install: &Install) -> Tree {
                 ("InstallLocation", s(dir)),
                 ("InstallDate", s(install.date)),
                 ("UninstallString", s(format!(r#""{setup}" --uninstall"#))),
-                ("QuietUninstallString", s(format!(r#""{setup}" --uninstall --quiet"#))),
+                (
+                    "QuietUninstallString",
+                    s(format!(r#""{setup}" --uninstall --quiet"#)),
+                ),
                 ("URLInfoAbout", s(URL)),
                 ("EstimatedSize", Data::Dword(install.size_kib)),
                 ("NoModify", Data::Dword(1)),
@@ -121,7 +124,11 @@ mod tests {
 
     fn value<'a>(tree: &'a Tree, path: &str, name: &str) -> &'a Data {
         let key = tree.keys.iter().find(|k| k.path == path).expect("key");
-        &key.values.iter().find(|(n, _)| *n == name).expect("value").1
+        &key.values
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("value")
+            .1
     }
 
     #[test]
@@ -138,9 +145,15 @@ mod tests {
     #[test]
     fn aumid_matches_what_the_app_registers() {
         let tree = aumid(r"C:\Users\u\AppData\Local\kukka\kukka.png");
-        assert_eq!(tree.root, format!(r"Software\Classes\AppUserModelId\{AUMID}"));
+        assert_eq!(
+            tree.root,
+            format!(r"Software\Classes\AppUserModelId\{AUMID}")
+        );
         assert_eq!(value(&tree, "", "DisplayName"), &s("kukka"));
-        assert_eq!(value(&tree, "", "IconUri"), &s(r"C:\Users\u\AppData\Local\kukka\kukka.png"));
+        assert_eq!(
+            value(&tree, "", "IconUri"),
+            &s(r"C:\Users\u\AppData\Local\kukka\kukka.png")
+        );
     }
 
     #[test]
@@ -160,7 +173,10 @@ mod tests {
             value(&tree, "", "QuietUninstallString"),
             &s(r#""C:\Program Files Here\kukka\kukka-setup.exe" --uninstall --quiet"#)
         );
-        assert_eq!(value(&tree, "", "DisplayIcon"), &s(r"C:\Program Files Here\kukka\kukka.exe,0"));
+        assert_eq!(
+            value(&tree, "", "DisplayIcon"),
+            &s(r"C:\Program Files Here\kukka\kukka.exe,0")
+        );
         assert_eq!(value(&tree, "", "Publisher"), &s("Matti Paksula"));
         assert_eq!(value(&tree, "", "EstimatedSize"), &Data::Dword(41_000));
         assert_eq!(value(&tree, "", "NoRepair"), &Data::Dword(1));

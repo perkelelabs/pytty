@@ -3,13 +3,26 @@
 #   weston (default; GNOME-like: no layer-shell)
 #   sway   (wlroots: layer-shell; `grim` captures the whole output)
 #   x11    (Xvfb + openbox, GDK_BACKEND=x11; `xwd -root` captures the screen)
+#   mutter (headless Mutter alone: GNOME's window placement, size limits and automatic
+#           maximize; no shell, so no top bar. Fast; for checks that the app makes itself)
+#   gnome  (headless GNOME Shell 50: Mutter with the top bar and its work area,
+#           XDG_CURRENT_DESKTOP=GNOME; docker/quick-frame.sh reads window frames, moves the
+#           pointer and captures the screen. Default two monitors. KUKKA_GNOME_EXTENSION=on
+#           or off: kukka's GNOME Shell extension is installed in the container first)
+# mutter and gnome run in the image kukka-linux-gnome:dev (scripts/linux.sh), not in the
+# main image: Mutter brings GNOME's schemas.
+# mutter and gnome take KUKKA_MONITORS (one virtual monitor per size), KUKKA_LAYOUT=physical
+# (Mutter without fractional scaling) and KUKKA_SCALE (the
+# scale of the first monitor, with gdctl on the bus in $XDG_RUNTIME_DIR/mutter-bus; gdctl
+# keeps only the monitors it names, so use KUKKA_SCALE with one monitor).
 # Needs $app (the kukka binary) for the X11 hotkey binding. Kills the server on exit.
 
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
-# Software Vulkan (lavapipe) only; accessibility off unless GTK_A11Y=atspi is passed in.
+# Software Vulkan (lavapipe) only, unless KUKKA_GPU=1 passed the GPU of the host;
+# accessibility off unless GTK_A11Y=atspi is passed in.
 lvp="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)"
-[[ -n "$lvp" ]] && export VK_DRIVER_FILES="$lvp"
+[[ -n "$lvp" && -z "${KUKKA_GPU:-}" ]] && export VK_DRIVER_FILES="$lvp"
 export GTK_A11Y="${GTK_A11Y:-none}"
 log="$XDG_RUNTIME_DIR/compositor.log"
 
@@ -34,6 +47,50 @@ case "${COMPOSITOR:-weston}" in
         export DISPLAY=:99 GDK_BACKEND=x11 GTK_IM_MODULE=ibus
         Xvfb "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp > "$log" 2>&1 &
         ;;
+    mutter)
+        # Headless, one virtual monitor per size in KUKKA_MONITORS. Mutter has its own bus;
+        # its address is in $XDG_RUNTIME_DIR/mutter-bus for gdctl (monitor scale, layout).
+        export WAYLAND_DISPLAY=kukka-mutter
+        bus="$(dbus-daemon --session --fork --print-address)"
+        echo "$bus" > "$XDG_RUNTIME_DIR/mutter-bus"
+        monitors=()
+        for size in ${KUKKA_MONITORS:-1600x1000}; do monitors+=(--virtual-monitor "$size"); done
+        DBUS_SESSION_BUS_ADDRESS="$bus" mutter --headless --wayland --no-x11 \
+            --wayland-display="$WAYLAND_DISPLAY" "${monitors[@]}" > "$log" 2>&1 &
+        ;;
+    gnome)
+        # The shell's session bus is the app's too (screenshot.sh), as on a GNOME desktop;
+        # docker/quick-frame.sh finds it in KUKKA_SHELL_BUS and gdctl in mutter-bus. A
+        # private bus stands in for the system bus.
+        export WAYLAND_DISPLAY=wayland-gnome XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
+        bus="unix:path=$XDG_RUNTIME_DIR/shell_bus"
+        export KUKKA_SHELL_BUS="$bus"
+        echo "$bus" > "$XDG_RUNTIME_DIR/mutter-bus"
+        system_bus="unix:path=$XDG_RUNTIME_DIR/system_bus"
+        dbus-daemon --session --address="$bus" --fork >/dev/null
+        dbus-daemon --session --address="$system_bus" --fork >/dev/null
+        # KUKKA_GNOME_EXTENSION=on (or off): kukka's GNOME Shell extension is installed in
+        # this container before the shell starts, turned on (or off), as after a login.
+        # KUKKA_GNOME_EXTENSION_FROM: another directory of its files, relative to the
+        # repository (an older version, for a check of an update).
+        if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
+            extension="$HOME/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev"
+            mkdir -p "$extension"
+            from="$(dirname "${BASH_SOURCE[0]}")/../${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
+            cp "$from"/{metadata.json,extension.js,frame.js} \
+                "$extension/"
+            list="@as []"
+            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
+            DBUS_SESSION_BUS_ADDRESS="$bus" gsettings set org.gnome.shell enabled-extensions "$list"
+        fi
+        monitors=()
+        for size in ${KUKKA_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monitor "$size"); done
+        # GNOME Shell turns animations off with software rendering; they run as on a desktop.
+        DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus" \
+            gnome-shell --headless --wayland --no-x11 --wayland-display="$WAYLAND_DISPLAY" \
+            --force-animations "${monitors[@]}" \
+            --automation-script="$(dirname "${BASH_SOURCE[0]}")/gnome-shell-test.js" > "$log" 2>&1 &
+        ;;
     *) echo "unknown COMPOSITOR=$COMPOSITOR" >&2; exit 2 ;;
 esac
 compositor_pid=$!
@@ -51,9 +108,27 @@ for _ in $(seq 250); do
 done
 [[ -S "$socket" ]] || { cat "$log"; exit 1; }
 
+if [[ "${COMPOSITOR:-}" == gnome ]]; then
+    # Ready when Eval answers (unsafe mode from gnome-shell-test.js); leave the overview
+    # that the shell shows at start.
+    for _ in $(seq 300); do
+        DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
+            --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'Main.overview.hide()' \
+            2>/dev/null | grep -q true && break
+        sleep 0.1
+    done
+fi
+
+# KUKKA_SCALE on Mutter and GNOME Shell: the scale of the first monitor. KUKKA_LAYOUT=physical:
+# the layout of Mutter without fractional scaling (the stage in physical pixels).
+if [[ ("${COMPOSITOR:-}" == mutter || "${COMPOSITOR:-}" == gnome) && -n "${KUKKA_SCALE:-}" ]]; then
+    DBUS_SESSION_BUS_ADDRESS="$bus" gdctl set ${KUKKA_LAYOUT:+--layout-mode "$KUKKA_LAYOUT"} \
+        --logical-monitor --primary --monitor Meta-0 --scale "$KUKKA_SCALE" >> "$log" 2>&1
+fi
+
 if [[ "${COMPOSITOR:-}" == x11 ]]; then
     # The window manager, with the hotkey fallback users set up on X11: a key binding that
-    # runs `kukka --toggle-quick-terminal` (Ctrl+grave, kukka's default hotkey).
+    # runs `kukka --toggle-quick-terminal` (Ctrl+grave, the key that a user records in kukka).
     cat > "$XDG_RUNTIME_DIR/openbox.xml" <<XML
 <?xml version="1.0"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">

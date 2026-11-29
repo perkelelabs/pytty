@@ -1,0 +1,19 @@
+# The quick terminal (hotkey window) with terminal.timestamps = true: run with
+# COMPOSITOR=x11, as quick-x11. Its pane has the timestamp column and a grid 10 columns
+# narrower, and a line as wide as that grid stays whole; when the option goes off, it gets
+# the columns back. Checks print "timestamps-quick-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n[terminal]\ntimestamps = true\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick shown shown
+type-all PS1='$ '; clear; c=$(stty size | cut -d' ' -f2); printf '%*s' $((c-5)) '' | tr ' ' =; echo "$((6*7))END"\n
+check-text-all full-line 42END
+timestamps-quick quick on
+timestamps main on
+exec sleep 0.3; /src/docker/quick-frame.sh --shot /src/build/linux/timestamps-quick-on.png
+exec sed -i 's/^timestamps = true/timestamps = false/' ~/.config/kukka/config.toml
+do reload_config
+timestamps-quick option-off off
+timestamps main-off off
+exec sleep 0.3; /src/docker/quick-frame.sh --shot /src/build/linux/timestamps-quick-off.png

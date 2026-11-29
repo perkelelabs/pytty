@@ -10,11 +10,11 @@ tools_rev=41c20aa10819cdb2a4f3ca171758a96d1955c018
 ghostty=$(sed -n 's/^const GHOSTTY_COMMIT: &str = "\(.*\)";/\1/p' third_party/libghostty-vt-sys/build.rs)
 work=$(mktemp -d)
 
-curl -fsSL "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$tools_rev/cargo/flatpak-cargo-generator.py" \
+curl -fsSL -A "$KUKKA_UA" "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$tools_rev/cargo/flatpak-cargo-generator.py" \
     -o "$work/flatpak-cargo-generator.py"
 python3 -I "$work/flatpak-cargo-generator.py" Cargo.lock -o "$out/cargo-sources.json"
 
-curl -fsSL "https://raw.githubusercontent.com/ghostty-org/ghostty/$ghostty/flatpak/zig-packages.json" -o "$work/zig.json"
+curl -fsSL -A "$KUKKA_UA" "https://raw.githubusercontent.com/ghostty-org/ghostty/$ghostty/flatpak/zig-packages.json" -o "$work/zig.json"
 python3 -I - "$work/zig.json" "$out/zig-packages.json" <<'PY'
 import json, sys
 sources = json.load(open(sys.argv[1]))

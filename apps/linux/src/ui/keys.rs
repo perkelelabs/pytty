@@ -1,6 +1,7 @@
-//! Keyboard glue: GDK key events -> `kukka_core::KeyEvent`, and core shortcuts -> GTK
-//! accelerator strings for display (menus, shortcuts dialog). Matching shortcuts is the core's
-//! job (`Workspace::key` / `lookup_key`); GTK never gets accelerators of its own.
+//! Keyboard glue: GDK key events -> `kukka_core::KeyEvent`, core shortcuts -> GTK
+//! accelerator strings for display (menus), and key presses -> core shortcuts for the
+//! shortcut editor. Matching shortcuts is the core's job
+//! (`Workspace::key` / `lookup_key`); GTK never gets accelerators of its own.
 
 use gtk::gdk;
 use gtk::prelude::*;
@@ -42,7 +43,10 @@ pub fn key_event(event: &gdk::KeyEvent, action: KeyAction) -> KeyEvent {
 
 /// What the key types in the current layout before Ctrl/Alt, if it types anything.
 pub fn typed_text(keyval: gdk::Key) -> Option<String> {
-    keyval.to_unicode().filter(|c| !c.is_control()).map(String::from)
+    keyval
+        .to_unicode()
+        .filter(|c| !c.is_control())
+        .map(String::from)
 }
 
 /// GTK accelerator syntax for a core shortcut, e.g. `<Control><Shift>t`.
@@ -58,16 +62,25 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
             out.push_str(name);
         }
     }
-    let key = match chord.key {
+    out.push_str(&keyval(chord)?.name()?);
+    Some(out)
+}
+
+/// The GDK keyval of a core shortcut's key.
+pub fn keyval(chord: &KeyChord) -> Option<gdk::Key> {
+    match chord.key {
         Key::Char(c) => {
             // SAFETY: any u32 is a valid keyval; gdk_unicode_to_keyval returns one for every char.
-            let keyval: gdk::Key = unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) };
-            keyval.name()?.to_string()
+            Some(unsafe { gtk::glib::translate::from_glib(gdk::unicode_to_keyval(c as u32)) })
         }
-        Key::Code(code) => keyval_name(code.w3c())?.to_owned(),
-    };
-    out.push_str(&key);
-    Some(out)
+        Key::Code(code) => gdk::Key::from_name(keyval_name(code.w3c())?),
+    }
+}
+
+/// The shortcut that a key press makes, for recording a new shortcut (`None` for a
+/// modifier key alone, see `KeyChord::from_key_event`).
+pub fn chord(event: &gdk::KeyEvent) -> Option<KeyChord> {
+    KeyChord::from_key_event(&key_event(event, KeyAction::Press))
 }
 
 /// A core shortcut (`ctrl+grave`) in the XDG shortcuts format the GlobalShortcuts portal
@@ -75,12 +88,20 @@ pub fn accel(chord: &KeyChord) -> Option<String> {
 pub fn xdg_trigger(shortcut: &str) -> Option<String> {
     let chord: KeyChord = shortcut.parse().ok()?;
     let mut out = String::new();
-    for (m, name) in [(Mods::CTRL, "CTRL+"), (Mods::ALT, "ALT+"), (Mods::SHIFT, "SHIFT+"), (Mods::SUPER, "LOGO+")] {
+    for (m, name) in [
+        (Mods::CTRL, "CTRL+"),
+        (Mods::ALT, "ALT+"),
+        (Mods::SHIFT, "SHIFT+"),
+        (Mods::SUPER, "LOGO+"),
+    ] {
         if chord.mods.contains(m) {
             out.push_str(name);
         }
     }
-    let plain = KeyChord { mods: Mods::empty(), key: chord.key };
+    let plain = KeyChord {
+        mods: Mods::empty(),
+        key: chord.key,
+    };
     out.push_str(&accel(&plain)?);
     Some(out)
 }

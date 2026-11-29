@@ -7,9 +7,10 @@ use std::path::PathBuf;
 
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_PROPERTY, DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,
-    DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWriteCreateFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFont, IDWriteFont2, IDWriteFontCollection,
+    DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWriteCreateFactory,
+    IDWriteFactory2, IDWriteFactory3, IDWriteFont, IDWriteFont2, IDWriteFontCollection,
     IDWriteFontFallback, IDWriteFontFile, IDWriteLocalFontFileLoader, IDWriteNumberSubstitution,
     IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
 };
@@ -34,24 +35,47 @@ const SYMBOL_FAMILY: &str = "Segoe UI Symbol";
 impl SystemFallback for DirectWriteFallback {
     fn new() -> Self {
         let fonts = (|| -> windows::core::Result<_> {
-            let factory: IDWriteFactory2 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
+            let factory: IDWriteFactory2 =
+                unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
             let fallback = unsafe { factory.GetSystemFontFallback() }?;
             let mut collection = None;
             unsafe { factory.GetSystemFontCollection(&mut collection, false) }?;
-            Ok((fallback, collection.ok_or_else(windows::core::Error::empty)?))
+            Ok((
+                fallback,
+                collection.ok_or_else(windows::core::Error::empty)?,
+            ))
         })();
-        Self { fonts: fonts.inspect_err(|e| log::warn!("DirectWrite fallback unavailable: {e}")).ok(), text: Vec::new() }
+        Self {
+            fonts: fonts
+                .inspect_err(|e| log::warn!("DirectWrite fallback unavailable: {e}"))
+                .ok(),
+            text: Vec::new(),
+        }
     }
 
-    fn find(&mut self, text: &str, style: FontStyle, presentation: Presentation, base: &FallbackBase<'_>) -> Option<FontLocation> {
+    fn find(
+        &mut self,
+        text: &str,
+        style: FontStyle,
+        presentation: Presentation,
+        base: &FallbackBase<'_>,
+    ) -> Option<FontLocation> {
         let (fallback, collection) = self.fonts.as_ref()?;
         let family = base.family;
         let weight = DWRITE_FONT_WEIGHT(if style.bold() { 700 } else { 400 });
-        let slant = if style.italic() { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
+        let slant = if style.italic() {
+            DWRITE_FONT_STYLE_ITALIC
+        } else {
+            DWRITE_FONT_STYLE_NORMAL
+        };
         self.text.clear();
         self.text.extend(text.encode_utf16());
         let locale: [u16; 1] = [0];
-        let source: IDWriteTextAnalysisSource = TextSource { text: &self.text, locale: &locale }.into();
+        let source: IDWriteTextAnalysisSource = TextSource {
+            text: &self.text,
+            locale: &locale,
+        }
+        .into();
         let families: &[&str] = match presentation {
             Presentation::Emoji => &[EMOJI_FAMILY, family],
             Presentation::Text => &[SYMBOL_FAMILY, family],
@@ -105,8 +129,11 @@ pub(crate) fn family_files(name: &str) -> Vec<PathBuf> {
         }
         let family = unsafe { collection.GetFontFamily(index) }?;
         let count = unsafe { family.GetFontCount() };
-        let mut files: Vec<PathBuf> =
-            (0..count).filter_map(|i| unsafe { family.GetFont(i) }.ok()).filter_map(|font| location_of(&font)).map(|l| l.path).collect();
+        let mut files: Vec<PathBuf> = (0..count)
+            .filter_map(|i| unsafe { family.GetFont(i) }.ok())
+            .filter_map(|font| location_of(&font))
+            .map(|l| l.path)
+            .collect();
         files.sort();
         files.dedup();
         Ok(files)
@@ -124,12 +151,23 @@ pub(crate) fn family_for_postscript_name(name: &str) -> Option<String> {
             propertyValue: PCWSTR(name.as_ptr()),
             localeName: w!(""),
         };
-        let fonts = factory.GetSystemFontSet().ok()?.GetMatchingFonts2(&[property]).ok()?;
+        let fonts = factory
+            .GetSystemFontSet()
+            .ok()?
+            .GetMatchingFonts2(&[property])
+            .ok()?;
         if fonts.GetFontCount() == 0 {
             return None;
         }
         let (mut exists, mut names) = (BOOL(0), None);
-        fonts.GetPropertyValues3(0, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, &mut exists, &mut names).ok()?;
+        fonts
+            .GetPropertyValues3(
+                0,
+                DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME,
+                &mut exists,
+                &mut names,
+            )
+            .ok()?;
         let names = names.filter(|_| exists.as_bool())?;
         let mut family = vec![0u16; names.GetStringLength(0).ok()? as usize + 1];
         names.GetString(0, &mut family).ok()?;
@@ -140,7 +178,8 @@ pub(crate) fn family_for_postscript_name(name: &str) -> Option<String> {
 
 fn is_color(font: &IDWriteFont) -> bool {
     // SAFETY: a plain query on a live font.
-    font.cast::<IDWriteFont2>().is_ok_and(|font| unsafe { font.IsColorFont() }.as_bool())
+    font.cast::<IDWriteFont2>()
+        .is_ok_and(|font| unsafe { font.IsColorFont() }.as_bool())
 }
 
 fn location_of(font: &IDWriteFont) -> Option<FontLocation> {
@@ -158,7 +197,10 @@ fn location_of(font: &IDWriteFont) -> Option<FontLocation> {
         let mut path = vec![0u16; len as usize + 1];
         loader.GetFilePathFromKey(key, key_size, &mut path).ok()?;
         path.truncate(len as usize);
-        Some(FontLocation { path: PathBuf::from(OsString::from_wide(&path)), index: face.GetIndex() })
+        Some(FontLocation {
+            path: PathBuf::from(OsString::from_wide(&path)),
+            index: face.GetIndex(),
+        })
     }
 }
 
@@ -171,7 +213,12 @@ struct TextSource<'a> {
 }
 
 impl IDWriteTextAnalysisSource_Impl for TextSource_Impl<'_> {
-    fn GetTextAtPosition(&self, position: u32, text: *mut *mut u16, length: *mut u32) -> windows::core::Result<()> {
+    fn GetTextAtPosition(
+        &self,
+        position: u32,
+        text: *mut *mut u16,
+        length: *mut u32,
+    ) -> windows::core::Result<()> {
         let rest = self.text.get(position as usize..).unwrap_or_default();
         unsafe {
             *text = rest.as_ptr() as *mut u16;
@@ -180,7 +227,12 @@ impl IDWriteTextAnalysisSource_Impl for TextSource_Impl<'_> {
         Ok(())
     }
 
-    fn GetTextBeforePosition(&self, position: u32, text: *mut *mut u16, length: *mut u32) -> windows::core::Result<()> {
+    fn GetTextBeforePosition(
+        &self,
+        position: u32,
+        text: *mut *mut u16,
+        length: *mut u32,
+    ) -> windows::core::Result<()> {
         let before = self.text.get(..position as usize).unwrap_or_default();
         unsafe {
             *text = before.as_ptr() as *mut u16;
@@ -193,7 +245,12 @@ impl IDWriteTextAnalysisSource_Impl for TextSource_Impl<'_> {
         DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
     }
 
-    fn GetLocaleName(&self, position: u32, length: *mut u32, locale: *mut *mut u16) -> windows::core::Result<()> {
+    fn GetLocaleName(
+        &self,
+        position: u32,
+        length: *mut u32,
+        locale: *mut *mut u16,
+    ) -> windows::core::Result<()> {
         unsafe {
             *length = (self.text.len() as u32).saturating_sub(position);
             *locale = self.locale.as_ptr() as *mut u16;
