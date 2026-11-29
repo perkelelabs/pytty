@@ -66,6 +66,9 @@ import KukkaCore
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
+///   screens:start       record the text of every frame each pane presents from now on
+///   screens:<path>      stop recording and write it: per frame "pane <n> frame <ns>" (when it
+///                       was presented), then a "|<text>" line per row (what the pane showed)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
 ///   searches:<path>     every pane with a search (Find or Find in All Panes) and its matches
@@ -536,6 +539,24 @@ enum DebugAutomation {
                 return "pane \(view.pane.raw) view \(w)x\(h) frame \(m?.frame_width ?? 0)x\(m?.frame_height ?? 0)"
             }
             try? (lines.joined(separator: "\n") + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "screens":
+            // `screens:start` records what every pane presents, frame by frame; `screens:<path>`
+            // stops and writes it: "pane <n> frame <ns>" then a "|<text>" line per row.
+            let views = windows.allViews.sorted { $0.pane.raw < $1.pane.raw }
+            if arg == "start" {
+                for surface in views.compactMap(\.surface) { kukka_surface_debug_record_screens(surface, true) }
+                break
+            }
+            var out = ""
+            for view in views {
+                guard let surface = view.surface else { continue }
+                kukka_surface_debug_record_screens(surface, false)
+                guard let raw = kukka_surface_debug_screens_take(surface) else { continue }
+                out += String(cString: raw).replacingOccurrences(of: "\nframe ", with: "\npane \(view.pane.raw) frame ")
+                    .replacingOccurrences(of: "^frame ", with: "pane \(view.pane.raw) frame ", options: .regularExpression)
+                kukka_string_free(raw)
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "windows":
             // Every window AppKit still has, for leak hunting (`leaks --traceTree=<address>`).
             let out = NSApp.windows.map { w in
@@ -782,7 +803,7 @@ enum DebugAutomation {
 
     /// The steps that only read the app's state into a file.
     private static let observations: Set<String> = [
-        "snapshot", "layout", "frames", "windows", "searches", "notifications", "ax", "findbar",
+        "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
         "chooser",
     ]

@@ -1,8 +1,9 @@
 //! Timing probes for benchmarks (docs/performance.md): input latency (the `latency:` debug
 //! automation step, from a key event to the display showing the frame with its echo), when
-//! a surface's first frames were rendered and shown (launch and new-pane timings), and when
-//! each frame reached the display while recording (frame pacing). They cost nothing until
-//! armed, besides a few clock reads for a surface's first frames.
+//! a surface's first frames were rendered and shown (launch and new-pane timings), when
+//! each frame reached the display while recording (frame pacing), and the text of each frame
+//! presented while recording screens (what the user saw, frame by frame). They cost nothing
+//! until armed, besides a few clock reads for a surface's first frames.
 
 use std::ffi::c_char;
 use std::fmt::Write;
@@ -39,18 +40,19 @@ type PresentHook = Box<dyn FnOnce(f64) + Send>;
 #[derive(Default)]
 pub(crate) struct Probes {
     pub(crate) latency: LatencyProbe,
-    pub(crate) timeline: Timeline,
+    /// Shared with the surface, which reads it without waiting for a draw.
+    pub(crate) timeline: Arc<Timeline>,
     pub(crate) presents: PresentLog,
+    pub(crate) screens: ScreenLog,
 }
 
 impl Probes {
     /// For a surface created now.
     pub(crate) fn new() -> Self {
+        let timeline = Timeline::default();
+        timeline.created.store(now_ns(), Ordering::Release);
         Self {
-            timeline: Timeline {
-                created: now_ns(),
-                ..Timeline::default()
-            },
+            timeline: Arc::new(timeline),
             ..Self::default()
         }
     }
@@ -78,51 +80,54 @@ impl Probes {
 }
 
 /// When a surface's first frames happened, in `CLOCK_UPTIME_RAW` nanoseconds (0: not yet).
+/// Atomics, so the main thread reads them (`until:` steps poll them) while a draw waits for
+/// a drawable.
 #[derive(Default)]
 pub(crate) struct Timeline {
-    created: u64,
-    first_draw: u64,
-    renderer_ready: u64,
-    first_render: u64,
-    content_render: u64,
+    created: AtomicU64,
+    first_draw: AtomicU64,
+    renderer_ready: AtomicU64,
+    first_render: AtomicU64,
+    content_render: AtomicU64,
     /// Written by Metal's presented handler.
     first_present: Arc<AtomicU64>,
     content_present: Arc<AtomicU64>,
 }
 
+/// Stores the time now in `slot` unless it holds one.
+fn mark_first(slot: &AtomicU64) {
+    let _ = slot.compare_exchange(0, now_ns(), Ordering::AcqRel, Ordering::Acquire);
+}
+
 impl Timeline {
-    pub(crate) fn draw_started(&mut self) {
-        if self.first_draw == 0 {
-            self.first_draw = now_ns();
-        }
+    pub(crate) fn draw_started(&self) {
+        mark_first(&self.first_draw);
     }
 
-    pub(crate) fn renderer_ready(&mut self) {
-        if self.renderer_ready == 0 {
-            self.renderer_ready = now_ns();
-        }
+    pub(crate) fn renderer_ready(&self) {
+        mark_first(&self.renderer_ready);
     }
 
     /// The first frames rendered, and the first that reach the display: a frame rendered
     /// while the window is not shown yet never does (the frontend draws again once it is).
-    fn frame(&mut self, frame: &Frame, hooks: &mut Vec<PresentHook>) {
-        if self.first_render == 0 {
-            self.first_render = now_ns();
-        }
+    fn frame(&self, frame: &Frame, hooks: &mut Vec<PresentHook>) {
+        mark_first(&self.first_render);
         if self.first_present.load(Ordering::Acquire) == 0 {
             hooks.push(store_first_presented(&self.first_present));
         }
         // The first text a new pane shows is the shell's prompt (it stays: later frames
         // count as having it without looking again).
-        if self.content_render == 0
+        if self.content_render.load(Ordering::Acquire) == 0
             && frame
                 .rows
                 .iter()
                 .any(|row| row.cells.iter().any(|cell| !cell.text.trim().is_empty()))
         {
-            self.content_render = now_ns();
+            mark_first(&self.content_render);
         }
-        if self.content_render != 0 && self.content_present.load(Ordering::Acquire) == 0 {
+        if self.content_render.load(Ordering::Acquire) != 0
+            && self.content_present.load(Ordering::Acquire) == 0
+        {
             hooks.push(store_first_presented(&self.content_present));
         }
     }
@@ -176,6 +181,45 @@ impl PresentLog {
             .unwrap_or_else(PoisonError::into_inner)
             .push((now_ns(), presented.clone()));
         hooks.push(store_presented(&presented));
+    }
+}
+
+/// The text of every frame presented while recording, with when it was presented.
+#[derive(Default)]
+pub(crate) struct ScreenLog {
+    recording: bool,
+    /// Per frame: "frame <presented ns>" and a "|<text>" line per row (blank cells as spaces,
+    /// trailing blanks cut).
+    out: String,
+    frames: usize,
+}
+
+/// A recording keeps at most this many frames (a few MB of text).
+const MAX_SCREENS: usize = 20_000;
+
+impl ScreenLog {
+    /// After `frame` was rendered and handed to the display (not for a frame skipped for
+    /// want of a drawable, which never shows).
+    pub(crate) fn presented(&mut self, frame: &Frame) {
+        if !self.recording || self.frames >= MAX_SCREENS {
+            return;
+        }
+        self.frames += 1;
+        let _ = writeln!(self.out, "frame {}", now_ns());
+        for row in &frame.rows {
+            let start = self.out.len();
+            self.out.push('|');
+            for cell in &row.cells {
+                self.out.push_str(if cell.text.is_empty() {
+                    " "
+                } else {
+                    &cell.text
+                });
+            }
+            let end = self.out[start..].trim_end().len() + start;
+            self.out.truncate(end);
+            self.out.push('\n');
+        }
     }
 }
 
@@ -285,6 +329,7 @@ pub struct KukkaSurfaceTimeline {
 }
 
 /// When `surface`'s first frames were rendered and shown (launch and new-pane timings).
+/// Does not wait for a draw in progress.
 ///
 /// # Safety
 /// `surface` is live.
@@ -292,16 +337,16 @@ pub struct KukkaSurfaceTimeline {
 pub unsafe extern "C" fn kukka_surface_debug_timeline(
     surface: *mut KukkaSurface,
 ) -> KukkaSurfaceTimeline {
-    let s = unsafe { &*surface }.lock();
-    let t = &s.probes.timeline;
+    let t = &unsafe { &*surface }.timeline;
+    let get = |slot: &AtomicU64| slot.load(Ordering::Acquire);
     KukkaSurfaceTimeline {
-        created: t.created,
-        first_draw: t.first_draw,
-        renderer_ready: t.renderer_ready,
-        first_render: t.first_render,
-        first_present: t.first_present.load(Ordering::Acquire),
-        content_render: t.content_render,
-        content_present: t.content_present.load(Ordering::Acquire),
+        created: get(&t.created),
+        first_draw: get(&t.first_draw),
+        renderer_ready: get(&t.renderer_ready),
+        first_render: get(&t.first_render),
+        first_present: get(&t.first_present),
+        content_render: get(&t.content_render),
+        content_present: get(&t.content_present),
     }
 }
 
@@ -345,4 +390,78 @@ pub unsafe extern "C" fn kukka_surface_debug_presents_take(
         let _ = writeln!(out, "{rendered} {presented}");
     }
     owned_string(&out)
+}
+
+/// Starts or stops recording the text of each frame of `surface` that is presented: what
+/// the pane showed, frame by frame (`kukka_surface_debug_screens_take`). Starting drops
+/// what an earlier recording left.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_surface_debug_record_screens(surface: *mut KukkaSurface, on: bool) {
+    let screens = &mut unsafe { &*surface }.lock().probes.screens;
+    if on && !screens.recording {
+        *screens = ScreenLog::default();
+    }
+    screens.recording = on;
+}
+
+/// The frames recorded since recording started or the last call: per frame a line
+/// "frame <ns>" (when it was presented, `CLOCK_UPTIME_RAW`), then one line per row, its text after a "|"
+/// (blank cells as spaces, trailing blanks cut). At most 20000 frames per recording.
+/// Owned (`kukka_string_free`); NULL without any.
+///
+/// # Safety
+/// `surface` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_surface_debug_screens_take(
+    surface: *mut KukkaSurface,
+) -> *mut c_char {
+    let out = std::mem::take(&mut unsafe { &*surface }.lock().probes.screens.out);
+    if out.is_empty() {
+        return std::ptr::null_mut();
+    }
+    owned_string(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kukka_core::frame_types::{Cell, Row};
+
+    fn row(text: &str) -> Row {
+        Row {
+            cells: text
+                .chars()
+                .map(|c| Cell {
+                    text: if c == ' ' {
+                        "".into()
+                    } else {
+                        c.to_string().into()
+                    },
+                    ..Cell::default()
+                })
+                .collect(),
+            ..Row::default()
+        }
+    }
+
+    /// Each presented frame comes as its rows' text, blanks as spaces, trailing ones cut;
+    /// nothing while not recording.
+    #[test]
+    fn screens_record_the_text_of_presented_frames() {
+        let frame = Frame {
+            rows: vec![row("ab c  "), row("   "), row(" x")],
+            ..Frame::default()
+        };
+        let mut log = ScreenLog::default();
+        log.presented(&frame);
+        assert!(log.out.is_empty(), "not recording");
+        log.recording = true;
+        log.presented(&frame);
+        let (header, rows) = log.out.split_once('\n').unwrap();
+        assert!(header.starts_with("frame "), "{header}");
+        assert_eq!(rows, "|ab c\n|\n| x\n");
+    }
 }

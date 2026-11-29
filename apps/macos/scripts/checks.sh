@@ -153,7 +153,110 @@ check_close_under_output() {
   ! grep -q 'frame skipped' "$tmp/close.log" || fail "a frame was skipped for want of a drawable"
   ! grep -q 'main thread blocked' "$tmp/close.log" || fail "the main thread was blocked while panes closed"
   ! grep -q 'closing pane .* took' "$tmp/close.log" || fail "closing a pane made the main thread wait"
-  echo "checks: closing panes under output ok ($(grep -c 'main thread was busy' "$tmp/close.log" || true) slow main thread turns)"
+  # The same with a window server slow to free drawables (a loaded Mac; the VM's never is):
+  # the first drawable of each new size comes after more than the second a draw waits
+  # (KUKKA_DEBUG_DRAWABLE_DELAY_MS, debug builds), so the draw after each split and close
+  # skips its frame. The panes that do not print must still get frames of their new size,
+  # and the main thread must not wait for the draws meanwhile. pane1 prints; pane2 runs a
+  # program that does not redraw when its pane resizes (a shell's prompt would), is split
+  # (pane3) and grows back when pane3 closes.
+  printf '%s\n' until:prompt \
+    'type:yes "64 bytes from 9.9.9.9: icmp_seq=32118 ttl=55 time=18.311 ms"' enter wait:1 \
+    core:split:right until:panes:2 "type:clear; sleep 100" enter wait:2 "frames:$tmp/slow-frames-1.txt" \
+    core:split:down until:panes:3 wait:2 "frames:$tmp/slow-frames-2.txt" \
+    core:close_pane wait:2 "frames:$tmp/slow-frames-3.txt" quit \
+    | KUKKA_DEBUG_DRAWABLE_DELAY_MS=1300 "$here/smoke.sh" - 2> "$tmp/slow.log" \
+    || { cat "$tmp/slow.log" >&2; fail "closing panes with slow drawables: the run failed"; }
+  cat "$tmp/slow.log" >&2
+  local slow_frames
+  slow_frames=$(cat "$tmp"/slow-frames-[123].txt)
+  grep -q 'frame skipped' "$tmp/slow.log" || fail "slow drawables: no frame was skipped, the delay did not work"
+  [[ $(grep -c . <<<"$slow_frames") -eq 7 ]] || fail "slow drawables: expected 2, 3, then 2 panes: ${slow_frames//$'\n'/;}"
+  awk '{ if ($4 != $6 || $6 == "0x0") bad = 1 } END { exit bad }' <<<"$slow_frames" \
+    || fail "slow drawables: a pane shows a frame of another size than its view: ${slow_frames//$'\n'/;}"
+  ! grep -q 'main thread blocked\|main thread was busy\|closing pane .* took' "$tmp/slow.log" \
+    || fail "slow drawables: the main thread waited for a draw: $(grep 'main thread\|closing pane' "$tmp/slow.log" | tr '\n' ';')"
+  echo "checks: closing panes under output ok ($(grep -c 'main thread was busy' "$tmp/close.log" || true) slow main thread turns;" \
+    "with slow drawables $(grep -c 'frame skipped' "$tmp/slow.log") frames skipped and drawn again)"
+}
+
+# A full repaint under synchronized output (DECSET 2026) never shows half done. Claude Code
+# repaints its whole history: it holds rendering, sets the title, clears the screen and the
+# scrollback, writes every line, releases. Every frame a pane presents must show one repaint
+# complete (the old screen or the new one), never the cleared, partly painted screen. The
+# repaints arrive in small writes (a macOS PTY hands out about 1 KiB per read, so the reader
+# parses each on its own) with a random gap before the next hold, in three panes at once: a
+# render thread wakes for the repaint before (and the title) and waits for the terminal while
+# the first read of the next one is parsed. `screens:` records the text of every presented
+# frame. KUKKA_SYNC_REPAINTS and KUKKA_SYNC_LINES change how many repaints of how many lines.
+check main sync-repaint
+check_sync_repaint() {
+  rm -rf "$KUKKA_STATE_DIR"
+  # repaint.pl <repaints> <lines>: repaint i writes the lines "kukka-sync <i> line <k> xxx..."
+  # (k = 1 .. lines, so the screen shows the last ones), then it waits for the check to quit.
+  cat > "$tmp/repaint.pl" <<'PERL'
+use strict;
+use Time::HiRes qw(usleep);
+my ($count, $lines) = @ARGV;
+sub put { my $s = shift; while (length $s) { my $n = syswrite STDOUT, $s; die "write: $!" unless defined $n; substr($s, 0, $n) = "" } }
+for my $i (1 .. $count) {
+  my $out = "\e[?2026h\e]0;kukka-sync $i\a\e[2J\e[3J\e[H";
+  for my $k (1 .. $lines) {
+    my $line = "kukka-sync $i line $k ";
+    $out .= $line . ("x" x (40 - length $line)) . ($k < $lines ? "\r\n" : "");
+  }
+  for (my $at = 0; $at < length $out; $at += 1024) {
+    put(substr $out, $at, 1024);
+    usleep(int rand 400);
+  }
+  put("\e[?2026l");
+  usleep(int rand 20000);
+}
+sleep 600;
+PERL
+  local repaints=${KUKKA_SYNC_REPAINTS:-300} lines=${KUKKA_SYNC_LINES:-2000} pane
+  {
+    printf '%s\n' until:prompt core:split:right until:panes:2 core:split:down until:panes:3 screens:start
+    for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "type:clear; perl $tmp/repaint.pl $repaints $lines" enter; done
+    for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "until:text:kukka-sync $repaints line $lines x"; done
+    printf '%s\n' wait:0.3 "screens:$tmp/screens.txt" quit
+  } | "$here/smoke.sh" -
+  # Per pane: a frame is complete when its rows are the last lines of one repaint ("kukka-sync
+  # <i> line <k> x...", k up to $lines); frames before the first one (the prompt, the command)
+  # do not count. A frame of a repaint whose hold timed out (1 s) would count as partial too.
+  awk -v want="$repaints" -v lines="$lines" '
+    function done_frame(   j, f) {
+      if (pane == "") return
+      frames[pane]++
+      bad = rows == 0; repaint = ""; any = 0
+      for (j = 1; j <= rows; j++) {
+        if (row[j] ~ /^kukka-sync /) any = 1
+        split(row[j], f, " ")
+        if (f[1] != "kukka-sync" || f[3] != "line" || f[4] != lines - rows + j || f[5] !~ /^x+$/) bad = 1
+        else if (repaint == "") repaint = f[2]
+        else if (f[2] != repaint) bad = 1
+      }
+      if (!bad) { started[pane] = 1; shown[pane, repaint] = 1; last[pane] = repaint; return }
+      if (started[pane] || any) {
+        partial[pane]++
+        if (example == "") example = "pane " pane ": " row[1] " / " row[2] " / ... / " row[rows]
+      }
+    }
+    /^pane / { done_frame(); pane = $2; rows = 0; next }
+    { row[++rows] = substr($0, 2) }
+    END {
+      done_frame()
+      for (p in frames) {
+        n = 0
+        for (k in shown) { split(k, key, SUBSEP); if (key[1] == p) n++ }
+        printf "pane %s: %d frames, %d repaints shown complete, %d partial, last %s\n", p, frames[p], n, partial[p] + 0, last[p]
+        if (partial[p] || last[p] != want || n < want / 10) failed = 1
+        panes++
+      }
+      if (example != "") print "first partial frame, " example
+      exit failed || panes != 3
+    }' "$tmp/screens.txt" > "$tmp/sync.txt" || fail "a pane presented a partly painted repaint: $(tr '\n' ';' < "$tmp/sync.txt")"
+  echo "checks: synchronized repaint ok ($(tr '\n' ';' < "$tmp/sync.txt"))"
 }
 
 # A pinned pane (pin_pane) has one view, and it is in the tab on screen: after pinning, in a

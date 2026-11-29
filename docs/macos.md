@@ -604,10 +604,14 @@ config. The Swift side mirrors it and does platform work only:
   may wait a second for a drawable). A closed pane's surface is freed on its render thread
   (`PaneRenderer.detach`), again without waiting. A frame skipped for want of a drawable is
   drawn again on the next refresh, so a resized pane never keeps an older frame.
-- **Tests.** `checks.sh` ("closing panes under output") splits and closes panes while a
-  pane prints, then reads the app's log and `frames:`; kukka-ffi's
-  `main_thread_calls_do_not_wait_for_a_draw` holds the draw lock and calls what the main
-  thread calls.
+- **Tests.** `checks.sh` (`close-under-output`) splits and closes panes while a pane
+  prints, then reads the app's log and `frames:`. The VM's window server always has a
+  drawable free, so the check also runs with `KUKKA_DEBUG_DRAWABLE_DELAY_MS=1300` (debug
+  builds: the first drawable of each new size comes that much later, longer than a draw
+  waits), which makes the draw after every split and close skip its frame on purpose: the
+  idle panes must still end up with frames of their new size and the main thread must not
+  wait meanwhile. kukka-ffi's `main_thread_calls_do_not_wait_for_a_draw` holds the draw
+  lock and calls what the main thread calls (the debug timeline that `until:` polls too).
 
 ## Verifying (debug builds)
 
@@ -650,7 +654,7 @@ starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window, no permission needed; in a busy VM the capture can show
 a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
-screen its frame, title bar, pin button, terminal frame, grid and title), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
+screen its frame, title bar, pin button, terminal frame, grid and title), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
@@ -710,6 +714,16 @@ requires the same shell pid, the screen as it was and the program still answerin
 that closing a pane ends its program, and that no shell and no pty daemon is left after
 the final `quit`. Smoke runs get a pty daemon of their own, because its socket is in their
 private state directory.
+
+Checks look at what reaches the screen where they can, not only at state. `sync-repaint`
+repaints a whole history under synchronized output in three panes at once (as Claude Code
+does: hold, title, clear screen and scrollback, 2000 lines in 1 KiB writes, release; 300
+times) and requires every frame each pane presented (`screens:`) to show one repaint
+complete; without the hold recorded under the terminal lock it fails in 6 of 6 runs (one to
+four partly painted frames per pane each run). `held-shortcuts` holds cmd+2 and requires
+that the main menu, dispatching the key equivalents itself, sends no action and opens no
+menu after the first press; with the window's check for held shortcuts removed every repeat
+sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
 the order of the full run. `vm.sh checks` runs all of them (about 11 min, half of it the `editors` group, whose `ui dump` calls walk

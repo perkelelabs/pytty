@@ -66,6 +66,20 @@ pub(super) struct MetalOutput {
     starved: bool,
 }
 
+/// Debug builds: with `KUKKA_DEBUG_DRAWABLE_DELAY_MS=<ms>` the first drawable of each new
+/// size comes that much later, as from a window server slow to free drawables (a loaded
+/// Mac), so the checks can make a draw wait past [`WAIT`] and skip its frame on purpose.
+#[cfg(debug_assertions)]
+fn debug_drawable_delay() -> Option<Duration> {
+    static DELAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *DELAY.get_or_init(|| {
+        std::env::var("KUKKA_DEBUG_DRAWABLE_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+    })
+}
+
 /// The fetcher thread keeps one drawable ready.
 struct Fetcher {
     slot: Mutex<Slot>,
@@ -85,6 +99,8 @@ impl Fetcher {
 
     /// Fetches whenever no drawable is ready, until closed.
     fn run(&self, layer: &CAMetalLayer) {
+        #[cfg(debug_assertions)]
+        let mut fetched_size = None;
         loop {
             let mut slot = self.lock();
             while slot.ready.is_some() && !slot.closed {
@@ -97,6 +113,14 @@ impl Fetcher {
                 return;
             }
             drop(slot);
+            #[cfg(debug_assertions)]
+            if let Some(delay) = debug_drawable_delay() {
+                let size = layer.drawableSize();
+                let size = (size.width as u32, size.height as u32);
+                if fetched_size.replace(size).is_some_and(|old| old != size) {
+                    std::thread::sleep(delay);
+                }
+            }
             // Blocks until Core Animation frees a drawable; `None` after a second without one.
             let drawable = autoreleasepool(|_| layer.nextDrawable());
             let mut slot = self.lock();

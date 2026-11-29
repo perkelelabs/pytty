@@ -2126,6 +2126,7 @@ char *kukka_surface_debug_latency_take(KukkaSurface *surface);
 
 /**
  * When `surface`'s first frames were rendered and shown (launch and new-pane timings).
+ * Does not wait for a draw in progress.
  *
  * # Safety
  * `surface` is live.
@@ -2151,6 +2152,27 @@ void kukka_surface_debug_record_presents(KukkaSurface *surface, bool on);
  * `surface` is live.
  */
 char *kukka_surface_debug_presents_take(KukkaSurface *surface);
+
+/**
+ * Starts or stops recording the text of each frame of `surface` that is presented: what
+ * the pane showed, frame by frame (`kukka_surface_debug_screens_take`). Starting drops
+ * what an earlier recording left.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+void kukka_surface_debug_record_screens(KukkaSurface *surface, bool on);
+
+/**
+ * The frames recorded since recording started or the last call: per frame a line
+ * "frame <ns>" (when it was presented, `CLOCK_UPTIME_RAW`), then one line per row, its text after a "|"
+ * (blank cells as spaces, trailing blanks cut). At most 20000 frames per recording.
+ * Owned (`kukka_string_free`); NULL without any.
+ *
+ * # Safety
+ * `surface` is live.
+ */
+char *kukka_surface_debug_screens_take(KukkaSurface *surface);
 
 /**
  * The title of item `index` (from 0) of the list option `key`: "Path to command", then

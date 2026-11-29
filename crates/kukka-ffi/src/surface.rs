@@ -31,6 +31,8 @@ pub struct KukkaSurface {
     shown: Mutex<Shown>,
     /// The renderer and its frame: held for a whole draw.
     inner: Mutex<Inner>,
+    /// When the first frames happened (`Inner::probes` has the same); read without a lock.
+    pub(crate) timeline: Arc<crate::latency::Timeline>,
 }
 
 /// A draw worth a log entry: frames are missed, and a live resize waits this long.
@@ -199,11 +201,13 @@ pub unsafe extern "C" fn kukka_surface_new(
         cursor: (0, 0, false),
         probes: crate::latency::Probes::new(),
     };
+    let timeline = inner.probes.timeline.clone();
     Box::into_raw(Box::new(KukkaSurface {
         session,
         wanted: Mutex::new(wanted),
         shown: Mutex::new(Shown::default()),
         inner: Mutex::new(inner),
+        timeline,
     }))
 }
 
@@ -389,6 +393,9 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
             owed = renderer.starved();
             presented = rendered && !owed;
             s.force = owed;
+            if presented {
+                s.probes.screens.presented(&s.frame);
+            }
         }
     }
     {
@@ -509,12 +516,15 @@ mod tests {
                 kukka_surface_resize(surface, 1000, 700, 2.0);
                 kukka_surface_redraw(surface);
                 kukka_surface_reload_font(surface, app, pane);
+                // What the checks' `until:` steps poll on the main thread.
+                let timeline = crate::latency::kukka_surface_debug_timeline(surface);
+                assert_ne!(timeline.created, 0);
                 done.send(kukka_surface_metrics(surface)).unwrap();
             }
         });
         let metrics = finished
             .recv_timeout(Duration::from_secs(5))
-            .expect("resize, redraw, reload_font and metrics return while a draw holds its lock");
+            .expect("resize, redraw, reload_font, metrics and the timeline return while a draw holds its lock");
         main.join().unwrap();
         assert_eq!(
             (metrics.frame_width, metrics.frame_height),
