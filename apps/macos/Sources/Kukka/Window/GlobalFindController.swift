@@ -69,6 +69,8 @@ final class GlobalFindController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // At quit AppKit closes this window after `applicationWillTerminate` freed the core.
+        guard Core.shared != nil else { return }
         // Ends every pane's search and removes the highlights.
         _ = windows.core.searchAll(pattern: "", regex: false, caseSensitive: nil)
         model.results = []
