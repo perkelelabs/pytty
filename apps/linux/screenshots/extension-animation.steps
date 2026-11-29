@@ -1,0 +1,63 @@
+# Show and hide of the hotkey window with and without GNOME's animation: COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on (GNOME Shell runs with its animations). With animation_ms = 0 the
+# extension turns GNOME's open and close animations off for the window: it is fully opaque at
+# its place when it maps and in the first frame after, and it goes at once. With more than 0
+# GNOME animates it (there is no slide). kukka never slides on GNOME. The Animation row
+# shows 0 as "Off". Checks print "extension-animation-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec /src/docker/quick-frame.sh --pointer 800 500
+do reload_config
+exec /src/docker/quick-frame.sh --watch-effects
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick shown shown
+quick-slide no-slide none
+exec /src/docker/quick-frame.sh --effects extension-animation off-show 'map=instant map: opacity=255 scale=1x1 0,32 *; first frame: opacity=255 scale=1x1 0,32 * close=none'
+gaction app.toggle-quick-terminal
+expect-quick off-hidden hidden
+exec /src/docker/quick-frame.sh --effects extension-animation off-hide '* close=instant*'
+# Again: the second show is a new window for GNOME.
+gaction app.toggle-quick-terminal
+expect-quick off-shown-again shown
+exec /src/docker/quick-frame.sh --effects extension-animation off-show-again 'map=instant map: opacity=255 scale=1x1 0,32 *; first frame: opacity=255 *'
+gaction app.toggle-quick-terminal
+exec /src/docker/quick-frame.sh --effects extension-animation off-hide-again '* close=instant*'
+# 150 ms: GNOME's own open animation. GNOME 50 also animates the close (about 150 ms);
+# GNOME 46 does not for this window, so the check only records the close.
+exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-quick on-shown shown
+quick-slide on-no-slide none
+exec /src/docker/quick-frame.sh --effects extension-animation on-show 'map=animated map: opacity=0 *'
+gaction app.toggle-quick-terminal
+expect-quick on-hidden hidden
+exec /src/docker/quick-frame.sh --effects extension-animation on-hide '* close=* ms)'
+# Full screen with 0: the change to full screen before the map uses up GNOME's skipped size
+# change animation; the extension skips the open animation again.
+exec sed -i 's/^animation_ms.*/animation_ms = 0\nposition = "fullscreen"/' ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-quick full-shown shown
+exec /src/docker/quick-frame.sh --effects extension-animation full-show 'map=instant map: opacity=255 scale=1x1 *'
+exec /src/docker/quick-frame.sh extension-animation full-frame '0,0 1600x1000 fullscreen'
+gaction app.toggle-quick-terminal
+expect-quick full-hidden hidden
+exec /src/docker/quick-frame.sh --effects extension-animation full-hide '* close=instant*'
+exec sed -i 's/^position.*/position = "top"/' ~/.config/kukka/config.toml
+do reload_config
+# The Animation row: 0 is "Off", and the note says what GNOME does.
+do preferences
+prefs-resize 900 960
+prefs hotkey
+prefs-value row-off Animation (ms) = Off
+prefs-subtitle row-note Animation (ms): GNOME animates it unless it is Off.
+prefs-text Animation (ms) = 150
+prefs-value row-150 Animation (ms) = 150
+prefs-text Animation (ms) = 0
+prefs-value row-off-again Animation (ms) = Off
+exec grep -q '^animation_ms = 0' ~/.config/kukka/config.toml && echo "extension-animation-check row-writes-0: ok" || echo "extension-animation-check row-writes-0: FAIL"
+exec sleep 0.5
+shot prefs
+prefs-cut prefs-cut
+exec /src/docker/quick-frame.sh --shell-log extension-animation

@@ -8,10 +8,16 @@
 //! it belongs in [`Config::state_dir`].
 
 mod auto;
+mod check;
+mod command;
 mod diagnostic;
+mod entries;
 pub(crate) mod file;
 mod link_rules;
 mod private_fs;
+mod problems;
+mod profile_choices;
+mod profiles;
 #[cfg(test)]
 mod reference;
 pub mod schema;
@@ -29,14 +35,23 @@ use kukka_vt::{CursorStyle, GridSize, OptionAsAlt};
 use serde::{Deserialize, Serialize};
 
 pub use auto::{AutoProfiles, PaneContext, ProfileRule};
+pub use command::{COMMAND_OPTIONS, ProgramError, split_command_line};
 pub use diagnostic::ConfigDiagnostic;
+pub use entries::{EntryField, EntryFieldKind, EntryKind, EntryValues, FieldProblem, check_regex};
 pub use file::{ConfigFile, ConfigWatcher};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
-pub use schema::{Choice, ConfigOption, ConfigValue, OptionKind};
+pub use problems::{BannerMore, ConfigProblem, FixConfirmation, ProblemBanner, ProblemFix};
+pub use profile_choices::ProfileChoices;
+pub use profiles::{PROFILES_DESCRIPTION, ProfileUses, split_profile_key};
+pub use schema::{
+    Choice, ConfigOption, ConfigValue, OptionKind, PercentOrCount, is_color_override_section,
+};
 pub use schemes::{
-    ColorScheme, SchemeInfo, builtin_scheme, color_schemes, import_itermcolors, import_scheme,
-    load_scheme_file,
+    ColorScheme, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme, check_scheme_name,
+    color_schemes, create_scheme, delete_scheme, import_itermcolors, import_scheme,
+    load_color_schemes, load_scheme_file, save_scheme, scheme_colors, scheme_theme,
+    set_scheme_color,
 };
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
@@ -141,9 +156,9 @@ choice! {
 section! {
     /// `[window]`.
     pub struct WindowConfig {
-        /// Initial width in cells.
+        /// Width of a new window in cells. A restored window keeps its own size.
         columns: u16 = 100, "Columns", int(10, 1000);
-        /// Initial height in cells.
+        /// Height of a new window in cells. A restored window keeps its own size.
         rows: u16 = 30, "Rows", int(4, 500);
         /// Space around the grid, in points.
         padding: u16 = 6, "Padding", int(0, 100);
@@ -184,12 +199,12 @@ choice! {
 section! {
     /// `[terminal]`.
     pub struct TerminalConfig {
-        /// Program and arguments; empty runs your login shell.
+        /// The program that each new terminal starts, then its arguments, one in each item. Each argument goes to the program as it is: no shell splits it at spaces. Empty: your login shell.
         command: Vec<String> = Vec::new(), "Command";
         /// Starting directory; `~` is your home (the default).
         cwd: Option<String> = None, "Working directory";
         /// Extra environment variables. Keep secrets out: use your shell profile or a keychain.
-        env: BTreeMap<String, String> = BTreeMap::new(), "Environment";
+        env: BTreeMap<String, String> = BTreeMap::new(), "Environment", OptionKind::Environment;
         /// Scrollback memory budget per session, in MiB; 0 keeps no scrollback.
         scrollback_mb: u32 = 64, "Scrollback (MiB)", int(0, 65536);
         /// Cursor shape.
@@ -198,11 +213,17 @@ section! {
         cursor_blink: bool = false, "Blinking cursor";
         /// Highlight the cursor's row (colour: `colors.cursor_guide`).
         cursor_guide: bool = false, "Cursor guide";
-        /// Show when each line was printed; `toggle_timestamps` toggles them per pane.
+        /// Show when each line was printed, in a column at the right of the pane: the
+        /// terminal is 10 columns narrower. No times show while a full-screen program (vim,
+        /// less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane.
         timestamps: bool = false, "Timestamps";
+        /// With timestamps: a line printed in the same second as the line above it shows two
+        /// thin vertical lines (a ditto mark) in place of the same time, so you see where a
+        /// burst of output ends. Off: such lines show nothing.
+        timestamp_repeat_mark: bool = true, "Timestamp repeat mark";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
-        /// Close a pane when its program exits.
+        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell.
         close_on_exit: bool = true, "Close on exit";
         /// Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027).
         grapheme_clustering: bool = true, "Grapheme clustering";
@@ -251,7 +272,7 @@ section! {
         cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
         /// Selected text; unset keeps the text colour.
         selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
-        /// Selection background; unset draws selections inverted.
+        /// Selection background; default `#3e475c`.
         selection_background: Option<String> = None, "Selection", OptionKind::Color;
         /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
         palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;
@@ -334,22 +355,56 @@ choice! {
 section! {
     /// `[hotkey]`: the dropdown ("quake") window toggled by a global shortcut.
     pub struct HotkeyConfig {
-        /// Global shortcut that shows and hides the hotkey window; empty turns it off.
-        shortcut: String = "ctrl+grave".to_owned(), "Shortcut", OptionKind::Shortcut;
+        /// Global shortcut that shows and hides the hotkey window; empty (the default) keeps the
+        /// hotkey window off until you set one.
+        shortcut: String = String::new(), "Shortcut", OptionKind::Shortcut;
         /// Screen edge it slides in from, or centred or full screen.
         position: HotkeyPosition = HotkeyPosition::Top, "Position";
         /// Screen it appears on.
         screen: HotkeyScreen = HotkeyScreen::Pointer, "Screen";
-        /// Percent of the screen it covers (height for top and bottom, width for left and right).
-        size: u8 = 40, "Size (%)", int(10, 100);
-        /// Slide animation length in milliseconds; 0 appears instantly.
+        /// A share of the screen in %, or a number of rows. Never more than the screen.
+        height: Option<PercentOrCount> = None, "Height", OptionKind::PercentOrCount { unit: "rows" };
+        /// A share of the screen in %, or a number of columns; timestamps take 10 of them. Never
+        /// more than the screen.
+        width: Option<PercentOrCount> = None, "Width", OptionKind::PercentOrCount { unit: "columns" };
+        /// Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.
         animation_ms: u32 = 150, "Animation (ms)", int(0, 1000);
         /// Hide it when another window gets focus.
         hide_on_focus_loss: bool = true, "Hide on focus loss";
-        /// Show it on every workspace / Space and over full-screen apps.
+        /// Show it on every workspace / Space and over full-screen apps. Not on Windows yet.
         all_workspaces: bool = true, "On all workspaces";
-        /// Profile for its sessions; unset uses the default profile.
-        profile: Option<String> = None, "Profile";
+        /// Profile that the hotkey window uses. None: the default profile.
+        profile: Option<String> = None, "Profile", OptionKind::Profile;
+    }
+}
+
+impl HotkeyPosition {
+    /// The height and the width of the hotkey window at this position when `[hotkey]` sets
+    /// neither: at the top and bottom 40 % high and as wide as the screen, at the left and
+    /// right the reverse, in the centre 40 % both ways.
+    pub fn default_size(self) -> (PercentOrCount, PercentOrCount) {
+        let (height, width) = match self {
+            Self::Top | Self::Bottom => (40, 100),
+            Self::Left | Self::Right => (100, 40),
+            Self::Center => (40, 40),
+            Self::Fullscreen => (100, 100),
+        };
+        (
+            PercentOrCount::Percent(height),
+            PercentOrCount::Percent(width),
+        )
+    }
+}
+
+impl HotkeyConfig {
+    /// The height in effect: `height`, else the default of `position`.
+    pub fn height_in_effect(&self) -> PercentOrCount {
+        self.height.unwrap_or(self.position.default_size().0)
+    }
+
+    /// The width in effect: `width`, else the default of `position`.
+    pub fn width_in_effect(&self) -> PercentOrCount {
+        self.width.unwrap_or(self.position.default_size().1)
     }
 }
 
@@ -393,7 +448,7 @@ section! {
     pub struct ClipboardConfig {
         /// Copy selected text as soon as it is selected (Linux always fills the primary selection too).
         copy_on_select: bool = false, "Copy on select";
-        /// Ask before pasting text that could run commands (several lines, control characters).
+        /// Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so kukka does not ask there.
         confirm_paste: bool = true, "Confirm risky paste";
         /// Programs reading the clipboard through OSC 52.
         osc52_read: Osc52Read = Osc52Read::Ask, "Clipboard reads (OSC 52)";
@@ -405,7 +460,7 @@ section! {
 section! {
     /// `[links]`: smart selection rules and the editor for semantic history.
     pub struct LinksConfig {
-        /// Command that opens clicked file paths: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
+        /// Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
         editor: String = String::new(), "Editor";
         /// Run the editor in a new tab (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";
@@ -430,7 +485,7 @@ section! {
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
-        /// Reopen the windows, tabs, splits and directories of the last session at launch (saved in the private state directory, never in the config).
+        /// Reopen the windows of the last session at launch, with their tabs, splits, directories, size and maximized or full screen state: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
         enabled: bool = true, "Restore windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";
@@ -497,10 +552,20 @@ pub struct Profile {
     pub badge: Option<String>,
     /// Background image instead of `background.image`.
     pub background_image: Option<String>,
-    /// Timestamps from the start instead of `terminal.timestamps`.
+    /// Timestamps instead of `terminal.timestamps`.
     pub timestamps: Option<bool>,
     /// Switch panes to this profile automatically while one of these rules matches.
     pub when: Vec<ProfileRule>,
+}
+
+impl Profile {
+    /// Scheme names the profile refers to.
+    fn scheme_names(&self) -> impl Iterator<Item = &str> {
+        self.dark_theme
+            .iter()
+            .chain(&self.light_theme)
+            .map(String::as_str)
+    }
 }
 
 /// Where a config came from, for locating problems, and the colour schemes it names.
@@ -510,12 +575,32 @@ struct Source {
     path: Option<PathBuf>,
     text: Option<Arc<str>>,
     schemes: BTreeMap<String, Result<ColorScheme, String>>,
+    /// The keys of `[keybindings]` in file order: `Config::keybindings` is sorted.
+    keybinding_order: Vec<String>,
     /// Profile rules, compiled on first use.
     rules: OnceLock<Arc<auto::CompiledRules>>,
     /// Link rules, compiled on first use.
     links: OnceLock<link_rules::CompiledLinks>,
     /// Triggers, compiled on first use.
     triggers: OnceLock<triggers::CompiledTriggers>,
+    /// The entries that kukka skipped, in file order.
+    problems: Vec<ConfigDiagnostic>,
+    /// What a fix of each of `problems` removes from the file, in the same order.
+    removals: Vec<problems::Removal>,
+    /// The items that went from each list of tables: the path of the list and their
+    /// indexes in the file.
+    skipped_items: Vec<(Vec<String>, Vec<usize>)>,
+}
+
+/// The keys of the `[keybindings]` table of `text`, in file order.
+fn keybinding_order(text: &str) -> Vec<String> {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    doc.get("keybindings")
+        .and_then(toml_edit::Item::as_table_like)
+        .map(|table| table.iter().map(|(key, _)| key.to_owned()).collect())
+        .unwrap_or_default()
 }
 
 impl Source {
@@ -548,7 +633,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// The file does not parse or has wrong keys or types; the location is in the diagnostic.
+    /// The file has a TOML syntax error; the location is in the diagnostic. Wrong keys and
+    /// values are no error: kukka skips them ([`Config::load_problems`]).
     #[error("{0}")]
     Parse(ConfigDiagnostic),
     /// `set_config` was given an unknown key or a value the option does not allow.
@@ -562,6 +648,12 @@ pub enum ConfigError {
     /// There is no config file (the workspace was created from a `Config`).
     #[error("there is no config file")]
     NoFile,
+    /// The fix of a config problem found the file changed: the entry at that place is not
+    /// the faulty entry of the problem now. Nothing was written.
+    #[error(
+        "the configuration file changed after kukka showed this problem, so kukka did not change the file"
+    )]
+    Changed,
 }
 
 impl ConfigError {
@@ -576,7 +668,7 @@ impl ConfigError {
                 key: Some(key.clone()),
                 ..ConfigDiagnostic::new(message.clone())
             },
-            Self::NoFile => ConfigDiagnostic::new(self.to_string()),
+            Self::NoFile | Self::Changed => ConfigDiagnostic::new(self.to_string()),
         }
     }
 }
@@ -598,13 +690,14 @@ const GENERAL: SectionInfo = SectionInfo {
 impl Config {
     /// The config file location: `$KUKKA_CONFIG` if set, else `kukka/config.toml` in the
     /// platform's config directory. Inside Flatpak, whose `XDG_CONFIG_HOME` is private to the
-    /// app, the host's (`$HOST_XDG_CONFIG_HOME`) is used, so the file is the same as a native
-    /// install's.
+    /// app, the host's (`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and
+    /// the path that kukka shows are the same as a native install's.
     pub fn default_path() -> Option<PathBuf> {
         resolve_default_path(
             |key| std::env::var_os(key),
             Path::new("/.flatpak-info").exists(),
             || Some(etcetera::choose_base_strategy().ok()?.config_dir()),
+            Path::is_dir,
         )
     }
 
@@ -631,13 +724,23 @@ impl Config {
     }
 
     /// Parse config text read from `path`; scheme names also resolve to files in its
-    /// `themes/` directory.
+    /// `themes/` directory. Only a TOML syntax error fails: kukka skips each other entry that
+    /// it cannot use, and [`Config::load_problems`] says where and why (ADR 0004).
     pub fn parse(text: &str, path: Option<&Path>) -> Result<Self, ConfigError> {
-        let mut config: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
-            ConfigError::Parse(
-                ConfigDiagnostic::at_span(err.message(), text, err.span()).in_file(path),
-            )
-        })?;
+        let (mut config, skips) =
+            check::read(text).map_err(|problem| ConfigError::Parse(problem.in_file(path)))?;
+        let mut problems: Vec<(ConfigDiagnostic, problems::Removal)> = skips
+            .entries
+            .into_iter()
+            .map(|skipped| {
+                let keys: Vec<&str> = skipped.keys.iter().map(String::as_str).collect();
+                let problem =
+                    ConfigDiagnostic::at_key(&skipped.message, Some(text), &keys).in_file(path);
+                (problem, skipped.removal)
+            })
+            .collect();
+        problems.sort_by_key(|(problem, _)| (problem.line, problem.column));
+        let (problems, removals) = problems.into_iter().unzip();
         let themes_dir = path.map(Self::themes_dir);
         let mut schemes = BTreeMap::new();
         for name in config.scheme_names() {
@@ -648,11 +751,53 @@ impl Config {
             path: path.map(Path::to_path_buf),
             text: Some(text.into()),
             schemes,
+            keybinding_order: keybinding_order(text),
             rules: OnceLock::new(),
             links: OnceLock::new(),
             triggers: OnceLock::new(),
+            problems,
+            removals,
+            skipped_items: skips.items,
         };
         Ok(config)
+    }
+
+    /// The entries of the file that kukka skipped (unknown keys and sections, values of the
+    /// wrong type or out of their range), in file order. [`Config::diagnostics`] has them
+    /// first.
+    pub fn load_problems(&self) -> &[ConfigDiagnostic] {
+        &self.source.problems
+    }
+
+    /// `diagnostic` (one of [`Config::diagnostics`]) as the banner and the problem list of
+    /// the settings window show it: with its fix when kukka skipped the entry, and the
+    /// option that it is about.
+    pub fn problem(&self, diagnostic: &ConfigDiagnostic) -> ConfigProblem {
+        let fix = self
+            .source
+            .problems
+            .iter()
+            .position(|problem| problem == diagnostic)
+            .map(|index| ProblemFix::new(self.source.removals[index].clone()));
+        ConfigProblem {
+            diagnostic: diagnostic.clone(),
+            fix,
+            option: diagnostic
+                .key
+                .as_deref()
+                .and_then(|key| self.option_of(key)),
+        }
+    }
+
+    /// The option at dotted `key` or the option that holds it (`terminal.env` for
+    /// `terminal.env.A`), as its key.
+    fn option_of(&self, key: &str) -> Option<String> {
+        let keys = toml_edit::Key::parse(key).ok()?;
+        let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
+        (1..=keys.len())
+            .rev()
+            .map(|n| diagnostic::dotted_key(&keys[..n]))
+            .find(|key| self.option(key).is_some())
     }
 
     /// Load a file; a missing file is the default config.
@@ -679,8 +824,9 @@ impl Config {
     }
 
     /// Every option with its default and current value, in file order. Settings UIs render
-    /// from this; tables (`terminal.env`, `palette_overrides`) are listed for completeness
-    /// but edited in the file. Profiles and keybindings are not options.
+    /// from this; tables are listed too: `terminal.env` is an
+    /// [`OptionKind::Environment`] with an editor, `palette_overrides` is edited in the file.
+    /// Profiles and keybindings are not options.
     pub fn options(&self) -> Vec<ConfigOption> {
         let defaults = Self::default();
         let mut out = Vec::new();
@@ -712,8 +858,8 @@ impl Config {
             GENERAL,
             "default_profile",
             "Default profile",
-            &["Profile for new sessions; unset uses the top-level settings."],
-            OptionKind::Text,
+            &["Profile that new windows and tabs use. None: the general settings."],
+            OptionKind::Profile,
             defaults.default_profile.to_value(),
             default_profile.to_value(),
         ));
@@ -742,6 +888,15 @@ impl Config {
             section("hotkey", "Hotkey Window"),
             &mut out,
         );
+        // The defaults of the height and the width follow the position.
+        let (height, width) = hotkey.position.default_size();
+        for option in &mut out {
+            match option.key.as_str() {
+                "hotkey.height" => option.default = height.to_value(),
+                "hotkey.width" => option.default = width.to_value(),
+                _ => {}
+            }
+        }
         notifications.collect_options(
             &defaults.notifications,
             section("notifications", "Notifications"),
@@ -779,9 +934,38 @@ impl Config {
         Self::default().options()
     }
 
-    /// One option by dotted key.
+    /// One option by dotted key, also a field of a profile (`profiles.<name>.<field>`, see
+    /// [`Config::profile_options`]).
     pub fn option(&self, key: &str) -> Option<ConfigOption> {
+        if let Some((profile, field)) = profiles::split_profile_key(key) {
+            return self.profile_option(&profile, &field);
+        }
         self.options().into_iter().find(|o| o.key == key)
+    }
+
+    /// True when the config file sets the option at dotted `key`, also to its default value
+    /// or to a value that kukka skips ([`Config::load_problems`]). [`Config::options`] gives
+    /// the value in effect, which is the default for the last two.
+    pub fn is_set(&self, key: &str) -> bool {
+        let Some(doc) = self
+            .source
+            .text
+            .as_deref()
+            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        else {
+            return false;
+        };
+        let Ok(keys) = toml_edit::Key::parse(key) else {
+            return false;
+        };
+        let mut item = doc.as_item();
+        for name in keys.iter().map(toml_edit::Key::get) {
+            match item.get(name) {
+                Some(next) => item = next,
+                None => return false,
+            }
+        }
+        true
     }
 
     /// The renderer's font settings at `points` (a window's current size; use
@@ -867,7 +1051,16 @@ impl Config {
         system: Appearance,
         profile: Option<&str>,
     ) -> (Theme, Vec<ConfigDiagnostic>) {
-        let appearance = self.appearance(system);
+        self.appearance_theme(self.appearance(system), profile)
+    }
+
+    /// The theme for one appearance whatever `theme.appearance` says, for example to
+    /// preview the dark and the light scheme side by side.
+    pub fn appearance_theme(
+        &self,
+        appearance: Appearance,
+        profile: Option<&str>,
+    ) -> (Theme, Vec<ConfigDiagnostic>) {
         let profile = self.profile_entry(profile);
         let mut problems = Vec::new();
         let mut theme = Theme {
@@ -948,17 +1141,30 @@ impl Config {
 
     /// Scheme names the config refers to.
     fn scheme_names(&self) -> impl Iterator<Item = &str> {
-        let profiles = self
-            .profiles
-            .values()
-            .flat_map(|p| p.dark_theme.iter().chain(&p.light_theme));
-        [&self.theme.dark, &self.theme.light]
+        [self.theme.dark.as_str(), self.theme.light.as_str()]
             .into_iter()
-            .chain(profiles)
-            .map(String::as_str)
+            .chain(self.profiles.values().flat_map(Profile::scheme_names))
     }
 
-    /// Shortcuts: platform defaults plus the `[keybindings]` table. Invalid entries are
+    /// Whether the config names colour scheme `name`: `theme.dark`, `theme.light`, or the
+    /// `dark_theme` / `light_theme` of a profile. The config reads these schemes when it
+    /// loads, so after a change to such a scheme call `Workspace::reload_config`.
+    pub fn uses_scheme(&self, name: &str) -> bool {
+        self.scheme_names().any(|used| used == name)
+    }
+
+    /// The names of the profiles whose `dark_theme` or `light_theme` is colour scheme
+    /// `name`, in the order of `profiles`.
+    pub fn profiles_using_scheme(&self, name: &str) -> Vec<&str> {
+        self.profiles
+            .iter()
+            .filter(|(_, profile)| profile.scheme_names().any(|used| used == name))
+            .map(|(profile_name, _)| profile_name.as_str())
+            .collect()
+    }
+
+    /// Shortcuts: platform defaults plus the `[keybindings]` table, applied in file order,
+    /// so the last entry of an action is the shortcut that menus show. Invalid entries are
     /// reported and skipped.
     pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {
         let mut bindings = KeyBindings::defaults(platform);
@@ -969,18 +1175,38 @@ impl Config {
             }
         }
         let mut problems = Vec::new();
-        for (chord, action) in &self.keybindings {
-            for message in bindings.apply([(chord.as_str(), action.as_str())]) {
+        for (chord, action) in self.keybinding_entries() {
+            for message in bindings.apply([(chord, action)]) {
                 problems.push(self.diagnostic(&["keybindings", chord], message));
             }
         }
         (bindings, problems)
     }
 
-    /// Everything wrong with this config that did not stop it from loading: unknown
-    /// shortcuts and actions, invalid colours, missing schemes and profiles, secrets.
+    /// `[keybindings]` in file order; entries that the file does not have (a config built
+    /// in code) follow in key order.
+    fn keybinding_entries(&self) -> Vec<(&str, &str)> {
+        let mut entries: Vec<(&str, &str)> = self
+            .source
+            .keybinding_order
+            .iter()
+            .filter_map(|key| self.keybindings.get_key_value(key))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for (key, value) in &self.keybindings {
+            if !entries.iter().any(|(k, _)| k == key) {
+                entries.push((key, value));
+            }
+        }
+        entries
+    }
+
+    /// Everything wrong with this config that did not stop it from loading: first the
+    /// entries that kukka skipped ([`Config::load_problems`]), then unknown shortcuts and
+    /// actions, invalid colours, missing schemes and profiles, secrets.
     pub fn diagnostics(&self, platform: Platform) -> Vec<ConfigDiagnostic> {
-        let mut out = self.keybindings(platform).1;
+        let mut out = self.source.problems.clone();
+        out.extend(self.keybindings(platform).1);
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
         out.extend(self.trigger_diagnostics());
@@ -1011,7 +1237,12 @@ impl Config {
                 } else {
                     &[key]
                 };
-                out.push(self.diagnostic(keys, format!("no profile named `{name}`")));
+                out.push(self.diagnostic(
+                    keys,
+                    format!(
+                        "no profile named `{name}`: create it on the Profiles page of the settings, or select another profile"
+                    ),
+                ));
             }
         }
         let shortcut = &self.hotkey.shortcut;
@@ -1047,8 +1278,31 @@ impl Config {
 
     /// A problem with the entry at `keys`, located in the source text when there is one.
     fn diagnostic(&self, keys: &[&str], message: impl Into<String>) -> ConfigDiagnostic {
-        ConfigDiagnostic::at_key(message, self.source.text.as_deref(), keys)
+        let keys = self.file_keys(keys);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        ConfigDiagnostic::at_key(message, self.source.text.as_deref(), &keys)
             .in_file(self.source.path.as_deref())
+    }
+
+    /// `keys` of this config as keys of its file: an index into a list of tables counts the
+    /// items that kukka skipped there too.
+    fn file_keys(&self, keys: &[&str]) -> Vec<String> {
+        let mut keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+        for (list, skipped) in &self.source.skipped_items {
+            let n = list.len();
+            if keys.len() > n
+                && keys[..n] == list[..]
+                && let Ok(mut index) = keys[n].parse::<usize>()
+            {
+                for skipped in skipped {
+                    if *skipped <= index {
+                        index += 1;
+                    }
+                }
+                keys[n] = index.to_string();
+            }
+        }
+        keys
     }
 
     /// Everything a new session needs, for `profile` (or the default profile) at `size`.
@@ -1101,11 +1355,18 @@ impl Config {
             image_memory: self.image_memory(),
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
-            timestamps: chosen
-                .and_then(|p| p.timestamps)
-                .unwrap_or(terminal.timestamps),
+            timestamps: self.timestamps(profile),
+            timestamp_repeat_mark: terminal.timestamp_repeat_mark,
             triggers: Arc::from(self.triggers_for(profile)),
         }
+    }
+
+    /// Whether panes using `profile` show timestamps: its `timestamps`, else
+    /// `terminal.timestamps`.
+    pub fn timestamps(&self, profile: Option<&str>) -> bool {
+        self.profile(profile)
+            .and_then(|p| p.timestamps)
+            .unwrap_or(self.terminal.timestamps)
     }
 
     /// The inline image budget per screen in bytes (`[images] memory_limit_mb`; 0 is off).
@@ -1144,6 +1405,7 @@ fn resolve_default_path(
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
     in_flatpak: bool,
     config_dir: impl FnOnce() -> Option<PathBuf>,
+    is_dir: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let set = |key: &str| {
         env(key)
@@ -1153,10 +1415,16 @@ fn resolve_default_path(
     if let Some(path) = set("KUKKA_CONFIG") {
         return Some(path);
     }
-    let dir = in_flatpak
-        .then(|| set("HOST_XDG_CONFIG_HOME"))
+    // Flatpak sets HOST_XDG_CONFIG_HOME when the host sets XDG_CONFIG_HOME, and resolves
+    // `--filesystem=xdg-config/kukka` the same way (else `~/.config`). It mounts that
+    // directory at its host path and also in the private XDG_CONFIG_HOME; the private path
+    // does not exist on the host. Without the permission the private directory is the
+    // app's own, at the same path on the host.
+    let host = in_flatpak
+        .then(|| set("HOST_XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config"))))
         .flatten()
-        .or_else(config_dir)?;
+        .filter(|dir| is_dir(&dir.join("kukka")));
+    let dir = host.or_else(config_dir)?;
     Some(dir.join("kukka").join("config.toml"))
 }
 
@@ -1256,7 +1524,7 @@ impl ColorLayer {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix('~'), etcetera::home_dir()) {
         (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             home.join(rest.trim_start_matches(['/', '\\']))

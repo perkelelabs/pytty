@@ -1,0 +1,12 @@
+# The last normal window closes while the quick terminal shows: kukka keeps running with
+# the quick terminal, and GNOME Shell's "Quit" (app.quit over D-Bus) then quits. The closed
+# window comes back at the next launch (quick-last.steps2), the quick terminal does not.
+# Checks print "quick-last-check <name>: ok|FAIL".
+gaction app.toggle-quick-terminal
+expect-quick visible visible
+expect-windows 2
+close-window
+exec sleep 1
+expect-quick still-open visible
+windows
+exec gdbus call --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka --method org.gtk.Actions.Activate quit '[]' '{}' && sleep 0.5

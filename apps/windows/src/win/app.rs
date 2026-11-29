@@ -11,8 +11,10 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use kukka_core::config::{ProblemBanner, ProblemFix};
 use kukka_core::{
-    ClipboardTarget, Event, Notify, PaneId, PasteOutcome, WindowId, Workspace, WorkspaceEvent,
+    ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
+    Workspace, WorkspaceEvent,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -26,11 +28,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, 
 use windows::Win32::UI::Shell::{ITaskbarList3, ShellExecuteW, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, IDYES,
-    IsDialogMessageW, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONQUESTION,
-    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_SHOWNORMAL, SetTimer, SetWindowLongPtrW, TranslateMessage,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE, IDC_ARROW, IDOK, IsDialogMessageW,
+    KillTimer, LoadCursorW, LoadIconW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
+    MB_OKCANCEL, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SW_SHOWNORMAL,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_HOTKEY, WM_NCCREATE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -43,6 +45,7 @@ use super::settings::Settings;
 use super::theme;
 use super::util::{log, pcwstr, wide};
 use super::window::{self, Window, WindowKind};
+use crate::settings_model;
 
 const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
 /// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
@@ -51,6 +54,10 @@ const WM_APP_NOTIFY: u32 = WM_APP + 1;
 const WM_APP_OFFER_IMPORT: u32 = WM_APP + 2;
 const HOTKEY_DROPDOWN: i32 = 1;
 const TIMER_SMOKE_EXIT: usize = 1;
+const TIMER_CLOSE_REQUESTS: usize = 2;
+/// How long close requests are collected to go to the core together: "Close all windows"
+/// in the taskbar sends one to each window.
+const CLOSE_REQUESTS_MS: u32 = 100;
 /// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
 /// after that many milliseconds (Wine and CI smoke runs).
 const SMOKE_EXIT_ENV: &str = "KUKKA_SMOKE_EXIT_MS";
@@ -79,9 +86,16 @@ pub struct App {
     toaster: RefCell<Option<Toaster>>,
     /// The registered `hotkey.shortcut`, to re-register only when it changes.
     hotkey: RefCell<String>,
+    /// Why `hotkey.shortcut` is not registered, for the Settings window.
+    hotkey_problem: RefCell<Option<String>>,
     settings: RefCell<Option<Rc<Settings>>>,
     /// Scripting server (`kukka-ipc`), polled on every notification.
     ipc: RefCell<Option<kukka_ipc::Server>>,
+    /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
+    closing: RefCell<Vec<WindowId>>,
+    /// The config problem banner of each window (`ProblemBanner::of` the config problems),
+    /// until the config has none.
+    config_banner: RefCell<Option<ProblemBanner>>,
 }
 
 impl App {
@@ -105,8 +119,11 @@ impl App {
             exit_code: Cell::new(0),
             toaster: RefCell::new(None),
             hotkey: RefCell::new(String::new()),
+            hotkey_problem: RefCell::new(None),
             settings: RefCell::new(None),
             ipc: RefCell::new(None),
+            closing: RefCell::new(Vec::new()),
+            config_banner: RefCell::new(None),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -139,9 +156,6 @@ impl App {
             };
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
-        for line in diagnostics {
-            log!("config: {line}");
-        }
         workspace.set_appearance(theme::system_appearance());
         // Scripting: `kukka <command>` from any terminal talks to us over a named pipe.
         match kukka_ipc::Server::start(&mut workspace) {
@@ -149,6 +163,7 @@ impl App {
             Err(err) => log!("scripting server unavailable: {err}"),
         }
         *self.workspace.borrow_mut() = Some(workspace);
+        self.set_config_problems(&diagnostics);
     }
 
     /// The workspace if it is not borrowed right now (for messages that can arrive while a
@@ -225,6 +240,15 @@ impl App {
         }
     }
 
+    /// Opens the settings on the Profiles page ("Manage profiles…" of the profile menus).
+    pub fn open_profiles(self: &Rc<Self>) {
+        self.open_settings();
+        let settings = self.settings.borrow().clone();
+        if let Some(settings) = settings {
+            settings.show_profiles();
+        }
+    }
+
     pub fn settings_closed(&self) {
         *self.settings.borrow_mut() = None;
     }
@@ -288,24 +312,13 @@ impl App {
         }
     }
 
-    /// Save the open windows for the next launch (on quit, before the last window closes,
-    /// at logoff); `Workspace::save_on_quit` applies `[restore]`.
+    /// Save the session for the next launch (on quit, after the last window closed, at
+    /// logoff); `Workspace::save_on_quit` applies `[restore]`. With no window open, the
+    /// core saves the last window that the user closed.
     pub fn save_session(&self) {
-        let ws = self.ws();
-        if ws.windows().is_empty() {
-            return;
-        }
-        if let Err(err) = ws.save_on_quit() {
+        if let Err(err) = self.ws().save_on_quit() {
             log!("saving the session failed: {err}");
         }
-    }
-
-    /// Normal (non-dropdown) native windows still open.
-    pub fn normal_window_count(&self) -> usize {
-        self.live_windows()
-            .iter()
-            .filter(|w| w.kind() == WindowKind::Normal)
-            .count()
     }
 
     /// The core held a close because programs still run there (`window.confirm_close`):
@@ -373,6 +386,51 @@ impl App {
         self.live_windows().into_iter().find(|w| w.hwnd() == hwnd)
     }
 
+    /// The config problem banner of each window; `None` without problems.
+    pub fn config_banner(&self) -> Option<ProblemBanner> {
+        self.config_banner.borrow().clone()
+    }
+
+    /// Log each config problem and show the banner of the problems of the workspace in each
+    /// window (the hotkey window too); none removes the banners.
+    fn set_config_problems(&self, problems: &[kukka_core::ConfigDiagnostic]) {
+        for problem in problems {
+            log!("config: {problem}");
+        }
+        let banner = ProblemBanner::of(&self.ws().config_problems());
+        *self.config_banner.borrow_mut() = banner.clone();
+        for window in self.live_windows() {
+            window.show_config_banner(banner.clone());
+        }
+    }
+
+    /// Applies `fix` of a config problem for a button in `owner`; asks first when the fix
+    /// removes settings without a fault. `Ok(false)`: the user cancelled. `ConfigReloaded`
+    /// updates the banner of each window and the Problems page of the settings.
+    pub fn fix_config_problem(
+        self: &Rc<Self>,
+        owner: HWND,
+        fix: &ProblemFix,
+    ) -> std::result::Result<bool, ConfigError> {
+        if let Some(confirm) = &fix.confirm
+            && !super::dialogs::confirm_fix(Some(owner), confirm)
+        {
+            return Ok(false);
+        }
+        let result = self.ws().fix_config_problem(fix);
+        self.pump();
+        result.map(|()| true)
+    }
+
+    /// Opens the settings on the Problems page (the "Show Problems" button of the banner).
+    pub fn show_problems(self: &Rc<Self>) {
+        self.open_settings();
+        let settings = self.settings.borrow().clone();
+        if let Some(settings) = settings {
+            settings.show_problems();
+        }
+    }
+
     fn live_windows(&self) -> Vec<Rc<Window>> {
         self.windows
             .borrow()
@@ -399,10 +457,43 @@ impl App {
         if self.dropdown_pending.replace(true) {
             return;
         }
-        let opened = self.ws().open_window(None);
+        let opened = self.ws().open_hotkey_window();
         if let Err(err) = opened {
             log!("failed to open dropdown window: {err}");
             self.dropdown_pending.set(false);
+        }
+        self.pump();
+    }
+
+    /// The user or the desktop asks to close window `id` (WM_CLOSE). The requests of a short
+    /// time go to the core together: "Close all windows" in the taskbar asks every window,
+    /// and the core takes that as a quit.
+    pub fn request_close(&self, id: WindowId) {
+        let mut closing = self.closing.borrow_mut();
+        if closing.contains(&id) {
+            return;
+        }
+        closing.push(id);
+        if closing.len() == 1 {
+            // SAFETY: a timer on our own message window.
+            unsafe {
+                SetTimer(
+                    Some(self.message_hwnd.get()),
+                    TIMER_CLOSE_REQUESTS,
+                    CLOSE_REQUESTS_MS,
+                    None,
+                )
+            };
+        }
+    }
+
+    fn close_requested(self: &Rc<Self>) {
+        // SAFETY: the timer of `request_close` on our own message window.
+        let _ = unsafe { KillTimer(Some(self.message_hwnd.get()), TIMER_CLOSE_REQUESTS) };
+        let windows = self.closing.take();
+        let closed = self.ws().close_windows(&windows);
+        if let Err(err) = closed {
+            log!("closing windows failed: {err}");
         }
         self.pump();
     }
@@ -423,6 +514,11 @@ impl App {
             .iter()
             .any(|w| w.kind() == WindowKind::Normal && w.hwnd() != hwnd);
         if window.kind() == WindowKind::Normal && !normal_left {
+            // The core closed the last window (close button, last tab): the app ends with
+            // it. A quit saved before it destroyed the windows.
+            if !known {
+                self.save_session();
+            }
             // SAFETY: ends our own message loop.
             unsafe { PostQuitMessage(0) };
         }
@@ -489,7 +585,8 @@ impl App {
                 let Some(window) = target else { return };
                 let pane = self.ws().focused_pane(window.core_id());
                 let Some(pane) = pane else { return };
-                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                let tag = format!("pane-{}", pane.get());
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane, &tag) {
                     log!("toast failed: {err}");
                     window.request_attention();
                 }
@@ -562,9 +659,7 @@ impl App {
             }
             WorkspaceEvent::OpenConfig(path) => open_file(&path),
             WorkspaceEvent::ConfigReloaded { warnings } => {
-                for line in warnings {
-                    log!("config: {line}");
-                }
+                self.set_config_problems(&warnings);
                 self.register_hotkey();
                 for window in self.live_windows() {
                     window.config_changed();
@@ -575,8 +670,9 @@ impl App {
                     settings.config_reloaded();
                 }
             }
+            // The previous config stays in effect; the banner says what is wrong with the file.
             WorkspaceEvent::ConfigFailed(problem) => {
-                log!("config not reloaded: {problem}");
+                self.set_config_problems(std::slice::from_ref(&problem));
                 let settings = self.settings.borrow().clone();
                 if let Some(settings) = settings {
                     settings.config_failed(&problem.to_string());
@@ -592,6 +688,7 @@ impl App {
                     window.pane_appearance_changed(pane);
                 }
             }
+            WorkspaceEvent::WithdrawNotifications(ids) => remove_toasts(&ids),
         }
     }
 
@@ -609,6 +706,7 @@ impl App {
                 self.windows.borrow_mut().push(Rc::downgrade(&window));
                 if kind == WindowKind::Quake {
                     *self.dropdown.borrow_mut() = Some(Rc::downgrade(&window));
+                    self.ws().set_hotkey_window(id);
                     window.toggle_dropdown();
                 }
             }
@@ -639,10 +737,15 @@ impl App {
             Event::Notification { title, body } => {
                 let Some(window) = window else { return };
                 let cfg = self.ws().config().notifications.clone();
-                if !cfg.desktop || (cfg.only_when_unfocused && window.is_showing(pane)) {
+                if !cfg.desktop || (cfg.only_when_unfocused && self.ws().pane_in_view(pane)) {
                     return;
                 }
-                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane) {
+                // The core removes the toast when the pane comes into view (ADR 0002).
+                let Some(id) = self.ws().register_notification(pane) else {
+                    return;
+                };
+                let tag = toast_tag(id);
+                if let Err(err) = self.toast(&title, &body, window.hwnd(), pane, &tag) {
                     log!("toast failed ({err}); flashing the taskbar instead");
                     window.request_attention();
                 }
@@ -760,19 +863,7 @@ impl App {
         }
         if confirm {
             let owner = self.window_of_pane(pane).map(|w| w.hwnd());
-            let message = wide(
-                "A program in this terminal wants to read your clipboard.\n\nAllow it this time?",
-            );
-            // SAFETY: modal message box; no borrows are held.
-            let answer = unsafe {
-                MessageBoxW(
-                    owner,
-                    pcwstr(&message),
-                    w!("kukka"),
-                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
-                )
-            };
-            if answer != IDYES {
+            if !super::dialogs::allow_clipboard_read(owner) {
                 session.answer_clipboard_read(target, None);
                 return;
             }
@@ -781,7 +872,7 @@ impl App {
         session.answer_clipboard_read(target, Some(text.as_deref().unwrap_or("")));
     }
 
-    fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId) -> Result<()> {
+    fn toast(&self, title: &str, body: &str, hwnd: HWND, pane: PaneId, tag: &str) -> Result<()> {
         if self.toaster.borrow().is_none() {
             *self.toaster.borrow_mut() = Some(Toaster::new()?);
         }
@@ -789,19 +880,33 @@ impl App {
         toaster
             .as_ref()
             .expect("created above")
-            .show(title, body, hwnd, pane.get())
+            .show(title, body, hwnd, pane.get(), tag)
     }
 
     /// Paste with the core's safety check; risky text asks first.
     pub fn paste(&self, pane: PaneId, text: &str) {
-        let outcome = self.ws().paste(pane, text);
+        self.paste_confirmed(pane, text, false);
+    }
+
+    /// Like `paste`; with `confirm` always asks first, saying why (dropped paths the core
+    /// flags).
+    pub fn paste_confirmed(&self, pane: PaneId, text: &str, dropped: bool) {
+        let outcome = if dropped {
+            Ok(PasteOutcome::NeedsConfirmation)
+        } else {
+            self.ws().paste(pane, text)
+        };
         match outcome {
             Ok(PasteOutcome::Pasted) => {}
             Ok(PasteOutcome::NeedsConfirmation) => {
                 let owner = self.window_of_pane(pane).map(|w| w.hwnd());
-                let message = wide(
-                    "The text you are pasting contains line breaks or control sequences and could run commands.\n\nPaste anyway?",
-                );
+                let why = if dropped {
+                    kukka_core::shell_quote::WARNING
+                } else {
+                    "The text you are pasting contains line breaks or control characters and could run commands."
+                };
+                let preview = kukka_core::shell_quote::preview(text);
+                let message = wide(&format!("{why}\n\n{preview}\n\nPaste anyway?"));
                 // SAFETY: modal message box; no borrows are held.
                 let answer = unsafe {
                     MessageBoxW(
@@ -932,11 +1037,16 @@ impl App {
         // SAFETY: (un)registering a hotkey on our own message window.
         let _ = unsafe { UnregisterHotKey(Some(hwnd), HOTKEY_DROPDOWN) };
         *self.hotkey.borrow_mut() = shortcut.clone();
+        *self.hotkey_problem.borrow_mut() = None;
         if shortcut.trim().is_empty() {
             return;
         }
+        let label = settings_model::hotkey_label(&shortcut);
         let Some((mods, vk)) = hotkey::to_win32(&shortcut) else {
             log!("hotkey.shortcut `{shortcut}` has no key on this keyboard layout");
+            *self.hotkey_problem.borrow_mut() = Some(format!(
+                "The hotkey {label} has no key on this keyboard layout. Record another one."
+            ));
             return;
         };
         // SAFETY: as above.
@@ -944,7 +1054,15 @@ impl App {
             unsafe { RegisterHotKey(Some(hwnd), HOTKEY_DROPDOWN, mods | MOD_NOREPEAT, vk) }
         {
             log!("global hotkey `{shortcut}` unavailable (another app owns it?): {err}");
+            *self.hotkey_problem.borrow_mut() = Some(format!(
+                "The hotkey {label} does not work: another app uses it. Record another one."
+            ));
         }
+    }
+
+    /// Why the hotkey does not work, if it does not: the Settings window shows it.
+    pub fn hotkey_problem(&self) -> Option<String> {
+        self.hotkey_problem.borrow().clone()
     }
 
     fn smoke_report(&self) {
@@ -993,6 +1111,9 @@ impl App {
     }
 
     fn shutdown(&self) {
+        // No toast stays for a pane that is gone.
+        let toasts = self.ws().take_notifications();
+        remove_toasts(&toasts);
         // The dropdown window outlives the last normal window; destroy it so its drop target
         // is revoked before OLE shuts down.
         for window in self.live_windows() {
@@ -1007,6 +1128,22 @@ impl App {
         *self.taskbar.borrow_mut() = None;
         // Dropping the workspace hangs up every session.
         *self.workspace.borrow_mut() = None;
+    }
+}
+
+/// The tag of a pane's toast: one tag for each notification, so a second toast of a pane
+/// does not replace the first.
+fn toast_tag(id: NotificationId) -> String {
+    format!("pane-notification-{}", id.get())
+}
+
+/// Take pane toasts away from the notification center: their pane came into view or
+/// closed, or kukka quits.
+fn remove_toasts(ids: &[NotificationId]) {
+    for &id in ids {
+        if let Err(err) = notify::remove(&toast_tag(id)) {
+            log!("removing a toast failed: {err}");
+        }
     }
 }
 
@@ -1088,6 +1225,7 @@ unsafe extern "system" fn message_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 app.import_windows_terminal(owner, true);
             }
             WM_HOTKEY if wp.0 as i32 == HOTKEY_DROPDOWN => app.toggle_dropdown(),
+            WM_TIMER if wp.0 == TIMER_CLOSE_REQUESTS => app.close_requested(),
             WM_TIMER if wp.0 == TIMER_SMOKE_EXIT => {
                 app.smoke_report();
                 log!("smoke test: exiting");

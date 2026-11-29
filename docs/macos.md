@@ -12,7 +12,7 @@ apps/macos/
   Package.swift
   Sources/KukkaModel/     pure Swift, unit tested: the core's layout snapshot as Swift types
                           (PaneNode tree decoded from the flat pre-order array), PaneSide
-                          (where a dragged pane drops), ShellEscape
+                          (where a dragged pane drops)
   Sources/Kukka/
     Core/                 Core: Swift wrapper over kukka.h (notify, events, snapshots, actions)
     App/                  AppDelegate, MainMenu, SecureInput, DebugAutomation
@@ -123,6 +123,15 @@ config. The Swift side mirrors it and does platform work only:
   configured and the core does the layout-aware matching. Pure macOS items stay native:
   Services, Hide, Minimize, Zoom, Show Tab Bar / All Tabs, Secure Keyboard Entry, the
   hotkey window.
+- **Profile menus.** The Shell menu has "New Window with Profile" and "New Tab with
+  Profile" after New Tab at Start (`ProfileMenu.swift`). Each submenu is its own
+  `NSMenuDelegate`: `menuNeedsUpdate` lists the profiles of the config (`Core.profiles()`,
+  `kukka_app_profiles`) each time the menu opens, then "Manage Profiles…", alone without a
+  profile: it shows the Settings and selects the Profiles tab (`SettingsModel.showProfiles`,
+  as "Manage Profiles…" under a profile option). A name longer than 40 characters is cut with "…"; `&` and `_` show as
+  they are. An item calls `kukka_app_open_with_profile(app, "new_window" | "new_tab", key
+  pane, name)`, the core method of the palette's profile items; with no terminal window it
+  opens a window. There is no Dock menu.
 
 ## TerminalView
 
@@ -172,7 +181,8 @@ config. The Swift side mirrors it and does platform work only:
   bindings and encodes. Keys that only committed a composition are not sent;
   `doCommand(by:)` is swallowed (no beeps); ctrl+Return and ctrl+/ are rescued in
   `performKeyEquivalent`. Command shortcuts go to the menu first; whatever it does not claim
-  arrives in keyDown, where the core may still bind it (second chords such as cmd+shift+=).
+  arrives in keyDown, where the core may still bind it (second chords such as cmd+=, next
+  to the menu's ⌘+).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
 - **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
   bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
@@ -206,8 +216,9 @@ config. The Swift side mirrors it and does platform work only:
 - **Clipboard.** Copy and paste are core actions; the core answers with
   `COPY_TO_CLIPBOARD` / `PASTE_REQUESTED`. Pasted, dropped and Services text goes through
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
-  files become backslash-escaped paths plus a trailing space (`ShellEscape`, like
-  Terminal.app).
+  files become paths quoted by the core (`kukka_app_dropped_paths`: POSIX, single quotes,
+  the same text as on Linux) plus a trailing space, with a confirmation sheet when the
+  core asks for one.
 - **Inline images** (imgcat / OSC 1337, kitty graphics, sixel) arrive in the core's frames
   and the renderer draws them; nothing in the frontend. **Downloads** (OSC 1337 File with
   `inline=0`, `it2dl`) arrive as `DOWNLOAD` with the name and bytes: a save panel opens as a
@@ -251,17 +262,80 @@ config. The Swift side mirrors it and does platform work only:
   (wraparound, scroll into view, `SEARCH_UPDATED`); Escape and Done close it and clear the
   highlights. New output refreshes the count (`kukka_app_search_status`). cmd+e (Use
   Selection for Find) searches the selection and puts it on the system find pasteboard.
+  The bar is an overlay of its pane (ADR 0003): it never changes the grid size. At each
+  resize of the pane `FindBarLayout` (`KukkaModel`, the rule of
+  `apps/windows/src/find_layout.rs` in points, with tests) sets its width, never more than
+  the pane less 8 pt on each side, and hides controls while the field would get less than
+  100 pt: Match Case, Regular Expression, the count, previous / next, Done. The bar gives the
+  core the area that it covers, in device pixels (`kukka_app_set_search_cover`; cleared when
+  the bar closes), so Find Next / Previous scroll a match clear of it where the scrollback
+  permits. While `kukka_app_search_match_covered` is true (a first screen, the alternate
+  screen) the bar has `alphaValue` 0.35; it is checked after a search update, a new query,
+  each placement and each frame of the pane (`outputDidChange`: every scroll, whatever its
+  source, marks the pane dirty).
 - **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
-  config section (Font, Window, Terminal, Theme, Colors, Hotkey Window, Notifications,
-  Clipboard), each a grouped SwiftUI form generated from the core's schema
-  (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value).
-  Controls follow the kind: switch, stepper or slider (ranges up to 1), picker (choices,
-  colour schemes filtered by light/dark, monospaced font families), colour well, shortcut
-  recorder, text field; lists and tables get "Edit in Config File". Every change goes
+  config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
+  Notifications, Clipboard; `colors`, `dark_colors` and `light_colors` have no tab: the rule is
+  `ConfigOption.isColorOverride`, from `kukka_config_is_color_override_section`), each a grouped SwiftUI form generated from the core's schema
+  (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value, note,
+  missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
+  (choices, colour schemes filtered by light/dark, monospaced font families, profiles),
+  colour well, shortcut recorder (Escape cancels, Delete clears; when the hotkey cannot be
+  registered, the reason shows under it), text field. A list (`TEXT_LIST`: `terminal.command`,
+  the command of a profile, `font.fallback`) gets a field per item (`ListRow.swift`), titled
+  by the core (`kukka_list_item_title`: "Path to command", "Argument 1"), with a Remove
+  button each and an add button that says what it adds (`kukka_list_add_label`); the items
+  come from `kukka_list_items`, and the list is written when a field is submitted or an item is
+  removed, as `kukka_list_value` says (trimmed, `[]` when the default has items). An environment option (`terminal.env`, the `env`
+  of a profile) has a row per variable (`EnvironmentRow.swift`, `NAME=value`, written when
+  a field is submitted or a row removed) through `kukka_table_items` and `kukka_table_literal`;
+  a row has its own title ("Variable 1"), because rows with one title are one element in the
+  accessibility tree. A colour list or table that no page edits shows only its label (colours
+  come from schemes). A
+  profile option (`default_profile` on General, `hotkey.profile`) is a picker of the core's
+  choices: "None", the profiles of the file, and a name that no profile has as
+  "(Missing)", which writes nothing. Below it the core's note (when there is no profile or
+  the profile is missing, red for a missing one) and "Manage Profiles…", which selects the
+  Profiles tab. The Profiles tab (`ProfilesView.swift`) is the one place where profiles are
+  made: `kukka_profiles_description`, a picker of the profiles (`kukka_app_profiles`, with
+  what uses each), "New Profile…", "Rename…" and "Duplicate…" (a sheet that checks the name
+  with `kukka_app_check_profile_name` at each key press) and "Delete…" (an alert with
+  `kukka_app_profile_delete_text`). Then the fields of the selected profile
+  (`kukka_app_profile_options`) by group, each with the row of its kind (`OptionRow`) and
+  "Reset" when the profile sets it; an empty text field shows "Not set: <general value>".
+  The colours of the three override sections are no rows. The Theme tab, and the Profiles tab
+  for the `colors` of the profile, end with a "Colors Set in config.toml" section
+  (`ColorOverridesSection`, from `SettingsModel.colorOverrides` and `profileColorOverrides`):
+  the colours that the file sets (value not the default), each with a "Remove" button that
+  writes the empty literal through `kukka_app_set_config`. The section is absent when the file
+  sets none.
+  The command and the environment of a profile have rows; its `when` rules are an
+  "Automatic Switching" section (`ProfileRulesSection` in `ProfilesView.swift`: a rule is a
+  host, user, directory and program field, written through `kukka_app_set_profile_rules`
+  when a field is submitted or a rule removed; a rule with no field is not written; each rule
+  has its own field titles, "Rule 1 host").
+  The last three tabs are Triggers and Link Rules (`EntriesView.swift`: rows from
+  `kukka_app_entries` with Move Up, Move Down, Edit and Remove; Remove asks with an
+  `NSAlert` sheet; a sheet edits an entry with a control per `kukka_entry_fields` field, the
+  profile picker says `empty_label`, a field hidden by `only_when` is passed as NULL, the
+  problems come from `kukka_app_check_entry` at each change and Save is off while there is
+  one) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
+  shortcuts of an action, a Remove button each, an "Add Shortcut" recorder that asks before it
+  takes a shortcut from another action (`kukka_app_shortcut_owner`), "Revert"). It replaces the
+  read-only shortcuts window: `show_shortcuts` opens this tab. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
-  core's `open_config` action (it writes the template if the file is missing).
+  core's `open_config` action (it writes the template if the file is missing; with
+  `links.editor` set the core answers with `OPEN_FILE`, so the editor opens it).
+  `links.editor` has its own row (`EditorRow`): a picker with System Default, the known
+  editors that are installed (`kukka_installed_editors`: found in the app's `PATH`, which
+  from the Finder is only the system directories, or at their usual place such as
+  `/opt/homebrew/bin` or the CLI inside `/Applications/Visual Studio Code.app`) and Custom
+  Command; a field with the command and "Choose…" (`NSOpenPanel`, an app bundle of a known
+  editor gives its CLI, `kukka_editor_for_program`). A known editor also writes
+  `links.editor_in_terminal`. A custom command whose program cannot run is not written:
+  the reason (`kukka_editor_problem`) shows under the field.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
   window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
@@ -274,19 +348,47 @@ config. The Swift side mirrors it and does platform work only:
   read. `KUKKA_ITERM2_DIR` replaces their location: `smoke.sh` points it at
   `crates/kukka-core/tests/fixtures/iterm2`, and a smoke run without it sees no iTerm2
   settings, so tests never read the user's. Smoke runs never offer it on their own.
-- **Config problems.** Startup diagnostics, `CONFIG_FAILED` and reload warnings (with
-  `path:line:column`) show as a non-modal banner at the top of every terminal window and in
-  Settings, with "Open Config File"; a clean reload removes it.
+- **Config problems** (ADR 0004). The core decides the words and the fix of each problem
+  (`kukka_app_config_banner`, `kukka_app_config_problems`, `kukka_app_fix_config_problem`);
+  Swift copies the strings inside the callbacks (`ConfigBannerInfo`, `ConfigProblemInfo`).
+  `TerminalWindows` asks for the banner at the start and after a batch with
+  `CONFIG_RELOADED`, `CONFIG_WARNING` or `CONFIG_FAILED` (none: no banner). It shows in every
+  terminal window and in the hotkey panel (`ConfigBanner`): the first problem with "(and N
+  more)", the fix button (`fix_label`, tooltip `fix_description`, hidden without a label) and
+  "Open Configuration" (the only problem) or "Show Problems" (opens the Settings on the
+  Problems page). A fix that removes settings that are not faulty (a section, a list item)
+  asks first with an `NSAlert` (`ConfigProblemFix`: Cancel is the default button, the accept
+  button is destructive). The core writes only when the file still has the same entry; else
+  the alert "Could not fix the problem" shows its message. A syntax error has no fix button.
+  The Settings window has the page "Problems (N)" first (`ProblemsView`), only while
+  problems exist: a row has the title, the line, the fix button and, for a problem about an
+  option, a button that leads to its row (the page of the section, scrolled to the row; for
+  `profiles.<name>.<field>` the Profiles page of that profile), and "Open Configuration".
+  A value that the core skips has an empty value in the schema, so Reset uses
+  `kukka_app_config_is_set` (`SettingsModel.isSet`) to show and to remove it.
 - **Notifications and attention** (`Attention.swift`), per `[notifications]`. OSC 9 / 777
   notifications post a `UNUserNotificationCenter` notification when `desktop` is on, by
-  default only for panes not being looked at (`only_when_unfocused`; looked at = app
-  active, window key, pane focused). The bell follows `bell`: the frontend plays the sound
-  for `sound` and `both`; the flash for `visual` and `both` is in the core's frames
-  (`Frame::flash`, drawn by the renderer). A bell also bounces the Dock icon of a
-  background app with `bell_attention`. Permission is requested on the first post, not at launch. While the app
-  is inactive each notification bumps the Dock badge (cleared on activation) and bounces
-  the Dock icon once. Clicking a notification focuses its pane, selects its tab and brings
-  the window front. Long-command notifications come from the core as ordinary notifications.
+  default only for panes not in view (`only_when_unfocused`). "In view" is the core's
+  `kukka_app_pane_in_view` (its window has the keyboard focus, its tab is selected, it is
+  the focused pane; ADR 0002); the find field of a pane does not change it. The bell
+  follows `bell`: the frontend plays the sound for `sound` and `both`; the flash for
+  `visual` and `both` is in the core's frames (`Frame::flash`, drawn by the renderer). A
+  bell also bounces the Dock icon of a background app with `bell_attention`. Permission is
+  requested on the first post, not at launch. While the app is inactive each notification
+  bumps the Dock badge (cleared on activation) and bounces the Dock icon once. Clicking a
+  notification focuses its pane, selects its tab and brings the window front (for a pane
+  of the hotkey window, the hotkey controller slides the panel in). Long-command
+  notifications come from the core as ordinary notifications.
+  A notification about a pane has the identifier `pane-notification-<id>`, with the id
+  from `kukka_app_register_notification`. The `WITHDRAW_NOTIFICATION` event (the pane got
+  the keyboard focus or closed) removes the delivered notification and the pending request
+  of that id. A notification that the core withdraws while macOS asks for the permission is
+  not posted. `applicationWillTerminate` removes the ids of `kukka_app_take_notifications`
+  and waits (at most 2 s) for the answer of a following `getDeliveredNotifications`:
+  the removal goes through another process, which one that ends first would not reach. A
+  notification of `kukka notify` has a random identifier and stays: it is about no pane.
+  A crash leaves its notifications in Notification Center (the ids count from 1 again in
+  the next process: a new one with the same id replaces the old one).
 - **Progress** (OSC 9;4): each native tab shows its panes' progress (a pinned pane's in the
   active tab only) as the tab's `accessoryView` (a small pie when determinate, a spinner
   when indeterminate, a red warning symbol on error); the Dock tile draws the app icon with
@@ -309,11 +411,27 @@ config. The Swift side mirrors it and does platform work only:
   still the API to use on macOS 26 because it needs no Accessibility / Input Monitoring
   permission (CGEventTap and NSEvent global monitors do; Ghostty uses an event tap and must
   prompt). Since macOS 15 a hotkey needs a modifier besides Shift/Option. `shortcut`
-  (default `ctrl+grave`, empty turns it off) is parsed by `kukka_parse_shortcut` into the
-  key's US-layout position and re-registered on every config change. The window is a
+  (empty by default, which turns the hotkey window off) is parsed by `kukka_parse_shortcut` into the
+  key's US-layout position and re-registered on every config change. When the shortcut
+  has no US-layout key or `RegisterEventHotKey` fails (another app has it, or macOS does
+  not allow it), `AppDelegate` logs it and Settings shows the reason under the recorder
+  (`SettingsModel.hotkeyProblem`). The window is a
   borderless floating `NSPanel` holding its own core window (active tab only): `position`
-  (top, bottom, left, right, center, fullscreen), `size` in percent and `screen` (pointer,
-  focused, primary) give its frame (`HotkeyGeometry`, unit tested), `animation_ms` the
+  (top, bottom, left, right, center, fullscreen), `screen` (pointer, focused, primary),
+  `height` and `width` give its frame ([ADR 0001](adr/0001-hotkey-window-size.md)). The
+  frame is `kukka_app_hotkey_frame` (see [core-api.md](core-api.md#hotkey-window)) with
+  `work` = `screen.visibleFrame`, `screen` = `screen.frame` and the screen's
+  `backingScaleFactor`, flipped to the core's top-left origin with the height of the
+  primary screen, and the result flipped back (`HotkeyGeometry.flip`). The frame it slides
+  from is the shown frame moved out of its edge (`HotkeyGeometry.hidden`). The controller
+  computes both at each show and again while the panel shows: after a config reload, a
+  change of the profile, a zoom of the panel (`FONT_SIZE_CHANGED`) and a change of the
+  screens (`didChangeScreenParametersNotification`). The panel does not slide from an edge
+  that another screen touches (it would show on that screen): it shows there at once, and
+  a panel that is visible on another screen jumps to the target screen, it does not
+  animate across. Settings shows `height` and `width` as a number and a unit (%, or rows
+  or columns): a percentage is written as `"40%"`, a count as an integer; a row that is
+  not set shows the default of the position. `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
   `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
   the previous app.
@@ -332,20 +450,24 @@ config. The Swift side mirrors it and does platform work only:
   it) never dims, and window focus does not matter. Recomputed after every event batch, so
   layout changes and config reloads apply at once, without redrawing frames.
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
-  (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts window
-  (`show_shortcuts`: every action with the shortcut bound now, searchable), Find in All
+  (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts tab of Settings
+  (`show_shortcuts`: every action with all its shortcuts, searchable, editable), Find in All
   Panes, the command palette, or toggles the hotkey window. The menu shows the core's
   shortcuts for all of them; nothing is overridden natively.
 - **Command palette** (`CommandPaletteController.swift`, `command_palette`, cmd+shift+p): a
   Spotlight-style floating panel near the top of the window. Every keystroke asks
   `kukka_app_palette_items` (the core ranks actions, tabs, profiles and colour schemes and
   returns the matched character positions, drawn bold, plus the shortcut); the arrows move,
-  Return runs `kukka_app_run_palette_item`, Escape or losing focus closes it.
+  Return runs `kukka_app_run_palette_item`, Escape or losing focus closes it. A disabled
+  action (`enabled` false, last in the list) has its title in `disabledControlTextColor`
+  and the reason in its subtitle; the arrows can select it, and Return or a click does
+  nothing and keeps the panel open.
 - **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
   choosing a match calls `kukka_app_reveal_match`, which focuses the pane, selects its tab
-  and scrolls to the line (`ACTIVATE_WINDOW` brings another window front).
+  and scrolls to the line (`ACTIVATE_WINDOW` brings another window front). Escape in the
+  search field closes the panel and ends every search.
 - **Tab status** (`TabIndicator.swift`). `STATUS_CHANGED` carries the pane's `attention()`
   state (working, done, blocked, error, idle, set by OSC 21337 / 7501 and shell
   integration); the tab shows it as a coloured dot or spinner in its `accessoryView`
@@ -361,11 +483,19 @@ config. The Swift side mirrors it and does platform work only:
   Quitting from anywhere (Dock, logout) runs the core's `quit`; the app terminates on
   `QUIT`, which is never asked again. Smoke runs log the question and close.
 - **Session restore** (`[restore]`, `enabled` defaults to true, `contents` to false). Every
-  window move and resize reports its frame (`kukka_app_set_window_frame`); quitting calls
+  window move and resize reports its frame (`kukka_app_set_window_frame`), except in full
+  screen: full screen is a state (`kukka_app_set_window_state` when the window enters and
+  leaves it), and a window saved in full screen comes back full screen over its normal
+  frame (`kukka_app_window_state`, `toggleFullScreen`). Quitting calls
   `kukka_app_save_on_quit` and launch calls `kukka_app_restore_on_launch` (the core's
   `save_on_quit` / `restore_on_launch`, which read `[restore]` themselves), which recreates
   windows, tabs, splits, working directories and (with `contents`) scrollback;
-  `kukka_app_window_frame` puts each window back where it was. Smoke runs set
+  `kukka_app_window_frame` puts each window back where it was. The app stays open when its
+  last window closes, so the core keeps no closed window on macOS: only the windows open at
+  quit come back. The hotkey panel's core window is opened with
+  `kukka_app_open_hotkey_window`, which marks it as never saved and makes it use
+  `hotkey.profile` (also for its new tabs and splits; a change of the profile applies at
+  once). Smoke runs set
   `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
   before the core starts, so they never read or write the real state.
 - **Scripting** (docs/scripting.md). `kukka_app_start_ipc` starts the `kukka` CLI's socket
@@ -472,7 +602,8 @@ runs with `open`.
 The agent environment has no Screen Recording permission, so `screencapture` fails. Debug
 builds accept `KUKKA_DEBUG_SCRIPT`, one step per line (`DebugAutomation.swift`): `core:<id>`
 (perform a core action on the focused pane), `action:<selector>`, `type:<text>`, `enter`,
-`ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
+`escape` (to the visible Find in All Panes panel, else the visible command palette, else the
+terminal window), `ctrl:<letter>`, `ime:<text>` / `commit:<text>` (drive NSTextInputClient like an input method),
 `drag:x1,y1,x2,y2`, `hover:x,y` / `cmdclick:x,y` (Cmd link hover and click, view points),
 `wheel:<lines>`, `click:<pane>:<fx>,<fy>` (a click at that fraction of the pane's terminal,
 through the window's hit testing; a negative `fy` lands in its title bar), `bar:pin` (click
@@ -481,27 +612,36 @@ the focused pane's pin button),
 over that pane, at a fraction of its size, or drop it there; a real drag session would
 follow the real pointer, so these call what the dragging destination calls), `native:tabout|merge|tofront|nexttab` (native tab bar
 gestures), `clip:<text>`, `pbdump:<file>`, `resize:<w>x<h>`, `wait:<s>`, `snapshot:<png>`
-(the app captures its own window, no permission needed), `layout:<txt>` (core windows and
+(the app captures its own window, no permission needed; in a busy VM the capture can show
+a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
-screen its frame, title bar, pin button, terminal frame, grid and title), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted;
-smoke runs never post), `ax:<txt>` (the focused pane's accessibility attributes),
-`find:<pattern>` / `findregex:<pattern>`, `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `key:<chord>` (a shortcut such as
+screen its frame, title bar, pin button, terminal frame, grid and title), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
+opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
+focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
+match count),
+`find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
+`palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is offered as AppKit offers a key equivalent, to the focused
-view's `performKeyEquivalent`, then to the menu bar's item with that shortcut, else to the
+pane's window (`performKeyEquivalent`), then to the menu bar's item with that shortcut, else to the
 view's `keyDown`, and the log of `notifications:` gets `key <chord> press: menu <title>`,
 `... repeat: held` (the window swallowed it) or `... : view`; no window is key in a smoke run,
 so the step finds the menu item itself and sends its action to the focused pane's view),
 `hold:<chord>` (the same held down: the press and three key repeats), `chooser:<txt>` (the
 broadcast chooser a held shortcut asked for, in the format of `menu:`; empty when none),
-`choose:<title>` (pick the chooser row whose title contains this), `latency:<n>:<path>`, `wakedraw:<0|1>`,
+`chooserrow:<title>` (pick the chooser row whose title contains this), `latency:<n>:<path>`, `wakedraw:<0|1>`,
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked
-states), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
-(into `KUKKA_CONFIG`), `hotkey`, `quit`.
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+(into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
+problem, the installed editors, and the value, choices and note of each option of the
+selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
+Settings tab's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
+`pick:<title>` (choose that item of a Settings pop-up through its open menu),
+`field:<text>` (type into the tab's first editable field and press Return),
+`choose:<path>` (click the button right of that field, the editor's "Choose…", with the
+Open panel skipped), `hotkey`, `quit`.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -521,7 +661,49 @@ EOF
 
 `scripts/checks.sh` runs smoke scripts with assertions (a private config and state
 directory each time) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
-interrupting `sleep`.
+interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
+not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
+(`options:`), the
+editor chooser and the shortcut recorder, and a `terminal.command` that cannot start.
+
+`scripts/checks-problems.sh` (also the end of `checks.sh`; `vm.sh checks problems` runs only it)
+checks the config problems: three problems in the banner of the windows and the hotkey panel,
+the fix button and its confirmation, a syntax error, Reset of a skipped value and the
+Problems page. Its configs that open the hotkey panel set `[hotkey] shortcut` (the default
+is empty, issue 11).
+
+`scripts/checks-editors.sh` (also the end of `checks.sh`; `vm.sh checks editors` runs only it)
+checks the editors of issue 13: a trigger and a link rule added (with the core's problem text
+and Save off for a broken regex), moved, changed and removed (the question's Cancel keeps it),
+a second and a third shortcut (`record:` on the Keyboard Shortcuts tab) and the removal of
+one, environment variables on Terminal and on a profile, and the automatic switching rules of a
+profile. In a sheet "Save" is the last
+button; the buttons of an `NSAlert` are in screen order (Cancel first).
+
+`scripts/checks-round2.sh` (the end of `checks.sh`; `vm.sh checks round2` runs only it) checks
+the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
+Profiles…", the profile menus and items, the window size with timestamps, a command that
+ends at once, `close_on_exit`, quit and restore, the palette's profile items and the frame of
+the hotkey window. The Settings controls are SwiftUI views that no debug step reaches (their
+buttons have no names in the accessibility tree), so `scripts/ui.applescript` presses and types in
+them through System Events (`press`, `type`, `set`, `toggle`, `items`, counted by place among the
+controls of one role); AXPress and AXConfirm do not take the keyboard focus. The places
+are indexes, so a control added to or removed from a Settings page moves the indexes of the
+controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh` and
+`checks-editors.sh` for that page in the same change. The app waits for
+the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
+in full screen (the transition activates the app), the slide of the hotkey panel (the VM
+does not animate it), and a move or resize by the user (the delegate calls are only
+simulated with `setframe:`). The VM has one screen, so the hotkey panel next to another
+screen is by hand on real hardware (`HotkeyGeometryTests` has the logic): with a second
+screen above or beside the primary one (System Settings > Displays > Arrange), set
+`hotkey.screen = "primary"`, `animation_ms = 400` and `shortcut = "ctrl+grave"`; at
+`position = "top"` the panel must show at once, not slide in from the screen above (check
+the other edges that touch the other screen: `left`, `right`, `bottom`), and from an edge
+that no screen touches it slides. Then set `hotkey.screen = "pointer"` and
+`hide_on_focus_loss = false`: show the panel with the pointer on one screen, click
+another app so that the panel is visible but not key, move the pointer to the other
+screen and press the shortcut: the panel must jump to that screen, not fly across.
 
 No window is ever key in a smoke run: cursors draw hollow and menu items validate as
 disabled.
@@ -540,6 +722,7 @@ apps/macos/scripts/vm.sh checks
 apps/macos/scripts/vm.sh bench               # BENCH_PHASES=N ..., any KUKKA_* env is passed on
 apps/macos/scripts/vm.sh latency [samples]
 apps/macos/scripts/vm.sh --no-build checks   # reuse the last bundle
+apps/macos/scripts/vm.sh paths steps.txt     # the files a smoke run copies back (no VM)
 KUKKA_APP=/path/Kukka.app apps/macos/scripts/vm.sh bench   # another build, for before/after
 ```
 
@@ -552,11 +735,13 @@ automatically: `sudo launchctl asuser 501 sudo -u admin env HOME=... <script>`, 
 gets that session's window server, pasteboard and System Events, as when started from the
 Dock, and its windows open on the VM's own display only. Output
 goes to `target/macos/vm/<time>-<mode>/` (`run.log`, `vm.txt`, the bench or latency result
-directory, and every file a smoke script names, such as `snapshot:` and `ax:` paths, under
-`files/`). Those smoke files are also copied to their own paths on the host, so a VM smoke
-run is a drop-in for a host one. A per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a
-wall-clock limit (`KUKKA_VM_TIMEOUT` seconds; 15 min for smoke and checks, 30 for latency,
-90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
+directory, and every file the steps of a smoke script write, such as `snapshot:` and `ax:`
+paths, under `files/`). Those smoke files are also copied to their own paths on the host, so a
+VM smoke run is a drop-in for a host one. Only the absolute paths of steps that write a file
+(or that `waitfile:` waits for) count, never text in `type:` and the like: stale copies of
+those are removed in the guest first. `vm.sh paths steps.txt` lists them without a VM. A
+per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a wall-clock limit (`KUKKA_VM_TIMEOUT`
+seconds; 15 min for smoke and checks, 30 for latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
 takes about 7 s, checks about 14 s once the VM is up), and notification banners
 (`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
 cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
@@ -580,7 +765,9 @@ all, are measured on real hardware, and only when the user agrees
 (`KUKKA_ALLOW_HOST_GUI=1`).
 
 One-time setup (about 32 GB, an APFS clone of the cached base image; the user's other VMs
-are not touched): Tart in `~/.local/bin/tart`, `brew install cirruslabs/cli/sshpass`, then
+are not touched): Tart in `~/.local/bin/tart` (github.com/cirruslabs/tart now redirects to
+github.com/openai/tart; release 2.42.0 was used, the app is still signed by Cirrus Labs),
+`brew install cirruslabs/cli/sshpass`, then
 `tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest kukka-vm && tart set kukka-vm --cpu 6
 --memory 12288 --display 1920x1200` (the guest picks its own mode; `vm-display.swift` sets
 it per run). The image (macOS 26, arm64, admin/admin, auto-login, passwordless sudo, SIP

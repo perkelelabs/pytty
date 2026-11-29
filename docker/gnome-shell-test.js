@@ -1,0 +1,182 @@
+// GNOME Shell automation module for the headless test session (`COMPOSITOR=gnome`, see
+// session.sh): unsafe mode lets the checks read window frames through org.gnome.Shell.Eval
+// and take screenshots, no notification banners cover the windows, and a virtual keyboard
+// and pointer give windows the keyboard focus (GTK's "active" state) and a pointer position.
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+let devices = [];
+
+export function init() {
+    Main.messageTray.bannerBlocked = true;
+    global.context.unsafe_mode = true;
+    const seat = Clutter.get_default_backend().get_default_seat();
+    devices = [Clutter.InputDeviceType.KEYBOARD_DEVICE, Clutter.InputDeviceType.POINTER_DEVICE]
+        .map(type => seat.create_virtual_device(type));
+    // For Eval: kukkaPointerTo(x, y) moves the pointer (docker/quick-frame.sh --pointer).
+    globalThis.kukkaPointerTo = (x, y) =>
+        devices[1].notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    globalThis.kukkaWatchEffects = watchEffects;
+    globalThis.kukkaWatchFrames = watchFrames;
+    globalThis.kukkaPrimary = setPrimary;
+}
+
+// For Eval: kukkaPrimary(index) makes monitor `index` the primary monitor and keeps the place
+// of each monitor (org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig, temporary). At start
+// Mutter makes the monitor with the most pixels primary, so this is the way to a narrow
+// primary monitor. The calls are asynchronous: the shell that runs Eval answers them.
+function setPrimary(index) {
+    const call = (method, parameters, done) => Gio.DBus.session.call(
+        'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+        'org.gnome.Mutter.DisplayConfig', method, parameters, null, Gio.DBusCallFlags.NONE, -1,
+        null, (bus, result) => done?.(bus.call_finish(result)));
+    call('GetCurrentState', null, reply => {
+        const [serial, monitors, logical] = reply.deepUnpack();
+        const mode = connector => monitors
+            .find(([spec]) => spec[0] === connector)[1]
+            .find(mode => mode[6]['is-current']?.unpack())[0];
+        const config = logical.map(([x, y, scale, transform, , specs], i) =>
+            [x, y, scale, transform, i === index,
+                specs.map(([connector]) => [connector, mode(connector), {}])]);
+        call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+            [serial, 1, config, {}]));
+    });
+}
+
+// For Eval: kukkaWatchFrames() records, for each kukka window that opens from now on (not the
+// Preferences window), each frame that a monitor paints while the window can be seen on it:
+// its actor, and the copy that GNOME's size change animation moves from the old place
+// (`actor.__animationInfo.clone`, windowManager.js _prepareAnimationInfo). An item can be seen
+// when it is mapped, its paint opacity is above 0 and its transformed box overlaps the
+// monitor. kukkaFrames(target) reads the newest window 1 s after its map: "shown=<frames>
+// wrong=<frames on a monitor other than target> monitors=<monitor>:<frames>,...
+// sizes=<frame sizes> map=<size at the map> animated=<yes: a frame was not fully opaque|no>",
+// or "pending". kukkaFrameLog() lists its frames and moves: "<ms after map> m<monitor>
+// <actor|clone> op=<opacity> <x>,<y> <w>x<h> rect=<frame rect>" (with "hidden" for an item
+// that a monitor painted but cannot show), and "<ms> <map|moved|resized> rect=<frame rect>".
+function watchFrames() {
+    if (globalThis.kukkaFrames)
+        return;
+    const after = Math.max(0, ...global.get_window_actors()
+        .map(a => a.meta_window.get_stable_sequence()));
+    const shows = new Map();
+    const ms = () => GLib.get_monotonic_time() / 1000;
+    const round = v => Math.round(v);
+    const rect = window => {
+        const r = window.get_frame_rect();
+        return `rect=${r.x},${r.y} ${r.width}x${r.height}`;
+    };
+    const hotkey = window => window.get_stable_sequence() > after &&
+        window.get_gtk_application_id() === 'dev.kukka.Kukka' &&
+        window.get_title() !== 'Preferences';
+    global.window_manager.connect('map', (_wm, actor) => {
+        const window = actor.meta_window;
+        if (!hotkey(window))
+            return;
+        const r = window.get_frame_rect();
+        const show = {mapped: ms(), size: `${r.width}x${r.height}`, frames: [],
+            log: [`0 map ${rect(window)}`]};
+        shows.set(window, show);
+        for (const [signal, name] of [['position-changed', 'moved'], ['size-changed', 'resized']]) {
+            window.connect(signal, () =>
+                show.log.push(`${round(ms() - show.mapped)} ${name} ${rect(window)}`));
+        }
+    });
+    const monitorOf = view => {
+        const l = view.layout;
+        return Main.layoutManager.monitors.findIndex(m => m.x === l.x && m.y === l.y);
+    };
+    const overlaps = (box, l) => Math.min(box.x + box.w, l.x + l.width) > Math.max(box.x, l.x) &&
+        Math.min(box.y + box.h, l.y + l.height) > Math.max(box.y, l.y);
+    global.stage.connect('after-paint', (_stage, view) => {
+        const now = ms();
+        for (const [window, show] of shows) {
+            const actor = window.get_compositor_private();
+            if (!actor || now - show.mapped > 1500)
+                continue;
+            const items = [['actor', actor], ['clone', actor.__animationInfo?.clone]];
+            for (const [kind, item] of items) {
+                if (!item)
+                    continue;
+                const e = item.get_transformed_extents();
+                const box = {x: e.get_x(), y: e.get_y(), w: e.get_width(), h: e.get_height()};
+                if (!overlaps(box, view.layout))
+                    continue;
+                const shown = item.is_mapped() && item.get_paint_opacity() > 0;
+                const text = `${round(now - show.mapped)} m${monitorOf(view)} ${kind} ` +
+                    `${shown ? '' : 'hidden '}op=${item.get_paint_opacity()} ` +
+                    `${round(box.x)},${round(box.y)} ${round(box.w)}x${round(box.h)} ${rect(window)}`;
+                show.log.push(text);
+                if (shown) {
+                    const r = window.get_frame_rect();
+                    show.frames.push({
+                        monitor: monitorOf(view),
+                        size: `${r.width}x${r.height}`,
+                        opaque: item.get_paint_opacity() === 255,
+                    });
+                }
+            }
+        }
+    });
+    const last = () => [...shows.values()].pop();
+    globalThis.kukkaFrames = target => {
+        const show = last();
+        if (!show || ms() - show.mapped < 1000)
+            return 'pending';
+        const count = new Map();
+        for (const f of show.frames)
+            count.set(f.monitor, (count.get(f.monitor) ?? 0) + 1);
+        const wrong = show.frames.filter(f => f.monitor !== target).length;
+        const sizes = [...new Set(show.frames.map(f => f.size))];
+        const animated = show.frames.some(f => !f.opaque) ? 'yes' : 'no';
+        return `shown=${show.frames.length} wrong=${wrong} ` +
+            `monitors=${[...count].map(([m, n]) => `${m}:${n}`).join(',')} sizes=${sizes.join(',')} ` +
+            `map=${show.size} animated=${animated}`;
+    };
+    globalThis.kukkaFrameLog = () => last()?.log.join(' | ') ?? 'none';
+}
+
+// For Eval: kukkaWatchEffects() records GNOME's animations of kukka windows from now on, and
+// kukkaEffects() reads the last show and hide (docker/quick-frame.sh --effects). It connects
+// after GNOME's window manager and after the extensions, so it sees what they did: GNOME's
+// open animation starts with opacity 0 and a small scale, and its close animation keeps the
+// window on the screen for 150 ms or more after the window goes.
+function watchEffects() {
+    if (globalThis.kukkaEffects)
+        return;
+    let map = 'none', close = 'none';
+    const look = actor => {
+        const r = actor.meta_window.get_frame_rect();
+        return `opacity=${actor.opacity} scale=${actor.scale_x}x${actor.scale_y} ` +
+            `${r.x},${r.y} ${r.width}x${r.height}`;
+    };
+    global.window_manager.connect('map', (_wm, actor) => {
+        const window = actor.meta_window;
+        if (window?.get_gtk_application_id() !== 'dev.kukka.Kukka' ||
+            window.get_title() === 'Preferences')
+            return;
+        const animated = actor.opacity < 255 || actor.scale_x < 1 ? 'animated' : 'instant';
+        map = `${animated} map: ${look(actor)}`;
+        close = 'none';
+        const painted = global.stage.connect('after-paint', () => {
+            global.stage.disconnect(painted);
+            map += `; first frame: ${look(actor)}`;
+        });
+        const unmanaging = window.connect('unmanaging', () => {
+            window.disconnect(unmanaging);
+            const start = GLib.get_monotonic_time();
+            actor.connect('destroy', () => {
+                const ms = Math.round((GLib.get_monotonic_time() - start) / 1000);
+                close = `${ms < 50 ? 'instant' : 'animated'} (${ms} ms)`;
+            });
+        });
+    });
+    globalThis.kukkaEffects = () => `map=${map} close=${close}`;
+}
+
+// The shell runs this after its start and quits when it ends.
+export async function run() {
+    await new Promise(() => {});
+}

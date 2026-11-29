@@ -1,0 +1,7 @@
+{
+  "uuid": "hotkey-window@kukka.dev",
+  "name": "kukka Hotkey Window",
+  "description": "Puts the hotkey window of the kukka terminal at the screen edge that kukka's preferences choose. kukka installs it from Preferences > Hotkey Window.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "url": "https://github.com/matti/kukka"
+}

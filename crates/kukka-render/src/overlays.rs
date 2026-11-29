@@ -17,10 +17,19 @@ const FLASH_ALPHA: f32 = 0.1;
 
 /// Appends the cursor, overlay and prompt-mark quads, drawn below (`under`) or above (`over`)
 /// text. `surface` is the whole surface relative to the grid origin: x, y, width, height.
-pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, surface: [i32; 4], under: &mut Vec<Quad>, over: &mut Vec<Quad>) {
+pub(crate) fn overlay_quads(
+    frame: &Frame,
+    m: &CellMetrics,
+    surface: [i32; 4],
+    under: &mut Vec<Quad>,
+    over: &mut Vec<Quad>,
+) {
     if frame.broadcast {
         let (color, alpha) = BROADCAST;
-        under.push(Quad { kind: quad_kind::STRIPES, ..solid(surface[0], surface[1], surface[2], surface[3], color, alpha) });
+        under.push(Quad {
+            kind: quad_kind::STRIPES,
+            ..solid(surface[0], surface[1], surface[2], surface[3], color, alpha)
+        });
     }
     let (cw, ch) = (m.cell_width as i32, m.cell_height as i32);
     let gutter = -surface[0];
@@ -36,8 +45,13 @@ pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, surface: [i32; 4], u
             None => {
                 // A prompt mark: a bar in the left padding, or along the first column without
                 // padding.
-                let width = (m.box_thickness as i32 * 2).min((gutter - 2).max(m.box_thickness as i32));
-                let x = if gutter >= width + 2 { -(width + (gutter - width) / 2) } else { 0 };
+                let width =
+                    (m.box_thickness as i32 * 2).min((gutter - 2).max(m.box_thickness as i32));
+                let x = if gutter >= width + 2 {
+                    -(width + (gutter - width) / 2)
+                } else {
+                    0
+                };
                 over.push(solid(x, y, width, h, overlay.color, 255));
             }
         }
@@ -69,7 +83,11 @@ pub(crate) fn overlay_quads(frame: &Frame, m: &CellMetrics, surface: [i32; 4], u
 /// on light backgrounds, as strong as `frame.flash`.
 pub(crate) fn flash_quad(frame: &Frame, surface: [i32; 4]) -> Option<Quad> {
     let bg = frame.background;
-    let color = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) { Rgb::WHITE } else { Rgb::BLACK };
+    let color = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) {
+        Rgb::WHITE
+    } else {
+        Rgb::BLACK
+    };
     let alpha = unit_to_u8(frame.flash * FLASH_ALPHA);
     (alpha > 0).then(|| solid(surface[0], surface[1], surface[2], surface[3], color, alpha))
 }
@@ -82,7 +100,10 @@ pub(crate) fn image_draws(frame: &Frame, m: &CellMetrics, layers: &mut [Vec<Imag
     for p in &frame.images {
         let draw = ImageDraw {
             id: p.image_id,
-            pos: [p.col as f32 * cw + p.offset[0] as f32, p.row as f32 * ch + p.offset[1] as f32],
+            pos: [
+                p.col as f32 * cw + p.offset[0] as f32,
+                p.row as f32 * ch + p.offset[1] as f32,
+            ],
             size: [p.size[0] as f32, p.size[1] as f32],
             source: p.source,
             z: p.z,
@@ -94,5 +115,7 @@ pub(crate) fn image_draws(frame: &Frame, m: &CellMetrics, layers: &mut [Vec<Imag
         };
         layers[layer as usize].push(draw);
     }
-    layers.iter_mut().for_each(|layer| layer.sort_by_key(|d| d.z));
+    layers
+        .iter_mut()
+        .for_each(|layer| layer.sort_by_key(|d| d.z));
 }

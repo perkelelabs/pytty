@@ -1,0 +1,6 @@
+# Maximized is a state, not a size; run it with COMPOSITOR=mutter (GNOME). The window is
+# maximized at quit. window-state.steps2 opens it three times: each time it comes back
+# maximized, and its normal size is the one from before.
+resize 1000 650
+window-state maximize
+check-size maximized 1000x650 maximized

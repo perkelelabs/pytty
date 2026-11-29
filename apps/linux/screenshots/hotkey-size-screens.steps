@@ -1,0 +1,95 @@
+# A hotkey window of 160 columns shows only on its target screen: COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on, also with GNOME Shell 46. Screens: 0 is 1600x1000 (primary, top
+# bar), 1 is 1280x800 at its right. 160 columns (1452 pixels) fit screen 0, not screen 1:
+# there kukka makes the window as wide as the screen. Screen "Primary" with the pointer on
+# screen 1; Screen "Focused" with the focused window on each screen and the pointer on the
+# other one; then screen 1 becomes primary (kukkaPrimary of docker/gnome-shell-test.js) and
+# Screen "Primary" with the pointer on screen 0. Each with Animation Off and 150. No frame
+# may show the window on the other screen (kukkaWatchFrames), with Off nothing animates,
+# and the final width is that of the target screen. Checks print
+# "hotkey-size-screens-check <name>: ok|FAIL"; "hotkey-size-screens-frames <name>" lists
+# the frames.
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nscreen = "primary"\nwidth = 160\n' > ~/.config/kukka/config.toml
+# The width that 160 columns get on each screen: 1452 or the width of a narrower screen.
+exec for m in 0 1; do w=$(DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "global.display.get_monitor_geometry($m).width" | tr -dc 0-9); echo $((w < 1452 ? w : 1452)) > /tmp/width-$m; done
+exec /src/docker/quick-frame.sh --pointer 2200 400
+do reload_config
+# GNOME Shell can show its overview after its start; there it shows no window itself.
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --watch-frames
+# Primary (screen 0), the pointer on screen 1. Off: the first show, then a later show.
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick primary-off-first-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens primary-off-first 0 '*animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens primary-off-first-frame "*,* $(cat /tmp/width-0)x*"
+gaction app.toggle-quick-terminal
+expect-quick primary-off-first-hidden hidden
+gaction app.toggle-quick-terminal
+expect-quick primary-off-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens primary-off 0 '*animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens primary-off-frame "*,* $(cat /tmp/width-0)x*"
+gaction app.toggle-quick-terminal
+expect-quick primary-off-hidden hidden
+exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-quick primary-on-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens primary-on 0
+exec /src/docker/quick-frame.sh hotkey-size-screens primary-on-frame "*,* $(cat /tmp/width-0)x*"
+gaction app.toggle-quick-terminal
+expect-quick primary-on-hidden hidden
+# Focused: the main window on screen 1 and the pointer on screen 0, then the reverse; 150,
+# then Off.
+exec sed -i 's/^screen = .*/screen = "focused"/' ~/.config/kukka/config.toml
+do reload_config
+exec /src/docker/quick-frame.sh --pointer 400 500; /src/docker/quick-frame.sh --main 'w.move_to_monitor(1); Main.activateWindow(w)'; sleep 0.5
+gaction app.toggle-quick-terminal
+expect-quick focused-on-1-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens focused-on-1 1
+exec /src/docker/quick-frame.sh hotkey-size-screens focused-on-1-frame "*,* $(cat /tmp/width-1)x*"
+gaction app.toggle-quick-terminal
+expect-quick focused-on-1-hidden hidden
+exec /src/docker/quick-frame.sh --pointer 2200 400; /src/docker/quick-frame.sh --main 'w.move_to_monitor(0); Main.activateWindow(w)'; sleep 0.5
+gaction app.toggle-quick-terminal
+expect-quick focused-on-0-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens focused-on-0 0
+exec /src/docker/quick-frame.sh hotkey-size-screens focused-on-0-frame "*,* $(cat /tmp/width-0)x*"
+gaction app.toggle-quick-terminal
+expect-quick focused-on-0-hidden hidden
+exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
+do reload_config
+exec /src/docker/quick-frame.sh --main 'Main.activateWindow(w)'; sleep 0.5
+gaction app.toggle-quick-terminal
+expect-quick focused-off-0-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens focused-off-0 0 '*animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens focused-off-0-frame "*,* $(cat /tmp/width-0)x*"
+gaction app.toggle-quick-terminal
+expect-quick focused-off-0-hidden hidden
+exec /src/docker/quick-frame.sh --pointer 400 500; /src/docker/quick-frame.sh --main 'w.move_to_monitor(1); Main.activateWindow(w)'; sleep 0.5
+gaction app.toggle-quick-terminal
+expect-quick focused-off-1-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens focused-off-1 1 '*animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens focused-off-1-frame "*,* $(cat /tmp/width-1)x*"
+gaction app.toggle-quick-terminal
+expect-quick focused-off-1-hidden hidden
+# Screen 1 primary, the pointer on screen 0: Off, then 150.
+exec /src/docker/quick-frame.sh --main 'kukkaPrimary(1)'; sleep 1; p=$(DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'global.display.get_primary_monitor()' | tr -dc 0-9); [ "$p" = 1 ] && echo "hotkey-size-screens-check primary-is-1: ok" || echo "hotkey-size-screens-check primary-is-1: FAIL ($p)"
+exec sed -i 's/^screen = .*/screen = "primary"/' ~/.config/kukka/config.toml
+do reload_config
+exec /src/docker/quick-frame.sh --pointer 400 500
+gaction app.toggle-quick-terminal
+expect-quick primary-1-off-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens primary-1-off 1 '*animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens primary-1-off-frame "*,* $(cat /tmp/width-1)x*"
+gaction app.toggle-quick-terminal
+expect-quick primary-1-off-hidden hidden
+exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-quick primary-1-on-shown shown
+exec /src/docker/quick-frame.sh --frames hotkey-size-screens primary-1-on 1 '* map=1452x* animated=no'
+exec /src/docker/quick-frame.sh hotkey-size-screens primary-1-on-frame "*,* $(cat /tmp/width-1)x*"
+gaction app.toggle-quick-terminal
+expect-quick primary-1-on-hidden hidden
+exec /src/docker/quick-frame.sh --shell-log hotkey-size-screens

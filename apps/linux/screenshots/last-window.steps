@@ -1,0 +1,15 @@
+# The user closes the last window with its close button while a program runs, and
+# confirms. last-window.steps2 is the next launch: the window comes back.
+exec mkdir -p ~/.config/kukka && printf '[restore]\ncontents = true\n' > ~/.config/kukka/config.toml
+do reload_config
+resize 1100 700
+type sleep 600\n
+do new_tab
+do split:right
+do new_tab
+type echo kukka-$((6*7))\n
+expect kukka-42
+windows
+close-window
+shot dialog
+dialog-response close

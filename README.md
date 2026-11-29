@@ -33,7 +33,8 @@ Development happens on macOS: the macOS app builds natively, Windows is cross-co
 `cargo xwin`, and Linux builds and tests in a Docker image. See
 [docs/building.md](docs/building.md) for prerequisites and commands, and the per-platform
 notes in [docs/macos.md](docs/macos.md), [docs/windows.md](docs/windows.md) and
-[docs/linux.md](docs/linux.md).
+[docs/linux.md](docs/linux.md). To set up a Linux dev machine, see
+[Linux dev machine](docs/building.md#linux-dev-machine).
 
 ## Documentation
 

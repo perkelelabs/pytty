@@ -1,6 +1,8 @@
 //! Menus built from core actions. Items activate `win.do('<core action id>')` (or `win.tab-do`
 //! for the tab context menu) and show the core's shortcut as a display-only `accel` attribute,
-//! so titles and shortcuts always match the core's tables and the user's config.
+//! so titles and shortcuts always match the core's tables and the user's config. The main
+//! menu also lists the profiles of the config ("New Window with Profile", "New Tab with
+//! Profile"); the window builds it again on each config reload.
 
 use gtk::gio;
 use gtk::prelude::*;
@@ -9,29 +11,93 @@ use kukka_core::{Action, KeyChord, PaneId};
 use super::app::with_ws;
 use super::keys;
 
-/// Presentation grouping for the shortcuts dialog. A trailing `:` matches every variant
+/// Presentation grouping for the Keyboard Shortcuts page of the preferences. A trailing `:` matches every variant
 /// (`split:` covers `split:right`, `split:down`, ...).
 pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
     (
         "General",
-        &["new_window", "close_window", "toggle_fullscreen", "preferences", "show_shortcuts", "command_palette", "toggle_hotkey_window", "open_config", "reload_config", "quit"],
+        &[
+            "new_window",
+            "close_window",
+            "toggle_fullscreen",
+            "preferences",
+            "show_shortcuts",
+            "command_palette",
+            "toggle_hotkey_window",
+            "open_config",
+            "reload_config",
+            "quit",
+        ],
     ),
-    ("Tabs", &["new_tab", "new_tab_at_start", "close_tab", "next_tab", "previous_tab", "move_tab:", "select_tab:"]),
+    (
+        "Tabs",
+        &[
+            "new_tab",
+            "new_tab_at_start",
+            "close_tab",
+            "next_tab",
+            "previous_tab",
+            "move_tab:",
+            "select_tab:",
+        ],
+    ),
     (
         "Split Panes",
-        &["split:", "close_pane", "focus_pane:", "focus_next_pane", "focus_previous_pane", "resize_pane:", "equalize_panes", "toggle_zoom", "pin_pane"],
+        &[
+            "split:",
+            "close_pane",
+            "focus_pane:",
+            "focus_next_pane",
+            "focus_previous_pane",
+            "resize_pane:",
+            "equalize_panes",
+            "toggle_zoom",
+            "pin_pane",
+        ],
     ),
-    ("Edit", &["copy", "paste", "paste_selection", "select_all", "open_link", "find", "find_next", "find_previous", "find_globally"]),
+    (
+        "Edit",
+        &[
+            "copy",
+            "paste",
+            "paste_selection",
+            "select_all",
+            "open_link",
+            "find",
+            "find_next",
+            "find_previous",
+            "find_globally",
+        ],
+    ),
     (
         "Scrolling",
-        &["scroll_line_up", "scroll_line_down", "scroll_page_up", "scroll_page_down", "scroll_to_top", "scroll_to_bottom", "scroll_to_prompt:"],
+        &[
+            "scroll_line_up",
+            "scroll_line_down",
+            "scroll_page_up",
+            "scroll_page_down",
+            "scroll_to_top",
+            "scroll_to_bottom",
+            "scroll_to_prompt:",
+        ],
     ),
-    ("Terminal", &["clear_scrollback", "reset_terminal", "increase_font_size", "decrease_font_size", "reset_font_size"]),
+    (
+        "Terminal",
+        &[
+            "clear_scrollback",
+            "reset_terminal",
+            "increase_font_size",
+            "decrease_font_size",
+            "reset_font_size",
+        ],
+    ),
 ];
 
 pub fn id_matches(id: &str, pattern: &str) -> bool {
     match pattern.strip_suffix(':') {
-        Some(prefix) => id.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(':')),
+        Some(prefix) => id
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(':')),
         None => id == pattern,
     }
 }
@@ -75,7 +141,9 @@ fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
                 item.set_action_and_target_value(Some(gaction), Some(&id.to_variant()));
                 item
             }
-            Entry::Toggle(id) => gio::MenuItem::new(Some(&title), Some(&format!("win.{}", toggle_action(id)))),
+            Entry::Toggle(id) => {
+                gio::MenuItem::new(Some(&title), Some(&format!("win.{}", toggle_action(id))))
+            }
             Entry::Ui(_, action) => gio::MenuItem::new(Some(&title), Some(action)),
         };
         if let Some(accel) = chord.as_ref().and_then(keys::accel) {
@@ -125,13 +193,82 @@ fn menu(sections: &[gio::Menu]) -> gio::Menu {
     menu
 }
 
+/// The longest profile name that a menu shows in full.
+const LABEL_CHARS: usize = 40;
+
+/// The submenu of "New Tab with Profile" or "New Window with Profile": an item for each
+/// profile of the config, which activates `gaction` with the profile's name, then "Manage
+/// Profiles…" (the Profiles page of the preferences), alone when there is no profile.
+fn profiles_menu(gaction: &str) -> gio::Menu {
+    let names: Vec<String> = with_ws(|ws| ws.config().profiles.keys().cloned().collect());
+    let menu = gio::Menu::new();
+    let profiles = gio::Menu::new();
+    for name in &names {
+        let item = gio::MenuItem::new(Some(&menu_label(name)), None);
+        item.set_action_and_target_value(Some(gaction), Some(&name.to_variant()));
+        profiles.append_item(&item);
+    }
+    if !names.is_empty() {
+        menu.append_section(None, &profiles);
+    }
+    let manage = gio::Menu::new();
+    manage.append(Some("Manage Profiles…"), Some("win.manage-profiles"));
+    menu.append_section(None, &manage);
+    menu
+}
+
+/// A profile name as the label of a menu item: `_` doubled, because GTK reads one as the
+/// mark of a mnemonic, and a long name cut short.
+fn menu_label(name: &str) -> String {
+    let short: String = if name.chars().count() > LABEL_CHARS {
+        let start: String = name.chars().take(LABEL_CHARS - 1).collect();
+        format!("{}…", start.trim_end())
+    } else {
+        name.to_owned()
+    };
+    short.replace('_', "__")
+}
+
 pub fn primary() -> gio::Menu {
     use Entry::*;
+    // The submenus in the order of the two items above them.
+    let new = section(&[Core("new_window"), Core("new_tab")], "win.do");
+    new.append_submenu(
+        Some("New Window with Profile"),
+        &profiles_menu("win.new-window-profile"),
+    );
+    new.append_submenu(
+        Some("New Tab with Profile"),
+        &profiles_menu("win.new-tab-profile"),
+    );
     menu(&[
-        section(&[Core("new_window"), Core("new_tab")], "win.do"),
-        section(&[Core("split:right"), Core("split:down"), Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"),
-        section(&[Core("find"), Core("find_globally"), Core("command_palette"), Core("toggle_fullscreen")], "win.do"),
-        section(&[Core("preferences"), Core("show_shortcuts"), Ui("_About kukka", "app.about")], "win.do"),
+        new,
+        section(
+            &[
+                Core("split:right"),
+                Core("split:down"),
+                Toggle("toggle_zoom"),
+                Toggle("pin_pane"),
+            ],
+            "win.do",
+        ),
+        section(
+            &[
+                Core("find"),
+                Core("find_globally"),
+                Core("command_palette"),
+                Core("toggle_fullscreen"),
+            ],
+            "win.do",
+        ),
+        section(
+            &[
+                Core("preferences"),
+                Core("show_shortcuts"),
+                Ui("_About kukka", "app.about"),
+            ],
+            "win.do",
+        ),
     ])
 }
 
@@ -139,8 +276,19 @@ pub fn terminal_context() -> gio::Menu {
     use Entry::*;
     menu(&[
         section(&[Core("copy"), Core("paste"), Core("select_all")], "win.do"),
-        section(&[Core("split:right"), Core("split:down"), Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"),
-        section(&[Core("clear_scrollback"), Core("reset_terminal")], "win.do"),
+        section(
+            &[
+                Core("split:right"),
+                Core("split:down"),
+                Toggle("toggle_zoom"),
+                Toggle("pin_pane"),
+            ],
+            "win.do",
+        ),
+        section(
+            &[Core("clear_scrollback"), Core("reset_terminal")],
+            "win.do",
+        ),
         section(&[Core("close_pane")], "win.do"),
     ])
 }
@@ -148,13 +296,23 @@ pub fn terminal_context() -> gio::Menu {
 /// The menu of a pane's title bar (the pane is focused before it opens).
 pub fn pane_bar_context() -> gio::Menu {
     use Entry::*;
-    menu(&[section(&[Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"), section(&[Core("close_pane")], "win.do")])
+    menu(&[
+        section(&[Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"),
+        section(&[Core("close_pane")], "win.do"),
+    ])
 }
 
 pub fn tab_context() -> gio::Menu {
     use Entry::*;
     menu(&[
-        section(&[Core("move_tab:-1"), Core("move_tab:1"), Ui("Move to New _Window", "win.tab-move-new")], "win.tab-do"),
+        section(
+            &[
+                Core("move_tab:-1"),
+                Core("move_tab:1"),
+                Ui("Move to New _Window", "win.tab-move-new"),
+            ],
+            "win.tab-do",
+        ),
         section(&[Core("close_tab")], "win.tab-do"),
     ])
 }
@@ -172,8 +330,32 @@ mod tests {
     }
 
     #[test]
+    fn profile_labels_show_the_name() {
+        assert_eq!(menu_label("work"), "work");
+        assert_eq!(menu_label("my_work"), "my__work", "not a mnemonic");
+        assert_eq!(menu_label("R&D <prod>"), "R&D <prod>", "no markup in menus");
+        let long = "a".repeat(LABEL_CHARS + 5);
+        let label = menu_label(&long);
+        assert_eq!(label.chars().count(), LABEL_CHARS);
+        assert!(label.ends_with('…'), "{label}");
+        assert_eq!(
+            menu_label(&"b".repeat(LABEL_CHARS)),
+            "b".repeat(LABEL_CHARS)
+        );
+    }
+
+    #[test]
     fn menu_ids_parse() {
-        let ids = ["move_tab:-1", "move_tab:1", "split:right", "clear_scrollback", "preferences", "show_shortcuts", "command_palette", "find_globally"];
+        let ids = [
+            "move_tab:-1",
+            "move_tab:1",
+            "split:right",
+            "clear_scrollback",
+            "preferences",
+            "show_shortcuts",
+            "command_palette",
+            "find_globally",
+        ];
         for id in ids.iter().chain(TOGGLES) {
             assert!(id.parse::<Action>().is_ok(), "{id}");
         }

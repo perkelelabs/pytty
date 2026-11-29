@@ -7,20 +7,29 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 
 - Tabs, split panes (horizontal/vertical, zoom, keyboard navigation, dim inactive pane)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
-- Profiles in the text config; automatic reload on file change
+- Profiles: made, edited, renamed and deleted on the Profiles page of the settings (Linux)
+  or in the text config; automatic reload on file change; the settings windows select the
+  default and hotkey profile from the profiles of the file
 - Search: regex, highlight all matches, jump between matches, search across tabs
 - Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
-  semantic history (`path:line` opens in the configured editor)
+  semantic history (`path:line` opens in the configured editor, chosen in Settings from the
+  installed editors or as a checked custom command; it also opens the config file)
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
   select command output, exit status marks; OSC 7 and OSC 1337 CurrentDir/RemoteHost
 - Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress
 - Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours
-- Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste with
-  warnings on multi-line/risky paste, OSC 52 clipboard (write allowed, read asks)
-- Window/session restore. `restore.skip` omits panes by foreground program when saving.
-  A surviving split expands into the empty space. Empty tabs and windows disappear, and
-  a pinned group left alone in a window becomes a regular tab. If the active tab is
-  omitted, the next surviving tab in manual order is selected, or the last one.
+- Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste, and a
+  warning before a multi-line paste into a program that has not turned it on, OSC 52
+  clipboard (write allowed, read asks)
+- Window/session restore: the windows open at quit come back (also "Quit" in the GNOME dock
+  and "Close all windows" in the Windows taskbar, which ask each window to close), with
+  their size and maximized or full screen state. On Linux and Windows the app ends with its
+  last window; when the user closes that window, it comes back too. A window closed while
+  others stay open, the hotkey window and a window that ends with its last pane (`exit`,
+  Close Tab) do not come back. `restore.skip` omits panes by foreground program when
+  saving: a surviving split expands into the empty space, empty tabs and windows
+  disappear, and a pinned group left alone in a window becomes a regular tab. If the
+  active tab is omitted, the next surviving tab in manual order is selected, or the last one
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating

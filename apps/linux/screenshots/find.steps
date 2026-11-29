@@ -1,5 +1,84 @@
+# The find panel (Ctrl+Shift+F, ADR 0003): a small panel over the top right corner of the
+# pane that it searches. To open and close it changes no grid size, so the program gets no
+# size change (bash counts SIGWINCH in $n). A selected match under the panel scrolls clear
+# of it where the scrollback permits; on a first screen without scrollback the panel becomes
+# translucent. The panel follows the find action to another pane, not the focus. In a
+# narrow pane it drops the controls that do not fit. The timestamp column stays under it.
+# Default compositor (weston); also passes on sway and x11. The hotkey window: preset
+# find-quick. Checks print "find-check <name>: ok|FAIL".
+type PS1='$ '; clear; n=0; trap 'n=$((n+1))' WINCH; s0=$(stty size)\n
 type seq 1 120 | sed s/^/item-/\n
 expect item-119
 find-regex item-1[0-9]$
+find-panel open open focused
+type [ "$(stty size)" = "$s0" ] && echo same-size-$((6*7)) || echo other-size-$(stty size | tr ' ' x)\n
+check-text size-open same-size-42
 do find_next
 do find_next
+shot matches
+find-close
+find-panel closed closed
+do scroll_to_bottom
+type [ "$(stty size)" = "$s0" ] && echo still-size-$((6*7)) || echo other-size-$(stty size | tr ' ' x)\n
+check-text size-closed still-size-42
+type echo winch-$n-$((6*7))\n
+check-text no-resize winch-0-42
+# A match at the right end of the top row, under the panel, with scrollback above it: the
+# view scrolls so that the match is below the panel.
+type clear; seq 1 200; printf '%*s\\n' $(tput cols) MARK-$((6*7)); seq 1 $(($(tput lines)-2))\n
+expect MARK-42
+find-regex MARK-\d+
+do find_next
+find-panel scrolled clear focused
+shot scrolled
+# The first screen of a new tab, no scrollback: the match stays under the panel, which
+# becomes translucent. The find action in this pane moves the panel here.
+do new_tab
+type PS1='$ '; clear; printf '%*s\\n' $(tput cols) EDGE-$((6*7))\n
+expect EDGE-42
+do find
+find-regex EDGE-\d+
+do find_next
+find-panel first-screen see-through focused
+shot first-screen
+# A split: the panel is at the top right of the pane that it searches. A focus move does
+# not move it; the find action in the other pane does.
+do split:right
+type PS1='$ '; clear; echo right-$((6*7))\n
+expect right-42
+do focus_pane:left
+do find
+find-regex EDGE-\d+|right-\d+
+find-panel split-left open focused
+shot split
+do focus_pane:right
+find-panel focus-moved open unfocused
+do find
+find-panel split-right open focused
+# A narrow window: two narrow panes, then one.
+resize 360 420
+find-panel narrow-split open focused
+shot narrow-split
+do new_tab
+do find
+find-regex item
+find-panel narrow open focused
+shot narrow
+resize 900 600
+# The timestamp column: the panel stays at the right edge of the pane, over the times.
+exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear; for i in 1 2 3; do printf '%*s\\n' $(tput cols) T$i-$((6*7)); done\n
+expect T3-42
+timestamps stamps on
+find-regex T\d-\d+
+find-panel timestamps open focused
+shot timestamps
+# The light colour scheme, opaque and translucent (T3 is on the first screen, under it).
+exec printf '[terminal]\ntimestamps = true\n[theme]\nappearance = "light"\n' > ~/.config/kukka/config.toml
+do reload_config
+find-panel light open focused
+shot light
+do find_next
+find-panel light-see-through see-through focused
+shot light-see-through

@@ -53,7 +53,16 @@ pub(super) fn draw(c: char, canvas: &mut Canvas) -> bool {
     let xs = [x_margin, x_margin + dot + x_spacing];
     let ys: [i32; 4] = std::array::from_fn(|i| y_margin + i as i32 * (dot + y_spacing));
     // Dots 1-3 and 4-6 run down the left and right columns, 7 and 8 are the bottom row.
-    const DOTS: [(usize, usize); 8] = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)];
+    const DOTS: [(usize, usize); 8] = [
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (0, 3),
+        (1, 3),
+    ];
     let bits = cp - 0x2800;
     for (i, &(col, row)) in DOTS.iter().enumerate() {
         if bits & (1 << i) != 0 {

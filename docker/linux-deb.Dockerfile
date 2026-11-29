@@ -10,9 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libvulkan-dev librsvg2-bin appstream desktop-file-utils \
     && rm -rf /var/lib/apt/lists/*
 
+ENV KUKKA_UA="kukka-dev (https://github.com/matti/kukka)"
 ARG ZIG_VERSION=0.16.0
 RUN arch="$(uname -m)" \
-    && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
+    && curl -fsSL -A "$KUKKA_UA" "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
        | tar -xJ -C /opt \
     && ln -s "/opt/zig-${arch}-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
 
@@ -20,7 +21,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     CARGO_TARGET_DIR=/target \
     PATH=/usr/local/cargo/bin:$PATH
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+RUN curl -fsSL -A "$KUKKA_UA" https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
     && cargo install --locked cargo-deb@3.8.0 \
     && rm -rf /usr/local/cargo/registry
 

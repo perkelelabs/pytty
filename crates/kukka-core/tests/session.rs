@@ -10,8 +10,8 @@ use common::{script, without_pty};
 use kukka_core::frame_types::{Attrs, OverlayKind};
 use kukka_core::{
     CellPoint, Event, Frame, GridSize, KeyCode, KeyEvent, LinkTarget, Mods, MouseAction,
-    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchQuery, Session,
-    SessionConfig, Theme,
+    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchCover,
+    SearchQuery, Session, SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -159,11 +159,22 @@ impl Harness {
     }
 
     fn click(&self, action: MouseAction, col: u16, row: u16) -> MouseOutcome {
+        self.mouse(MouseButton::Left, Mods::empty(), action, col, row)
+    }
+
+    fn mouse(
+        &self,
+        button: MouseButton,
+        mods: Mods,
+        action: MouseAction,
+        col: u16,
+        row: u16,
+    ) -> MouseOutcome {
         self.session
             .mouse(&MouseEvent {
                 action,
-                button: Some(MouseButton::Left),
-                mods: Mods::empty(),
+                button: Some(button),
+                mods,
                 // Press on the left part of a cell and drag to the right part, so both
                 // end cells are inside the selection (the threshold is 60% of a cell).
                 x: (f32::from(col)
@@ -256,10 +267,11 @@ fn resize_reaches_the_program() {
 #[test]
 fn reports_title_cwd_notification_and_exit() {
     // ConPTY's console host keeps OSC 7 and OSC 9 to itself and reports the title on its
-    // own schedule, so the program waits for a key before it exits.
+    // own schedule, so the program waits for a line before it exits. The title can arrive
+    // before cmd.exe reads, and `pause` discards keys typed ahead, `set /p` keeps them.
     let Some(mut h) = Harness::spawn(&script(
         "printf '\\033]2;my title\\007\\033]7;file://host/tmp/a%%20b\\007\\033]9;done\\007'; read x; exit 7",
-        "title my title& pause>nul& exit 7",
+        "title my title& set /p x=& exit 7",
     )) else {
         return;
     };
@@ -269,7 +281,7 @@ fn reports_title_cwd_notification_and_exit() {
             .iter()
             .any(|e| matches!(e, Event::TitleChanged(title) if title.ends_with("my title")))
     });
-    h.session.write(b"\n");
+    h.type_text("\n");
     h.wait_for("the exit event", |h| {
         h.events.iter().any(|e| matches!(e, Event::ChildExited(_)))
     });
@@ -367,6 +379,154 @@ fn mouse_selects_text() {
     h.session.write(b"\n");
 }
 
+/// Whether the frame shows its first cell as selected.
+fn first_cell_selected(h: &Harness) -> bool {
+    h.frame.rows[0].cells[0].style.bg == Theme::default().selection_background.unwrap()
+}
+
+#[test]
+fn typed_key_clears_the_selection() {
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'select me please'; read x",
+        "echo select me please& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for_text("select me please");
+    h.session.select_all().unwrap();
+    h.wait_for("the selection to render", first_cell_selected);
+    h.type_text("x");
+    assert_eq!(h.session.selected_text(), None);
+    // The frame without the selection must not wait for the echo.
+    assert!(h.session.needs_render());
+    h.session.write(b"\n");
+}
+
+// The kitty keyboard protocol flags 2 and 8 make a program get each key as an escape code,
+// also a modifier alone and a key release. These are not typing. cmd.exe cannot set the flags.
+
+#[cfg(unix)]
+#[test]
+fn modifier_key_alone_keeps_the_selection() {
+    let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", "printf '\\033[>10u'; echo ready; read x"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.select_all().unwrap();
+    // The start of ctrl+shift+c: the selection must still be there to copy.
+    for (code, mods) in [
+        (KeyCode::ControlLeft, Mods::CTRL),
+        (KeyCode::ShiftLeft, Mods::CTRL | Mods::SHIFT),
+    ] {
+        assert!(h.session.key(&KeyEvent::press(code, mods)).unwrap());
+        assert!(h.session.has_selection());
+    }
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn key_release_keeps_the_selection() {
+    use kukka_core::KeyAction;
+
+    let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", "printf '\\033[>10u'; echo ready; read x"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.select_all().unwrap();
+    let release = KeyEvent {
+        action: KeyAction::Release,
+        ..KeyEvent::press(KeyCode::Enter, Mods::empty())
+    };
+    assert!(h.session.key(&release).unwrap());
+    assert!(h.session.has_selection());
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn reported_mouse_press_clears_the_selection() {
+    // Without the tty echo nothing comes back from the program before a line is complete.
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "stty -echo; printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    h.session.select_all().unwrap();
+    h.wait_for("the selection to render", first_cell_selected);
+    // The wheel is reported as a press, but it is not a button.
+    let wheel = h.mouse(
+        MouseButton::WheelUp,
+        Mods::empty(),
+        MouseAction::Press,
+        4,
+        2,
+    );
+    assert_eq!(wheel, MouseOutcome::Reported);
+    assert!(h.session.has_selection());
+    assert_eq!(h.click(MouseAction::Press, 4, 2), MouseOutcome::Reported);
+    assert_eq!(h.session.selected_text(), None);
+    // The program is silent, so only the session can ask for the frame without the selection.
+    assert!(h.session.needs_render());
+    h.wait_for("the selection to go", |h| !first_cell_selected(h));
+    // Both reports reached the program.
+    h.session.write(b"\n");
+    h.wait_for_text("^[[<64;5;3M^[[<0;5;3M");
+}
+
+#[cfg(unix)]
+#[test]
+fn shift_click_selects_under_mouse_reporting() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("ready");
+    for (action, col) in [
+        (MouseAction::Press, 0),
+        (MouseAction::Motion, 4),
+        (MouseAction::Release, 4),
+    ] {
+        let outcome = h.mouse(MouseButton::Left, Mods::SHIFT, action, col, 0);
+        assert_eq!(outcome, MouseOutcome::Selection);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("ready"));
+    h.session.write(b"\n");
+}
+
+#[test]
+fn copy_mode_selection_survives_a_key_for_the_program() {
+    let Some(mut h) = Harness::spawn(&script(
+        "echo select me please; read x",
+        "echo select me please& set /p x=",
+    )) else {
+        return;
+    };
+    h.wait_for_text("select me please");
+    assert!(h.session.enter_copy_mode());
+    // Up to the output, select its first word.
+    for key in ["k", "0", "v", "e"] {
+        let event = KeyEvent::text(KeyCode::Unidentified, Mods::empty(), key);
+        assert!(h.session.copy_mode_key(&event).is_some());
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("select"));
+    // A key typed into the pane's broadcast group skips copy mode and goes to the program.
+    h.type_text("x");
+    assert_eq!(h.session.selected_text().as_deref(), Some("select"));
+    h.session.exit_copy_mode();
+    h.session.write(b"\n");
+}
+
 #[test]
 fn searches_and_scrolls_back() {
     let Some(mut h) = Harness::spawn(&script(
@@ -422,6 +582,38 @@ fn searches_the_history_in_the_background() {
     });
     let done = h.session.search_status().unwrap();
     assert_eq!((done.total_matches, done.complete), (600, true));
+    h.session.write(b"\n");
+}
+
+/// The find panel covers part of the pane (ADR 0003): to open it, search, select a match
+/// under it and close it changes neither the grid nor the size that the program sees.
+#[cfg(unix)]
+#[test]
+fn the_find_panel_leaves_the_grid_and_the_pty_alone() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "trap 'echo winch' WINCH; i=0; while [ $i -lt 60 ]; do echo \"row $i\"; i=$((i+1)); done; read x; stty size; read y",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("row 59");
+    let before = h.session.size();
+    h.session.set_search_cover(Some(SearchCover {
+        left: 70 * CELL_W,
+        bottom: 2 * CELL_H,
+    }));
+    h.session
+        .search_query(&SearchQuery::literal("row 5"))
+        .unwrap();
+    h.session.search_next(true).unwrap();
+    h.session.search_match_covered();
+    h.session.set_search_cover(None);
+    h.session.search_query(&SearchQuery::default()).unwrap();
+    assert_eq!(h.session.size(), before);
+    h.session.write(b"\n");
+    h.wait_for_text("24 80");
+    assert!(!h.lines().iter().any(|l| l == "winch"), "{:?}", h.lines());
     h.session.write(b"\n");
 }
 
@@ -724,6 +916,77 @@ fn remembers_when_rows_were_written() {
     assert!(h.session.fill_frame(&mut h.frame).unwrap());
     assert!(h.frame.timestamps.is_none());
     h.session.write(b"\n");
+}
+
+/// Each way to the alternate screen (DECSET 47, 1047 and 1049) takes the timestamp column
+/// away in the first frame drawn there, and the way back brings it back.
+#[cfg(unix)]
+#[test]
+fn every_alternate_screen_mode_hides_the_timestamp_column() {
+    let narrow = 80 - kukka_core::frame_types::TIMESTAMP_COLUMNS;
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    h.session.set_timestamps(true);
+    h.wait_for("the narrower grid", |h| h.frame.cols == narrow);
+    for mode in [47, 1047, 1049] {
+        h.type_text(&format!(
+            "printf '\\033[?{mode}h\\033[Halt-%s' {mode}; read x; printf '\\033[?{mode}l'\n"
+        ));
+        h.wait_for_text(&format!("alt-{mode}"));
+        assert_eq!(
+            (h.frame.cols, h.frame.timestamps.is_some()),
+            (80, false),
+            "mode {mode}: the frame that shows the program"
+        );
+        h.type_text("\n");
+        h.wait_for("the primary screen", |h| h.frame.cols == narrow);
+        assert!(h.frame.timestamps.is_some(), "mode {mode}: back");
+    }
+}
+
+/// The timestamp column takes its columns from the terminal grid: the program gets the
+/// narrower size, and the full width on the alternate screen, where no times show.
+#[cfg(unix)]
+#[test]
+fn the_timestamp_column_takes_columns_from_the_grid() {
+    let narrow = 80 - kukka_core::frame_types::TIMESTAMP_COLUMNS;
+    let Some(mut h) = Harness::shell() else {
+        return;
+    };
+    h.session.set_timestamps(true);
+    h.wait_for("the narrower grid", |h| h.frame.cols == narrow);
+    assert_eq!(h.session.size().cols, narrow);
+    assert!(h.frame.timestamps.is_some());
+    h.type_text("stty size\n");
+    h.wait_for_text(&format!("24 {narrow}"));
+
+    // A full-screen program: the whole width, no times.
+    h.type_text("printf '\\033[?1049h'; read x; stty size; read y; printf '\\033[?1049l'\n");
+    h.wait_for("the alternate screen at full width", |h| h.frame.cols == 80);
+    assert!(h.frame.timestamps.is_none());
+    h.type_text("\n");
+    h.wait_for_text("24 80");
+    h.type_text("\n");
+    h.wait_for("the primary screen", |h| h.frame.cols == narrow);
+    assert!(h.frame.timestamps.is_some());
+
+    // Off: the whole width again.
+    h.session.set_timestamps(false);
+    h.wait_for("the whole grid", |h| h.frame.cols == 80);
+    assert!(h.frame.timestamps.is_none());
+
+    // A pane too narrow for the column keeps its columns and shows no times.
+    h.session.set_timestamps(true);
+    h.session
+        .resize(GridSize {
+            cell_width: CELL_W,
+            cell_height: CELL_H,
+            ..GridSize::new(15, 24)
+        })
+        .unwrap();
+    h.wait_for("the narrow pane", |h| h.frame.cols == 15);
+    assert!(h.frame.timestamps.is_none());
 }
 
 #[test]
@@ -1101,6 +1364,30 @@ fn precise_scrolling_reports_wheel_events() {
 
 #[cfg(unix)]
 #[test]
+fn mouse_reporting_shows_the_arrow() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h'; echo tracking; read x; \
+         printf '\\033]22;pointer\\007'; echo pointer; read x; \
+         printf '\\033[?1000l\\033]22;\\007'; echo reset; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for_text("tracking");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Default);
+    // A shape the program asks for (OSC 22) still wins.
+    h.session.write(b"\n");
+    h.wait_for_text("pointer");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Pointer);
+    h.session.write(b"\n");
+    h.wait_for_text("reset");
+    assert_eq!(h.session.mouse_shape(), MouseShape::Text);
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
     let Some(mut h) = Harness::spawn(&[
         "/bin/sh",
@@ -1117,4 +1404,24 @@ fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
         MouseOutcome::Reported
     );
     h.wait_for_text("^[[A");
+}
+
+/// A program that ends right after it started with no input keeps its pane
+/// (`Workspace`); a focus report that the program asked for is not input.
+#[cfg(unix)]
+#[test]
+fn focus_reports_are_not_input_but_typing_is() {
+    let Some(mut h) =
+        Harness::spawn(&["/bin/sh", "-c", "printf '\\033[?1004h'; echo ready; cat -v"])
+    else {
+        return;
+    };
+    h.wait_for_text("ready");
+    h.session.focus(false);
+    h.session.focus(true);
+    h.wait_for_text("^[[O^[[I");
+    assert!(!h.session.had_input(), "focus reports");
+
+    h.type_text("x");
+    assert!(h.session.had_input(), "typing");
 }

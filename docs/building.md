@@ -1,16 +1,81 @@
 # Building
 
-Prerequisites (macOS dev machine): Rust 1.99+, Zig 0.16 (for libghostty-vt), Xcode 26,
+Prerequisites (macOS dev machine): Rust 1.98+ (the `rust-version` in `Cargo.toml`), Zig 0.16
+(for libghostty-vt), Xcode 26 with its license accepted (see [macOS app](#macos-app)),
 `cargo-xwin` and `cbindgen` (`cargo install cargo-xwin cbindgen`), Docker (colima) for Linux.
+
+Prerequisites (Linux dev machine): see [Linux dev machine](#linux-dev-machine) below. It
+lists each package and tool, so one pass sets up a new host.
 
 | Target | Command |
 |---|---|
 | Core, all crates | `cargo test` |
-| Windows (from macOS) | `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
+| Windows (from macOS or Linux) | `just windows` (see [Windows](#windows) below) |
 | Linux (Docker) | `scripts/linux.sh build` (see [Linux](#linux-docker) below) |
 | macOS app | see `apps/macos` section below |
 
+The `justfile` gives short names to the common commands: `just` lists them. For example
+`just build` and `just test` build and test for the current host, `just deb`, `just rpm` and
+`just flatpak` build an install-tested package into `dist/` (`scripts/ci/linux.sh package`),
+and `just install` installs the app for daily use (macOS: `apps/macos/scripts/install.sh`;
+Linux: the Flatpak, per user). `just lint` runs the lint workflow's checks and `just fmt-check`
+lists the files `cargo fmt` would change. Recipes run in bash whatever your shell is. The `.deb` needs GTK 4.22 and libadwaita 1.9 (Ubuntu 26.04 or
+later); on older distributions use the Flatpak, which brings them in the GNOME runtime.
+
 Sections below are filled in as each part lands.
+
+## Linux dev machine
+
+These steps set up an Ubuntu 24.04 host or a later release. The Linux app, its tests, the
+screenshots and the packages build in Docker ([Linux (Docker)](#linux-docker)), so the host
+needs no GTK packages. The host toolchain is for `just lint`, `just windows` and `cargo`
+commands on the core crates.
+
+1. Install the system packages:
+
+   ```sh
+   sudo apt-get install -y --no-install-recommends \
+       build-essential pkg-config git curl ca-certificates xz-utils perl \
+       libfontconfig-dev shellcheck just flatpak podman-docker
+   ```
+
+   | Package | Used by |
+   |---|---|
+   | `libfontconfig-dev`, `pkg-config` | `kukka-text` links fontconfig. Without them `just lint generated`, `just lint clippy` and each `cargo` build on the host stop in `yeslogic-fontconfig-sys` ("The system library `fontconfig` ... was not found"). |
+   | `build-essential` | The C compiler and the linker that cargo uses. |
+   | `curl`, `perl`, `xz-utils` | `scripts/ci/lib.sh` downloads tools with `curl` and checks them with `shasum`, which is in `perl`. The Zig archive is a `.tar.xz` file. |
+   | `shellcheck` | `just lint workflows`. |
+   | `just` | The recipes of the `justfile`. |
+   | `flatpak` | `just install`, which installs the Flatpak for the current user. |
+   | `podman-docker` | The `docker` command that `scripts/linux.sh` calls. Docker Engine (`docker.io`) is an alternative. |
+
+2. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
+
+   ```sh
+   curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+       --default-toolchain stable --component clippy,rustfmt
+   ```
+
+3. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
+   version):
+
+   ```sh
+   arch=$(uname -m)
+   curl -fsSL "https://ziglang.org/download/0.16.0/zig-${arch}-linux-0.16.0.tar.xz" \
+       | sudo tar -xJ -C /opt
+   sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
+   ```
+
+4. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
+   `just windows-setup`.
+
+5. Do a check of the host: `just lint` and `just test`.
+
+`just lint` downloads the pinned versions of actionlint and cbindgen into `target/ci-tools`
+when they are not on `PATH`. No step installs them.
+
+When a build on the host stops because a system library or a tool is missing, add the package
+to the command and the table in step 1.
 
 ## Core crates
 
@@ -81,13 +146,18 @@ image_kitty, icons, parity, busy.
 
 ## Windows
 
-Built and type-checked from macOS with `cargo-xwin` (downloads the MSVC CRT and Windows SDK on
-first use, then links with `lld-link`). Use a separate target dir so Windows builds do not
-invalidate the host build cache.
+Built and type-checked from macOS or Linux with `cargo-xwin` (downloads the MSVC CRT and
+Windows SDK on first use, then links with `lld-link`). Use a separate target dir so Windows
+builds do not invalidate the host build cache. Use cargo-xwin 0.23.1 or later: 0.23.0 cannot
+find the headers of Windows SDK 10.0.26100 and stops with "Failed to setup MSVC CRT". A Linux
+host needs no clang or LLVM packages: Zig builds the C code of libghostty-vt. Install Zig 0.16
+from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 
 | Task | Command |
 |---|---|
-| Type check + lints | `CARGO_TARGET_DIR=target/windows cargo clippy -p kukka-windows --target x86_64-pc-windows-msvc` |
+| Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows-setup` |
+| Release build (`target/windows/x86_64-pc-windows-msvc/release/kukka.exe`) | `just windows` |
+| Type check + lints | `just windows-clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
 | Build `kukka.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |
@@ -108,7 +178,13 @@ crate builds as a stub binary so `cargo build --workspace` keeps working. Logs g
 
 ## macOS app
 
-Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project.
+Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project. Accept the
+Xcode license once (`sudo xcodebuild -license accept`): until then every Xcode tool exits
+with status 69. The Command Line Tools alone cannot build the app (`xcodebuild
+-create-xcframework` and the SwiftUI macro plugin need Xcode), so when `xcode-select -p`
+shows them, `just build` and `just test` fail: select Xcode once (`sudo xcode-select -s
+/Applications/Xcode.app`) or set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
+for the command.
 
 | Task | Command |
 |---|---|
@@ -148,14 +224,24 @@ otherwise), bind-mounts the repo at `/src` and keeps the cargo registry, target 
 (`/target`) and Zig cache in named volumes `kukka-*`, so builds are incremental and nothing is
 written to the macOS bind mount except `build/linux/*.png`. Containers get `/dev/udmabuf` and
 `/dev/dma_heap/system` (present in the colima VM) so lavapipe can export dmabufs;
-`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. Containers run
-with `--ulimit core=0`, so a crash never drops a core file into the repo.
+`KUKKA_NO_DMABUF=1` drops them and the app falls back to offscreen rendering. `KUKKA_GPU=1`
+gives the container `/dev/dri` of a Linux host, and the headless session then keeps the
+Vulkan driver of that GPU instead of lavapipe. Use it to examine the dmabuf path on a real
+GPU; the screenshots can differ from the lavapipe ones. Containers run with
+`--ulimit core=0`, so a crash never drops a core file into the repo.
+
+Every git worktree mounts at `/src` and uses the same target volume. When two worktrees build
+at the same time, give each one its own volume, or cargo can use a binary of the other
+worktree: `KUKKA_TARGET_VOLUME=kukka-target-mybranch just test`. The first build in a new
+volume is a full build. Remove the volume with `docker volume rm` when the branch is merged.
 
 | Task | Command |
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
+| Debug log of the app (stderr, [linux.md](linux.md#debug-log)) | `KUKKA_LOG=debug scripts/linux.sh screenshot tour` |
+| Headless screenshots on the GPU of a Linux host | `KUKKA_GPU=1 scripts/linux.sh screenshot tour` |
 | Any cargo command | `scripts/linux.sh cargo clippy -p kukka-linux --all-targets` |
 | Shell in the container | `scripts/linux.sh shell` |
 | Native packages (+ install test) | `scripts/linux.sh package [rpm\|deb\|flatpak]` -> `build/linux/packages/` |
@@ -177,7 +263,7 @@ argument it makes the `.rpm` and the `.deb`:
 |---|---|---|---|
 | `rpm` | `kukka-linux:dev` (Fedora 44) | `cargo-generate-rpm` 0.21; requires found by `find-requires` | clean `fedora:44`: `dnf install`, run `/usr/bin/kukka` headless, `build/linux/package-rpm.png` |
 | `deb` | `kukka-linux-deb:dev` (`docker/linux-deb.Dockerfile`, Ubuntu 26.04, own target volume) | `cargo-deb` 3.8; depends from `dpkg-shlibdeps` | clean `ubuntu:26.04`: `apt install`, `build/linux/package-deb.png` |
-| `flatpak` | `kukka-linux:dev`, privileged (bubblewrap); runtimes and build state in volumes `kukka-flatpak-system`, `kukka-flatpak` | `flatpak-builder` (GNOME 51 runtime, Flathub `rust-stable`, offline sources refreshed first), `flatpak-builder-lint` | install the bundle, run it headless: the shell must run on the host (`package-flatpak-host-shell.png`) and quitting must name the host's `sleep` (`package-flatpak.png`) |
+| `flatpak` | `kukka-linux:dev`, privileged (bubblewrap); runtimes and build state in volumes `kukka-flatpak-system`, `kukka-flatpak` | `flatpak-builder` (GNOME 51 runtime, Flathub `rust-stable`, offline sources refreshed first), `flatpak-builder-lint` (it shows only new findings, see [Before publishing](linux.md#before-publishing)) | install the bundle, run it headless: the shell must run on the host (`package-flatpak-host-shell.png`) and quitting must name the host's `sleep` (`package-flatpak.png`); the app's output goes to `package-flatpak.log`, and the build shows its end only if the test fails |
 
 Every package installs `/usr/bin/kukka`, `dev.kukka.Kukka.desktop` (D-Bus activatable, with
 New Window and Toggle Quick Terminal actions), the D-Bus service

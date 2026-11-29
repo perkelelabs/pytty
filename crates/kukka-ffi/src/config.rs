@@ -30,6 +30,17 @@ pub enum KukkaOptionKind {
     ColorList,
     /// Edited in the file only.
     Table,
+    /// The name of a `[profiles.<name>]` table. `choices`: "None" (value ""), the profiles
+    /// of the config, then the name the value gives when no profile has it (`missing`).
+    /// Added after `Table`, so the other values keep their numbers.
+    Profile,
+    /// Environment variables: the value is an inline table of strings, such as
+    /// `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
+    Environment,
+    /// A percentage text such as `"40%"` (10 to 100) or a whole number of `unit` in
+    /// `min..=max`, such as `30`: the height and width of the hotkey window. Added last, so
+    /// the other values keep their numbers.
+    PercentOrCount,
 }
 
 /// One allowed value of a `CHOICE` option. Valid during the callback.
@@ -59,6 +70,15 @@ pub struct KukkaConfigOption {
     pub choice_count: usize,
     pub default_value: *const c_char,
     pub value: *const c_char,
+    // New fields go at the end: a frontend built with an older header reads only the fields
+    // before them.
+    /// `PROFILE`: what the user can do when no profile exists or `missing` is true; empty
+    /// otherwise.
+    pub note: *const c_char,
+    /// `PROFILE`: the value names a profile that does not exist (show it as an error).
+    pub missing: bool,
+    /// `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; empty otherwise.
+    pub unit: *const c_char,
 }
 
 pub type KukkaConfigOptionCallback =
@@ -75,9 +95,17 @@ fn kind(kind: OptionKind) -> (KukkaOptionKind, f64, f64, &'static [Choice]) {
         OptionKind::FontFamily => (KukkaOptionKind::FontFamily, 0.0, 0.0, &[]),
         OptionKind::Shortcut => (KukkaOptionKind::Shortcut, 0.0, 0.0, &[]),
         OptionKind::ColorScheme => (KukkaOptionKind::ColorScheme, 0.0, 0.0, &[]),
+        OptionKind::Profile => (KukkaOptionKind::Profile, 0.0, 0.0, &[]),
         OptionKind::TextList => (KukkaOptionKind::TextList, 0.0, 0.0, &[]),
         OptionKind::ColorList => (KukkaOptionKind::ColorList, 0.0, 0.0, &[]),
         OptionKind::Table => (KukkaOptionKind::Table, 0.0, 0.0, &[]),
+        OptionKind::Environment => (KukkaOptionKind::Environment, 0.0, 0.0, &[]),
+        OptionKind::PercentOrCount { .. } => (
+            KukkaOptionKind::PercentOrCount,
+            *config::schema::COUNTS.start() as f64,
+            *config::schema::COUNTS.end() as f64,
+            &[],
+        ),
     }
 }
 
@@ -93,45 +121,83 @@ pub unsafe extern "C" fn kukka_app_config_options(
 ) {
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
-    for option in app.ws.config().options() {
-        let (kind, min, max, choices) = kind(option.kind);
-        let choice_strings: Vec<(CString, CString)> = choices
-            .iter()
-            .map(|c| (c_string(c.value), c_string(c.label)))
-            .collect();
-        let c_choices: Vec<KukkaChoice> = choice_strings
-            .iter()
-            .map(|(v, l)| KukkaChoice {
-                value: v.as_ptr(),
-                label: l.as_ptr(),
-            })
-            .collect();
-        let strings = [
-            c_string(&option.key),
-            c_string(option.section),
-            c_string(option.section_title),
-            c_string(option.title),
-            c_string(&option.help),
-            c_string(&option.default.to_string()),
-            c_string(&option.value.to_string()),
-        ];
-        let c = KukkaConfigOption {
-            key: strings[0].as_ptr(),
-            section: strings[1].as_ptr(),
-            section_title: strings[2].as_ptr(),
-            title: strings[3].as_ptr(),
-            help: strings[4].as_ptr(),
-            kind,
-            min,
-            max,
-            choices: c_choices.as_ptr(),
-            choice_count: c_choices.len(),
-            default_value: strings[5].as_ptr(),
-            value: strings[6].as_ptr(),
-        };
+    let config = app.ws.config();
+    for option in config.options() {
         // SAFETY: guaranteed by the caller.
-        unsafe { callback(userdata, &c) };
+        unsafe { send_option(config, &option, callback, userdata) };
     }
+}
+
+/// Calls `callback` with `option` as a `KukkaConfigOption` (the entries of a `PROFILE`
+/// option from `config`).
+///
+/// # Safety
+/// `callback` is valid; `userdata` is what it expects.
+pub(crate) unsafe fn send_option(
+    config: &kukka_core::Config,
+    option: &kukka_core::ConfigOption,
+    callback: unsafe extern "C" fn(*mut c_void, *const KukkaConfigOption),
+    userdata: *mut c_void,
+) {
+    let (kind, min, max, choices) = kind(option.kind);
+    let mut choice_strings: Vec<(CString, CString)> = choices
+        .iter()
+        .map(|c| (c_string(c.value), c_string(c.label)))
+        .collect();
+    let (mut note, mut missing) = (String::new(), false);
+    if option.kind == OptionKind::Profile {
+        let profiles = config.profile_choices(&option.value);
+        let values = std::iter::once("")
+            .chain(profiles.profiles.iter().map(String::as_str))
+            .chain(profiles.missing.as_deref());
+        choice_strings = values
+            .zip(profiles.labels())
+            .map(|(value, label)| (c_string(value), c_string(&label)))
+            .collect();
+        note = profiles.note().unwrap_or_default();
+        missing = profiles.missing.is_some();
+    }
+    let c_choices: Vec<KukkaChoice> = choice_strings
+        .iter()
+        .map(|(v, l)| KukkaChoice {
+            value: v.as_ptr(),
+            label: l.as_ptr(),
+        })
+        .collect();
+    let unit = match option.kind {
+        OptionKind::PercentOrCount { unit } => unit,
+        _ => "",
+    };
+    let strings = [
+        c_string(&option.key),
+        c_string(option.section),
+        c_string(option.section_title),
+        c_string(option.title),
+        c_string(&option.help),
+        c_string(&option.default.to_string()),
+        c_string(&option.value.to_string()),
+        c_string(&note),
+        c_string(unit),
+    ];
+    let c = KukkaConfigOption {
+        key: strings[0].as_ptr(),
+        section: strings[1].as_ptr(),
+        section_title: strings[2].as_ptr(),
+        title: strings[3].as_ptr(),
+        help: strings[4].as_ptr(),
+        kind,
+        min,
+        max,
+        choices: c_choices.as_ptr(),
+        choice_count: c_choices.len(),
+        default_value: strings[5].as_ptr(),
+        value: strings[6].as_ptr(),
+        note: strings[7].as_ptr(),
+        missing,
+        unit: strings[8].as_ptr(),
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { callback(userdata, &c) };
 }
 
 /// The current value of `key` as a TOML literal (owned, `kukka_string_free`); the default
@@ -154,6 +220,30 @@ pub unsafe extern "C" fn kukka_app_config_get(
         option.value
     };
     owned_string(&value.to_string())
+}
+
+/// Whether `section` (`KukkaConfigOption::section`) holds colour overrides (`colors`,
+/// `dark_colors`, `light_colors`, also in a profile). A settings window shows no page of
+/// these; it lists only the options the file sets, each with a remove button.
+///
+/// # Safety
+/// `section` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_config_is_color_override_section(section: *const c_char) -> bool {
+    unsafe { read_str(section) }.is_some_and(config::is_color_override_section)
+}
+
+/// Whether the config file sets option `key` (a dotted key, as `KukkaConfigOption::key`),
+/// also to its default or to a value that kukka skips (a config problem). The value of
+/// such an option is empty, so a settings row shows a reset button when this is true;
+/// `kukka_app_set_config(app, key, "")` removes the entry.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `key` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_config_is_set(app: *mut KukkaApp, key: *const c_char) -> bool {
+    let app = unsafe { self::app(app) };
+    unsafe { read_str(key) }.is_some_and(|key| app.ws.config().is_set(key))
 }
 
 /// Sets one option in the config file (comments kept) and applies it; `value` is a TOML
@@ -332,5 +422,58 @@ mod tests {
             0x6f
         );
         assert!(!unsafe { kukka_parse_shortcut(c"".as_ptr()) }.valid);
+    }
+
+    /// Key, choices (value, label), note and missing of each `PROFILE` option.
+    type ProfileOption = (String, Vec<(String, String)>, String, bool);
+
+    unsafe extern "C" fn collect_profiles(userdata: *mut c_void, option: *const KukkaConfigOption) {
+        let out = unsafe { &mut *userdata.cast::<Vec<ProfileOption>>() };
+        let o = unsafe { &*option };
+        if o.kind != KukkaOptionKind::Profile {
+            return;
+        }
+        let text = |s: *const c_char| {
+            unsafe { std::ffi::CStr::from_ptr(s) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let choices = (0..o.choice_count)
+            .map(|i| unsafe { &*o.choices.add(i) })
+            .map(|c| (text(c.value), text(c.label)))
+            .collect();
+        out.push((text(o.key), choices, text(o.note), o.missing));
+    }
+
+    #[test]
+    fn profile_options_list_the_profiles() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-profiles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "default_profile = \"Petrus\"\n[profiles.work]\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut options: Vec<ProfileOption> = Vec::new();
+        unsafe { kukka_app_config_options(app, Some(collect_profiles), (&raw mut options).cast()) };
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let pair = |value: &str, label: &str| (value.to_owned(), label.to_owned());
+        let (key, choices, note, missing) = &options[0];
+        assert_eq!(key, "default_profile");
+        assert_eq!(
+            choices,
+            &[
+                pair("", "None"),
+                pair("work", "work"),
+                pair("Petrus", "Petrus (Missing)")
+            ]
+        );
+        assert!(note.contains("“Petrus”"), "{note}");
+        assert!(*missing);
+        let (key, choices, note, missing) = &options[1];
+        assert_eq!(key, "hotkey.profile");
+        assert_eq!(choices, &[pair("", "None"), pair("work", "work")]);
+        assert_eq!((note.as_str(), *missing), ("", false));
     }
 }

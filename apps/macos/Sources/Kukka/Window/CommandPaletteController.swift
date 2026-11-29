@@ -5,7 +5,8 @@ import SwiftUI
 
 /// The command palette (core `command_palette`): a Spotlight-style panel over the window.
 /// The core ranks every action, tab, profile and colour scheme for the query; Return runs
-/// the selected row, the arrows move, Escape or clicking elsewhere closes it.
+/// the selected row, the arrows move, Escape or clicking elsewhere closes it. Disabled
+/// actions come last, dimmed, with the reason as subtitle; choosing one does nothing.
 final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     @Observable
     final class Model {
@@ -56,7 +57,8 @@ final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     }
 
     func run(_ item: PaletteItem?) {
-        guard let item = item ?? model.items[safe: model.selection] else { return }
+        // A disabled action does nothing; the palette stays open and its row tells why.
+        guard let item = item ?? model.items[safe: model.selection], item.enabled else { return }
         close()
         core.runPaletteItem(item.id)
     }
@@ -124,6 +126,7 @@ private struct PaletteView: View {
             Image(systemName: icon(item.kind)).foregroundStyle(.secondary).frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(bolded(item.title, item.matched))
+                    .foregroundStyle(item.enabled ? Color.primary : Color(nsColor: .disabledControlTextColor))
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

@@ -158,10 +158,7 @@ fn broadcast_actions_toggle_groups() {
 
     // A tab's panes type together; each tab toggled on is a group of its own.
     assert!(h.ws.perform(Action::BroadcastTab, a).unwrap());
-    assert_eq!(
-        h.ws.broadcast(window),
-        Some(&Broadcast::tab(tabs[0]))
-    );
+    assert_eq!(h.ws.broadcast(window), Some(&Broadcast::tab(tabs[0])));
     assert!(h.ws.is_broadcasting(a) && h.ws.is_broadcasting(b) && !h.ws.is_broadcasting(c));
     assert!(h.checked(Action::BroadcastTab, b) && !h.checked(Action::BroadcastTab, c));
     assert!(h.ws.action_info(Action::BroadcastOff, c).enabled);
@@ -462,13 +459,12 @@ fn the_chooser_lists_the_scopes_and_their_state() {
     let stop = |h: &Harness| h.ws.broadcast_choices(a)[7].as_ref().unwrap().enabled;
     assert_eq!(h.choices(a), rows(&[]));
     assert!(!stop(&h));
-    let titles: Vec<String> = h
-        .ws
-        .broadcast_choices(a)
-        .into_iter()
-        .flatten()
-        .map(|info| info.title)
-        .collect();
+    let titles: Vec<String> =
+        h.ws.broadcast_choices(a)
+            .into_iter()
+            .flatten()
+            .map(|info| info.title)
+            .collect();
     assert_eq!(
         titles[1..3],
         [

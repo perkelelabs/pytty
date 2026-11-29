@@ -142,6 +142,29 @@ final class Core {
     }
     func setWindowFocused(_ window: UInt64, _ focused: Bool) { kukka_app_set_window_focused(handle, window, focused) }
     @discardableResult func focus(_ pane: PaneID) -> Bool { kukka_app_focus_pane(handle, pane.raw) }
+
+    // MARK: Desktop notifications of panes (ADR 0002)
+
+    /// The user looks at the pane: its window has the keyboard focus, its tab is selected and
+    /// it is the focused pane. A pane in view gets no desktop notification.
+    func paneInView(_ pane: PaneID) -> Bool { kukka_app_pane_in_view(handle, pane.raw) }
+    /// The id to post a desktop notification about `pane` with; nil when the pane is gone.
+    /// A `WITHDRAW_NOTIFICATION` event names it when the pane comes into view or closes.
+    func registerNotification(_ pane: PaneID) -> UInt64? {
+        let id = kukka_app_register_notification(handle, pane.raw)
+        return id == 0 ? nil : id
+    }
+    /// When the app ends: the notifications that are still on the desktop (the core forgets them).
+    func takeNotifications() -> [UInt64] {
+        var ids: [UInt64] = []
+        withUnsafeMutablePointer(to: &ids) { sink in
+            kukka_app_take_notifications(handle, { userdata, event in
+                guard let userdata, let event else { return }
+                userdata.assumingMemoryBound(to: [UInt64].self).pointee.append(event.pointee.count)
+            }, sink)
+        }
+        return ids
+    }
     func selectTab(window: UInt64, tab: UInt64) { kukka_app_select_tab(handle, window, tab) }
     func setRatio(_ split: SplitID, _ ratio: Double) { kukka_app_set_split_ratio(handle, split.raw, Float(ratio)) }
     func setTabDragging(_ window: UInt64, _ dragging: Bool) {
@@ -269,6 +292,31 @@ final class Core {
         return text.withUTF8 { kukka_app_paste(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }
     }
 
+    /// The core's text for files dropped on `pane` (quoted for the shell, no trailing space);
+    /// `confirm` means ask the user before typing it. nil when there is nothing to type.
+    func droppedPaths(_ paths: [String], pane: PaneID) -> (text: String, confirm: Bool)? {
+        var cPaths: [UnsafePointer<CChar>?] = paths.map { UnsafePointer(strdup($0)) }
+        defer { cPaths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        var confirm = false
+        guard let raw = kukka_app_dropped_paths(handle, pane.raw, &cPaths, cPaths.count, &confirm) else { return nil }
+        defer { kukka_string_free(raw) }
+        return (String(cString: raw), confirm)
+    }
+
+    /// `text` for a confirmation dialog: control characters visible, a long text cut in the middle.
+    func textPreview(_ text: String) -> String {
+        guard let raw = kukka_text_preview(text) else { return text }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// What the dialog says about dropped paths that the core flags.
+    var droppedPathsWarning: String {
+        guard let raw = kukka_dropped_paths_warning() else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
     func pasteUnchecked(_ text: String, pane: PaneID) {
         var text = text
         text.withUTF8 { kukka_app_paste_unchecked(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }
@@ -349,6 +397,12 @@ struct ConfigOption: Identifiable {
     var defaultValue: String
     /// Empty when unset (the default applies).
     var value: String
+    /// `PROFILE`: what to do when there is no profile or `value` names a missing one; else empty.
+    var note: String
+    /// `PROFILE`: `value` names a profile that does not exist.
+    var missing: Bool
+    /// `PERCENT_OR_COUNT`: what a whole number counts, "rows" or "columns"; else empty.
+    var unit: String
 
     var id: String { key }
     /// The value in effect.
@@ -361,20 +415,38 @@ struct ColorSchemeInfo: Hashable {
     var dark: Bool
 }
 
+extension ConfigOption {
+    /// A copy of an option of a callback (its strings are valid only during the callback).
+    init(_ o: KukkaConfigOption) {
+        let choices = UnsafeBufferPointer(start: o.choices, count: o.choice_count).map {
+            (value: String(cString: $0.value), label: String(cString: $0.label))
+        }
+        self.init(
+            key: String(cString: o.key), section: String(cString: o.section),
+            sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
+            help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
+            defaultValue: String(cString: o.default_value), value: String(cString: o.value),
+            note: String(cString: o.note), missing: o.missing, unit: String(cString: o.unit))
+    }
+
+    /// The option sits in `colors`, `dark_colors` or `light_colors` (also in a profile): the core
+    /// says that no window shows a page of them, only the ones the file sets.
+    var isColorOverride: Bool { kukka_config_is_color_override_section(section) }
+
+    /// The file sets this option to something else than the default.
+    var isSetAwayFromDefault: Bool { !value.isEmpty && value != defaultValue }
+
+    /// A field of a profile (`profiles.<name>.<field>`): unset means the general setting.
+    var isProfileField: Bool { key.hasPrefix("profiles.") }
+}
+
 extension Core {
     func configOptions() -> [ConfigOption] {
         var result: [ConfigOption] = []
         withUnsafeMutablePointer(to: &result) { sink in
             kukka_app_config_options(handle, { userdata, option in
                 guard let userdata, let o = option?.pointee else { return }
-                let choices = UnsafeBufferPointer(start: o.choices, count: o.choice_count).map {
-                    (value: String(cString: $0.value), label: String(cString: $0.label))
-                }
-                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(
-                    key: String(cString: o.key), section: String(cString: o.section),
-                    sectionTitle: String(cString: o.section_title), title: String(cString: o.title),
-                    help: String(cString: o.help), kind: o.kind, min: o.min, max: o.max, choices: choices,
-                    defaultValue: String(cString: o.default_value), value: String(cString: o.value)))
+                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(o))
             }, sink)
         }
         return result
@@ -424,6 +496,230 @@ extension Core {
 
     func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }
     var windowBlur: Bool { kukka_app_window_blur(handle) }
+}
+
+// MARK: - Config problems
+
+/// A config problem with its fix (ADR 0004); the core decides the words and the action.
+struct ConfigProblemInfo: Identifiable, Equatable {
+    var text: String
+    var title: String
+    var subtitle: String
+    var fixLabel: String
+    var fixDescription: String
+    var confirmHeading: String
+    var confirmBody: String
+    var confirmAccept: String
+    /// The option the problem is about (`font.size`, `profiles.work.font_size`); empty: none.
+    var option: String
+
+    var id: String { text }
+
+    /// A copy of a problem of a callback (its strings are valid only during the callback).
+    init(_ p: KukkaConfigProblem) {
+        text = String(cString: p.text)
+        title = String(cString: p.title)
+        subtitle = String(cString: p.subtitle)
+        fixLabel = String(cString: p.fix_label)
+        fixDescription = String(cString: p.fix_description)
+        confirmHeading = String(cString: p.confirm_heading)
+        confirmBody = String(cString: p.confirm_body)
+        confirmAccept = String(cString: p.confirm_accept)
+        option = String(cString: p.option)
+    }
+}
+
+/// The banner of the terminal windows: the first problem and a second button.
+struct ConfigBannerInfo: Equatable {
+    var text: String
+    var first: ConfigProblemInfo
+    var showsProblems: Bool
+    var moreLabel: String
+}
+
+extension Core {
+    func configProblems() -> [ConfigProblemInfo] {
+        var result: [ConfigProblemInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_config_problems(handle, { userdata, problem in
+                guard let userdata, let p = problem?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ConfigProblemInfo].self).pointee.append(ConfigProblemInfo(p))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Nil when the config has no problems: hide the banner.
+    func configBanner() -> ConfigBannerInfo? {
+        var result: ConfigBannerInfo?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_config_banner(handle, { userdata, banner in
+                guard let userdata, let b = banner?.pointee else { return }
+                userdata.assumingMemoryBound(to: ConfigBannerInfo?.self).pointee = ConfigBannerInfo(
+                    text: String(cString: b.text), first: ConfigProblemInfo(b.first),
+                    showsProblems: b.more == KUKKA_BANNER_MORE_SHOW_PROBLEMS, moreLabel: String(cString: b.more_label))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Applies the fix of the problem with this `text`. Returns the error message on failure.
+    func fixConfigProblem(_ text: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        if kukka_app_fix_config_problem(handle, text, &error) { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "could not fix the problem"
+    }
+
+    /// Whether the file sets `key`, also to a value that kukka skips.
+    func configIsSet(_ key: String) -> Bool { kukka_app_config_is_set(handle, key) }
+}
+
+// MARK: - Profiles
+
+/// A profile of the config, for the Profiles page.
+struct ProfileInfo: Hashable {
+    var name: String
+    /// What uses it ("Default profile, hotkey window"); empty when only the menus and the
+    /// palette can.
+    var summary: String
+}
+
+extension Core {
+    /// What a profile is and where kukka uses one.
+    static var profilesDescription: String {
+        guard let raw = kukka_profiles_description() else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    func profiles() -> [ProfileInfo] {
+        var result: [ProfileInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profiles(handle, { userdata, profile in
+                guard let userdata, let p = profile?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ProfileInfo].self).pointee.append(
+                    ProfileInfo(name: String(cString: p.name), summary: String(cString: p.summary)))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The fields of profile `name` as options; write them with `setConfig`.
+    func profileOptions(_ name: String) -> [ConfigOption] {
+        var result: [ConfigOption] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_profile_options(handle, name, { userdata, option in
+                guard let userdata, let o = option?.pointee else { return }
+                userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(o))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Why a new profile, or profile `renaming` after a rename, cannot be called `name`;
+    /// nil when it can.
+    func checkProfileName(_ name: String, renaming: String?) -> String? {
+        let raw = if let renaming {
+            kukka_app_check_profile_name(handle, name, renaming)
+        } else {
+            kukka_app_check_profile_name(handle, name, nil)
+        }
+        guard let raw else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// What a delete of profile `name` changes, for the question before it.
+    func profileDeleteText(_ name: String) -> String {
+        guard let raw = kukka_app_profile_delete_text(handle, name) else { return "" }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// These return the error message on failure.
+    @discardableResult
+    func createProfile(_ name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_create_profile(handle, name, &error), error)
+    }
+
+    @discardableResult
+    func duplicateProfile(_ source: String, as name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_duplicate_profile(handle, source, name, &error), error)
+    }
+
+    @discardableResult
+    func renameProfile(_ old: String, to new: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_rename_profile(handle, old, new, &error), error)
+    }
+
+    @discardableResult
+    func deleteProfile(_ name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_delete_profile(handle, name, &error), error)
+    }
+
+    private func profileResult(_ ok: Bool, _ error: UnsafeMutablePointer<CChar>?) -> String? {
+        if ok { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "the profile could not be changed"
+    }
+}
+
+// MARK: - Editors
+
+/// An editor for `links.editor`, copied out of the C callback.
+struct EditorChoice {
+    /// nil for a chosen program that is no known editor.
+    var name: String?
+    /// The `links.editor` value.
+    var command: String
+    /// The `links.editor_in_terminal` value (not for a program that is no known editor).
+    var inTerminal: Bool
+
+    init(_ e: KukkaEditor) {
+        name = e.name.map { String(cString: $0) }
+        command = String(cString: e.command)
+        inTerminal = e.in_terminal
+    }
+}
+
+extension Core {
+    /// The known editors that are installed (found in `PATH` or at their usual place), in
+    /// the order of the menu.
+    static func installedEditors() -> [EditorChoice] {
+        var result: [EditorChoice] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_installed_editors({ userdata, editor in
+                guard let userdata, let editor else { return }
+                userdata.assumingMemoryBound(to: [EditorChoice].self).pointee.append(EditorChoice(editor.pointee))
+            }, sink)
+        }
+        return result
+    }
+
+    /// Why `command` cannot be the `links.editor` value; nil when it can run.
+    static func editorProblem(_ command: String) -> String? {
+        guard let raw = kukka_editor_problem(command) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// The `links.editor` value for a program that the user chose: the command of the known
+    /// editor of that name (or of that app bundle), else the program alone.
+    static func editor(forProgram path: String) -> EditorChoice? {
+        var result: EditorChoice?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_editor_for_program(path, { userdata, editor in
+                guard let userdata, let editor else { return }
+                userdata.assumingMemoryBound(to: EditorChoice?.self).pointee = EditorChoice(editor.pointee)
+            }, sink)
+        }
+        return result
+    }
 }
 
 // MARK: - Links, status, sessions, global search
@@ -521,10 +817,35 @@ extension Core {
         return f.valid ? NSRect(x: f.x, y: f.y, width: f.width, height: f.height) : nil
     }
 
+    /// Full screen is a state for session restore: the frame stays the normal one.
+    func setWindowFullScreen(_ window: UInt64, _ fullScreen: Bool) {
+        let state = fullScreen ? KUKKA_WINDOW_FULLSCREEN : KUKKA_WINDOW_NORMAL
+        kukka_app_set_window_state(handle, window, UInt32(state))
+    }
+
+    /// The restored window was full screen.
+    func windowWasFullScreen(_ window: UInt64) -> Bool {
+        kukka_app_window_state(handle, window) == UInt32(KUKKA_WINDOW_FULLSCREEN)
+    }
+
     /// Reopens the last session (`[restore]`); how many windows came back.
     func finishStartup() { kukka_app_finish_startup(handle) }
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
     func saveOnQuit() { kukka_app_save_on_quit(handle) }
+    /// Opens the hotkey window: not saved with the session, and its sessions use
+    /// `hotkey.profile`. 0 when the shell could not start.
+    func openHotkeyWindow() -> UInt64 { kukka_app_open_hotkey_window(handle) }
+
+    /// The frame of the hotkey window on a screen by the core's rule (ADR 0001). All
+    /// rectangles are in points with the origin at the top left (y grows down), as the
+    /// core wants them; `window` is 0 before the window exists.
+    func hotkeyFrame(window: UInt64, work: NSRect, screen: NSRect, scale: CGFloat) -> NSRect {
+        func frame(_ r: NSRect) -> KukkaWindowFrame {
+            KukkaWindowFrame(valid: true, x: r.minX, y: r.minY, width: r.width, height: r.height)
+        }
+        let f = kukka_app_hotkey_frame(handle, window, frame(work), frame(screen), Float(scale))
+        return NSRect(x: f.x, y: f.y, width: f.width, height: f.height)
+    }
 
     /// Starts (or with an empty pattern ends) Find in All Panes.
     func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {
@@ -583,6 +904,9 @@ struct PaletteItem: Identifiable, Equatable {
     var kind: KukkaPaletteKind
     /// Character offsets of `title` to embolden.
     var matched: [Int]
+    /// False for an action that cannot run now: `subtitle` tells why. Drawn dimmed;
+    /// choosing it does nothing and the palette stays open.
+    var enabled: Bool
 }
 
 extension Core {
@@ -594,7 +918,8 @@ extension Core {
                 userdata.assumingMemoryBound(to: [PaletteItem].self).pointee.append(PaletteItem(
                     id: String(cString: i.id), title: String(cString: i.title), subtitle: String(cString: i.subtitle),
                     shortcut: i.shortcut.map { String(cString: $0) }, kind: i.kind,
-                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) }))
+                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) },
+                    enabled: i.enabled))
             }, sink)
         }
         return items

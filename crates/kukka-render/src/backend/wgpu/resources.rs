@@ -12,7 +12,10 @@ pub(super) struct GrowingBuffer {
 
 impl GrowingBuffer {
     pub fn new(device: &wgpu::Device, label: &'static str) -> Self {
-        Self { label, buffer: vertex_buffer(device, label, 4096) }
+        Self {
+            label,
+            buffer: vertex_buffer(device, label, 4096),
+        }
     }
 
     /// Writes `parts` back to back from the start of the buffer. Returns whether the buffer
@@ -35,8 +38,15 @@ impl GrowingBuffer {
 }
 
 /// The command encoder of the frame being built, created by its first upload.
-pub(super) fn frame_encoder<'a>(slot: &'a mut Option<wgpu::CommandEncoder>, device: &wgpu::Device) -> &'a mut wgpu::CommandEncoder {
-    slot.get_or_insert_with(|| device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kukka frame") }))
+pub(super) fn frame_encoder<'a>(
+    slot: &'a mut Option<wgpu::CommandEncoder>,
+    device: &wgpu::Device,
+) -> &'a mut wgpu::CommandEncoder {
+    slot.get_or_insert_with(|| {
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("kukka frame"),
+        })
+    })
 }
 
 pub(super) fn vertex_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -57,7 +67,11 @@ pub(super) fn texture(
 ) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: size[0].max(1),
+            height: size[1].max(1),
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -71,5 +85,7 @@ pub(super) fn texture(
 pub(super) fn texture_bytes(texture: &wgpu::Texture) -> u64 {
     let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
     let (w, h) = (u64::from(texture.width()), u64::from(texture.height()));
-    (0..texture.mip_level_count()).map(|level| (w >> level).max(1) * (h >> level).max(1) * texel).sum()
+    (0..texture.mip_level_count())
+        .map(|level| (w >> level).max(1) * (h >> level).max(1) * texel)
+        .sum()
 }

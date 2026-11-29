@@ -4,13 +4,25 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+/// `keys` (table names, then the key) as one dotted TOML key, with each part that is not a
+/// bare TOML key quoted: `profiles."My Work".command`, `keybindings."cmd+t"`. Option keys
+/// and the keys of problems are written this way, so a frontend can match them.
+pub(crate) fn dotted_key(keys: &[&str]) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|key| toml_edit::Key::new(*key).to_string())
+        .collect();
+    keys.join(".")
+}
+
 /// A problem in the config file: an error that kept the previous config in effect, or a
 /// warning about an entry that was ignored. `line` and `column` are 1-based (the column
 /// counts characters) and point at the offending key or value when known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigDiagnostic {
     pub message: String,
-    /// Dotted key it concerns, e.g. `colors.foreground`.
+    /// Dotted key it concerns, e.g. `colors.foreground`, written as [`dotted_key`] writes
+    /// it: the same as the key of the option (`profiles."My Work".command`).
     pub key: Option<String>,
     pub path: Option<PathBuf>,
     pub line: Option<u32>,
@@ -42,7 +54,7 @@ impl ConfigDiagnostic {
     /// entry is missing (e.g. a default), the deepest table that exists is used.
     pub(crate) fn at_key(message: impl Into<String>, text: Option<&str>, keys: &[&str]) -> Self {
         let mut diagnostic = Self::new(message);
-        diagnostic.key = Some(keys.join("."));
+        diagnostic.key = Some(dotted_key(keys));
         if let Some((text, offset)) = text.and_then(|text| Some((text, key_offset(text, keys)?))) {
             diagnostic.set_position(text, offset);
         }

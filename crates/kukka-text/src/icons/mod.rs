@@ -85,7 +85,10 @@ pub(crate) struct IconMetrics {
 impl IconMetrics {
     pub(crate) fn new(face: &FaceMetrics, cell: &CellMetrics) -> Self {
         let face_height = (face.ascent + face.descent + face.line_gap) as f64;
-        let cap_height = face.cap_height.filter(|&h| h > 0.0).unwrap_or(0.75 * face.ascent) as f64;
+        let cap_height = face
+            .cap_height
+            .filter(|&h| h > 0.0)
+            .unwrap_or(0.75 * face.ascent) as f64;
         // The baseline above the bottom of the line box, and above the bottom of the cell.
         let face_baseline = (face.line_gap / 2.0 + face.descent) as f64;
         let cell_baseline = (cell.cell_height - cell.baseline) as f64;
@@ -106,7 +109,10 @@ impl IconMetrics {
 pub(crate) fn rule_for(c: char) -> Option<u16> {
     let c = c as u32;
     let i = table::RANGES.partition_point(|&(_, last, _)| last < c);
-    table::RANGES.get(i).filter(|&&(first, _, _)| first <= c).map(|&(_, _, rule)| rule)
+    table::RANGES
+        .get(i)
+        .filter(|&&(first, _, _)| first <= c)
+        .map(|&(_, _, rule)| rule)
 }
 
 pub(crate) fn rule(id: u16) -> &'static Constraint {
@@ -121,22 +127,44 @@ impl Constraint {
         }
         // Stretched glyphs join across cells, so they are scaled and aligned to the grid
         // rather than the face, and need no overlap to hide rounding gaps.
-        let metrics = IconMetrics { face_width: metrics.cell_width, face_height: metrics.cell_height, face_y: 0.0, ..*metrics };
-        let rule = Constraint { pad: self.pad.map(|p| p.max(0.0)), ..*self };
+        let metrics = IconMetrics {
+            face_width: metrics.cell_width,
+            face_height: metrics.cell_height,
+            face_y: 0.0,
+            ..*metrics
+        };
+        let rule = Constraint {
+            pad: self.pad.map(|p| p.max(0.0)),
+            ..*self
+        };
         rule.constrain_in(glyph, &metrics, cols)
     }
 
     fn constrain_in(&self, glyph: GlyphBox, m: &IconMetrics, cols: u8) -> GlyphBox {
         // Extra wide faces never stretch glyphs across two cells (as font-patcher).
-        let cols = if self.size == Size::Stretch && m.face_width > 0.9 * m.face_height { 1 } else { self.max_width.min(cols) };
+        let cols = if self.size == Size::Stretch && m.face_width > 0.9 * m.face_height {
+            1
+        } else {
+            self.max_width.min(cols)
+        };
         // Scale and align the glyph's group, then place the glyph within it.
         let [rel_width, rel_height, rel_x, rel_y] = self.relative;
         let (width, height) = (glyph.width / rel_width, glyph.height / rel_height);
-        let group = GlyphBox { width, height, x: glyph.x - width * rel_x, y: glyph.y - height * rel_y };
+        let group = GlyphBox {
+            width,
+            height,
+            x: glyph.x - width * rel_x,
+            y: glyph.y - height * rel_y,
+        };
         let (fx, fy) = self.scale_factors(&group, m, cols);
         let (width, height) = (group.width * fx, group.height * fy);
         let centre = (group.x + group.width / 2.0, group.y + group.height / 2.0);
-        let mut group = GlyphBox { width, height, x: centre.0 - width / 2.0, y: centre.1 - height / 2.0 };
+        let mut group = GlyphBox {
+            width,
+            height,
+            x: centre.0 - width / 2.0,
+            y: centre.1 - height / 2.0,
+        };
         group.y = self.aligned_y(&group, m);
         group.x = self.aligned_x(&group, m, cols);
         GlyphBox {
@@ -204,7 +232,9 @@ impl Constraint {
             Align::Keep => start.max(group.x.min(end)),
             Align::Start => start,
             Align::End => start.max(end),
-            Align::Center1 => start.max((start + m.face_width - group.width - right * m.face_width) / 2.0),
+            Align::Center1 => {
+                start.max((start + m.face_width - group.width - right * m.face_width) / 2.0)
+            }
         }
     }
 }
@@ -240,7 +270,11 @@ fn is_graphics(c: char) -> bool {
 /// another symbol (so a row of icons stays aligned). Pass ' ' for blank cells.
 pub fn symbol_cols(c: char, previous: Option<char>, next: Option<char>) -> u8 {
     let crowded = previous.is_some_and(|p| is_symbol(p) && !is_graphics(p));
-    if is_symbol(c) && !crowded && matches!(next, Some(' ' | '\u{2002}')) { 2 } else { 1 }
+    if is_symbol(c) && !crowded && matches!(next, Some(' ' | '\u{2002}')) {
+        2
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]
@@ -252,11 +286,20 @@ mod tests {
         assert_eq!(rule_for('A'), None);
         assert_eq!(rule_for('\u{30A2}'), None, "katakana");
         assert!(rule_for('\u{F07B}').is_some(), "Font Awesome folder");
-        assert!(rule_for('\u{F0001}').is_some(), "Material Design, supplementary private use");
+        assert!(
+            rule_for('\u{F0001}').is_some(),
+            "Material Design, supplementary private use"
+        );
         assert!(rule_for('\u{2630}').is_some(), "powerline extra trigram");
         let powerline = rule(rule_for('\u{E0B0}').unwrap());
-        assert_eq!((powerline.size, powerline.align_h, powerline.height), (Size::Stretch, Align::Start, Height::Cell));
-        assert!(table::RANGES.windows(2).all(|w| w[0].1 < w[1].0), "sorted, not overlapping");
+        assert_eq!(
+            (powerline.size, powerline.align_h, powerline.height),
+            (Size::Stretch, Align::Start, Height::Cell)
+        );
+        assert!(
+            table::RANGES.windows(2).all(|w| w[0].1 < w[1].0),
+            "sorted, not overlapping"
+        );
     }
 
     fn metrics() -> IconMetrics {
@@ -284,13 +327,31 @@ mod tests {
             max_xy_ratio: None,
         };
         // A small square icon grows to the cell width and is centred on the icon height.
-        let glyph = GlyphBox { width: 6.0, height: 6.0, x: 1.0, y: 8.0 };
+        let glyph = GlyphBox {
+            width: 6.0,
+            height: 6.0,
+            x: 1.0,
+            y: 8.0,
+        };
         let one = rule.constrain(glyph, &metrics(), 1);
-        assert_eq!(one, GlyphBox { width: 12.0, height: 12.0, x: 0.0, y: 7.0 });
+        assert_eq!(
+            one,
+            GlyphBox {
+                width: 12.0,
+                height: 12.0,
+                x: 0.0,
+                y: 7.0
+            }
+        );
         // With room for two cells it keeps that size instead of doubling.
         assert_eq!(rule.constrain(glyph, &metrics(), 2), one);
         // A wide icon shrinks to one cell, or to two when it may use them.
-        let wide = GlyphBox { width: 30.0, height: 10.0, x: 0.0, y: 8.0 };
+        let wide = GlyphBox {
+            width: 30.0,
+            height: 10.0,
+            x: 0.0,
+            y: 8.0,
+        };
         assert_eq!(rule.constrain(wide, &metrics(), 1).width, 12.0);
         assert_eq!(rule.constrain(wide, &metrics(), 2).width, 24.0);
     }
@@ -298,10 +359,18 @@ mod tests {
     #[test]
     fn stretched_shapes_fill_the_cell() {
         let rule = rule(rule_for('\u{E0B2}').unwrap());
-        let glyph = GlyphBox { width: 8.0, height: 20.0, x: 1.0, y: 3.0 };
+        let glyph = GlyphBox {
+            width: 8.0,
+            height: 20.0,
+            x: 1.0,
+            y: 3.0,
+        };
         let out = rule.constrain(glyph, &metrics(), 1);
         assert_eq!((out.height, out.y), (26.0, 0.0), "full cell height");
-        assert!((out.x + out.width - 12.0).abs() < 1e-9, "right-aligned: {out:?}");
+        assert!(
+            (out.x + out.width - 12.0).abs() < 1e-9,
+            "right-aligned: {out:?}"
+        );
     }
 
     #[test]
@@ -309,8 +378,16 @@ mod tests {
         assert_eq!(symbol_cols('\u{F07B}', Some('a'), Some(' ')), 2);
         assert_eq!(symbol_cols('\u{F07B}', None, Some('a')), 1);
         assert_eq!(symbol_cols('\u{F07B}', Some(' '), None), 1, "last column");
-        assert_eq!(symbol_cols('\u{F07B}', Some('\u{F015}'), Some(' ')), 1, "after another icon");
-        assert_eq!(symbol_cols('\u{F07B}', Some('\u{E0B0}'), Some(' ')), 2, "after a powerline shape");
+        assert_eq!(
+            symbol_cols('\u{F07B}', Some('\u{F015}'), Some(' ')),
+            1,
+            "after another icon"
+        );
+        assert_eq!(
+            symbol_cols('\u{F07B}', Some('\u{E0B0}'), Some(' ')),
+            2,
+            "after a powerline shape"
+        );
         assert_eq!(symbol_cols('a', None, Some(' ')), 1);
     }
 }

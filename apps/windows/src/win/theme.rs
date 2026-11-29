@@ -159,6 +159,10 @@ pub struct Palette {
     pub terminal_bg: Color,
     pub terminal_fg: Color,
     pub divider: Color,
+    /// The config problem banner (WinUI InfoBar, warning): background, icon, button.
+    pub banner: Color,
+    pub banner_icon: Color,
+    pub banner_button: Color,
 }
 
 impl Palette {
@@ -181,6 +185,9 @@ impl Palette {
             terminal_bg,
             terminal_fg: Color::rgb(0xCC, 0xCC, 0xCC),
             divider: Color::rgba(0xFF, 0xFF, 0xFF, 0x30),
+            banner: Color::rgb(0x43, 0x35, 0x19),
+            banner_icon: Color::rgb(0xFC, 0xE1, 0x00),
+            banner_button: Color::rgba(0xFF, 0xFF, 0xFF, 0x0F),
         }
     }
 
@@ -203,6 +210,9 @@ impl Palette {
             terminal_bg,
             terminal_fg: Color::rgb(0x1E, 0x1E, 0x1E),
             divider: Color::rgba(0x00, 0x00, 0x00, 0x30),
+            banner: Color::rgb(0xFF, 0xF4, 0xCE),
+            banner_icon: Color::rgb(0x9D, 0x5D, 0x00),
+            banner_button: Color::rgba(0xFF, 0xFF, 0xFF, 0xB3),
         }
     }
 }

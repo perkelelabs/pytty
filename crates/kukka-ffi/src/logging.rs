@@ -28,7 +28,11 @@ impl log::Log for Forward {
             log::Level::Info => 3,
             log::Level::Debug | log::Level::Trace => 4,
         };
-        (self.0)(level, c_string(record.target()).as_ptr(), c_string(&record.args().to_string()).as_ptr());
+        (self.0)(
+            level,
+            c_string(record.target()).as_ptr(),
+            c_string(&record.args().to_string()).as_ptr(),
+        );
     }
 
     fn flush(&self) {}
@@ -46,6 +50,10 @@ fn c_string(text: &str) -> CString {
 pub extern "C" fn kukka_log_install(sink: KukkaLogSink, debug: bool) {
     let logger = LOGGER.get_or_init(|| Forward(sink));
     if log::set_logger(logger).is_ok() {
-        log::set_max_level(if debug { log::LevelFilter::Debug } else { log::LevelFilter::Info });
+        log::set_max_level(if debug {
+            log::LevelFilter::Debug
+        } else {
+            log::LevelFilter::Info
+        });
     }
 }

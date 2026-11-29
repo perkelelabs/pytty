@@ -88,6 +88,17 @@ impl LineTimes {
         }
     }
 
+    /// The rows above the cursor's get no time: restored contents, written at a time not
+    /// known. The next output starts at the cursor's row instead of the top of the screen.
+    pub(crate) fn start_at_cursor(&mut self, term: &Terminal<'static, 'static>) {
+        let rows = Rows::of(term);
+        let Ok(y) = term.cursor_y() else {
+            return;
+        };
+        let at = rows.point(0, rows.scrollback + u64::from(y));
+        self.end = at.and_then(|at| term.track_grid_ref(at).ok());
+    }
+
     /// The times of viewport rows `top..top + rows` that have one: (viewport row, time).
     pub(crate) fn visible(
         &self,

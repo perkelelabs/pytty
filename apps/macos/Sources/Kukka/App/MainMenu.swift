@@ -39,6 +39,9 @@ enum MainMenu {
             action("new_window"),
             action("new_tab"),
             action("new_tab_at_start"),
+            submenuItem("New Window with Profile",
+                        ProfileMenu.make("New Window with Profile", core: core, action: "new_window")),
+            submenuItem("New Tab with Profile", ProfileMenu.make("New Tab with Profile", core: core, action: "new_tab")),
             .separator(),
             action("split:right"),
             action("split:down"),
@@ -97,7 +100,7 @@ enum MainMenu {
             action("toggle_zoom"),
             action("pin_pane"),
             action("equalize_panes"),
-            submenuItem("Move Divider", menu("Move Divider", [
+            submenuItem("Resize Pane", menu("Resize Pane", [
                 action("resize_pane:left"), action("resize_pane:right"),
                 action("resize_pane:up"), action("resize_pane:down"),
             ])),

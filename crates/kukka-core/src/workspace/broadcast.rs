@@ -10,7 +10,7 @@
 //! screen, and held down it asks for a chooser of the wider ones
 //! ([`AppUi::BroadcastChooser`], [`Workspace::broadcast_choices`]).
 
-use super::{ActionInfo, AppUi, Window, Workspace, WorkspaceEvent};
+use super::{ActionInfo, AppUi, Unavailable, Window, Workspace, WorkspaceEvent};
 use crate::action::Action;
 use crate::layout::{PaneId, TabId, WindowId};
 use crate::session::Session;
@@ -275,10 +275,15 @@ impl Workspace {
             .collect()
     }
 
-    /// `(enabled, checked)` of a `broadcast_*` action on `pane`.
-    pub(super) fn broadcast_action_state(&self, action: Action, pane: PaneId) -> (bool, bool) {
+    /// Why a `broadcast_*` action cannot run on `pane` (`None`: it can), and whether it is
+    /// checked.
+    pub(super) fn broadcast_action_state(
+        &self,
+        action: Action,
+        pane: PaneId,
+    ) -> (Option<Unavailable>, bool) {
         let Some(w) = self.pane_window(pane) else {
-            return (false, false);
+            return (Some(Unavailable::NotNow), false);
         };
         let checked = match action {
             Action::BroadcastToggle => self.broadcast_all || w.in_broadcast(pane),
@@ -288,16 +293,20 @@ impl Workspace {
             Action::BroadcastPinned => {
                 // Nothing to add without pinned panes; taking them out always works.
                 let on = w.broadcast.as_ref().is_some_and(Broadcast::has_pinned);
-                return (on || w.layout.pinned().is_some(), on);
+                let pinned = on || w.layout.pinned().is_some();
+                return ((!pinned).then_some(Unavailable::NoPinnedPane), on);
             }
             Action::BroadcastTab => {
                 matches!(w.broadcast, Some(Broadcast::Tabs { .. })) && w.in_broadcast(pane)
             }
             Action::BroadcastPane => w.in_broadcast(pane),
             Action::BroadcastSource => self.broadcast_source() == Some(pane),
-            _ => return (self.broadcast_all || w.broadcast.is_some(), false),
+            _ => {
+                let on = self.broadcast_all || w.broadcast.is_some();
+                return ((!on).then_some(Unavailable::NoBroadcast), false);
+            }
         };
-        (true, checked)
+        (None, checked)
     }
 
     /// Run a `broadcast_*` action on `pane`. They toggle: the pane's tab on or everything

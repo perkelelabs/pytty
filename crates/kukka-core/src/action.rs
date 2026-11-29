@@ -202,9 +202,22 @@ impl Action {
             "Clear Scrollback",
         ),
         ("reset_terminal", Action::ResetTerminal, "Reset Terminal"),
-        ("increase_font_size", Action::IncreaseFontSize, "Bigger"),
-        ("decrease_font_size", Action::DecreaseFontSize, "Smaller"),
-        ("reset_font_size", Action::ResetFontSize, "Actual Size"),
+        // iTerm2's names: a verb tells what the item does.
+        (
+            "increase_font_size",
+            Action::IncreaseFontSize,
+            "Make Text Bigger",
+        ),
+        (
+            "decrease_font_size",
+            Action::DecreaseFontSize,
+            "Make Text Smaller",
+        ),
+        (
+            "reset_font_size",
+            Action::ResetFontSize,
+            "Make Text Normal Size",
+        ),
         (
             "toggle_timestamps",
             Action::ToggleTimestamps,
@@ -417,7 +430,7 @@ impl Action {
         match self {
             Action::Split(d) => format!("Split {}", dir(d)),
             Action::FocusPane(d) => format!("Focus Pane {}", dir(d)),
-            Action::ResizePane(d) => format!("Move Divider {}", dir(d)),
+            Action::ResizePane(d) => format!("Resize Pane {}", dir(d)),
             Action::SelectTab(0) => "Select Last Tab".to_owned(),
             Action::SelectTab(n) => format!("Select Tab {n}"),
             Action::MoveTab(n) if n < 0 => "Move Tab Left".to_owned(),
@@ -665,6 +678,44 @@ impl KeyChord {
         }
     }
 
+    /// True when the shortcut takes a key that programs in the terminal need: a key that
+    /// types text without Ctrl, Alt or Super (`a`, `shift+a`, `space`), or a plain Enter,
+    /// Tab, arrow or other named key. Function keys and Shift with a named key
+    /// (`shift+page_up`) do not block typing. A settings window refuses these shortcuts.
+    pub fn blocks_typing(&self) -> bool {
+        if self.mods.intersects(Mods::CTRL | Mods::ALT | Mods::SUPER) {
+            return false;
+        }
+        match self.key {
+            Key::Char(_) => true,
+            Key::Code(code) => self.mods.is_empty() && !is_function_key(code),
+        }
+    }
+
+    /// The shortcut a key press makes, for recording a new shortcut in a settings window.
+    /// `None` for a modifier key alone, a release, a key that composes text with the input
+    /// method, and a key that the shortcut syntax cannot write (keypad keys). A letter of a
+    /// non-Latin layout gives the US letter of its key, as [`KeyBindings::lookup`] matches it.
+    pub fn from_key_event(event: &KeyEvent) -> Option<KeyChord> {
+        if event.action == KeyAction::Release || event.composing || is_modifier(event.code) {
+            return None;
+        }
+        let typed = event
+            .unshifted
+            .filter(|c| !c.is_control())
+            .map(|c| c.to_lowercase().next().unwrap_or(c));
+        let key = match typed {
+            Some(c) if c.is_ascii() => Key::Char(c),
+            Some(c) => Key::Char(latin_fallback(event.code).unwrap_or(c)),
+            None => Key::Code(event.code),
+        };
+        let chord = KeyChord {
+            mods: event.mods.binding_mods(),
+            key,
+        };
+        (chord.to_string().parse() == Ok(chord)).then_some(chord)
+    }
+
     /// The key as plain data: the character it types, or its W3C code name for named keys
     /// (`"ArrowLeft"`, `"F11"`). For building native menu key equivalents.
     pub fn key_name(&self) -> String {
@@ -673,6 +724,28 @@ impl KeyChord {
             Key::Code(code) => code.w3c().to_owned(),
         }
     }
+}
+
+fn is_function_key(code: KeyCode) -> bool {
+    code.w3c()
+        .strip_prefix('F')
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+fn is_modifier(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::ShiftLeft
+            | KeyCode::ShiftRight
+            | KeyCode::ControlLeft
+            | KeyCode::ControlRight
+            | KeyCode::AltLeft
+            | KeyCode::AltRight
+            | KeyCode::MetaLeft
+            | KeyCode::MetaRight
+            | KeyCode::CapsLock
+            | KeyCode::Fn
+    )
 }
 
 /// The ASCII character a letter or digit key types on a US layout, so shortcuts keep
@@ -720,12 +793,8 @@ impl KeyBindings {
     /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere
     /// so plain Ctrl combinations keep reaching the shell.
     pub fn defaults(platform: Platform) -> Self {
-        let table: &[(&str, Action)] = match platform {
-            Platform::MacOs => MAC_DEFAULTS,
-            Platform::Windows | Platform::Linux => PC_DEFAULTS,
-        };
         let mut bindings = Self::default();
-        for (chord, action) in table {
+        for (chord, action) in default_tables(platform).iter().copied().flatten() {
             let chord = chord.parse().expect("default shortcuts parse");
             bindings.bind(chord, *action);
         }
@@ -742,8 +811,10 @@ impl KeyBindings {
         }
     }
 
-    /// Apply `chord = "action"` pairs from the config; returns the entries that did not
-    /// parse, as messages.
+    /// Apply `chord = "action"` pairs from the config, in order; returns the entries that
+    /// did not parse, as messages. A chord from the config comes before the defaults in
+    /// [`KeyBindings::chord_for`], and a later entry before an earlier one, so menus show
+    /// the shortcut that the user set last.
     pub fn apply<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -751,7 +822,13 @@ impl KeyBindings {
         let mut errors = Vec::new();
         for (chord, action) in entries {
             match (chord.parse::<KeyChord>(), action.parse::<Action>()) {
-                (Ok(chord), Ok(action)) => self.bind(chord, action),
+                (Ok(chord), Ok(action)) => {
+                    self.bind(chord, action);
+                    if action != Action::Unbind {
+                        self.order.retain(|c| *c != chord);
+                        self.order.insert(0, chord);
+                    }
+                }
                 (Err(e), _) => errors.push(e.to_string()),
                 (_, Err(e)) => errors.push(e.to_string()),
             }
@@ -777,6 +854,11 @@ impl KeyBindings {
             .find_map(|key| self.map.get(&KeyChord { mods, key }).copied())
     }
 
+    /// The action bound to `chord`, if any.
+    pub fn action_for(&self, chord: &KeyChord) -> Option<Action> {
+        self.map.get(chord).copied()
+    }
+
     /// Every chord bound to `action`, in definition order.
     pub fn chords_for(&self, action: Action) -> Vec<KeyChord> {
         self.order
@@ -796,6 +878,16 @@ impl KeyBindings {
 
     pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
         self.order.iter().map(|chord| (*chord, self.map[chord]))
+    }
+}
+
+/// The default shortcut tables for `platform`, in order. An earlier table wins in menus,
+/// because [`KeyBindings::chord_for`] shows the first chord bound to an action.
+fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Action)]] {
+    match platform {
+        Platform::MacOs => &[MAC_DEFAULTS],
+        Platform::Windows => &[PC_DEFAULTS],
+        Platform::Linux => &[LINUX_DEFAULTS, PC_DEFAULTS],
     }
 }
 
@@ -854,6 +946,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+a", Action::SelectLastOutput),
     ("cmd+shift+i", Action::BroadcastToggle),
     ("cmd+k", Action::ClearScrollback),
+    ("cmd+plus", Action::IncreaseFontSize),
     ("cmd+=", Action::IncreaseFontSize),
     ("cmd+shift+=", Action::IncreaseFontSize),
     ("cmd+-", Action::DecreaseFontSize),
@@ -868,6 +961,19 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+f", Action::FindGlobally),
     ("cmd+/", Action::ShowShortcuts),
     ("cmd+q", Action::Quit),
+];
+
+/// Linux only: Super is Cmd on an Apple keyboard, so the splits match macOS. Windows
+/// reserves Win+D for the shell and Ctrl+Win+arrows for its virtual desktops.
+const LINUX_DEFAULTS: &[(&str, Action)] = &[
+    ("super+d", Action::Split(Direction::Right)),
+    ("super+shift+d", Action::Split(Direction::Down)),
+    ("super+alt+right", Action::NextTab),
+    ("super+alt+left", Action::PreviousTab),
+    ("ctrl+super+left", Action::ResizePane(Direction::Left)),
+    ("ctrl+super+right", Action::ResizePane(Direction::Right)),
+    ("ctrl+super+up", Action::ResizePane(Direction::Up)),
+    ("ctrl+super+down", Action::ResizePane(Direction::Down)),
 ];
 
 const PC_DEFAULTS: &[(&str, Action)] = &[
@@ -923,6 +1029,9 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+x", Action::ScrollToPrompt(1)),
     ("ctrl+shift+i", Action::BroadcastToggle),
     ("ctrl+shift+k", Action::ClearScrollback),
+    // The plus key: unshifted on Nordic and German layouts. US layouts type "+" with
+    // Shift+=, which the two chords after it take.
+    ("ctrl+plus", Action::IncreaseFontSize),
     ("ctrl+=", Action::IncreaseFontSize),
     ("ctrl+shift+=", Action::IncreaseFontSize),
     ("ctrl+-", Action::DecreaseFontSize),
@@ -983,7 +1092,46 @@ mod tests {
         let chord: KeyChord = "f11".parse().unwrap();
         assert_eq!(chord.label(Platform::Windows), "F11");
         let bindings = KeyBindings::defaults(Platform::MacOs);
-        assert_eq!(bindings.chords_for(Action::IncreaseFontSize).len(), 2);
+        assert_eq!(bindings.chords_for(Action::IncreaseFontSize).len(), 3);
+    }
+
+    #[test]
+    fn the_plus_key_makes_text_bigger_on_every_layout() {
+        let key = |code, mods, unshifted| KeyEvent {
+            unshifted: Some(unshifted),
+            ..KeyEvent::press(code, mods)
+        };
+        for (platform, cmd, shown) in [
+            (Platform::Linux, Mods::CTRL, "Ctrl++"),
+            (Platform::Windows, Mods::CTRL, "Ctrl++"),
+            (Platform::MacOs, Mods::SUPER, "\u{2318}+"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let lookup = |code, mods, unshifted| bindings.lookup(&key(code, mods, unshifted));
+            let bigger = Some(Action::IncreaseFontSize);
+            let smaller = Some(Action::DecreaseFontSize);
+            // Finnish, Swedish, Norwegian, Danish: "+" is the key right of 0 (where US has
+            // "-") and needs no Shift. German: "+" is right of Ü (where US has "]").
+            assert_eq!(lookup(KeyCode::Minus, cmd, '+'), bigger, "{platform:?}");
+            assert_eq!(
+                lookup(KeyCode::BracketRight, cmd, '+'),
+                bigger,
+                "{platform:?}"
+            );
+            // US: the "=" key, alone or with Shift (which types "+").
+            assert_eq!(lookup(KeyCode::Equal, cmd, '='), bigger, "{platform:?}");
+            assert_eq!(
+                lookup(KeyCode::Equal, cmd | Mods::SHIFT, '='),
+                bigger,
+                "{platform:?}"
+            );
+            // "-" is right of "." on the Nordic layouts and right of 0 on US.
+            assert_eq!(lookup(KeyCode::Slash, cmd, '-'), smaller, "{platform:?}");
+            assert_eq!(lookup(KeyCode::Minus, cmd, '-'), smaller, "{platform:?}");
+            // Menus show the plus key, which works on both kinds of layout.
+            let first = bindings.chord_for(Action::IncreaseFontSize).unwrap();
+            assert_eq!(first.label(platform), shown);
+        }
     }
 
     #[test]
@@ -1097,16 +1245,12 @@ mod tests {
 
     #[test]
     fn every_default_parses_and_is_unique() {
-        for platform in [Platform::MacOs, Platform::Linux] {
-            let table = if platform == Platform::MacOs {
-                MAC_DEFAULTS
-            } else {
-                PC_DEFAULTS
-            };
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let count: usize = default_tables(platform).iter().map(|t| t.len()).sum();
             let bindings = KeyBindings::defaults(platform);
             assert_eq!(
                 bindings.iter().count(),
-                table.len(),
+                count,
                 "{platform:?} has duplicate chords"
             );
         }
@@ -1137,6 +1281,219 @@ mod tests {
         assert_eq!(bindings.lookup(&caps), Some(Action::NewTab));
         let plain = KeyEvent::text(KeyCode::KeyT, Mods::empty(), "t");
         assert_eq!(bindings.lookup(&plain), None);
+    }
+
+    #[test]
+    fn super_alt_arrows_switch_tabs_on_linux_only() {
+        let super_alt = Mods::SUPER | Mods::ALT;
+        let ctrl_alt = Mods::CTRL | Mods::ALT;
+        let press =
+            |bindings: &KeyBindings, code, mods| bindings.lookup(&KeyEvent::press(code, mods));
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        assert_eq!(
+            press(&linux, KeyCode::ArrowLeft, super_alt),
+            Some(Action::PreviousTab)
+        );
+        assert_eq!(
+            press(&linux, KeyCode::ArrowRight, super_alt),
+            Some(Action::NextTab)
+        );
+        let shown = |action| linux.chord_for(action).unwrap().label(Platform::Linux);
+        assert_eq!(shown(Action::NextTab), "Alt+Super+Right");
+        assert_eq!(shown(Action::PreviousTab), "Alt+Super+Left");
+
+        let windows = KeyBindings::defaults(Platform::Windows);
+        assert_eq!(press(&windows, KeyCode::ArrowLeft, super_alt), None);
+        assert_eq!(press(&windows, KeyCode::ArrowRight, super_alt), None);
+        let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
+        assert_eq!(shown(Action::NextTab), "Ctrl+Page Down");
+        assert_eq!(shown(Action::PreviousTab), "Ctrl+Page Up");
+
+        for bindings in [&linux, &windows] {
+            assert_eq!(
+                press(bindings, KeyCode::ArrowUp, ctrl_alt),
+                Some(Action::FocusPane(Direction::Up))
+            );
+            assert_eq!(
+                press(bindings, KeyCode::ArrowDown, ctrl_alt),
+                Some(Action::FocusPane(Direction::Down))
+            );
+        }
+        // On macOS, super+alt+arrows (cmd+alt) focus panes, as in iTerm2.
+        let mac = KeyBindings::defaults(Platform::MacOs);
+        let left = KeyEvent::press(KeyCode::ArrowLeft, super_alt);
+        assert_eq!(mac.lookup(&left), Some(Action::FocusPane(Direction::Left)));
+    }
+
+    #[test]
+    fn ctrl_super_arrows_resize_panes_on_linux_only() {
+        let ctrl_super = Mods::CTRL | Mods::SUPER;
+        let ctrl_shift_alt = Mods::CTRL | Mods::SHIFT | Mods::ALT;
+        let press =
+            |bindings: &KeyBindings, code, mods| bindings.lookup(&KeyEvent::press(code, mods));
+        let arrows = [
+            (KeyCode::ArrowLeft, Direction::Left),
+            (KeyCode::ArrowRight, Direction::Right),
+            (KeyCode::ArrowUp, Direction::Up),
+            (KeyCode::ArrowDown, Direction::Down),
+        ];
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        let windows = KeyBindings::defaults(Platform::Windows);
+        for (code, dir) in arrows {
+            let resize = Some(Action::ResizePane(dir));
+            assert_eq!(press(&linux, code, ctrl_super), resize);
+            assert_eq!(press(&linux, code, ctrl_shift_alt), resize, "old chord");
+            assert_eq!(press(&windows, code, ctrl_super), None);
+            assert_eq!(press(&windows, code, ctrl_shift_alt), resize);
+        }
+        let shown = |bindings: &KeyBindings, platform| {
+            let chord = bindings.chord_for(Action::ResizePane(Direction::Left));
+            chord.unwrap().label(platform)
+        };
+        assert_eq!(shown(&linux, Platform::Linux), "Ctrl+Super+Left");
+        assert_eq!(shown(&windows, Platform::Windows), "Ctrl+Alt+Shift+Left");
+    }
+
+    #[test]
+    fn super_d_splits_on_linux_only() {
+        let right = Action::Split(Direction::Right);
+        let down = Action::Split(Direction::Down);
+        let super_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d");
+        let super_shift_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER | Mods::SHIFT, "d");
+        let ctrl_shift_o = KeyEvent::text(KeyCode::KeyO, Mods::CTRL | Mods::SHIFT, "o");
+        let ctrl_shift_e = KeyEvent::text(KeyCode::KeyE, Mods::CTRL | Mods::SHIFT, "e");
+
+        let linux = KeyBindings::defaults(Platform::Linux);
+        assert_eq!(linux.lookup(&super_d), Some(right));
+        assert_eq!(linux.lookup(&super_shift_d), Some(down));
+        assert_eq!(linux.lookup(&ctrl_shift_o), Some(right));
+        assert_eq!(linux.lookup(&ctrl_shift_e), Some(down));
+        let shown = |action| linux.chord_for(action).unwrap().label(Platform::Linux);
+        assert_eq!(shown(right), "Super+D");
+        assert_eq!(shown(down), "Shift+Super+D");
+
+        // Windows keeps Win+D for the shell.
+        let windows = KeyBindings::defaults(Platform::Windows);
+        assert_eq!(windows.lookup(&super_d), None);
+        assert_eq!(windows.lookup(&super_shift_d), None);
+        assert_eq!(windows.lookup(&ctrl_shift_o), Some(right));
+        assert_eq!(windows.lookup(&ctrl_shift_e), Some(down));
+        let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
+        assert_eq!(shown(right), "Ctrl+Shift+O");
+        assert_eq!(shown(down), "Ctrl+Shift+E");
+    }
+
+    #[test]
+    fn chords_from_key_presses() {
+        let chord = |event: &KeyEvent| KeyChord::from_key_event(event).map(|c| c.to_string());
+        let press = |code, mods, unshifted| KeyEvent {
+            unshifted,
+            ..KeyEvent::press(code, mods)
+        };
+        assert_eq!(
+            chord(&KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d")).as_deref(),
+            Some("super+d")
+        );
+        assert_eq!(
+            chord(&press(
+                KeyCode::KeyD,
+                Mods::SUPER | Mods::SHIFT | Mods::CAPS_LOCK,
+                Some('d')
+            ))
+            .as_deref(),
+            Some("shift+super+d"),
+            "Shift stays a modifier and Caps Lock is dropped"
+        );
+        assert_eq!(
+            chord(&KeyEvent::press(KeyCode::Enter, Mods::CTRL)).as_deref(),
+            Some("ctrl+enter")
+        );
+        assert_eq!(
+            chord(&press(KeyCode::KeyD, Mods::CTRL, Some('\u{432}'))).as_deref(),
+            Some("ctrl+d"),
+            "a Cyrillic layout records the US letter"
+        );
+        assert_eq!(
+            chord(&press(KeyCode::Quote, Mods::CTRL, Some('\u{e4}'))).as_deref(),
+            Some("ctrl+\u{e4}")
+        );
+        assert_eq!(
+            chord(&press(KeyCode::Space, Mods::CTRL | Mods::SHIFT, Some(' '))).as_deref(),
+            Some("ctrl+shift+space")
+        );
+        for modifier in [KeyCode::ShiftLeft, KeyCode::MetaLeft, KeyCode::ControlRight] {
+            assert_eq!(chord(&KeyEvent::press(modifier, Mods::SHIFT)), None);
+        }
+        assert_eq!(
+            chord(&KeyEvent::press(KeyCode::Numpad1, Mods::CTRL)),
+            None,
+            "the syntax has no keypad keys"
+        );
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d")
+        };
+        assert_eq!(chord(&release), None);
+    }
+
+    #[test]
+    fn shortcuts_that_take_keys_from_the_terminal() {
+        let blocks = |text: &str| text.parse::<KeyChord>().unwrap().blocks_typing();
+        for text in ["a", "shift+a", "space", "shift+space", "enter", "tab", "up"] {
+            assert!(blocks(text), "{text}");
+        }
+        for text in [
+            "f3",
+            "shift+f3",
+            "shift+page_up",
+            "shift+insert",
+            "ctrl+a",
+            "alt+1",
+            "super+d",
+            "ctrl+enter",
+        ] {
+            assert!(!blocks(text), "{text}");
+        }
+        assert!(
+            KeyBindings::defaults(Platform::Linux)
+                .iter()
+                .chain(KeyBindings::defaults(Platform::MacOs).iter())
+                .all(|(chord, _)| !chord.blocks_typing())
+        );
+    }
+
+    #[test]
+    fn a_recorded_chord_matches_its_key_press() {
+        let event = KeyEvent::text(KeyCode::KeyK, Mods::CTRL | Mods::ALT, "k");
+        let chord = KeyChord::from_key_event(&event).unwrap();
+        let mut bindings = KeyBindings::default();
+        bindings.bind(chord, Action::Quit);
+        assert_eq!(bindings.lookup(&event), Some(Action::Quit));
+        assert_eq!(bindings.action_for(&chord), Some(Action::Quit));
+        assert_eq!(bindings.action_for(&"ctrl+j".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn config_entries_come_first_in_menus_the_last_one_first() {
+        let mut bindings = KeyBindings::defaults(Platform::Linux);
+        let errors = bindings.apply([
+            ("alt+x", "next_tab"),
+            ("alt+y", "next_tab"),
+            ("ctrl+tab", "copy"),
+        ]);
+        assert!(errors.is_empty());
+        let shown = |action| bindings.chords_for(action);
+        assert_eq!(
+            shown(Action::NextTab),
+            ["alt+y", "alt+x", "super+alt+right", "ctrl+page_down"]
+                .map(|c| c.parse::<KeyChord>().unwrap())
+        );
+        assert_eq!(
+            bindings.chord_for(Action::Copy).unwrap().to_string(),
+            "ctrl+tab"
+        );
     }
 
     #[test]

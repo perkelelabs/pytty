@@ -1,16 +1,34 @@
 //! GTK 4 + libadwaita user interface (Linux only).
 
 mod app;
+mod color_schemes;
+mod config_banner;
 mod debug;
+mod editor_chooser;
+mod entry_editor;
+mod env_editor;
+mod extent_row;
+mod find_panel;
 mod global_find;
+mod gnome_extension;
+mod gnome_keys;
+mod host;
 mod hotkey;
 mod keys;
+mod list_editor;
 mod menus;
 mod palette;
 mod pane;
 mod pinned;
 mod preferences;
+mod problems_page;
+mod profile_picker;
+mod profile_rules;
+mod profiles_page;
+mod quick;
 mod render;
+mod scheme_preview;
+mod shortcuts_page;
 mod split;
 mod tab;
 mod terminal;

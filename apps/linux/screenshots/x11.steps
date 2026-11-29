@@ -22,7 +22,7 @@ shot ime-preedit
 exec xdotool type --delay 20 'f' && xdotool key Return
 expect 2한글
 shot ime
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nsize = 45\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nheight = "45%%"\n' > ~/.config/kukka/config.toml
 do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2

@@ -20,6 +20,11 @@ final class TerminalWindows: CoreDelegate {
     var pendingPanel: NSWindow?
     /// `kukka toggle-hotkey-window`, the `toggle_hotkey_window` action.
     var onToggleHotkeyWindow: (() -> Void)?
+    /// What the frame of the hotkey window depends on changed in a core window (0: all
+    /// windows: the config).
+    var onHotkeyFrameInputsChanged: ((UInt64) -> Void)?
+    /// A notification of a pane in the hotkey window was clicked: slide the panel in.
+    var onShowHotkeyWindow: (() -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
     private var globalFindNeedsRefresh = false
@@ -29,11 +34,13 @@ final class TerminalWindows: CoreDelegate {
     private(set) var quitting = false
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
     var onConfigChanged: (() -> Void)?
-    /// What the config banner shows: the file failed to load, or entries were skipped. Nil
-    /// after a clean reload.
-    private(set) var configProblem: String?
-    /// Warnings of a reload arrive as several events in one batch.
-    private var reloadWarnings: [String]?
+    /// What the config banner shows (the core decides): the file failed to load, or entries
+    /// were skipped. Nil without problems.
+    private(set) var configBanner: ConfigBannerInfo?
+    /// The config was reloaded or failed to load in this batch of events.
+    private var configEvents = false
+    /// ... and it was `CONFIG_RELOADED`: fonts and window options are read again.
+    private var configReloaded = false
 
     /// The broadcast chooser a smoke run would have opened (`chooser:` and `choose:` steps).
     var smokeChooser: NSMenu?
@@ -64,6 +71,7 @@ final class TerminalWindows: CoreDelegate {
     /// and its first shells start before AppKit; their windows wait for this).
     func start() {
         core.delegate = self
+        configBanner = core.configBanner()
         core.poll()
     }
 
@@ -95,6 +103,12 @@ final class TerminalWindows: CoreDelegate {
         core.focus(pane)
         guard let group = group(of: pane) else { return }
         core.poll()
+        if case .panel = group.presentation {
+            // The panel hides to a frame off the screen: only the controller slides it in.
+            smokeLog("show hotkey window")
+            onShowHotkeyWindow?()
+            return
+        }
         if let window = group.activeWindow { FocusPolicy.show(window) }
         FocusPolicy.activate()
     }
@@ -182,6 +196,8 @@ final class TerminalWindows: CoreDelegate {
             attention.bell(pane: event.pane)
         case KUKKA_EVENT_KIND_NOTIFICATION:
             attention.notify(pane: event.pane, title: event.title, body: event.text ?? "")
+        case KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION:
+            attention.withdraw(event.count)
         case KUKKA_EVENT_KIND_PROGRESS:
             let value = PaneProgress(state: KukkaProgressState(rawValue: UInt32(event.code)),
                                      percent: event.index < 0 ? nil : Int(event.index))
@@ -194,25 +210,24 @@ final class TerminalWindows: CoreDelegate {
             pb.clearContents()
             pb.setString(text, forType: .string)
         case KUKKA_EVENT_KIND_PASTE_REQUESTED:
-            guard !event.primary, let text = NSPasteboard.general.terminalText() else { return }
-            paneViews[event.pane]?.paste(text: text)
+            guard !event.primary else { return }
+            _ = paneViews[event.pane]?.insert(NSPasteboard.general)
         case KUKKA_EVENT_KIND_FONT_SIZE_CHANGED:
             for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
+            onHotkeyFrameInputsChanged?(event.window)
         case KUKKA_EVENT_KIND_TOGGLE_FULLSCREEN:
             groups[event.window]?.activeWindow?.toggleFullScreen(nil)
         case KUKKA_EVENT_KIND_OPEN_CONFIG:
             guard let path = event.text else { return }
             openInEditor(URL(filePath: path))
-        case KUKKA_EVENT_KIND_CONFIG_RELOADED:
-            var warnings = reloadWarnings ?? []
-            if let warning = event.text { warnings.append(warning) }
-            reloadWarnings = warnings
-        case KUKKA_EVENT_KIND_CONFIG_WARNING:
-            // Startup problems.
-            setConfigProblem([configProblem, event.text].compactMap(\.self).joined(separator: "\n"))
-        case KUKKA_EVENT_KIND_CONFIG_FAILED:
-            // The previous config stays in effect.
-            setConfigProblem(event.text ?? "The config file could not be loaded.")
+        case KUKKA_EVENT_KIND_CONFIG_RELOADED, KUKKA_EVENT_KIND_CONFIG_WARNING, KUKKA_EVENT_KIND_CONFIG_FAILED:
+            // The core has the problems; the banner asks for them after the batch. A failed
+            // load keeps the previous config in effect.
+            configEvents = true
+            if event.kind == KUKKA_EVENT_KIND_CONFIG_RELOADED {
+                configReloaded = true
+                onHotkeyFrameInputsChanged?(0)
+            }
         case KUKKA_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
@@ -220,6 +235,7 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = true
         case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
+            onHotkeyFrameInputsChanged?(0)
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
         case KUKKA_EVENT_KIND_STATUS_CHANGED:
@@ -303,12 +319,14 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = false
             globalFind.refresh()
         }
-        if let warnings = reloadWarnings {
-            reloadWarnings = nil
-            paneViews.values.forEach { $0.reloadFont() }
-            tabs.values.forEach { $0.applyWindowConfig(core) }
-            setConfigProblem(warnings.isEmpty ? nil : warnings.joined(separator: "\n"))
-            onConfigChanged?()
+        if configEvents {
+            configEvents = false
+            if configReloaded {
+                configReloaded = false
+                paneViews.values.forEach { $0.reloadFont() }
+                tabs.values.forEach { $0.applyWindowConfig(core) }
+            }
+            setConfigBanner(core.configBanner())
         }
         collectGarbage()
         updateDimming()
@@ -329,9 +347,11 @@ final class TerminalWindows: CoreDelegate {
         attention.showProgress(Array(progress.values))
     }
 
-    private func setConfigProblem(_ problem: String?) {
-        configProblem = problem
-        tabs.values.forEach { $0.showConfigBanner(problem) }
+    /// Every terminal window shows it, the hotkey panel too.
+    private func setConfigBanner(_ banner: ConfigBannerInfo?) {
+        configBanner = banner
+        tabs.values.forEach { $0.showConfigBanner(banner) }
+        groups.values.forEach { $0.panelController?.showConfigBanner(banner) }
         onConfigChanged?()
     }
 
@@ -483,8 +503,12 @@ final class TerminalWindows: CoreDelegate {
         else { save(panel.runModal()) }
     }
 
-    /// The `.toml` handler if there is one, else TextEdit.
+    /// The `.toml` handler if there is one, else TextEdit (never in a smoke run).
     private func openInEditor(_ url: URL) {
+        if FocusPolicy.isSmokeTest {
+            attention.smokeLog.append("open in editor \(url.path(percentEncoded: false))")
+            return
+        }
         let workspace = NSWorkspace.shared
         if workspace.urlForApplication(toOpen: url) != nil {
             workspace.open(url)

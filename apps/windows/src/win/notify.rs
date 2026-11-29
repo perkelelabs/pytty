@@ -27,6 +27,8 @@ use windows::core::{HSTRING, IInspectable, PCWSTR, Result};
 use super::util::{log, pcwstr, wide};
 
 pub const AUMID: &str = "Kukka.Terminal";
+/// The group of kukka's toasts in the notification center (a removal names tag and group).
+const GROUP: &str = "kukka";
 /// Posted to a window when the user clicks a toast (wParam: pane id).
 pub const WM_APP_TOAST: u32 = WM_APP + 4;
 /// `RT_ICON` id of the 256 px PNG: the last of `ICON_SIZES` in build/main.rs.
@@ -106,8 +108,8 @@ impl Toaster {
     }
 
     /// Show a toast; a click posts [`WM_APP_TOAST`] with `pane` to `window`. A newer toast
-    /// from the same pane replaces the older one.
-    pub fn show(&self, title: &str, body: &str, window: HWND, pane: u64) -> Result<()> {
+    /// with the same `tag` replaces the older one, and [`remove`] takes it away.
+    pub fn show(&self, title: &str, body: &str, window: HWND, pane: u64, tag: &str) -> Result<()> {
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
             escape(if title.is_empty() { "kukka" } else { title }),
@@ -116,7 +118,8 @@ impl Toaster {
         let doc = XmlDocument::new()?;
         doc.LoadXml(&HSTRING::from(xml))?;
         let toast = ToastNotification::CreateToastNotification(&doc)?;
-        toast.SetTag(&HSTRING::from(format!("pane-{pane}")))?;
+        toast.SetTag(&HSTRING::from(tag))?;
+        toast.SetGroup(&HSTRING::from(GROUP))?;
         let target = window.0 as isize;
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
             move |_, _| {
@@ -135,6 +138,16 @@ impl Toaster {
         ))?;
         self.notifier.Show(&toast)
     }
+}
+
+/// Take the toast with `tag` away from the notification center. An app without a package
+/// names its AppUserModelID (the Windows Community Toolkit does the same).
+pub fn remove(tag: &str) -> Result<()> {
+    ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+        &HSTRING::from(tag),
+        &HSTRING::from(GROUP),
+        &HSTRING::from(AUMID),
+    )
 }
 
 fn escape(text: &str) -> String {

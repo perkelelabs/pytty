@@ -1,10 +1,10 @@
-//! Links, IME preedit, OSC 52 reads, accessibility text, session restore, Find in All
-//! Panes, the command palette and close confirmation.
+//! Links, IME preedit, OSC 52 reads, accessibility text, session restore, the frame of the
+//! hotkey window, Find in All Panes, the command palette and close confirmation.
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
 
-use kukka_core::workspace::WindowFrame;
+use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{
     Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
 };
@@ -16,7 +16,7 @@ use crate::{c_string, log_err, read_bytes, read_str};
 // ---- links --------------------------------------------------------------------------
 
 /// The pointer the pane wants (`NSCursor`): a hand over a link, what the program asked for
-/// (OSC 22), else the I-beam.
+/// (OSC 22), the arrow while the program has mouse reporting on, else the I-beam.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KukkaMouseShape {
@@ -330,6 +330,94 @@ pub unsafe extern "C" fn kukka_app_window_frame(
         })
 }
 
+/// The frame of the hotkey window `window` (0: before it exists) on a screen: `[hotkey]`
+/// `position`, `height` and `width` (their defaults follow the position) by the core's rule
+/// (`kukka_core::hotkey_frame`). Rows and columns are the cells of the window's font (the
+/// font of `hotkey.profile` at the window's zoom) at `scale` device pixels per point, with
+/// the padding. `work` is the visible part of the screen (without the menu bar and the
+/// Dock) and `screen` the whole screen, in points with the origin at the top left (y grows
+/// down): flip AppKit rectangles before and after the call. The result is in the same
+/// coordinates; `valid` is always true.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_hotkey_frame(
+    app: *mut KukkaApp,
+    window: u64,
+    work: KukkaWindowFrame,
+    screen: KukkaWindowFrame,
+    scale: f32,
+) -> KukkaWindowFrame {
+    use kukka_core::hotkey_frame::{Cells, Frame, hotkey_frame, hotkey_lengths};
+
+    let ws = &unsafe { self::app(app) }.ws;
+    let window = (window != 0).then(|| WindowId::from_raw(window));
+    let font = ws.hotkey_font_config(window);
+    let (width, height) = log_err("fonts", kukka_render::cell_metrics(&font, scale))
+        .map_or((8, 16), |m| (m.cell_width, m.cell_height));
+    // The renderer rounds the padding to device pixels on each side.
+    let padding = 2 * (f32::from(ws.config().window.padding) * scale).round() as u32;
+    let cells = Cells {
+        width,
+        height,
+        extra_width: padding,
+        extra_height: padding,
+        scale: f64::from(scale),
+    };
+    let config = &ws.config().hotkey;
+    let (height, width) = hotkey_lengths(config, cells);
+    let frame = |f: KukkaWindowFrame| Frame::new(f.x, f.y, f.width, f.height);
+    let f = hotkey_frame(config.position, height, width, frame(work), frame(screen));
+    KukkaWindowFrame {
+        valid: true,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+    }
+}
+
+/// A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
+pub const KUKKA_WINDOW_NORMAL: u32 = 0;
+/// A maximized window.
+pub const KUKKA_WINDOW_MAXIMIZED: u32 = 1;
+/// A full screen window.
+pub const KUKKA_WINDOW_FULLSCREEN: u32 = 2;
+
+/// Remembers how a window is shown (`KUKKA_WINDOW_*`) for session restore. Full screen and
+/// maximized are states: the frame (`kukka_app_set_window_frame`) keeps the normal size.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_state(app: *mut KukkaApp, window: u64, state: u32) {
+    let state = match state {
+        KUKKA_WINDOW_MAXIMIZED => WindowState::Maximized,
+        KUKKA_WINDOW_FULLSCREEN => WindowState::Fullscreen,
+        _ => WindowState::Normal,
+    };
+    unsafe { self::app(app) }
+        .ws
+        .set_window_state(WindowId::from_raw(window), state);
+}
+
+/// How a restored window was shown (`KUKKA_WINDOW_*`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_state(app: *mut KukkaApp, window: u64) -> u32 {
+    match unsafe { self::app(app) }
+        .ws
+        .window_state(WindowId::from_raw(window))
+    {
+        WindowState::Normal => KUKKA_WINDOW_NORMAL,
+        WindowState::Maximized => KUKKA_WINDOW_MAXIMIZED,
+        WindowState::Fullscreen => KUKKA_WINDOW_FULLSCREEN,
+    }
+}
+
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
 /// when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
 /// for each); 0 means open a fresh window.
@@ -361,6 +449,29 @@ pub unsafe extern "C" fn kukka_app_finish_startup(app: *mut KukkaApp) {
 pub unsafe extern "C" fn kukka_app_save_on_quit(app: *mut KukkaApp) {
     let app = unsafe { self::app(app) };
     log_err("save session", app.ws.save_on_quit());
+}
+
+/// Marks the hotkey window: it is not saved with the session (the hotkey opens a new one).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_hotkey_window(app: *mut KukkaApp, window: u64) {
+    unsafe { self::app(app) }
+        .ws
+        .set_hotkey_window(WindowId::from_raw(window));
+}
+
+/// Opens the hotkey window, marked as with `kukka_app_set_hotkey_window`: its session uses
+/// `hotkey.profile`, and so do its later tabs. Returns its id, or 0 when the shell could not
+/// start. `WINDOW_OPENED` and `LAYOUT_CHANGED` events follow.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_open_hotkey_window(app: *mut KukkaApp) -> u64 {
+    let app = unsafe { self::app(app) };
+    log_err("open hotkey window", app.ws.open_hotkey_window()).map_or(0, WindowId::get)
 }
 
 // ---- Find in All Panes --------------------------------------------------------------
@@ -485,6 +596,57 @@ pub unsafe extern "C" fn kukka_app_reveal_match(
     .is_some()
 }
 
+// ---- quoting of dropped paths -------------------------------------------------------
+
+/// The text to type for `count` files dropped on `pane` (`Workspace::dropped_paths`), owned
+/// (free with `kukka_string_free`), without a trailing space. `*confirm` tells to show the
+/// text and ask, then `kukka_app_paste_unchecked`; otherwise `kukka_app_paste`. Paths that
+/// are NULL or not UTF-8 are skipped; NULL when none is left.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `paths` points to `count` strings (each NULL or
+/// NUL-terminated); `confirm` is a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_dropped_paths(
+    app: *mut KukkaApp,
+    pane: u64,
+    paths: *const *const c_char,
+    count: usize,
+    confirm: *mut bool,
+) -> *mut c_char {
+    unsafe { *confirm = false };
+    let app = unsafe { self::app(app) };
+    let paths: Vec<&str> = (0..count)
+        .filter_map(|i| unsafe { read_str(*paths.add(i)) })
+        .collect();
+    if paths.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let dropped = app.ws.dropped_paths(self::pane(pane), paths);
+    unsafe { *confirm = dropped.confirm };
+    crate::owned_string(&dropped.text)
+}
+
+/// `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
+/// visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
+/// `text` is NULL or not UTF-8.
+///
+/// # Safety
+/// `text` is NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_text_preview(text: *const c_char) -> *mut c_char {
+    unsafe { read_str(text) }.map_or(std::ptr::null_mut(), |t| {
+        crate::owned_string(&kukka_core::shell_quote::preview(t))
+    })
+}
+
+/// What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
+/// `kukka_string_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kukka_dropped_paths_warning() -> *mut c_char {
+    crate::owned_string(kukka_core::shell_quote::WARNING)
+}
+
 // ---- command palette ----------------------------------------------------------------
 
 #[repr(C)]
@@ -512,13 +674,17 @@ pub struct KukkaPaletteItem {
     /// Character (Unicode scalar) indices of `title` that matched, ascending.
     pub matched: *const u32,
     pub matched_count: usize,
+    /// False for an action that cannot run now (`subtitle` tells why): draw it dimmed, and
+    /// keep the palette open when it is chosen (`kukka_app_run_palette_item` does nothing).
+    pub enabled: bool,
 }
 
 pub type KukkaPaletteCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaPaletteItem)>;
 
-/// Every enabled action, open tab, profile and colour scheme matching `query` (fuzzy,
-/// best first; empty lists everything). Cheap: call it on every keystroke.
+/// Every action, open tab, profile and colour scheme matching `query` (fuzzy, best first;
+/// empty lists everything). Disabled actions come after every enabled item. Cheap: call it
+/// on every keystroke.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
@@ -552,13 +718,15 @@ pub unsafe extern "C" fn kukka_app_palette_items(
             },
             matched: item.matched.as_ptr(),
             matched_count: item.matched.len(),
+            enabled: item.enabled,
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
     }
 }
 
-/// Runs a palette item on the focused pane. False (logged) for an unknown id.
+/// Runs a palette item on the focused pane. False (logged) for an unknown id, and false
+/// for a disabled action, which does nothing.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `id` is a valid string.

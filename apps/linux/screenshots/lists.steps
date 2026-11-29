@@ -1,0 +1,76 @@
+# List options in the preferences (`TextList`: Command, the font lists). Run with
+# COMPOSITOR=x11: xdotool sends real X key events to the item rows. Checks print
+# "lists-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '# my config\n[font]\nfallback = ["Noto Sans Mono", "Noto Color Emoji"]\nfeatures = ["ss01"]\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs appearance
+# A row below the lists: the page scrolls and shows them.
+prefs-focus Font files
+shot font
+prefs terminal
+prefs-focus Command
+shot empty
+# Space opens the row. "Add Path to Command" puts the focus in the new item; Enter writes it.
+exec xdotool key space && sleep 0.3
+prefs-row Add Path to Command
+exec xdotool type --delay 5 '/bin/zsh' && sleep 0.3
+exec grep -q zsh ~/.config/kukka/config.toml && echo "lists-check not-written-while-typed: FAIL" || echo "lists-check not-written-while-typed: ok"
+shot typing
+exec xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh"\]$' $c && grep -q '^# my config' $c && echo "lists-check add: ok" || { echo "lists-check add: FAIL"; cat $c; }
+prefs-row Add Argument
+exec xdotool type --delay 5 -- '-l' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh", "-l"\]$' $c && echo "lists-check add-second: ok" || { echo "lists-check add-second: FAIL"; cat $c; }
+prefs-focus Command
+shot command
+# An item with a comma stays one item.
+prefs-row Add Argument
+exec xdotool type --delay 5 'a, b' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh", "-l", "a, b"\]$' $c && echo "lists-check comma: ok" || { echo "lists-check comma: FAIL"; cat $c; }
+# A change of the file for another option keeps the focus and the text of a half-typed item.
+prefs-row Add Argument
+exec xdotool type --delay 5 'half' && sleep 0.3
+exec sed -i 's/^\[font\]$/[font]\nsize = 11/' ~/.config/kukka/config.toml
+do reload_config
+exec xdotool type --delay 5 -- '-typed' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh", "-l", "a, b", "half-typed"\]$' $c && grep -q '^size = 11' $c && echo "lists-check reload-keeps-focus: ok" || { echo "lists-check reload-keeps-focus: FAIL"; cat $c; }
+# Tab goes from the item to its Remove button.
+exec xdotool key Tab && xdotool key space && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh", "-l", "a, b"\]$' $c && echo "lists-check remove: ok" || { echo "lists-check remove: FAIL"; cat $c; }
+# An item that is applied without text is removed.
+prefs-focus Argument 2
+exec xdotool key ctrl+a && xdotool key BackSpace && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^command = \["/bin/zsh", "-l"\]$' $c && echo "lists-check apply-empty: ok" || { echo "lists-check apply-empty: FAIL"; cat $c; }
+# A change of the list in the file shows in the rows.
+exec sed -i 's|^command = .*|command = ["/bin/bash"]|' ~/.config/kukka/config.toml
+do reload_config
+shot reloaded
+# The removal of the only item removes the key.
+prefs-focus Path to command
+exec xdotool key Tab && xdotool key space && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q command $c && { echo "lists-check remove-last: FAIL"; cat $c; } || echo "lists-check remove-last: ok"
+shot removed
+# Search finds the row and gives it the focus.
+prefs search:Command
+exec sleep 0.5
+prefs-row Command
+exec sleep 0.3
+shot search-jump
+# A list whose default has items (Features): the removal of all items writes `[]`, because
+# without the key the default items apply again.
+prefs other
+prefs-focus Feature 4
+shot features-default
+prefs-focus Feature 1
+exec for i in 1 2 3 4; do xdotool key Tab && xdotool key space && sleep 0.3; done
+exec c=~/.config/kukka/config.toml; sed -n '/^\[shell_integration\]/,/^\[/p' $c | grep -q '^features = \[\]$' && echo "lists-check remove-all-default: ok" || { echo "lists-check remove-all-default: FAIL"; cat $c; }
+do reload_config
+prefs-focus Features
+shot features-empty
+# The rows are empty after the reload: a new item is the only item.
+prefs-row Add Feature
+exec xdotool type --delay 5 'cwd' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; sed -n '/^\[shell_integration\]/,/^\[/p' $c | grep -q '^features = \["cwd"\]$' && echo "lists-check empty-default-shown: ok" || { echo "lists-check empty-default-shown: FAIL"; cat $c; }
+exec echo "final config:"; cat ~/.config/kukka/config.toml

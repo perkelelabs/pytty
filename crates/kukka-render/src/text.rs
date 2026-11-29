@@ -41,7 +41,11 @@ static KEPT: Mutex<Option<Arc<SharedText>>> = Mutex::new(None);
 impl SharedText {
     /// The text set for `config` at `scale_factor`, discovering the fonts if no renderer uses
     /// them yet. Renderers asking while another thread discovers them wait for it.
-    pub fn get(config: &FontConfig, scale_factor: f32, windowed: bool) -> Result<Arc<Self>, kukka_text::Error> {
+    pub fn get(
+        config: &FontConfig,
+        scale_factor: f32,
+        windowed: bool,
+    ) -> Result<Arc<Self>, kukka_text::Error> {
         let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
         shared.retain(|text| text.strong_count() > 0);
         let found = shared.iter().filter_map(Weak::upgrade).find(|text| {
@@ -57,7 +61,11 @@ impl SharedText {
                     windowed,
                     metrics: *fonts.metrics(),
                     contrast: fonts.text_contrast(),
-                    state: Mutex::new(TextState { fonts, atlas: GlyphAtlas::new(), store: None }),
+                    state: Mutex::new(TextState {
+                        fonts,
+                        atlas: GlyphAtlas::new(),
+                        store: None,
+                    }),
                 });
                 shared.push(Arc::downgrade(&text));
                 text
@@ -79,11 +87,18 @@ impl TextState {
     /// Prepares drawing with `backend`: the atlas textures go on its device, so after a device
     /// change (a lost device) they are made again and the glyphs rasterized again.
     pub fn attach(&mut self, backend: &dyn Backend) {
-        self.attach_to(backend.device_id(), backend.max_texture_size(), || backend.new_atlas_store());
+        self.attach_to(backend.device_id(), backend.max_texture_size(), || {
+            backend.new_atlas_store()
+        });
     }
 
     /// [`attach`](Self::attach) to device `device_id`, which makes stores with `new_store`.
-    pub fn attach_to(&mut self, device_id: u64, max_texture_size: u32, new_store: impl FnOnce() -> Box<dyn AtlasStore>) {
+    pub fn attach_to(
+        &mut self,
+        device_id: u64,
+        max_texture_size: u32,
+        new_store: impl FnOnce() -> Box<dyn AtlasStore>,
+    ) {
         match &self.store {
             Some(store) if store.device_id() == device_id => {}
             Some(_) => {
@@ -117,7 +132,11 @@ impl TextState {
                 glyphs.clear();
                 glyphs.extend_from_slice(self.fonts.shape(face, &[RunCell { text, wide: false }]));
                 for glyph in &glyphs {
-                    let key = GlyphKey::Glyph { face, glyph: glyph.glyph, fit: glyph.fit };
+                    let key = GlyphKey::Glyph {
+                        face,
+                        glyph: glyph.glyph,
+                        fit: glyph.fit,
+                    };
                     if self.atlas.get(key, &mut self.fonts).is_err() {
                         return;
                     }

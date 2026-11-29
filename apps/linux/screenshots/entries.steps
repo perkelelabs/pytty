@@ -1,0 +1,78 @@
+# The Triggers page and the Link Rules group of the preferences (issue 13): a user lists, adds,
+# changes, reorders and removes triggers and link rules with no edit of the file. The core
+# writes the file; the checks read it. Checks print "entries-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '# my config\n[font]\nsize = 11\n\n[profiles.prod]\n\n# errors\n[[triggers]]\nregex = "error: (.*)"\naction = "highlight"\ncolor = "#5c1f1f" # dark red\n\n[[triggers]]\nregex = "build finished"\naction = "notify"\ninstant = true\n\n[[links.rules]]\nname = "jira"\nregex = "[A-Z]+-[0-9]+"\nurl = "https://jira.example.com/browse/$0"\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs triggers
+prefs-shows list-first error: (.*) = Highlight
+prefs-shows list-second build finished = Notify
+prefs-shows no-file-text Add Trigger != configuration file
+shot list
+# Open the first trigger: only the fields of its action show.
+prefs-row error: (.*)
+exec sleep 0.5
+prefs-shows highlight-no-var Variable name != Variable name
+shot open
+# A mistake shows at once, Save stays off, and nothing is written.
+prefs-text Regular expression = (
+exec sleep 0.3
+prefs-shows bad-regex Invalid regex: unclosed group = Regular expression
+shot bad-regex
+exec grep -q 'error: (.\*)' ~/.config/kukka/config.toml && echo "entries-check bad-regex-not-written: ok" || echo "entries-check bad-regex-not-written: FAIL"
+# Change the regex and the action: Save writes the entry and keeps the comments.
+prefs-text Regular expression = warning: (.*)
+prefs-choose Action=Notify
+prefs-text Text = $1
+exec sleep 0.3
+shot changed
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^# my config' $c && grep -q '^# errors' $c && grep -q 'regex = "warning: (.\*)"' $c && grep -q 'action = "notify"' $c && grep -q '^text = "\$1"' $c && ! grep -q 'color' $c && echo "entries-check change: ok" || { echo "entries-check change: FAIL"; cat $c; }
+prefs-shows after-save warning: (.*) = Notify
+# Add a trigger: the draft shows no problem before the first change.
+prefs-row Add Trigger
+exec sleep 0.5
+shot draft
+prefs-text Regular expression = password for (.*):
+prefs-choose Action=Send text
+prefs-text Text = hunter2
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q 'regex = "password for (.\*):"' $c && grep -q 'action = "send_text"' $c && echo "entries-check add: ok" || { echo "entries-check add: FAIL"; cat $c; }
+shot added
+# Reorder: the last trigger goes first, with its comments.
+prefs-click password for (.*): > Move Up
+exec sleep 0.5
+prefs-click password for (.*): > Move Up
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; [ "$(grep 'regex' $c | head -1 | cut -c1-21)" = 'regex = "password for' ] && grep -q '^# errors' $c && echo "entries-check move: ok" || { echo "entries-check move: FAIL"; cat $c; }
+shot moved
+# Remove asks first.
+prefs-click build finished > Remove trigger
+exec sleep 0.3
+dialog-shows ask-remove = The trigger build finished is removed
+shot ask
+dialog-response remove
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; ! grep -q 'build finished' $c && grep -q '^# my config' $c && echo "entries-check remove: ok" || { echo "entries-check remove: FAIL"; cat $c; }
+shot removed
+# Link rules, on the Other page.
+prefs link-rules
+prefs-focus Add Link Rule
+prefs-shows rule-list jira = Opens https://jira.example.com/browse/$0
+shot rules
+prefs-row Add Link Rule
+exec sleep 0.5
+prefs-text Name = ticket
+prefs-text Regular expression = #[0-9]+
+prefs-text Open this address = https://tracker.example.com/$0
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q 'name = "ticket"' $c && grep -q 'url = "https://tracker.example.com/\$0"' $c && echo "entries-check add-rule: ok" || { echo "entries-check add-rule: FAIL"; cat $c; }
+# The address and an action together are a problem.
+prefs-choose Action=Open as URL
+exec sleep 0.3
+shot rule-problem
+exec echo "final config:"; cat ~/.config/kukka/config.toml

@@ -150,6 +150,7 @@ fn imports_profiles_schemes_and_settings() {
     // The quake window.
     assert_eq!(doc["hotkey"]["shortcut"].as_str(), Some("super+grave"));
     assert_eq!(doc["hotkey"]["position"].as_str(), Some("top"));
+    assert_eq!(doc["hotkey"]["height"].as_str(), Some("50%"));
     assert_eq!(doc["hotkey"]["animation_ms"].as_integer(), Some(120));
     assert_eq!(doc["hotkey"]["screen"].as_str(), Some("focused"));
 

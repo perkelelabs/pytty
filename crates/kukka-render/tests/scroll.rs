@@ -10,10 +10,13 @@ const COLS: u16 = 40;
 const ROWS: u16 = 12;
 
 fn renderer() -> Renderer {
-    let mut renderer = Renderer::new(SurfaceTarget::Offscreen, (1, 1), 2.0, support::test_font()).unwrap();
+    let mut renderer =
+        Renderer::new(SurfaceTarget::Offscreen, (1, 1), 2.0, support::test_font()).unwrap();
     renderer.set_padding(Padding::uniform(4.0));
     let (cw, ch) = renderer.cell_size();
-    renderer.resize(u32::from(COLS) * cw + 16, u32::from(ROWS) * ch + 16, 2.0).unwrap();
+    renderer
+        .resize(u32::from(COLS) * cw + 16, u32::from(ROWS) * ch + 16, 2.0)
+        .unwrap();
     renderer
 }
 
@@ -43,8 +46,14 @@ fn scrolling_moves_rows_and_draws_what_a_full_redraw_draws() {
         let stats = renderer.stats();
         // The rows the cursor leaves and enters are built again too.
         assert!(stats.rows_built <= new_rows + 2, "top {top}: {stats:?}");
-        assert!(stats.rows_moved + new_rows >= u32::from(ROWS) - 2, "top {top}: {stats:?}");
-        assert!(image == render(&mut self::renderer(), &frame), "top {top}: moved rows draw like a full redraw");
+        assert!(
+            stats.rows_moved + new_rows >= u32::from(ROWS) - 2,
+            "top {top}: {stats:?}"
+        );
+        assert!(
+            image == render(&mut self::renderer(), &frame),
+            "top {top}: moved rows draw like a full redraw"
+        );
     }
 }
 
@@ -56,5 +65,8 @@ fn a_second_pane_finds_the_glyphs_of_the_first() {
     let mut second = renderer();
     let image = render(&mut second, &frame);
     assert_eq!(second.stats().glyphs_rasterized, 0, "{:?}", second.stats());
-    assert!(image == expected, "the second pane draws what the first does");
+    assert!(
+        image == expected,
+        "the second pane draws what the first does"
+    );
 }

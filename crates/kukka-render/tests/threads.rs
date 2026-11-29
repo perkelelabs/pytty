@@ -12,7 +12,11 @@ use kukka_render::{Renderer, SurfaceTarget};
 const FRAMES: u32 = 60;
 
 /// Draws pane A on one thread while another thread keeps resizing and drawing pane B.
-fn render_while_resizing(mut a: Renderer, mut b: Renderer, resize_b: impl Fn(&mut Renderer, u32) + Sync) {
+fn render_while_resizing(
+    mut a: Renderer,
+    mut b: Renderer,
+    resize_b: impl Fn(&mut Renderer, u32) + Sync,
+) {
     let frame = support::text_scene();
     let start = Barrier::new(2);
     thread::scope(|scope| {
@@ -34,8 +38,18 @@ fn render_while_resizing(mut a: Renderer, mut b: Renderer, resize_b: impl Fn(&mu
 
 #[test]
 fn offscreen_panes_on_two_threads() {
-    let pane = || Renderer::new(SurfaceTarget::Offscreen, (640, 240), 2.0, support::test_font()).unwrap();
-    render_while_resizing(pane(), pane(), |b, i| b.resize(600 + i * 3, 200 + i, 2.0).unwrap());
+    let pane = || {
+        Renderer::new(
+            SurfaceTarget::Offscreen,
+            (640, 240),
+            2.0,
+            support::test_font(),
+        )
+        .unwrap()
+    };
+    render_while_resizing(pane(), pane(), |b, i| {
+        b.resize(600 + i * 3, 200 + i, 2.0).unwrap()
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -54,7 +68,9 @@ fn metal_layer_panes_on_two_threads() {
             layer.setContentsScale(2.0);
             layer.setBounds(CGRect::new(CGPoint::ZERO, CGSize::new(320.0, 120.0)));
             // SAFETY: the layers outlive the renderers.
-            let target = SurfaceTarget::MetalLayer(unsafe { MetalLayer::new(NonNull::from(&**layer).cast()) });
+            let target = SurfaceTarget::MetalLayer(unsafe {
+                MetalLayer::new(NonNull::from(&**layer).cast())
+            });
             Renderer::new(target, (640, 240), 2.0, support::test_font()).unwrap()
         })
         .collect();

@@ -1,0 +1,25 @@
+# The find panel in the quick terminal (hotkey window, ADR 0003): run with COMPOSITOR=x11,
+# as quick-x11; also passes on sway (headless sway gives the layer surface no keyboard
+# focus, so the first check asks only for a visible window). The panel shows at the top
+# right corner of the quick terminal's pane, and to open and close it changes no grid size
+# (bash counts SIGWINCH in $n). `in-quick` runs a step on the quick terminal. Checks print
+# "find-quick-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-windows 2
+expect-quick shown visible
+in-quick type PS1='$ '; clear; n=0; trap 'n=$((n+1))' WINCH; s0=$(stty size); seq 1 80 | sed s/^/quick-/\n
+in-quick expect quick-80
+in-quick find quick-7
+in-quick find-panel open open focused
+in-quick type [ "$(stty size)" = "$s0" ] && echo same-size-$((6*7)) || echo other-size-$(stty size | tr ' ' x)\n
+in-quick check-text size-open same-size-42
+in-quick do find_next
+in-quick find-panel selected clear focused
+in-quick shot panel
+in-quick find-close
+in-quick find-panel closed closed
+in-quick do scroll_to_bottom
+in-quick type echo winch-$n-$((6*7))\n
+in-quick check-text no-resize winch-0-42

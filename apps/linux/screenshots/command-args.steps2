@@ -1,0 +1,6 @@
+# Second launch with a command that ends right after it started
+# (command-args-relaunch.png): the window opens, the restored panes run the login shell
+# under the output and the notice, and the banner names the command.
+check-text relaunch-notice This pane runs your login shell instead.
+type echo $((6*7)) > /tmp/relaunch\n
+exec sleep 0.5; grep -qx 42 /tmp/relaunch && echo "command-args-check relaunch-shell: ok" || echo "command-args-check relaunch-shell: FAIL"

@@ -14,13 +14,17 @@ struct PaneProgress: Equatable {
 
 /// Getting the user's attention for panes they are not looking at: desktop notifications
 /// (OSC 9 / 777, bell), the Dock badge and bounce, and OSC 9;4 progress in the Dock tile.
-/// Nothing is shown for the pane that has keyboard focus while the app is active.
+/// Nothing is shown for the pane that the core says is in view. A pane's notification goes
+/// from Notification Center when the core withdraws it (ADR 0002).
 final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// Asks which pane is focused and focuses a pane when a notification is clicked.
     private unowned let windows: TerminalWindows
     private var authorized: Bool?
     private var unseen = 0
     private let dockProgress = DockProgressView()
+    /// Identifiers of pane notifications that wait for the user's permission: one that the
+    /// core withdraws meanwhile is not posted.
+    private var waiting: Set<String> = []
     /// Smoke runs log notifications here instead of posting them (no permission prompt).
     var smokeLog: [String] = []
 
@@ -33,17 +37,12 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             self, selector: #selector(appDidBecomeActive), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
 
-    /// The pane is what the user is looking at: app active, its window key, pane focused.
-    private func isWatched(_ pane: PaneID) -> Bool {
-        NSApp.isActive && windows.keyPane == pane
-    }
-
     private var core: Core { windows.core }
 
     /// OSC 9 / 777 from a program (`notifications.desktop`, `only_when_unfocused`).
     func notify(pane: PaneID, title: String?, body: String) {
         guard core.configBool("notifications.desktop") != false else { return }
-        if core.configBool("notifications.only_when_unfocused") != false, isWatched(pane) { return }
+        if core.configBool("notifications.only_when_unfocused") != false, core.paneInView(pane) { return }
         let tabTitle = windows.title(of: pane)
         post(pane: pane, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? tabTitle, body: body)
     }
@@ -67,6 +66,15 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(pane: PaneID?, title: String, body: String) {
+        // A pane's notification has the core's id, so that the core can withdraw it. A
+        // script's notification is about no pane and stays.
+        let identifier: String
+        if let pane {
+            guard let id = core.registerNotification(pane) else { return }
+            identifier = Self.identifier(id)
+        } else {
+            identifier = UUID().uuidString
+        }
         if FocusPolicy.isSmokeTest {
             smokeLog.append("\(pane.map(\.description) ?? "script"): \(title): \(body)")
             return
@@ -76,8 +84,10 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             NSApp.dockTile.badgeLabel = "\(unseen)"
             NSApp.requestUserAttention(.informationalRequest)
         }
+        if pane != nil { waiting.insert(identifier) }
         withAuthorization { [weak self] in
-            guard self != nil else { return }
+            guard let self else { return }
+            if pane != nil, self.waiting.remove(identifier) == nil { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
@@ -86,10 +96,43 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
                 content.threadIdentifier = "pane-\(pane.raw)"
                 content.userInfo = ["pane": NSNumber(value: pane.raw)]
             }
-            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request)
         }
     }
+
+    /// The core withdraws a pane's notification: the pane came into view or closed, or the
+    /// app ends. An identifier that the user cleared already is harmless.
+    func withdraw(_ id: UInt64) {
+        withdraw([id])
+    }
+
+    /// Removes the notifications of these ids. With `wait` it returns after the removal is
+    /// done: macOS removes through another process, and a process that ends first may leave
+    /// them in Notification Center.
+    func withdraw(_ ids: [UInt64], wait: Bool = false) {
+        let identifiers = ids.map(Self.identifier)
+        if FocusPolicy.isSmokeTest {
+            for identifier in identifiers {
+                smokeLog.append("withdraw \(identifier)")
+                NSLog("kukka smoke: withdraw \(identifier)")
+            }
+            return
+        }
+        guard !identifiers.isEmpty else { return }
+        waiting.subtract(identifiers)
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        guard wait else { return }
+        // The requests to the notification service are handled in order: when this answer
+        // comes, the removals before it are done. Its handler runs off the main thread.
+        let done = DispatchSemaphore(value: 0)
+        center.getDeliveredNotifications { _ in done.signal() }
+        _ = done.wait(timeout: .now() + 2)
+    }
+
+    private static func identifier(_ id: UInt64) -> String { "pane-notification-\(id)" }
 
     /// Asks for permission the first time something is posted, not at launch.
     private func withAuthorization(_ post: @escaping @MainActor () -> Void) {
@@ -97,8 +140,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             if authorized { post() }
             return
         }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            DispatchQueue.main.async { [weak self] in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
                 self?.authorized = granted
                 if granted { post() }
             }

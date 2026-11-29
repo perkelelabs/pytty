@@ -27,7 +27,10 @@ fn transient(err: &io::Error) -> bool {
 /// Retries `op` while `transient` says its error will pass, backing off from 10 ms to 250 ms
 /// for about 5 s in all. The first attempt runs at once: this only costs time when a file
 /// really is held (antivirus and the indexer open fresh files for a moment).
-fn retry<T, E>(mut op: impl FnMut() -> Result<T, E>, transient: impl Fn(&E) -> bool) -> Result<T, E> {
+fn retry<T, E>(
+    mut op: impl FnMut() -> Result<T, E>,
+    transient: impl Fn(&E) -> bool,
+) -> Result<T, E> {
     let mut delay = Duration::from_millis(10);
     let mut waited = Duration::ZERO;
     loop {
@@ -186,15 +189,24 @@ mod tests {
         for name in ["a.txt", "bin/b.txt"] {
             fs::write(native_path(dir.path(), name), name).unwrap();
         }
-        let files: Vec<String> = ["a.txt", "bin/b.txt", "gone.txt"].map(String::from).to_vec();
+        let files: Vec<String> = ["a.txt", "bin/b.txt", "gone.txt"]
+            .map(String::from)
+            .to_vec();
         let open = fs::File::open(dir.path().join("bin").join("b.txt")).unwrap();
         // Without the retries: an open file is a sharing violation, which they would wait out.
         let busy = try_delete(dir.path(), &files).expect_err("an open file stops the delete");
-        assert!(busy.sharing && busy.path.ends_with("b.txt"), "{}: {}", busy.path, busy.why);
+        assert!(
+            busy.sharing && busy.path.ends_with("b.txt"),
+            "{}: {}",
+            busy.path,
+            busy.why
+        );
         assert!(dir.path().join("a.txt").exists() && dir.path().join("bin").join("b.txt").exists());
         drop(open);
         delete_all_or_nothing(dir.path(), &files).unwrap();
-        assert!(!dir.path().join("a.txt").exists() && !dir.path().join("bin").join("b.txt").exists());
+        assert!(
+            !dir.path().join("a.txt").exists() && !dir.path().join("bin").join("b.txt").exists()
+        );
         remove_empty_dirs(&dir.path().join("bin"), dir.path());
         assert!(!dir.path().join("bin").exists() && dir.path().exists());
     }
@@ -213,7 +225,11 @@ mod tests {
         fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         fs::write(dir.path().join("data.txt"), b"x").unwrap();
         let mut child = Command::new(&exe)
-            .args(["--ignored", "--exact", "win::fsops::tests::helper_keep_running"])
+            .args([
+                "--ignored",
+                "--exact",
+                "win::fsops::tests::helper_keep_running",
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -223,8 +239,16 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         let busy = result.expect_err("a running exe stops the delete");
-        assert!(busy.path.ends_with("running.exe"), "{}: {}", busy.path, busy.why);
-        assert!(dir.path().join("data.txt").exists(), "data.txt was deleted although running.exe was not");
+        assert!(
+            busy.path.ends_with("running.exe"),
+            "{}: {}",
+            busy.path,
+            busy.why
+        );
+        assert!(
+            dir.path().join("data.txt").exists(),
+            "data.txt was deleted although running.exe was not"
+        );
         // With the retries: a scanner may still be looking at the fresh exe.
         delete_all_or_nothing(dir.path(), &files).unwrap();
         assert!(!exe.exists());

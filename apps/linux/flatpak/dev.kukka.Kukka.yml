@@ -9,19 +9,23 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: kukka
 finish-args:
-  # GPU rendering (Vulkan, dmabuf textures)
-  - --device=dri
-  # Host PTYs for shells started on the host (as Ghostty's Flatpak does)
+  # GPU rendering (Vulkan, dmabuf textures) and host PTYs for shells started on the
+  # host (as Ghostty's Flatpak does). `all` includes `dri`.
   - --device=all
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
   # Terminals run the user's shell on the host: Development portal (HostCommand),
-  # the same escape Ptyxis, Ghostty and GNOME Builder use
+  # the same escape Ptyxis, Ghostty and GNOME Builder use. The shortcut editor also
+  # uses it to run the host's gsettings: it reads GNOME's shortcuts, and changes one
+  # only when the user clicks "Remove from GNOME". Without the GlobalShortcuts portal it
+  # also keeps kukka's own GNOME custom shortcut for the hotkey window
+  # (docs/linux.md#packaging-and-flatpak)
   - --talk-name=org.freedesktop.Flatpak
   # The host's ~/.config/kukka (the core prefers $HOST_XDG_CONFIG_HOME inside Flatpak)
   - --filesystem=xdg-config/kukka:create
-  # Global shortcut and notifications go through portals (no extra permissions)
+  # Global shortcut and notifications go through portals (no extra permissions); without
+  # the GlobalShortcuts portal, GNOME gets the custom shortcut through the permission above
 cleanup:
   - /include
   - /lib/pkgconfig

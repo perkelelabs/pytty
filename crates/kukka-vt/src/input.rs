@@ -40,6 +40,25 @@ impl Mods {
     }
 }
 
+impl KeyCode {
+    /// Whether the key only changes the modifier state ([`Mods`]) and types nothing.
+    pub fn is_modifier(self) -> bool {
+        matches!(
+            self,
+            Self::ShiftLeft
+                | Self::ShiftRight
+                | Self::ControlLeft
+                | Self::ControlRight
+                | Self::AltLeft
+                | Self::AltRight
+                | Self::MetaLeft
+                | Self::MetaRight
+                | Self::CapsLock
+                | Self::NumLock
+        )
+    }
+}
+
 impl From<Mods> for key::Mods {
     fn from(mods: Mods) -> Self {
         const MAP: [(Mods, key::Mods); 10] = [

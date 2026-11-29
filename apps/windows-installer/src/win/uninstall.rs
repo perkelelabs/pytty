@@ -99,11 +99,17 @@ fn remove_folders(dir: &Path) {
     let parent = dir.parent().unwrap_or(dir);
     fsops::remove_empty_dirs(&dir.join("bin"), parent);
     if dir.exists() {
-        log!("kept {}: it holds files setup did not install", dir.display());
+        log!(
+            "kept {}: it holds files setup did not install",
+            dir.display()
+        );
         return;
     }
     if let Ok(local) = shell::local_app_data()
-        && same_path(&parent.display().to_string(), &local.join("Programs").display().to_string())
+        && same_path(
+            &parent.display().to_string(),
+            &local.join("Programs").display().to_string(),
+        )
     {
         let _ = fs::remove_dir(parent);
     }

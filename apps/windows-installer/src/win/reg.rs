@@ -31,18 +31,24 @@ pub fn read_string(path: &str, name: &str) -> Option<String> {
     open(path).ok()??.get_string(name).ok()
 }
 
+/// windows-registry splits REG_MULTI_SZ data on every NUL, so its terminator comes back as
+/// empty items; an empty item cannot be stored, so drop them all.
 pub fn read_multi(path: &str, name: &str) -> Vec<String> {
-    open(path)
+    let mut items = open(path)
         .ok()
         .flatten()
         .and_then(|key| key.get_multi_string(name).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    items.retain(|item| !item.is_empty());
+    items
 }
 
 /// Deletes a key and everything below it; a missing key is fine.
 pub fn delete(path: &str) -> Result<()> {
     match CURRENT_USER.remove_tree(path) {
-        Err(err) if !not_found(&err) => Err(err).with_context(|| format!(r"cannot delete HKCU\{path}")),
+        Err(err) if !not_found(&err) => {
+            Err(err).with_context(|| format!(r"cannot delete HKCU\{path}"))
+        }
         _ => Ok(()),
     }
 }
@@ -235,12 +241,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(read_string(ROOT, "new").as_deref(), Some("x"));
-        assert!(!exists(&format!(r"{ROOT}\sub")), "write replaces the whole key");
+        assert!(
+            !exists(&format!(r"{ROOT}\sub")),
+            "write replaces the whole key"
+        );
 
         restore(ROOT, saved.as_ref()).unwrap();
         assert_eq!(read_string(ROOT, "").as_deref(), Some("default"));
         assert_eq!(read_string(ROOT, "new"), None);
-        assert_eq!(read_multi(&format!(r"{ROOT}\sub\deeper"), "list"), ["a", "b"]);
+        assert_eq!(
+            read_multi(&format!(r"{ROOT}\sub\deeper"), "list"),
+            ["a", "b"]
+        );
         let key = CURRENT_USER.open(ROOT).unwrap();
         assert_eq!(key.get_u32("keep").unwrap(), 7);
 
@@ -252,7 +264,10 @@ mod tests {
     #[test]
     fn expands_variables_of_any_length() {
         let root = std::env::var("SystemRoot").unwrap();
-        assert_eq!(expand(r"%SystemRoot%\System32"), format!(r"{root}\System32"));
+        assert_eq!(
+            expand(r"%SystemRoot%\System32"),
+            format!(r"{root}\System32")
+        );
         let long = format!("{};%SystemRoot%", "x".repeat(3000));
         assert_eq!(expand(&long), format!("{};{root}", "x".repeat(3000)));
         assert_eq!(expand("no variables"), "no variables");

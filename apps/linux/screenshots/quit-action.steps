@@ -1,0 +1,5 @@
+# GNOME Shell's "Quit" (app menu, Alt+Tab) activates the exported action app.quit over
+# D-Bus (org.gtk.Actions). With a program running, kukka asks first (quit-action.png).
+type sleep 600\n
+exec gdbus call --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka --method org.gtk.Actions.List
+exec gdbus call --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka --method org.gtk.Actions.Activate quit '[]' '{}' && sleep 0.5

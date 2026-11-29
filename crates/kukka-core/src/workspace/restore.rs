@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{SpawnOptions, Window, WindowFrame, Workspace, WorkspaceEvent};
-use crate::action::Direction;
+use super::{SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
+use crate::action::{Action, Direction, Platform};
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use kukka_vt::GridSize;
@@ -32,6 +32,8 @@ pub struct SavedSession {
 pub struct SavedWindow {
     pub active_tab: usize,
     pub font_size: f32,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    pub state: WindowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<WindowFrame>,
     /// The pane shown in every tab.
@@ -92,6 +94,13 @@ pub enum SavedNode {
     },
 }
 
+/// The last window that the user closed while no other saved window was open, with the
+/// contents of its terminals.
+pub(super) struct ClosedWindow {
+    window: SavedWindow,
+    snapshots: Vec<(String, Vec<u8>)>,
+}
+
 /// Where the workspace is saved by default: `$XDG_STATE_HOME/kukka` (default
 /// `~/.local/state/kukka`) on macOS and Linux, `%LOCALAPPDATA%\kukka` on Windows.
 pub fn default_state_dir() -> Option<PathBuf> {
@@ -99,6 +108,12 @@ pub fn default_state_dir() -> Option<PathBuf> {
 }
 
 impl Workspace {
+    /// Tell the workspace which window is the hotkey (quick terminal) window. It is not
+    /// saved with the session: the hotkey opens a new one.
+    pub fn set_hotkey_window(&mut self, window: WindowId) {
+        self.hotkey_window = Some(window);
+    }
+
     /// At launch: the last session's windows from the state directory when
     /// `[restore] enabled` (see [`Workspace::restore_session`]); none otherwise. When none
     /// come back, open a window as usual.
@@ -148,16 +163,38 @@ impl Workspace {
 
     /// Save every window to `dir` for [`Workspace::restore_session`] at the next launch
     /// (typically on quit): tabs, splits, each pane's directory and profile, and with
-    /// `contents` each terminal's screen and scrollback.
+    /// `contents` each terminal's screen and scrollback. With no window open, the last
+    /// window that the user closed is saved (see [`Workspace::close_window`]).
     pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
         let mut snapshots = Vec::new();
-        let windows = self
+        let mut windows: Vec<SavedWindow> = self
             .windows
             .iter()
+            .filter(|window| self.is_saved(window))
             .filter_map(|window| self.save_window(window, contents, &mut snapshots))
             .collect();
+        if windows.is_empty()
+            && let Some(closed) = &self.closed_window
+        {
+            let mut window = closed.window.clone();
+            if contents {
+                snapshots.clone_from(&closed.snapshots);
+            } else {
+                let pinned = window.pinned.as_mut().map(|pinned| {
+                    pinned.contents = None;
+                    &mut pinned.nodes
+                });
+                let tabs = window.tabs.iter_mut().map(|tab| &mut tab.nodes);
+                for node in tabs.chain(pinned).flatten() {
+                    if let SavedNode::Pane { contents, .. } = node {
+                        *contents = None;
+                    }
+                }
+            }
+            windows.push(window);
+        }
         let saved = SavedSession {
             version: VERSION,
             windows,
@@ -171,6 +208,71 @@ impl Workspace {
         std::fs::rename(&temporary, dir.join(STATE_FILE))?;
         // Snapshots of panes that are gone.
         remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
+    }
+
+    /// Whether `window` is saved with the session: not the hotkey window, and with a tab
+    /// of its own (tmux's tabs are its own to bring back: attach again) or a pinned pane.
+    fn is_saved(&self, window: &Window) -> bool {
+        Some(window.id) != self.hotkey_window
+            && (window.layout.pinned().is_some()
+                || window
+                    .layout
+                    .tabs()
+                    .iter()
+                    .any(|tab| !self.is_tmux_tab(tab.id())))
+    }
+
+    /// Before the user closes `window` ([`Workspace::close_window`]): when it is the last
+    /// saved window, keep it for [`Workspace::save_session`]. Linux and Windows end the
+    /// app with its last window, so this window is what the user had when kukka ended.
+    /// macOS keeps the app open: there the session is what is open at quit.
+    pub(super) fn keep_if_last(&mut self, window: WindowId) {
+        let Some(closing) = self.window(window).filter(|w| self.is_saved(w)) else {
+            return;
+        };
+        if self
+            .windows
+            .iter()
+            .any(|w| w.id != window && self.is_saved(w))
+        {
+            return;
+        }
+        let restore = &self.config.restore;
+        let closed = (restore.enabled && self.platform != Platform::MacOs)
+            .then(|| {
+                let mut snapshots = Vec::new();
+                let window = self.save_window(closing, restore.contents, &mut snapshots)?;
+                Some(ClosedWindow { window, snapshots })
+            })
+            .flatten();
+        self.closed_window = closed;
+    }
+
+    /// The desktop asks to close `windows` together: "Quit" in the GNOME dock and "Close all
+    /// windows" in the Windows taskbar ask each window of the app to close, one after the
+    /// other. When `windows` are all the open saved windows, and more than one, that is a
+    /// quit ([`Action::Quit`]): one question for the programs that still run, and every
+    /// window comes back at the next launch. Otherwise each window closes as with its close
+    /// button ([`Action::CloseWindow`]).
+    pub fn close_windows(&mut self, windows: &[WindowId]) -> Result<()> {
+        let saved: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|w| self.is_saved(w))
+            .map(|w| w.id)
+            .collect();
+        if saved.len() > 1 && saved.iter().all(|w| windows.contains(w)) {
+            if let Some(pane) = self.focused_pane(saved[0]) {
+                self.perform(Action::Quit, pane)?;
+            }
+            return Ok(());
+        }
+        for &window in windows {
+            if let Some(pane) = self.focused_pane(window) {
+                self.perform(Action::CloseWindow, pane)?;
+            }
+        }
+        Ok(())
     }
 
     fn save_window(
@@ -252,6 +354,7 @@ impl Workspace {
         Some(SavedWindow {
             active_tab: active_tab.min(tabs.len() - 1),
             font_size: window.font_size,
+            state: window.state,
             frame: window.frame,
             pinned,
             tabs,
@@ -380,6 +483,7 @@ impl Workspace {
                 font_size: window.font_size,
                 focused: false,
                 frame: window.frame,
+                state: window.state,
                 broadcast: None,
             });
             self.sync_broadcast(id);
@@ -479,6 +583,10 @@ fn save_tree(
     }
 }
 
+fn is_normal(state: &WindowState) -> bool {
+    *state == WindowState::Normal
+}
+
 /// A file name this module wrote, not a path somewhere else.
 /// Remove the snapshot files in `dir` that `keep` does not want.
 fn remove_snapshots(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<()> {
@@ -560,6 +668,7 @@ mod tests {
             windows: vec![SavedWindow {
                 active_tab: 0,
                 font_size: 13.0,
+                state: WindowState::Maximized,
                 frame: Some(WindowFrame {
                     x: 10.0,
                     y: 20.0,

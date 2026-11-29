@@ -49,7 +49,10 @@ impl Fit {
     /// The same fit with room for `room` cells, such as [`symbol_cols`](crate::symbol_cols)
     /// for a symbol followed by a blank cell.
     pub fn with_room(self, room: u8) -> Self {
-        Self { room: room.max(self.cols), ..self }
+        Self {
+            room: room.max(self.cols),
+            ..self
+        }
     }
 
     /// Whether a Nerd Font rule places the glyph.
@@ -129,7 +132,11 @@ impl Shaper {
                 self.cache.clear();
             }
             let glyphs = self.shape_uncached(face, cells, size, cell_width, fallback);
-            let run = CachedRun { face: face_id, key: self.key.as_str().into(), glyphs };
+            let run = CachedRun {
+                face: face_id,
+                key: self.key.as_str().into(),
+                glyphs,
+            };
             self.cache.insert(hash, run);
         }
         &self.cache[&hash].glyphs
@@ -168,13 +175,21 @@ impl Shaper {
         let plan_index = match face.plans.iter().position(|p| p.script() == script) {
             Some(i) => i,
             None => {
-                let plan = ShapePlan::new(&face.font, Direction::LeftToRight, script, None, &self.features);
+                let plan = ShapePlan::new(
+                    &face.font,
+                    Direction::LeftToRight,
+                    script,
+                    None,
+                    &self.features,
+                );
                 face.plans.push(plan);
                 face.plans.len() - 1
             }
         };
         let shaper_font = ShaperFont::new(&face.font);
-        let options = ShapeOptions::new().plan(Some(&face.plans[plan_index])).features(&self.features);
+        let options = ShapeOptions::new()
+            .plan(Some(&face.plans[plan_index]))
+            .features(&self.features);
         if let Err(err) = harfrust::shape(&shaper_font, buffer, options) {
             log::warn!("shaping failed: {err}");
             return Box::new([]);
@@ -188,22 +203,38 @@ impl Shaper {
         let mut i = 0;
         while i < infos.len() {
             let cluster = infos[i].cluster;
-            let end = infos[i..].iter().position(|g| g.cluster != cluster).map_or(infos.len(), |n| i + n);
-            let (column, wide, single) = self.columns[(cluster as usize).min(self.columns.len() - 1)];
+            let end = infos[i..]
+                .iter()
+                .position(|g| g.cluster != cluster)
+                .map_or(infos.len(), |n| i + n);
+            let (column, wide, single) =
+                self.columns[(cluster as usize).min(self.columns.len() - 1)];
             let cols = if wide { 2u8 } else { 1 };
             let span = (cols as u32 * cell_width) as f32;
             let advance = positions[i].x_advance as f32 * scale;
             // Icons, colour glyphs and too-wide fallback glyphs are fitted at rasterization;
             // narrower fallback glyphs are centred here.
             let single_fallback = fallback && end - i == 1;
-            let rule = if end - i == 1 { single.and_then(icons::rule_for) } else { None };
-            let (shift, fit) = if rule.is_some() || face.color || (single_fallback && advance > span + 0.5) {
-                (0.0, Some(Fit { cols, room: cols, rule }))
-            } else if single_fallback {
-                ((span - advance) / 2.0, None)
+            let rule = if end - i == 1 {
+                single.and_then(icons::rule_for)
             } else {
-                (0.0, None)
+                None
             };
+            let (shift, fit) =
+                if rule.is_some() || face.color || (single_fallback && advance > span + 0.5) {
+                    (
+                        0.0,
+                        Some(Fit {
+                            cols,
+                            room: cols,
+                            rule,
+                        }),
+                    )
+                } else if single_fallback {
+                    ((span - advance) / 2.0, None)
+                } else {
+                    (0.0, None)
+                };
             let start = pen;
             for (info, pos) in infos[i..end].iter().zip(&positions[i..end]) {
                 out.push(ShapedGlyph {

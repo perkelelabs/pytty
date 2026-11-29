@@ -34,6 +34,8 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) broadcast: bool,
     /// While timestamps are shown: (viewport row, local time) for rows with a time.
     pub(crate) timestamps: Option<&'a [(u16, String)]>,
+    /// Rows that repeat the time above get a mark.
+    pub(crate) repeat_mark: bool,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -215,6 +217,7 @@ pub(crate) fn fill(
     };
     let timestamps = inputs.timestamps.map(|rows| Timestamps {
         color: colors.foreground.over(colors.background, TIMESTAMP_ALPHA),
+        repeat_mark: inputs.repeat_mark,
         rows: rows
             .iter()
             .filter(|(row, _)| has_text(*row))
@@ -321,8 +324,8 @@ fn resolve_cell(
 ) -> Cell {
     let flags = cell.flags;
     let fg_index = match cell.fg {
-        VtColor::Palette(i) if i < 8 && theme.bold_is_bright && flags.contains(CellFlags::BOLD) => {
-            VtColor::Palette(i + 8)
+        VtColor::Palette(i) => {
+            VtColor::Palette(theme.text_index(i, flags.contains(CellFlags::BOLD)))
         }
         other => other,
     };
@@ -335,16 +338,10 @@ fn resolve_cell(
         fg = bg.mix(fg, theme.faint_opacity);
     }
     if selected {
-        match theme.selection_background {
-            Some(selection) => {
-                bg = selection;
-                fg = theme.selection_foreground.unwrap_or(fg);
-            }
-            None => std::mem::swap(&mut fg, &mut bg),
-        }
+        (fg, bg) = theme.selected(fg, bg);
     }
     let under = fill.map_or(bg, |(color, alpha)| color.over(bg, alpha));
-    fg = fg.ensure_contrast(under, theme.minimum_contrast);
+    fg = theme.ensure_contrast(fg, under);
 
     let mut attrs = Attrs::empty();
     for (flag, attr) in [
@@ -390,6 +387,7 @@ fn cursor(
     let (cell_fg, cell_bg) = under.map_or((colors.foreground, colors.background), |cell| {
         (cell.style.fg, cell.style.bg)
     });
+    let (color, text_color) = theme.cursor_colors(colors.cursor.unwrap_or(cell_fg), cell_bg);
     Some(Cursor {
         col: at.col,
         row: at.row,
@@ -398,8 +396,8 @@ fn cursor(
         } else {
             CursorShape::HollowBlock
         },
-        color: theme.cursor.or(colors.cursor).unwrap_or(cell_fg),
-        text_color: theme.cursor_text.unwrap_or(cell_bg),
+        color,
+        text_color,
         wide: state.on_wide_char
             || under.is_some_and(|cell| cell.width == kukka_frame::CellWidth::Wide),
     })

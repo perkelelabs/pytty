@@ -1,1 +1,10 @@
-gaction app.preferences
+do preferences
+exec sleep 1
+shot appearance
+prefs color-schemes
+shot schemes
+prefs scheme:nord
+shot scheme
+prefs-resize 400 720
+exec sleep 0.5
+shot narrow

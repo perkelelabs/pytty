@@ -54,10 +54,16 @@ fn places_kitty_images_at_the_cursor() {
     assert_eq!(first.placements.len(), 1);
     let placement = first.placements[0];
     assert_eq!((placement.col, placement.row), (2, 0));
-    assert_eq!((placement.size, placement.source, placement.z), ([30, 50], None, 0));
+    assert_eq!(
+        (placement.size, placement.source, placement.z),
+        ([30, 50], None, 0)
+    );
     assert_eq!(first.new.len(), 1);
     let upload = &first.new[0];
-    assert_eq!((upload.id, upload.width, upload.height), (placement.image_id, 30, 50));
+    assert_eq!(
+        (upload.id, upload.width, upload.height),
+        (placement.image_id, 30, 50)
+    );
     assert_eq!(&upload.rgba[..4], &[0, 0, 255, 255]);
     // Kitty moves the cursor past the image, onto its last row.
     assert_eq!(vt.cursor(), CellPoint { col: 5, row: 2 });
@@ -80,11 +86,17 @@ fn shows_iterm2_files_where_iterm2_does() {
     let mut view = RenderView::new().unwrap();
     // Five cells wide: 100x40 scales to 50x20, one row.
     vt.feed(b"x");
-    vt.feed(&iterm2_file("inline=1;width=5", &png(100, 40, [255, 0, 0, 255])));
+    vt.feed(&iterm2_file(
+        "inline=1;width=5",
+        &png(100, 40, [255, 0, 0, 255]),
+    ));
     let frame = images(&mut vt, &mut view);
     assert_eq!(frame.placements.len(), 1);
     let placement = frame.placements[0];
-    assert_eq!((placement.col, placement.row, placement.size), (1, 0, [50, 20]));
+    assert_eq!(
+        (placement.col, placement.row, placement.size),
+        (1, 0, [50, 20])
+    );
     assert_eq!(placement.z, -1, "under text");
     assert_eq!((frame.new[0].width, frame.new[0].height), (50, 20));
     // The cursor waits right of the image on its last row.
@@ -123,14 +135,20 @@ fn shows_sixel_images() {
     let mut view = RenderView::new().unwrap();
     vt.feed(b"\x1b[c");
     let replies = String::from_utf8(vt.take_replies()).unwrap();
-    assert!(replies.contains("\x1b[?62;4;22;52c"), "DA1 reports sixel: {replies:?}");
+    assert!(
+        replies.contains("\x1b[?62;4;22;52c"),
+        "DA1 reports sixel: {replies:?}"
+    );
 
     vt.feed(b"\x1b[3;5H");
     vt.feed(&sixel(20));
     let frame = images(&mut vt, &mut view);
     assert_eq!(frame.placements.len(), 1);
     let placement = frame.placements[0];
-    assert_eq!((placement.col, placement.row, placement.size), (4, 2, [20, 12]));
+    assert_eq!(
+        (placement.col, placement.row, placement.size),
+        (4, 2, [20, 12])
+    );
     assert_eq!(placement.z, -1);
     assert_eq!(&frame.new[0].rgba[..4], &[255, 0, 0, 255]);
     // The cursor stays on the row of the last band, at the image's left edge.

@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 use super::schema::validate;
 use super::{Config, ConfigError, ConfigValue, OptionKind, TEMPLATE, schemes};
+use crate::shortcuts::KeybindingEdit;
 
 /// The config file. Cheap to clone; clones share what was last read or written, which is
 /// how the watcher skips changes that leave the text as it was, including kukka's own
@@ -59,12 +60,18 @@ impl ConfigFile {
         write_atomically(&self.path, TEMPLATE)
     }
 
-    /// Set one option (`font.size`, `theme.dark`...) in the file, keeping its comments and
+    /// Set one option (`font.size`, `theme.dark`, a field of a profile such as
+    /// `profiles.work.cwd`...) in the file, keeping its comments and
     /// formatting; [`ConfigValue::Unset`] removes the key, restoring the default. A missing
     /// file is created from the commented template first. The value is checked against the
-    /// schema and the whole file must still load; nothing is written otherwise. Returns the
-    /// new config; apply it directly, the watcher will not report this write.
+    /// schema (a colour scheme or a profile that it names must exist); nothing is written
+    /// otherwise. The entries that kukka skips ([`Config::load_problems`]) stay as they are,
+    /// but for the entry of `key`: the new value replaces it. Returns the new config; apply
+    /// it directly, the watcher will not report this write.
     pub fn set(&self, key: &str, value: impl Into<ConfigValue>) -> Result<Config, ConfigError> {
+        if let Some((profile, field)) = super::profiles::split_profile_key(key) {
+            return self.set_profile_field(key, &profile, &field, value.into());
+        }
         let invalid = |message: String| ConfigError::Invalid {
             key: key.to_owned(),
             message,
@@ -73,13 +80,73 @@ impl ConfigFile {
             .into_iter()
             .find(|o| o.key == key)
             .ok_or_else(|| invalid("no such option".into()))?;
-        let value = validate(option.kind, value.into()).map_err(invalid)?;
-        if option.kind == OptionKind::ColorScheme
+        let value = self.checked(option.kind, value.into()).map_err(invalid)?;
+
+        let keys: Vec<&str> = key.split('.').collect();
+        self.edit_document(|doc| {
+            if option.kind == OptionKind::Profile
+                && let Some(name) = value.as_str()
+                && doc.get("profiles").and_then(|p| p.get(name)).is_none()
+            {
+                return Err(invalid(format!("no profile named `{name}`")));
+            }
+            edit(doc, &keys, value.to_toml()).map_err(invalid)
+        })
+    }
+
+    /// Change entries of `[keybindings]` (see [`crate::shortcuts`]) like [`ConfigFile::set`]
+    /// changes an option: comments and formatting stay, and so do the entries that kukka
+    /// skips.
+    /// A set entry goes to the end of the table (a later entry is shown first), below the
+    /// comments that end the table, and keeps the comment after its value.
+    pub fn set_keybindings(&self, edits: &[KeybindingEdit]) -> Result<Config, ConfigError> {
+        self.edit_document(|doc| {
+            for change in edits {
+                let keys = ["keybindings", change.chord.as_str()];
+                let invalid = |message| ConfigError::Invalid {
+                    key: "keybindings".to_owned(),
+                    message,
+                };
+                // A set entry goes to the end, with the comment after its value.
+                let old_decor = keybinding_decor(doc, &change.chord);
+                if old_decor.is_some() {
+                    keep_comments_of(doc, &keys);
+                    edit(doc, &keys, None).map_err(invalid)?;
+                }
+                if let Some(action) = change.action.as_deref() {
+                    let mut value = toml_edit::Value::from(action);
+                    if let Some(decor) = old_decor {
+                        *value.decor_mut() = decor;
+                    }
+                    edit(doc, &keys, Some(value)).map_err(invalid)?;
+                    move_trailing_comments_to(doc, &keys);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `value` checked against `kind`: a colour scheme that it names must exist.
+    pub(super) fn checked(
+        &self,
+        kind: OptionKind,
+        value: ConfigValue,
+    ) -> Result<ConfigValue, String> {
+        let value = validate(kind, value)?;
+        if kind == OptionKind::ColorScheme
             && let Some(name) = value.as_str()
         {
-            schemes::find_scheme(name, Some(&self.themes_dir())).map_err(invalid)?;
+            schemes::find_scheme(name, Some(&self.themes_dir()))?;
         }
+        Ok(value)
+    }
 
+    /// Read the file (the template when it is missing), change it with `change`, check that
+    /// it loads, and write it. A file with a syntax error is never written.
+    pub(super) fn edit_document(
+        &self,
+        change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), ConfigError>,
+    ) -> Result<Config, ConfigError> {
         let mut seen = self.seen.lock();
         let current = self.read()?;
         let original = current.as_deref().unwrap_or(TEMPLATE);
@@ -90,8 +157,7 @@ impl ConfigFile {
                         .in_file(Some(&self.path)),
                 )
             })?;
-        let keys: Vec<&str> = key.split('.').collect();
-        edit(&mut doc, &keys, value.to_toml()).map_err(invalid)?;
+        change(&mut doc)?;
         let text = doc.to_string();
         let config = self.parse(Some(&text))?;
         write_atomically(&self.path, &text)?;
@@ -99,8 +165,29 @@ impl ConfigFile {
         Ok(config)
     }
 
-    /// Replace the whole file with `text`, which must load; written atomically, and the
-    /// watcher skips it like [`ConfigFile::set`]. Returns the new config.
+    /// Apply the fix of a config problem ([`super::ConfigProblem::fix`]): remove its entry
+    /// from the file, as it is now. Only when the file still has that faulty entry at that
+    /// place; else [`ConfigError::Changed`] and nothing is written. The comments and blank
+    /// lines above the entry stay, and so does the rest of the file. Returns the new config;
+    /// apply it directly, the watcher will not report this write.
+    pub fn fix(&self, fix: &super::ProblemFix) -> Result<Config, ConfigError> {
+        let removal = &fix.removal;
+        let invalid = |message: String| ConfigError::Invalid {
+            key: removal.keys.join("."),
+            message,
+        };
+        self.edit_document(|doc| {
+            // The same check as a load, on the text that the edit changes.
+            let now = Config::parse(&doc.to_string(), Some(&self.path))?;
+            if !now.source.removals.contains(removal) {
+                return Err(ConfigError::Changed);
+            }
+            remove_entry(doc, &removal.keys).map_err(invalid)
+        })
+    }
+
+    /// Replace the whole file with `text`, which must load (have no syntax error); written
+    /// atomically, and the watcher skips it like [`ConfigFile::set`]. Returns the new config.
     pub fn write_text(&self, text: &str) -> Result<Config, ConfigError> {
         let config = self.parse(Some(text))?;
         let mut seen = self.seen.lock();
@@ -265,6 +352,354 @@ pub(crate) fn edit(
     Ok(())
 }
 
+/// A table, an inline table, a list of tables or a list of `doc`, on the way to an entry.
+enum Node<'a> {
+    Table(&'a mut toml_edit::Table),
+    Inline(&'a mut toml_edit::InlineTable),
+    Tables(&'a mut toml_edit::ArrayOfTables),
+    Array(&'a mut toml_edit::Array),
+}
+
+impl<'a> Node<'a> {
+    fn of_item(item: &'a mut toml_edit::Item) -> Option<Self> {
+        match item {
+            toml_edit::Item::Table(table) => Some(Self::Table(table)),
+            toml_edit::Item::ArrayOfTables(tables) => Some(Self::Tables(tables)),
+            toml_edit::Item::Value(value) => Self::of_value(value),
+            toml_edit::Item::None => None,
+        }
+    }
+
+    fn of_value(value: &'a mut toml_edit::Value) -> Option<Self> {
+        match value {
+            toml_edit::Value::InlineTable(table) => Some(Self::Inline(table)),
+            toml_edit::Value::Array(array) => Some(Self::Array(array)),
+            _ => None,
+        }
+    }
+
+    /// The entry `key` of this node; an item of a list by its index.
+    fn child(self, key: &str) -> Option<Self> {
+        match self {
+            Self::Table(table) => Self::of_item(table.get_mut(key)?),
+            Self::Inline(table) => Self::of_value(table.get_mut(key)?),
+            Self::Tables(tables) => Some(Self::Table(tables.get_mut(key.parse().ok()?)?)),
+            Self::Array(array) => Self::of_value(array.get_mut(key.parse().ok()?)?),
+        }
+    }
+}
+
+/// The lines above an entry that went, which have no place in its table: they go above the
+/// first table header after `after` (a header position; `None`: the top-level keys), or to
+/// the end of the file.
+struct Orphan {
+    lines: String,
+    after: Option<isize>,
+}
+
+/// Remove the entry at `keys` (table names, then the key; an item of a list is its index)
+/// from `doc`, with the comment at the end of its line. The comments and blank lines above it
+/// stay: they go above the next entry of its table, or above the next table header.
+pub(crate) fn remove_entry(
+    doc: &mut toml_edit::DocumentMut,
+    keys: &[String],
+) -> Result<(), String> {
+    let (last, parents) = keys.split_last().ok_or("empty key")?;
+    let mut node = Node::Table(doc.as_table_mut());
+    // The header of the lines of `node`: a value goes with them.
+    let mut header = None;
+    for key in parents {
+        node = node.child(key).ok_or("the entry is not in the file")?;
+        if let Node::Table(table) = &node
+            && !table.is_implicit()
+            && !table.is_dotted()
+        {
+            header = table.position();
+        }
+    }
+    let orphan = remove_child(node, last, header).ok_or("the entry is not in the file")?;
+    let Some(orphan) = orphan.filter(|o| o.lines.contains('#')) else {
+        return Ok(());
+    };
+    let next = following_header(doc.as_table(), orphan.after);
+    match next.and_then(|position| table_at(doc.as_table_mut(), position)) {
+        Some(table) => {
+            let old = table
+                .decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default();
+            let prefix = format!("{}{old}", orphan.lines);
+            table.decor_mut().set_prefix(prefix);
+        }
+        None => {
+            let trailing = format!(
+                "{}{}",
+                orphan.lines,
+                doc.trailing().as_str().unwrap_or_default()
+            );
+            doc.set_trailing(trailing);
+        }
+    }
+    Ok(())
+}
+
+/// Remove entry `key` of `node`. The lines above a value go above the next value of its
+/// table when there is one; else they are the `Orphan`, as the lines above a table header.
+/// `None` when there is no such entry.
+fn remove_child(node: Node<'_>, key: &str, header: Option<isize>) -> Option<Option<Orphan>> {
+    match node {
+        Node::Table(table) => {
+            let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
+            let index = names.iter().position(|name| name == key)?;
+            let is_line = |item: &toml_edit::Item| match item {
+                toml_edit::Item::Value(_) => true,
+                toml_edit::Item::Table(table) => table.is_dotted(),
+                _ => false,
+            };
+            if !is_line(table.get(key)?) {
+                let (lines, after) = match table.remove(key)? {
+                    toml_edit::Item::Table(removed) => {
+                        (lines_above(removed.decor()), removed.position())
+                    }
+                    toml_edit::Item::ArrayOfTables(removed) => removed
+                        .get(0)
+                        .map(|first| (lines_above(first.decor()), first.position()))
+                        .unwrap_or_default(),
+                    _ => return Some(None),
+                };
+                return Some(Some(Orphan { lines, after }));
+            }
+            let lines = first_line(table, key).map(lines_above).unwrap_or_default();
+            table.remove(key);
+            let next = names[index + 1..]
+                .iter()
+                .find(|name| table.get(name).is_some_and(is_line));
+            match next.and_then(|name| first_line_mut(table, name)) {
+                Some(mut next) => {
+                    let old = next
+                        .leaf_decor()
+                        .prefix()
+                        .and_then(|p| p.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    next.leaf_decor_mut().set_prefix(joined(&lines, &old));
+                    Some(None)
+                }
+                None => Some(Some(Orphan {
+                    lines,
+                    after: header,
+                })),
+            }
+        }
+        Node::Inline(table) => table.remove(key).map(|_| None),
+        Node::Tables(tables) => {
+            let index: usize = key.parse().ok()?;
+            let removed = tables.get(index)?;
+            let orphan = Orphan {
+                lines: lines_above(removed.decor()),
+                after: removed.position(),
+            };
+            tables.remove(index);
+            Some(Some(orphan))
+        }
+        Node::Array(array) => {
+            let index: usize = key.parse().ok()?;
+            let prefix = array.get(index)?.decor().prefix().cloned();
+            array.remove(index);
+            // The first item keeps the space after `[` as it was.
+            if index == 0
+                && let Some(next) = array.get_mut(0)
+            {
+                next.decor_mut().set_prefix(prefix.unwrap_or_default());
+            }
+            Some(None)
+        }
+    }
+}
+
+/// The decor of the first line of entry `name` of `table`: of its key, or for a dotted key
+/// (`colors.foreground = "red"`) of its last key, which has the decor of the line.
+fn first_line<'a>(table: &'a toml_edit::Table, name: &str) -> Option<&'a toml_edit::Decor> {
+    match table.get(name)? {
+        toml_edit::Item::Table(dotted) => first_line(dotted, dotted.iter().next()?.0),
+        _ => table.key(name).map(toml_edit::Key::leaf_decor),
+    }
+}
+
+/// The key that has the decor of the first line of entry `name` (see [`first_line`]).
+fn first_line_mut<'a>(
+    table: &'a mut toml_edit::Table,
+    name: &str,
+) -> Option<toml_edit::KeyMut<'a>> {
+    if table.get(name)?.is_table() {
+        let dotted = table.get_mut(name)?.as_table_mut()?;
+        let first = dotted.iter().next()?.0.to_owned();
+        return first_line_mut(dotted, &first);
+    }
+    table.key_mut(name)
+}
+
+/// The whole lines of a decor prefix: the comments and blank lines above an entry, without
+/// the space before the entry on its own line.
+fn lines_above(decor: &toml_edit::Decor) -> String {
+    let prefix = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
+    prefix[..prefix.rfind('\n').map_or(0, |end| end + 1)].to_owned()
+}
+
+/// The prefix of the entry after a removed one: the lines above the removed entry, then its
+/// own. A blank line above both stays one blank line.
+fn joined(lines: &str, old: &str) -> String {
+    if lines.contains('#') || !old.contains('\n') {
+        format!("{lines}{old}")
+    } else {
+        old.to_owned()
+    }
+}
+
+/// The position of the first table header after position `after` (`None`: the first one).
+fn following_header(table: &toml_edit::Table, after: Option<isize>) -> Option<isize> {
+    let mut positions = Vec::new();
+    header_positions(table, &mut positions);
+    positions
+        .into_iter()
+        .filter(|position| after.is_none_or(|after| *position > after))
+        .min()
+}
+
+fn header_positions(table: &toml_edit::Table, out: &mut Vec<isize>) {
+    for (_, item) in table.iter() {
+        let tables: Vec<&toml_edit::Table> = match item {
+            toml_edit::Item::Table(table) => vec![table],
+            toml_edit::Item::ArrayOfTables(tables) => tables.iter().collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            if !table.is_implicit()
+                && !table.is_dotted()
+                && let Some(position) = table.position()
+            {
+                out.push(position);
+            }
+            header_positions(table, out);
+        }
+    }
+}
+
+/// The table with the header at `position`.
+fn table_at(table: &mut toml_edit::Table, position: isize) -> Option<&mut toml_edit::Table> {
+    for (_, item) in table.iter_mut() {
+        let tables: Vec<&mut toml_edit::Table> = match item {
+            toml_edit::Item::Table(table) => vec![table],
+            toml_edit::Item::ArrayOfTables(tables) => tables.iter_mut().collect(),
+            _ => Vec::new(),
+        };
+        for table in tables {
+            if !table.is_implicit() && !table.is_dotted() && table.position() == Some(position) {
+                return Some(table);
+            }
+            if let Some(found) = table_at(table, position) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The decor of the value of `[keybindings]` entry `chord`, if the entry exists.
+fn keybinding_decor(doc: &toml_edit::DocumentMut, chord: &str) -> Option<toml_edit::Decor> {
+    doc.get("keybindings")?
+        .as_table_like()?
+        .get(chord)?
+        .as_value()
+        .map(|value| value.decor().clone())
+}
+
+/// Comments at the end of the file belong to the last table (the template ends with the
+/// commented `[keybindings]`). A key added to that table goes below them, not above.
+fn move_trailing_comments_to(doc: &mut toml_edit::DocumentMut, keys: &[&str; 2]) {
+    let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+    if trailing.trim().is_empty() {
+        return;
+    }
+    let last = doc
+        .as_table()
+        .iter()
+        .filter_map(|(name, item)| Some((name, item.as_table()?.position()?)))
+        .max_by_key(|(_, position)| *position)
+        .map(|(name, _)| name.to_owned());
+    if last.as_deref() != Some(keys[0]) {
+        return;
+    }
+    let Some(table) = doc.get_mut(keys[0]).and_then(toml_edit::Item::as_table_mut) else {
+        return;
+    };
+    let Some(mut key) = table.key_mut(keys[1]) else {
+        return;
+    };
+    key.leaf_decor_mut().set_prefix(trailing);
+    doc.set_trailing("");
+}
+
+/// Before the key `keys` goes: the comments above it go above the key after it, or above
+/// the next table, or to the end of the file when its table is the last one.
+fn keep_comments_of(doc: &mut toml_edit::DocumentMut, keys: &[&str; 2]) {
+    let [table_name, key] = *keys;
+    let next_table = following_table(doc, table_name);
+    let Some(table) = doc
+        .get_mut(table_name)
+        .and_then(toml_edit::Item::as_table_mut)
+    else {
+        return;
+    };
+    let names: Vec<String> = table.iter().map(|(name, _)| name.to_owned()).collect();
+    let Some(index) = names.iter().position(|name| name == key) else {
+        return;
+    };
+    let comments = table
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .filter(|p| p.contains('#'))
+        .map(str::to_owned);
+    let Some(comments) = comments else { return };
+    let prepend = |old: Option<&toml_edit::RawString>| {
+        format!(
+            "{comments}{}",
+            old.and_then(|o| o.as_str()).unwrap_or_default()
+        )
+    };
+    if let Some(next) = names.get(index + 1) {
+        if let Some(mut next) = table.key_mut(next) {
+            let prefix = prepend(next.leaf_decor().prefix());
+            next.leaf_decor_mut().set_prefix(prefix);
+        }
+    } else if let Some(next_table) = next_table {
+        if let Some(next) = doc
+            .get_mut(&next_table)
+            .and_then(toml_edit::Item::as_table_mut)
+        {
+            let prefix = prepend(next.decor().prefix());
+            next.decor_mut().set_prefix(prefix);
+        }
+    } else {
+        let trailing = prepend(Some(doc.trailing()));
+        doc.set_trailing(trailing);
+    }
+}
+
+/// The name of the table after table `name` in the file.
+fn following_table(doc: &toml_edit::DocumentMut, name: &str) -> Option<String> {
+    let mut tables: Vec<(isize, &str)> = doc
+        .as_table()
+        .iter()
+        .filter_map(|(n, item)| Some((item.as_table()?.position()?, n)))
+        .collect();
+    tables.sort();
+    let index = tables.iter().position(|(_, n)| *n == name)?;
+    tables.get(index + 1).map(|(_, n)| (*n).to_owned())
+}
+
 /// A top-level key is written above the first table. When it is the only one, move the
 /// comments that open the file (they sat above that table) above the key, so the file
 /// still starts with them.
@@ -322,7 +757,7 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Appearance;
 
@@ -353,6 +788,44 @@ mod tests {
             text,
             "# mine\n[font]\nsize = 14.5   # small\n\n[window]\nblur = true\n\n[hotkey]\nposition = \"bottom\"\n",
             "a removed key takes its comment along"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_keybindings_keeps_comments_and_adds_below_them() {
+        let dir = temp_dir("set-keybindings");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[font]\nsize = 12.0\n\n[keybindings]\n\"alt+x\" = \"copy\"  # mine\n# actions: copy paste\n",
+        )
+        .unwrap();
+        let file = ConfigFile::new(path.clone());
+        let edit = |chord: &str, action: Option<&str>| KeybindingEdit {
+            chord: chord.to_owned(),
+            action: action.map(str::to_owned),
+        };
+        let config = file
+            .set_keybindings(&[
+                edit("alt+x", Some("paste")),
+                edit("super+d", Some("unbind")),
+            ])
+            .unwrap();
+        assert_eq!(
+            config.keybindings.get("super+d").map(String::as_str),
+            Some("unbind")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[font]\nsize = 12.0\n\n[keybindings]\n# actions: copy paste\n\"alt+x\" = \"paste\"  # mine\n\"super+d\" = \"unbind\"\n",
+            "a changed entry goes to the end with its comment"
+        );
+        file.set_keybindings(&[edit("alt+x", None), edit("super+d", None)])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[font]\nsize = 12.0\n\n[keybindings]\n# actions: copy paste\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -408,28 +881,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A settings window can write while the file has entries that kukka skips: the write
+    /// keeps them. A valid value or a reset of a faulty entry removes its problem; an
+    /// invalid value is still refused.
+    #[test]
+    fn writes_work_while_the_file_has_skipped_entries() {
+        let dir = temp_dir("set-skipped");
+        let path = dir.join("config.toml");
+        let text = "[hotkey]\nsize = 40\n\n[font]\nsize = \"big\"\n\n[window]\ncolumns = 5\n";
+        std::fs::write(&path, text).unwrap();
+        let file = ConfigFile::new(path.clone());
+        let keys = |config: &Config| -> Vec<String> {
+            config
+                .load_problems()
+                .iter()
+                .filter_map(|p| p.key.clone())
+                .collect()
+        };
+        assert_eq!(
+            keys(&file.load().unwrap()),
+            ["hotkey.size", "font.size", "window.columns"]
+        );
+
+        let config = file.set("window.rows", 40).unwrap();
+        assert_eq!(config.window.rows, 40);
+        assert_eq!(
+            keys(&config),
+            ["hotkey.size", "font.size", "window.columns"]
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            written,
+            text.replace("columns = 5\n", "columns = 5\nrows = 40\n"),
+            "the faulty entries stay as the user wrote them"
+        );
+
+        assert!(matches!(
+            file.set("font.size", 200),
+            Err(ConfigError::Invalid { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+
+        let config = file.set("font.size", 14).unwrap();
+        assert_eq!(config.font.size, 14.0);
+        assert_eq!(keys(&config), ["hotkey.size", "window.columns"]);
+        let config = file.set("window.columns", ConfigValue::Unset).unwrap();
+        assert_eq!(keys(&config), ["hotkey.size"], "the reset arrow");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[hotkey]\nsize = 40\n\n[font]\nsize = 14.0\n\n[window]\nrows = 40\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_options_take_only_existing_profiles() {
+        let dir = temp_dir("set-profile");
+        let path = dir.join("config.toml");
+        let file = ConfigFile::new(path.clone());
+        let text = "default_profile = \"Petrus\"\n\n[profiles.work]\n";
+        std::fs::write(&path, text).unwrap();
+        let Err(ConfigError::Invalid { message, .. }) = file.set("hotkey.profile", "Petrus") else {
+            panic!("a missing profile is rejected");
+        };
+        assert_eq!(message, "no profile named `Petrus`");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        let config = file.set("hotkey.profile", "work").unwrap();
+        assert_eq!(config.hotkey.profile.as_deref(), Some("work"));
+        // "None" repairs an option that names a missing profile.
+        let config = file.set("default_profile", ConfigValue::Unset).unwrap();
+        assert_eq!(config.default_profile, None);
+        assert!(config.diagnostics(crate::Platform::Linux).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn every_option_round_trips() {
         let dir = temp_dir("round-trip");
         let file = ConfigFile::new(dir.join("config.toml"));
+        // A profile for the options that name one.
+        std::fs::write(dir.join("config.toml"), "[profiles.work]\n").unwrap();
         for option in Config::schema() {
             if option.kind == OptionKind::Table {
                 continue;
             }
-            // A value other than the default where possible, so the write is observable.
-            let value = match option.kind {
-                OptionKind::Bool => ConfigValue::Bool(option.default != ConfigValue::Bool(true)),
-                OptionKind::Integer { min, .. } => ConfigValue::Integer(min),
-                OptionKind::Float { max, .. } => ConfigValue::Float(max),
-                OptionKind::Choice(choices) => ConfigValue::from(choices[choices.len() - 1].value),
-                OptionKind::Color => "#123456".into(),
-                OptionKind::ColorList => ConfigValue::List(vec!["#010203".into(); 16]),
-                OptionKind::ColorScheme => "solarized-light".into(),
-                OptionKind::Shortcut => "ctrl+shift+f12".into(),
-                OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
-                OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
-                OptionKind::Table => unreachable!(),
-            };
+            let value = other_value(&option);
             let config = file
                 .set(&option.key, value.clone())
                 .unwrap_or_else(|e| panic!("{}: {e}", option.key));
@@ -447,14 +984,40 @@ mod tests {
                 option.key
             );
             let config = file.set(&option.key, ConfigValue::Unset).unwrap();
+            let unset = match option.kind {
+                // Its default follows another option (the hotkey position): no value.
+                OptionKind::PercentOrCount { .. } => ConfigValue::Unset,
+                _ => option.default,
+            };
             assert_eq!(
                 config.option(&option.key).unwrap().value,
-                option.default,
+                unset,
                 "{}",
                 option.key
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value of the kind of `option` other than its default where possible, so that a
+    /// write is observable.
+    pub(crate) fn other_value(option: &crate::config::ConfigOption) -> ConfigValue {
+        match option.kind {
+            OptionKind::Bool => ConfigValue::Bool(option.default != ConfigValue::Bool(true)),
+            OptionKind::Integer { min, .. } => ConfigValue::Integer(min),
+            OptionKind::Float { max, .. } => ConfigValue::Float(max),
+            OptionKind::Choice(choices) => ConfigValue::from(choices[choices.len() - 1].value),
+            OptionKind::Color => "#123456".into(),
+            OptionKind::ColorList => ConfigValue::List(vec!["#010203".into(); 16]),
+            OptionKind::ColorScheme => "solarized-light".into(),
+            OptionKind::Shortcut => "ctrl+shift+f12".into(),
+            OptionKind::FontFamily | OptionKind::Text => "Menlo".into(),
+            OptionKind::Profile => "work".into(),
+            OptionKind::TextList => ConfigValue::List(vec!["a".into(), "b".into()]),
+            OptionKind::Environment => ConfigValue::Table(vec![("A".into(), "b c".into())]),
+            OptionKind::Table => ConfigValue::Table(vec![("1".into(), "#010203".into())]),
+            OptionKind::PercentOrCount { .. } => ConfigValue::Integer(30),
+        }
     }
 
     /// Wine (on macOS) delivers no directory change notifications.
@@ -500,17 +1063,21 @@ mod tests {
             (size - 20.0).abs() < f32::EPSILON,
             "got {size}, not our own write"
         );
-        // A broken save is reported with its location; fixing it reloads. (Saved by rename:
-        // a plain write can be seen half done, as an empty file.)
+        // A save with a syntax error is reported with its location; fixing it reloads.
+        // (Saved by rename: a plain write can be seen half done, as an empty file.)
         let save = |text: &str| {
             std::fs::write(&tmp, text).unwrap();
             std::fs::rename(&tmp, &path).unwrap();
         };
-        save("[font]\nsize = \"big\"\n");
+        save("[font]\nsize = 20\n[window\n");
         let Err(ConfigError::Parse(d)) = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
             panic!("expected a parse error");
         };
-        assert_eq!(d.line, Some(2));
+        assert_eq!(d.line, Some(3));
+        // A value of the wrong type is skipped: the file loads with the default font size.
+        save("[font]\nsize = \"big\"\n");
+        let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(size, Config::default().font.size);
         save("[font]\nsize = 20\n");
         let size = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
         assert!((size - 20.0).abs() < f32::EPSILON);

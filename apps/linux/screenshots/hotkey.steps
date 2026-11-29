@@ -1,0 +1,92 @@
+# Hotkey Window page: the shortcut recorder, and the GNOME custom shortcut that kukka keeps
+# where the desktop has no GlobalShortcuts portal (GNOME 46 and older). Run with
+# COMPOSITOR=x11 (xdotool sends real key events, openbox gives focus) and KUKKA_DESKTOP=GNOME.
+# The image has no gnome-settings-daemon: a stand-in schema with its custom shortcut keys goes
+# to the user's schema directory, and dconf keeps the values. Checks print
+# "hotkey-check <name>: ok|FAIL".
+exec d=~/.local/share/glib-2.0/schemas; mkdir -p $d && printf '%s\n' "<schemalist>" "<schema id=\"org.gnome.settings-daemon.plugins.media-keys\" path=\"/org/gnome/settings-daemon/plugins/media-keys/\"><key name=\"custom-keybindings\" type=\"as\"><default>[]</default></key></schema>" "<schema id=\"org.gnome.settings-daemon.plugins.media-keys.custom-keybinding\"><key name=\"name\" type=\"s\"><default>''</default></key><key name=\"command\" type=\"s\"><default>''</default></key><key name=\"binding\" type=\"s\"><default>''</default></key></schema>" "</schemalist>" > $d/media-keys.gschema.xml && glib-compile-schemas $d && echo "stand-in schema: $(gsettings list-keys org.gnome.settings-daemon.plugins.media-keys)"
+# A custom shortcut of the user: kukka must keep it.
+exec S=org.gnome.settings-daemon.plugins.media-keys; P=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/; gsettings set $S.custom-keybinding:$P name 'Launcher' && gsettings set $S.custom-keybinding:$P command 'launcher toggle' && gsettings set $S.custom-keybinding:$P binding '<Super>space' && gsettings set $S custom-keybindings "['$P']"
+exec mkdir -p ~/.config/kukka && printf '# my config\n[hotkey]\nheight = "45%%"\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+prefs hotkey
+exec sleep 1
+# No shortcut line in the file: kukka writes nothing to GNOME, and the status asks for a
+# recorded shortcut.
+prefs-subtitle status-default Status: Off
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; l=$(gsettings get $S custom-keybindings); [ "$l" = "['$D/custom0/']" ] && echo "hotkey-check default-no-write: ok" || echo "hotkey-check default-no-write: FAIL ($l)"
+shot page
+# Record Ctrl+`: the file gets the line, and GNOME gets kukka's custom
+# shortcut after the user's one.
+prefs-row Shortcut
+exec sleep 0.3
+shot capture
+exec xdotool key ctrl+grave
+prefs-subtitle status-active Status: Active: Ctrl+` through a GNOME custom shortcut
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/kukka-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); c=$(gsettings get $K command); n=$(gsettings get $K name); grep -q '^shortcut = "ctrl+grave"' ~/.config/kukka/config.toml && grep -q '^# my config' ~/.config/kukka/config.toml && [ "$l" = "['$D/custom0/', '$D/kukka-hotkey-window/']" ] && [ "$b" = "'<Control>grave'" ] && [ "$c" = "'/target/debug/kukka-linux --toggle-quick-terminal'" ] && [ "$n" = "'kukka Hotkey Window'" ] && echo "hotkey-check install: ok" || { echo "hotkey-check install: FAIL ($l $b $c $n)"; cat ~/.config/kukka/config.toml; }
+shot active
+# The row does not show kukka's own GNOME custom shortcut as a conflict (read again when the
+# page is shown).
+prefs terminal
+prefs hotkey
+exec sleep 1
+prefs-subtitle no-own-conflict Shortcut:
+# A new shortcut changes the custom shortcut in place.
+prefs-row Shortcut
+exec xdotool key ctrl+alt+j
+prefs-subtitle status-change Status: Active: Ctrl+Alt+J through a GNOME custom shortcut
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/kukka-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); [ "$l" = "['$D/custom0/', '$D/kukka-hotkey-window/']" ] && [ "$b" = "'<Control><Alt>j'" ] && echo "hotkey-check change: ok" || echo "hotkey-check change: FAIL ($l $b)"
+# A GNOME conflict: Super+Space is the user's custom shortcut. Escape keeps Ctrl+Alt+J.
+prefs-row Shortcut
+exec xdotool key super+space && sleep 0.5
+shot gnome-conflict
+exec xdotool key Escape && sleep 0.3
+exec grep -q '^shortcut = "ctrl+alt+j"' ~/.config/kukka/config.toml && echo "hotkey-check conflict-cancel: ok" || { echo "hotkey-check conflict-cancel: FAIL"; cat ~/.config/kukka/config.toml; }
+# A kukka conflict: Ctrl+Shift+T is New Tab's.
+prefs-row Shortcut
+exec xdotool key ctrl+shift+t && sleep 0.3
+shot kukka-conflict
+dialog-response cancel
+# GNOME runs the command of the custom shortcut: the quick terminal shows with the focus,
+# the next press hides it, and it hides when another window gets the focus.
+exec c=$(gsettings get org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/ command); c=${c#\'}; c=${c%\'}; echo "GNOME runs: $c"; sh -c "$c"
+expect-quick command-show shown
+exec xwd -root -silent | magick xwd:- png:/src/build/linux/hotkey-quick-screen.png
+exec c=$(gsettings get org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/ command); c=${c#\'}; c=${c%\'}; sh -c "$c"
+expect-quick command-hide hidden
+# The command of the Flatpak's custom shortcut: the app action over D-Bus.
+exec gapplication action dev.kukka.Kukka toggle-quick-terminal
+expect-quick gapplication-show shown
+do new_window
+expect-quick focus-loss hidden
+exec gapplication action dev.kukka.Kukka toggle-quick-terminal
+expect-quick gapplication-again shown
+exec gapplication action dev.kukka.Kukka toggle-quick-terminal
+expect-quick gapplication-hide hidden
+# Backspace turns the hotkey off: GNOME keeps only the user's custom shortcut. The
+# preferences come to the front first: the new window has the focus.
+do preferences
+prefs hotkey
+exec sleep 0.5
+prefs-row Shortcut
+exec xdotool key BackSpace
+prefs-subtitle status-off Status: Off
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/kukka-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); grep -q '^shortcut = ""' ~/.config/kukka/config.toml && [ "$l" = "['$D/custom0/']" ] && [ "$b" = "''" ] && echo "hotkey-check off: ok" || { echo "hotkey-check off: FAIL ($l $b)"; cat ~/.config/kukka/config.toml; }
+shot off
+# Revert to Default removes the line: kukka removes its custom shortcut, and the status asks
+# for a recorded shortcut again.
+prefs-row Shortcut
+exec xdotool key ctrl+alt+k
+prefs-subtitle status-again Status: Active: Ctrl+Alt+K through a GNOME custom shortcut
+prefs-row Revert to Default
+prefs-subtitle status-revert Status: Off
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/kukka-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); ! grep -q '^shortcut' ~/.config/kukka/config.toml && [ "$l" = "['$D/custom0/']" ] && [ "$b" = "''" ] && echo "hotkey-check revert: ok" || { echo "hotkey-check revert: FAIL ($l $b)"; cat ~/.config/kukka/config.toml; }
+shot reverted
+# Without the GNOME schemas, the status names the problem.
+exec rm -rf ~/.local/share/glib-2.0/schemas
+prefs-row Shortcut
+exec xdotool key ctrl+alt+u
+prefs-subtitle gsettings-error Status: Unavailable: cannot add the GNOME custom shortcut
+shot error
+exec echo "final config:"; cat ~/.config/kukka/config.toml
