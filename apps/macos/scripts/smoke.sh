@@ -35,6 +35,10 @@ if [[ $status -eq 3 ]]; then
   echo "smoke: FAIL, the app became active (focus stolen)" >&2
   exit 3
 fi
+if [[ $status -eq 5 ]]; then
+  echo "smoke: FAIL, an until: step's condition did not hold in time (the app's log above says which)" >&2
+  exit 5
+fi
 if [[ $after == dev.kukka.Kukka ]]; then
   echo "smoke: FAIL, Kukka is the frontmost app" >&2
   exit 4

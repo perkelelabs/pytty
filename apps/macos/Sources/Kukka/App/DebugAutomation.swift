@@ -40,7 +40,17 @@ import KukkaCore
 ///   clip:<text>         put text on the clipboard
 ///   pbdump:<path>       write the clipboard's text to a file
 ///   resize:<w>x<h>      set the key window's content size in points
-///   wait:<seconds>      pause (for shell output)
+///   wait:<seconds>      pause; only for what is about time itself (prefer until:)
+///   until:<condition>   pause until the condition holds, checked every 50 ms; after
+///                       20 s the run fails (exit status 5, the condition and the focused
+///                       pane's screen on stderr). Conditions: prompt (the focused pane
+///                       drew its first text, the shell's prompt), text:<text> (the focused
+///                       pane's screen, as ax: writes it, contains the text), panes:<n> (n
+///                       panes, each drew its prompt), windows:<n> (n core windows, the
+///                       hotkey panel's included), tabs:<n> (the focused pane's window has
+///                       n tabs), log:<text> (a line of what notifications: writes contains
+///                       the text), logs:<n>:<text> (n such lines or more). A script that
+///                       starts with until: starts at once, not after the usual 1 s
 ///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
 ///                       Screen Recording permission is needed)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
@@ -107,8 +117,8 @@ enum DebugAutomation {
         guard let script = ProcessInfo.processInfo.environment["KUKKA_DEBUG_SCRIPT"] else { return }
         // Leading indentation is ignored; trailing spaces are kept (they may be typed).
         let steps = script.split(separator: "\n").map { String($0.drop(while: \.isWhitespace)) }.filter { !$0.isEmpty }
-        // Let the first window and its shell come up.
-        run(steps[...], after: 1.0)
+        // Let the first window and its shell come up, unless the script waits for what it needs.
+        run(steps[...], after: steps.first?.hasPrefix("until:") == true ? 0 : 1.0)
     }
 
     private static func run(_ steps: ArraySlice<String>, after delay: Double) {
@@ -128,6 +138,18 @@ enum DebugAutomation {
                 measureLatency(view, remaining: count, path: String(parts[1]), done: next)
             case "waitfile":
                 poll(timeout: 300, until: { FileManager.default.fileExists(atPath: arg) }, then: next)
+            case "until":
+                guard let condition = condition(arg) else {
+                    NSLog("kukka debug: bad step \(step)")
+                    return next()
+                }
+                waitUntil(timeout: untilTimeout, condition) { held in
+                    if held { return next() }
+                    let screen = focusedView?.accessibilityValue() as? String ?? "(no focused pane)"
+                    FileHandle.standardError.write(Data(
+                        "kukka debug: FAIL, \(step) did not hold within \(Int(untilTimeout)) s; the focused pane shows:\n\(screen)\n".utf8))
+                    exit(5)
+                }
             case "launch":
                 awaitPrompt({ windows.allViews.first }) {
                     writeLaunchTimeline(to: arg)
@@ -166,12 +188,57 @@ enum DebugAutomation {
     /// Checks `condition` every 50 ms until it holds or `timeout` seconds passed, then runs
     /// `then`. (Timing steps read their times from the renderer, so polling adds no error.)
     private static func poll(timeout: Double, until condition: @escaping () -> Bool, then: @escaping () -> Void) {
+        waitUntil(timeout: timeout, condition) { _ in then() }
+    }
+
+    /// Checks `condition` every 50 ms; `done(true)` once it holds, `done(false)` when
+    /// `timeout` seconds passed first.
+    private static func waitUntil(timeout: Double, _ condition: @escaping () -> Bool, done: @escaping (Bool) -> Void) {
         let limit = Date().addingTimeInterval(timeout)
         func check() {
-            if condition() || Date() >= limit { return then() }
+            if condition() { return done(true) }
+            if Date() >= limit { return done(false) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: check)
         }
         check()
+    }
+
+    /// How long an `until:` step waits before it fails the run: long enough for a loaded VM.
+    private static let untilTimeout = 20.0
+
+    /// The condition of an `until:` step, nil for one it does not know.
+    private static func condition(_ arg: String) -> (() -> Bool)? {
+        let (kind, value) = split(arg)
+        let count = Int(value)
+        switch kind {
+        case "prompt":
+            return { (focusedView?.timeline?.content_render ?? 0) > 0 }
+        case "text":
+            return { (focusedView?.accessibilityValue() as? String)?.contains(value) == true }
+        case "panes":
+            guard let count else { return nil }
+            return {
+                let views = windows.allViews
+                return views.count == count && views.allSatisfy { ($0.timeline?.content_render ?? 0) > 0 }
+            }
+        case "windows":
+            guard let count else { return nil }
+            return { windows.groups.count == count }
+        case "tabs":
+            guard let count else { return nil }
+            return {
+                guard let view = focusedView, let group = windows.group(of: view.pane) else { return false }
+                return group.layout?.tabs.count == count
+            }
+        case "log":
+            return { windows.attention.smokeLog.contains { $0.contains(value) } }
+        case "logs":
+            let (n, text) = split(value)
+            guard let n = Int(n) else { return nil }
+            return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
+        default:
+            return nil
+        }
     }
 
     private static var windows: TerminalWindows { AppDelegate.shared.windows }
@@ -673,8 +740,16 @@ enum DebugAutomation {
         default:
             NSLog("kukka debug: unknown step \(step)")
         }
-        return 0.3
+        // A step that changes something lets it settle; one that only writes down what is
+        // there changes nothing to wait for.
+        return observations.contains(verb) ? 0 : 0.3
     }
+
+    /// The steps that only read the app's state into a file.
+    private static let observations: Set<String> = [
+        "snapshot", "layout", "frames", "windows", "searches", "notifications", "ax", "findbar",
+        "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
+    ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`).
     static var chosenFile: URL?
