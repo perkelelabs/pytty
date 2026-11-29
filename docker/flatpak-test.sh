@@ -11,6 +11,10 @@ set -euo pipefail
 
 flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/kukka.flatpak >/dev/null
 export KUKKA_FLATPAK=1
+# One session bus for all launches, as in a desktop session: its Flatpak session helper runs
+# what the app starts on the host (the host agent, the pty daemon) and outlives each launch.
+KUKKA_SHELL_BUS=$(dbus-daemon --session --fork --print-address)
+export KUKKA_SHELL_BUS
 export KUKKA_DEBUG_SCRIPT=$'type test -e /.flatpak-info && echo "shell in the SANDBOX" || echo "shell on the HOST: $(. /etc/os-release; echo $PRETTY_NAME)"\\n\nexpect shell \nexpect-windows 1\nshot host-shell\ntype sleep 600\\n\ndo quit'
 log=build/linux/package-flatpak.log
 : >"/src/$log"
