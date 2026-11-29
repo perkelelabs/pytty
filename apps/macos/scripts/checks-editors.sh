@@ -3,16 +3,16 @@
 # page (a second and a third shortcut, removal of one) and the environment rows. Sourced by
 # checks.sh, which runs them after the checks of the config problems (group editors:
 # `apps/macos/scripts/vm.sh checks editors`). The controls are SwiftUI views that only the
-# accessibility tree reaches (ui.applescript): the buttons of a page are counted in the order of
+# accessibility tree reaches (ui-ax.swift): the buttons of a page are counted in the order of
 # the window, a row of a list has four (Move Up, Move Down, Edit, Remove) and "Add" follows the
 # rows; in a sheet "Save" is the last button and "Cancel" the one before it.
 # shellcheck shell=bash
 
 # The index of the last button of the sheet: Save (Cancel is the one before).
-last_button() { ui dump | grep '^AXButton' | tail -1 | cut -d'|' -f2 | tr -d ' '; }
-save() { ui press "$(last_button)"; settle; }
+last_button() { dumped | grep '^AXButton' | tail -1 | cut -d'|' -f2 | tr -d ' '; }
+save() { ui press "$(last_button)"; }
 # Whether Save is on.
-save_enabled() { ui dump | grep '^AXButton' | tail -1 | grep -q 'enabled true'; }
+save_enabled() { dumped | grep '^AXButton' | tail -1 | grep -q 'enabled true'; }
 # Whether text $1 is in file $3 before text $2.
 before() {
   local a b
@@ -23,29 +23,29 @@ before() {
 
 # --- Triggers: add, a problem, move, change, remove ----------------------------------------
 t1() {
-  ui press 0; sleep 1.2                      # Add Trigger
-  ui set 0 '('; sleep 0.8
+  ui press 0  # Add Trigger
+  ui set 0 '('
   texts > "$tmp/t-problem.txt"
   if save_enabled; then echo on; else echo off; fi > "$tmp/t-save-on-problem.txt"
-  ui set 0 'error: (.*)'; sleep 0.8
+  ui set 0 'error: (.*)'
   if save_enabled; then echo on; else echo off; fi > "$tmp/t-save-ok.txt"
   save
   cp "$KUKKA_CONFIG" "$tmp/t-added.toml"
-  ui press 4; sleep 1.2                      # Add Trigger (one row above)
-  ui set 0 'warn'; sleep 0.5; save
+  ui press 4  # Add Trigger (one row above)
+  ui set 0 'warn'; save
   cp "$KUKKA_CONFIG" "$tmp/t-two.toml"
-  ui press 4; settle                         # Move Up of the second row
+  ui press 4  # Move Up of the second row
   cp "$KUKKA_CONFIG" "$tmp/t-moved.toml"
-  ui press 2; sleep 1.2                      # Edit the first row (warn)
-  ui set 0 'warn2'; sleep 0.5; save
+  ui press 2  # Edit the first row (warn)
+  ui set 0 'warn2'; save
   cp "$KUKKA_CONFIG" "$tmp/t-changed.toml"
-  ui press 3; sleep 1.2                      # Remove the first row: the question
+  ui press 3  # Remove the first row: the question
   texts > "$tmp/t-question.txt"
-  ui dump | grep -v '^text' > "$tmp/t-question-buttons.txt"
-  ui press 0; sleep 1                        # Cancel (the buttons of an alert are in screen order)
+  axs > "$tmp/t-question-buttons.txt"
+  ui press 0  # Cancel (the buttons of an alert are in screen order)
   cp "$KUKKA_CONFIG" "$tmp/t-cancelled.toml"
-  ui press 3; sleep 1.2
-  ui press 1; settle                         # Remove
+  ui press 3
+  ui press 1  # Remove
   cp "$KUKKA_CONFIG" "$tmp/t-removed.toml"
 }
 check editors triggers
@@ -72,14 +72,14 @@ check_triggers() {
 
 # --- Link Rules: add, change, remove -------------------------------------------------------
 l1() {
-  ui press 0; sleep 1.2                      # Add Link Rule
-  ui set 0 jira; ui set 1 '\b[A-Z]+-\d+\b'; ui set 2 'https://jira.example.com/browse/$0'; sleep 0.8
+  ui press 0  # Add Link Rule
+  ui set 0 jira; ui set 1 '\b[A-Z]+-\d+\b'; ui set 2 'https://jira.example.com/browse/$0'
   save
   cp "$KUKKA_CONFIG" "$tmp/l-added.toml"
-  ui press 2; sleep 1.2                      # Edit
-  ui set 0 jira2; sleep 0.5; save
+  ui press 2  # Edit
+  ui set 0 jira2; save
   cp "$KUKKA_CONFIG" "$tmp/l-changed.toml"
-  ui press 3; sleep 1.2; ui press 1; settle  # Remove, confirmed
+  ui press 3; ui press 1  # Remove, confirmed
   cp "$KUKKA_CONFIG" "$tmp/l-removed.toml"
 }
 check editors link-rules
@@ -97,7 +97,7 @@ check_link_rules() {
 # --- Keyboard Shortcuts: a second and a third shortcut, removal of one ---------------------
 s1() {
   cp "$KUKKA_CONFIG" "$tmp/s-three.toml"
-  ui press 0; settle                          # Remove the first shortcut of the first action
+  ui press 0  # Remove the first shortcut of the first action
   cp "$KUKKA_CONFIG" "$tmp/s-removed.toml"
 }
 check editors shortcuts
@@ -131,22 +131,22 @@ STEPS
 # --- Environment: add, a second variable, remove (Terminal and a profile) -----------------
 # The index of the nth ($3, default the first) control of role $1 after the text $2 on the page.
 after() {
-  ui dump | awk -F' [|] ' -v role="$1" -v label="$2" -v nth="${3:-1}" \
+  dumped | awk -F' [|] ' -v role="$1" -v label="$2" -v nth="${3:-1}" \
     '$1=="text" && index($2, label) {on=1} on && $1==role {n++; if (n==nth) {print $2; exit}}'
 }
 env_rows() {
-  ui press "$(after AXButton Environment)"; sleep 0.8       # Add Variable
-  ui type "$(after AXTextField Environment)" 'EDITOR=vim'; settle
+  ui press "$(after AXButton Environment)"  # Add Variable
+  ui type "$(after AXTextField Environment)" 'EDITOR=vim'
   cp "$KUKKA_CONFIG" "$tmp/e-one.toml"
-  ui press "$(after AXButton Environment 2)"; sleep 0.8     # Add Variable (after the Remove of the first)
-  ui type "$(after AXTextField Environment 2)" 'PAGER=less is more'; settle
+  ui press "$(after AXButton Environment 2)"  # Add Variable (after the Remove of the first)
+  ui type "$(after AXTextField Environment 2)" 'PAGER=less is more'
   cp "$KUKKA_CONFIG" "$tmp/e-two.toml"
-  ui type "$(after AXTextField Environment)" 'NOEQUALS'; settle
+  ui type "$(after AXTextField Environment)" 'NOEQUALS'
   cp "$KUKKA_CONFIG" "$tmp/e-bad.toml"
-  ui type "$(after AXTextField Environment)" 'EDITOR=vim'; settle
-  ui press "$(after AXButton Environment)"; settle           # Remove the first variable
+  ui type "$(after AXTextField Environment)" 'EDITOR=vim'
+  ui press "$(after AXButton Environment)"  # Remove the first variable
   cp "$KUKKA_CONFIG" "$tmp/e-removed.toml"
-  ui press "$(after AXButton Environment)"; settle           # and the other one
+  ui press "$(after AXButton Environment)"  # and the other one
   cp "$KUKKA_CONFIG" "$tmp/e-none.toml"
 }
 check editors env-terminal
@@ -175,14 +175,14 @@ check_env_profile() {
 
 # --- Automatic switching rules of a profile: add, a second rule, remove ------------------
 rules() {
-  ui press "$(after AXButton 'A terminal switches')"; sleep 0.8                 # Add Rule
-  ui type "$(after AXTextField 'A terminal switches' 1)" 'prod-*'; settle      # Host
-  ui type "$(after AXTextField 'A terminal switches' 4)" 'ssh'; settle          # Program
+  ui press "$(after AXButton 'A terminal switches')"  # Add Rule
+  ui type "$(after AXTextField 'A terminal switches' 1)" 'prod-*'  # Host
+  ui type "$(after AXTextField 'A terminal switches' 4)" 'ssh'  # Program
   cp "$KUKKA_CONFIG" "$tmp/r-one.toml"
-  ui press "$(after AXButton 'A terminal switches' 2)"; sleep 0.8               # Add Rule (after the Remove of the first)
-  ui type "$(after AXTextField 'A terminal switches' 6)" 'root'; settle         # User of the second
+  ui press "$(after AXButton 'A terminal switches' 2)"  # Add Rule (after the Remove of the first)
+  ui type "$(after AXTextField 'A terminal switches' 6)" 'root'  # User of the second
   cp "$KUKKA_CONFIG" "$tmp/r-two.toml"
-  ui press "$(after AXButton 'A terminal switches')"; settle                    # Remove Rule 1
+  ui press "$(after AXButton 'A terminal switches')"  # Remove Rule 1
   cp "$KUKKA_CONFIG" "$tmp/r-removed.toml"
 }
 check editors profile-rules

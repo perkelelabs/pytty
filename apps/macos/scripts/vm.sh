@@ -95,11 +95,14 @@ if [[ -z ${KUKKA_APP:-} && $build == 1 ]]; then
   "$pkg/scripts/bundle.sh" "$config" >"$out/build.log" 2>&1 &
   build_pid=$!
 fi
-# The guest's display mode setter (scripts/vm-display.swift), rebuilt when its source changes.
+# The guest's tools, rebuilt when their source changes: the display mode setter
+# (scripts/vm-display.swift) and the Settings driver of the checks (scripts/ui-ax.swift).
+for tool in vm-display ui-ax; do
+  if [[ ! -x $repo/target/macos/vm/$tool || $pkg/scripts/$tool.swift -nt $repo/target/macos/vm/$tool ]]; then
+    swiftc -O -target arm64-apple-macos14 "$pkg/scripts/$tool.swift" -o "$repo/target/macos/vm/$tool"
+  fi
+done
 display_tool=$repo/target/macos/vm/vm-display
-if [[ ! -x $display_tool || $pkg/scripts/vm-display.swift -nt $display_tool ]]; then
-  swiftc -O -target arm64-apple-macos14 "$pkg/scripts/vm-display.swift" -o "$display_tool"
-fi
 # --vnc only prints the guest's own Screen Sharing address (with --no-graphics it opens
 # nothing on the host).
 tart_boot "$VM" "$repo/target/macos/vm/$VM-run.log" --vnc
@@ -123,7 +126,7 @@ echo "vm: syncing $(basename "$(dirname "$app")")/Kukka.app to $VM ($IP)"
 ssh_vm "[ -w '$repo' ] || { sudo -n mkdir -p '$repo' && sudo -n chown admin '$repo'; }"
 ssh_vm "mkdir -p '$guest_app' '$repo/apps/macos' '$repo/crates/kukka-core/tests' '$repo/target/macos/vm'"
 rsync_vm --delete "$app/" "admin@$IP:$guest_app/"
-rsync_vm "$display_tool" "admin@$IP:$display_tool"
+rsync_vm "$display_tool" "$repo/target/macos/vm/ui-ax" "admin@$IP:$repo/target/macos/vm/"
 rsync_vm --delete "$pkg/scripts" "admin@$IP:$repo/apps/macos/"
 rsync_vm --delete "$repo/crates/kukka-core/tests/fixtures" "admin@$IP:$repo/crates/kukka-core/tests/"
 
