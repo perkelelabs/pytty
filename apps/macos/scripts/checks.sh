@@ -228,6 +228,8 @@ PERL
     for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "until:text:kukka-sync $repaints line $lines x"; done
     printf '%s\n' wait:0.3 "screens:$tmp/screens.txt" quit
   } | "$here/smoke.sh" -
+  # The next check starts from one pane, not these three.
+  rm -rf "$KUKKA_STATE_DIR"
   # Per pane: a frame is complete when its rows are the last lines of one repaint ("kukka-sync
   # <i> line <k> x...", k up to $lines); frames before the first one (the prompt, the command)
   # do not count. A frame of a repaint whose hold timed out (1 s) would count as partial too.

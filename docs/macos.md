@@ -741,8 +741,9 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (the `editors` and `round2` groups
-took 2 min together on 2026-11-30, 7 min while System Events walked the accessibility tree);
+the order of the full run. `vm.sh checks` runs all of them (66 checks in 374 s on
+2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
+7 min while System Events walked the accessibility tree);
 `vm.sh checks <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
