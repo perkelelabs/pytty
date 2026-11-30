@@ -208,7 +208,8 @@ config. The Swift side mirrors it and does platform work only:
   pointer and `kukka_app_mouse_shape` turns the cursor into a pointing hand. Cmd-click runs
   `kukka_app_open_link`; the core answers with `OPEN_URL` (opened with `NSWorkspace`) or
   `OPEN_FILE` (`config.editor_command` with line and column, in a new tab when
-  `editor_in_terminal`, else the default app). Smoke runs only log what would open.
+  `editor_in_terminal`, else the default app). A program of `links.handlers` that does not
+  start goes to the log. Smoke runs only log what would open.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
   focus-on-click); an `IGNORED` right click shows the context menu (core actions). Scrolling
   goes to `kukka_app_scroll` in lines (trackpad points divided by the cell height, wheel

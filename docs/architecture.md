@@ -137,7 +137,9 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   version both sides tolerate unknown messages (an unknown request is answered with a
   failure, an unknown reply dropped) and extra fields (1.1 added `FindProgram`, the
   Flatpak's check of a command on the host; a 1.0 agent fails it, and the check says that
-  it did not run). An incompatible change bumps the
+  it did not run. 1.2 added `PathKind`, which tells the Flatpak if a path of the host is a
+  file, a folder or missing (ADR 0021); an older agent fails it, and paths are not links).
+  An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end
   (logged once; they are not restored).

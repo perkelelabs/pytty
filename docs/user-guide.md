@@ -299,7 +299,8 @@ is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Turn it off wit
 
 Hold Cmd (macOS) or Ctrl (Windows, Linux) and point at text: URLs, email addresses and
 file paths underline, and a click opens them. A path followed by `:line` or `:line:column`
-opens there in your editor:
+opens there in your editor. An address such as `file:///home/me/notes.md` opens as that file
+when the file is on this computer:
 
 ```toml
 [links]

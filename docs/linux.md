@@ -48,7 +48,7 @@ config; GTK mirrors it:
 | `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
 | `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
-| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
+| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
@@ -734,12 +734,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
-  `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
+  `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column, .. }` runs
   `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
   `perform_with(NewTab, SpawnOptions { command })`, else as a detached process with
-  `host::spawn`: inside Flatpak through `flatpak-spawn --host`, because the editor is a
-  host program), or `GtkFileLauncher` when no editor is set. When the editor cannot start,
-  a toast says why. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
+  `session.start_program`). When no editor is set, `GtkFileLauncher` opens the file, and
+  inside Flatpak `xdg-open` on the host. `ProgramFailed` (a program that did not start, also
+  one of `links.handlers`) shows a toast with the reason. See "Links in the Flatpak". The
+  pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
@@ -1285,17 +1286,39 @@ runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
 `['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
-**The link editor in the Flatpak.** `links.editor` names a host program (`code`, `nvim`):
-the sandbox has only the GNOME runtime (it has `nano`, but no `code` or `vim`). Before
-this change kukka started a detached editor inside the sandbox, so `editor = "code"`
-failed with "No such file or directory" in the log and nothing opened; only
-`editor_in_terminal` (a tab, thus the host agent) worked. Now `host::spawn` runs the
-editor with `flatpak-spawn --host`. The Flatpak session helper finds the program in its own
-`PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin` first);
-the editor chooser looks for programs with the same `PATH` (`flatpak-spawn --host /bin/sh
--c ...`), and so do terminal tabs (the host agent runs from the same helper). A program
-from the file chooser portal comes as a path in the document portal
-(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the chooser asks the portal for its host path
+**Links in the Flatpak.** The sandbox has the GNOME runtime (it has `nano`, but no `code`
+and no browser), it does not have the home directory, and its `/tmp` and `/usr` are not
+those of the host. Thus three parts of a link use the host:
+
+- **The path.** A path is a link only when it exists. `kukka_pty::path_kind` asks the host
+  agent (`PathKind` request, ADR 0021) and waits for 100 ms at most. The core keeps each
+  answer, also no answer, for one second (`path_kinds.rs`). Without an answer the text is
+  not a link. The first lookup starts an agent that does not run (panes of the pty daemon
+  do not need it), so the text can become a link one second later.
+- **The program.** A program of `links.handlers` and an editor that is not in a tab start
+  with `flatpak-spawn --host` (`Session::start_program`, `kukka_pty::spawn_on_host`). There
+  is no fallback to the sandbox. The Flatpak session helper finds the program in its own
+  `PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin`
+  first). Terminal tabs use the same `PATH` (the host agent runs from the same helper), and
+  the editor chooser too (`flatpak-spawn --host /bin/sh -c ...`). `flatpak-spawn` itself
+  always starts, so a program that ends with an error in the first 3 s is a failure. The
+  host agent (`FindProgram`) then tells if the program is missing; else the toast gives the
+  exit status. kukka does not read the error text of `flatpak-spawn`: the program gets the
+  same stderr, and a pipe there breaks when kukka quits before the program ends.
+- **The system application.** A web address goes to `GtkUriLauncher`, because the portal
+  runs on the host. A file without an editor opens with `xdg-open` on the host:
+  `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
+
+`startup.run` starts in the sandbox. The real sandbox of the installed Flatpak was tested
+(2026-11-30) with a small program that uses this `kukka-pty` and this agent: paths in the
+home directory and `/usr/bin/nautilus` have the correct kind (0.03 to 0.07 ms for each
+lookup), `/app/bin/kukka` is missing, a host program starts, and each failure comes back: a
+program that is missing, that is not executable or that ends with status 4. The screenshot
+preset `links-flatpak` runs the native app with a fake `flatpak-spawn`. Not tested: the
+complete app in a real Flatpak (`docker/flatpak-test.sh` has a check for it).
+
+A program from the file chooser portal comes as a path in the document portal
+(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the editor chooser asks the portal for its host path
 (`org.freedesktop.portal.Documents.GetHostPaths`, xdg-desktop-portal 1.17 and later). Not
 verified in a real Flatpak (the screenshot presets run the native binary).
 
@@ -1587,7 +1610,12 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-siz
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
-scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
+scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor,
+                                             # also for a file:// address; the toast of a
+                                             # handler that cannot start
+COMPOSITOR=x11 scripts/linux.sh screenshot links-flatpak  # the programs of links go through
+                                             # `flatpak-spawn --host` (a fake one); prints
+                                             # "links-flatpak-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
                                              # "pane" (disabled actions dimmed, last), the
                                              # end of the full list, Enter on a disabled row

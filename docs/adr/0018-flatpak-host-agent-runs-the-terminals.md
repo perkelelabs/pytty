@@ -1,6 +1,6 @@
 # In the Flatpak, an agent on the host runs the terminals
 
-Status: accepted.
+Status: accepted. ADR 0021 adds the questions about paths.
 
 A shell inside the Flatpak sandbox does not see the programs, the process ids and the
 working directories of the host. Inside Flatpak, `kukka-pty` starts `kukka-host-agent`

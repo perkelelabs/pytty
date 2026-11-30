@@ -320,7 +320,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column, directory }` (open them), `ProgramFailed { program, error }` (a program of `session.start_program` did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
@@ -622,6 +622,15 @@ or short hostname count as local. An unqualified machine name also matches its `
 name. Host comparisons ignore ASCII case and a trailing dot. A plain OSC 1337
 `CurrentDir` updates the path and keeps the last OSC 7 host.
 
+A `file://` address (an OSC 8 hyperlink, a `url` match or the result of a URL template) is
+a file target when it names no host or a local one, its decoded path exists and the shell
+is not in a remote directory; a `:line` or `:line:column` at its end counts. Any other
+`file://` address is a URL.
+
+`kukka_pty::path_kind` tells if a path exists: the host agent in the Flatpak, which gets
+100 ms, and the file system elsewhere. The core keeps each answer for one second, because a
+hover asks on each pointer motion. Without an answer, the text is not a file link.
+
 ```rust
 let modifier = ws.link_modifier();                  // Cmd on macOS, Ctrl elsewhere
 // pointer motion: underline links only while the modifier is held
@@ -635,7 +644,7 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   of the scrollback, so they stay valid while scrolling; `session.to_viewport(p)`
   converts). A configured OSC 8 link has `LinkTarget::Handler(argv)`. Other targets are
   `LinkTarget::Url(String)` or `LinkTarget::File { path, line,
-  column }`; `None` for select-only matches. `rule` is the rule name, `osc8` for
+  column, directory }` (`directory`: the path is a folder); `None` for select-only matches. `rule` is the rule name, `osc8` for
   hyperlinks.
 - `ws.hit_test(pane, cell)` answers without side effects (context menus, tooltips).
 - `ws.set_hover(pane, Some(cell))` underlines the openable link there: its cells carry
@@ -645,9 +654,13 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   reporting on, else `MouseShape::Text` (the I-beam).
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
   a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
-  or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
-  with the system handler and files in the configured editor. The core runs configured
-  OSC 8 handlers itself when the link is opened.
+  or `Event::OpenFile { path, line, column, directory }` (through `WorkspaceEvent::Pane`):
+  open URLs with the system handler and files in the configured editor. The core runs
+  configured OSC 8 handlers itself when the link is opened.
+- `session.start_program(argv)` starts a program of the user outside the terminal (the core
+  uses it for the handlers): on the host in the Flatpak, directly elsewhere. It does not
+  wait. `Event::ProgramFailed { program, error }` follows when the program cannot start; in
+  the Flatpak also when it ends with an error in the first 3 s.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
   the pointer (any rule, also git hashes and addresses).
 - `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`
@@ -1539,13 +1552,13 @@ preset with light and dark colours keeps one of them.
 for a URL template, or `action` = `select`/`url`/`email`/`file`), tried before the built-in
 ones; `config.link_rules()` compiles them once and new sessions get them through
 `session_config`, existing panes on reload. Invalid regexes are warnings. For
-`Event::OpenFile { path, line, column }`, `config.editor_command(path, line, column)` gives
+`Event::OpenFile { path, line, column, .. }`, `config.editor_command(path, line, column)` gives
 the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
 system's handler; with `links.editor_in_terminal` run it in a new tab
 (`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
-detached process. The `open_config` action uses the same editor: with `links.editor` set,
-it sends the pane's `Event::OpenFile { path, line: None, column: None }` for the config
-file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
+detached process (`session.start_program`). The `open_config` action uses the same editor:
+with `links.editor` set, it sends the pane's `Event::OpenFile` (no line, no column) for the
+config file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
 
 `kukka_core::editors` is for the editor chooser of a settings window.
 `known_editors(platform)` is the table of known editors (name, programs to look for,
@@ -1650,7 +1663,12 @@ leading dash). Before the spawn the program is found as `posix_spawnp` would, bu
 fails the spawn with a `ProgramError` inside the `io::Error`. `find_program(&Command) ->
 Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: as
 `CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
-agent's `FindProgram` request). The environment gets
+agent's `FindProgram` request). `path_kind(&Path) -> io::Result<PathKind>` tells what the
+programs in the terminals see at a path: `Missing`, `File` or `Folder` (in Flatpak the host
+agent's `PathKind` request, with a limit of 100 ms). `spawn_on_host(argv, failed)` starts a
+program outside the terminal: in Flatpak with `flatpak-spawn --host`, where `failed` gets the
+reason, on another thread, when the program ends with an error in the first 3 s; elsewhere
+as `spawn_detached` does. The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded
