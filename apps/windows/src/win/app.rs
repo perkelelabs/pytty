@@ -786,7 +786,9 @@ impl App {
             Event::OpenFile { path, .. } => shell_open(&path.display().to_string(), None),
             Event::ShowInFileManager { path, directory } => super::explorer::show(path, directory),
             Event::ProgramFailed { program, error } => {
-                log!("starting {program} failed: {error}");
+                let owner = window.map(|w| w.hwnd()).unwrap_or_default();
+                let heading = format!("Cannot start {program}");
+                super::dialogs::notice(owner, &heading, &error, true);
             }
             Event::ClipboardReadRequest { target, confirm } => {
                 self.clipboard_read(pane, target, confirm)
