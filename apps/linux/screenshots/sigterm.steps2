@@ -1,3 +1,3 @@
 # Next launch: both windows come back, the first with its two tabs.
 expect-windows 2
-check-window layout windows=2 tabs=3 panes=3 size=912x598
+check-window layout windows=2 tabs=3 panes=3 size=912x582

@@ -1,0 +1,101 @@
+# The row at the top of the window: window controls, buttons, and the title (one tab) or the
+# tabs (two or more). It is 30 pixels high with each number of tabs, so the terminal keeps its
+# 100x30 cells and its program gets no SIGWINCH when a second tab opens and closes. It is also
+# 30 high with a title of other scripts, with the window controls at the left, in the
+# narrowest window, and with a text scale of 1.25; at 2 it is higher, the same with one tab
+# and two. Full screen hides the row, but not the config problem banner. The window is full
+# screen at quit, with the second of 20 tabs selected: top-row.steps2 opens it again without
+# the row. Checks print "top-row-check <name>: ok|FAIL".
+type PS1='$ '; clear; n=0; trap 'n=$((n+1))' WINCH; echo re''ady\n
+expect ready
+top-bars one-tab 30
+check-grid one-tab-grid 100x30
+shot one
+do new_tab
+top-bars two-tabs 30
+check-grid two-tabs-grid 100x30
+shot two
+do close_tab
+top-bars one-tab-again 30
+check-grid one-tab-again-grid 100x30
+type echo "winch=$n"\n
+check-text no-sigwinch winch=0
+type printf '\\e]2;你好 🙂 日本語\\a'; sleep 100\n
+exec sleep 0.3
+top-bars title 30
+shot title
+do new_tab
+top-bars tab-title 30
+do new_tab
+gtk-setting gtk-decoration-layout close,minimize,maximize:
+top-bars controls-left 30
+shot left
+gtk-setting gtk-decoration-layout menu:minimize,maximize,close
+gtk-setting gtk-xft-dpi 122880
+top-bars scale-1.25 30
+shot scale-1.25
+do close_tab
+do close_tab
+top-bars scale-1.25-one-tab 30
+gtk-setting gtk-xft-dpi 196608
+top-bars scale-2-one-tab 44
+do new_tab
+top-bars scale-2 44
+shot scale-2
+gtk-setting gtk-xft-dpi 98304
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+top-bars eight-tabs 30
+check-grid eight-tabs-grid 100x30
+shot eight
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+top-bars twenty-tabs 30
+check-grid twenty-tabs-grid 100x30
+check-window twenty-tabs-count windows=1 tabs=20 panes=20 size=912x582
+shot twenty
+resize 100 400
+exec sleep 0.5
+top-bars narrow 30
+shot narrow
+resize 912 582
+window-state fullscreen
+top-bars full-screen 0
+check-grid full-screen-grid 140x44
+shot full-screen
+exec mkdir -p ~/.config/kukka && printf '[window\n' > ~/.config/kukka/config.toml
+do reload_config
+banner full-screen-banner config.toml:1:
+top-bars full-screen-banner-only 0
+shot full-screen-banner
+window-state unfullscreen
+check-size normal 912x582 normal
+top-bars banner-and-row 30
+banner banner-stays config.toml:1:
+shot banner
+window-state fullscreen
+top-bars full-screen-again 0
+exec rm ~/.config/kukka/config.toml
+do reload_config
+banner no-banner hidden
+top-bars full-screen-no-banner 0
+window-state unfullscreen
+top-bars row-back 30
+check-grid row-back-grid 100x30
+do select_tab:2
+window-state fullscreen
+top-bars at-quit 0

@@ -1,7 +1,7 @@
 # The height and the width of the quick terminal in rows and columns: COMPOSITOR=x11
 # (Xvfb 1600x1000, openbox, no panels: the work area is the screen). Cells of 9x18 pixels,
-# a padding of 6 and a window frame of 5 at each side (GTK without a compositor), and
-# 6 pixels of the empty top bars: 100 columns are 922 pixels, 20 rows 388. A window
+# a padding of 6 and a window frame of 5 at each side (GTK without a compositor): 100
+# columns are 922 pixels, 20 rows 382. A window
 # narrower than the screen is at the centre of its edge; a number of columns that does
 # not fit makes it as wide as the screen. tput in the quick terminal gives the rows and
 # columns of the options, and with timestamps the window keeps its width and the text
@@ -27,20 +27,20 @@ check-grid grid 100x20
 windows
 in-quick type PS1='$ '; clear; echo "tput=$(tput cols)x$(tput lines)"\n
 in-quick check-text tput tput=100x20
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 top '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 top '339,0 922x382*'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-top.png
 # Each position with rows and columns.
 do preferences
 prefs hotkey
 prefs-choose Position=Bottom
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 bottom '339,612 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 bottom '339,618 922x382*'
 windows
 prefs-choose Position=Left
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 left '0,306 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 left '0,309 922x382*'
 prefs-choose Position=Right
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 right '678,306 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 right '678,309 922x382*'
 prefs-choose Position=Center
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 center '339,306 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 center '339,309 922x382*'
 check-grid center-grid 100x20
 prefs-choose Position=Top
 # The rows of the preferences: the number and its unit, and the reset button of a set option.
@@ -52,13 +52,13 @@ prefs-shows no-size-row Size != %
 shot prefs
 # A width that does not fit: as wide as the screen, 176 columns.
 prefs-text Width = 300
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 too-wide '0,0 1600x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 too-wide '0,0 1600x382*'
 check-grid too-wide-grid 175x20
 # A percentage of the width and rows of the height; then the reverse.
 prefs-text Width = 50
 prefs-choose Width=%
 exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^width = "50%"$' $c && echo "hotkey-size-x11-check width-percent-file: ok" || { echo "hotkey-size-x11-check width-percent-file: FAIL"; cat $c; }
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 width-percent '400,0 800x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 width-percent '400,0 800x382*'
 prefs-choose Height=%
 prefs-text Height = 30
 prefs-choose Width=columns
@@ -83,34 +83,40 @@ prefs-text Height = 20
 prefs-choose Height=rows
 prefs-text Width = 100
 prefs-choose Width=columns
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 top-again '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 top-again '339,0 922x382*'
 # With timestamps on: the window keeps its width of 100 columns, the text has 90.
 exec printf '[terminal]\ntimestamps = true\n' >> ~/.config/kukka/config.toml
 do reload_config
 check-grid times-grid 90x20
 timestamps-quick times on
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 times '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 times '339,0 922x382*'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-times.png
 # A second tab shows the tab bar: the window keeps its size, the terminal gets fewer rows.
 prefs-close
 exec /src/docker/quick-frame.sh --activate
 expect-quick active shown
 exec xdotool key ctrl+shift+t
-exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 two-tabs '339,0 922x388*'
+exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 two-tabs '339,0 922x382*'
 windows
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-tabs.png
+# Also when the window shows again with two tabs.
+gaction app.toggle-quick-terminal
+expect-quick tabs-hidden hidden
+gaction app.toggle-quick-terminal
+expect-quick tabs-shown shown
+exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 two-tabs-again '339,0 922x382*'
 exec xdotool key ctrl+shift+w
 # The find panel is an overlay of its pane: open, it adds no height to the window.
 in-quick find tput
 in-quick find-panel find-open open
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 find-open-frame '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 find-open-frame '339,0 922x382*'
 # A larger font (zoom of the hotkey window), while the find panel is open: the same rows and
 # columns, a larger window at the centre of the edge; to close the panel keeps it.
 in-quick do increase_font_size
 check-grid zoom-grid 90x20
-exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 zoom '289,0 1022x428*'
+exec sleep 0.5; /src/docker/quick-frame.sh hotkey-size-x11 zoom '289,0 1022x422*'
 in-quick find-close
 in-quick find-panel find-closed closed
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 zoom-find-closed '289,0 1022x428*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 zoom-find-closed '289,0 1022x422*'
 check-grid zoom-find-closed-grid 90x20
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-x11-zoom.png

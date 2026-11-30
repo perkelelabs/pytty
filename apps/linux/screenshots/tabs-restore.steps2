@@ -1,0 +1,18 @@
+# relaunches: 3
+expect-windows 1
+exec sleep 1
+selected-tab restored in-view
+shot restored
+# Ten tabs to the right for the next relaunch.
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+do next_tab
+exec sleep 0.5
+selected-tab selected in-view

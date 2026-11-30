@@ -15,12 +15,22 @@ lists each package and tool, so one pass sets up a new host.
 | macOS app | see `apps/macos` section below |
 
 The `justfile` gives short names to the common commands: `just` lists them. For example
-`just build` and `just test` build and test for the current host, `just deb`, `just rpm` and
-`just flatpak` build an install-tested package into `dist/` (`scripts/ci/linux.sh package`),
-and `just install` installs the app for daily use (macOS: `apps/macos/scripts/install.sh`;
-Linux: the Flatpak, per user). `just lint` runs the lint workflow's checks and `just fmt-check`
-lists the files `cargo fmt` would change. Recipes run in bash whatever your shell is. The `.deb` needs GTK 4.22 and libadwaita 1.9 (Ubuntu 26.04 or
+`just build` and `just test` build and test for the current host, `just linux deb`,
+`just linux rpm` and `just linux flatpak` build an install-tested package into `dist/`
+(`scripts/ci/linux.sh package`), and `just install` installs the app for daily use (macOS:
+`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user). `just lint` runs the lint
+workflow's checks and `just fmt-check` lists the files `cargo fmt` would change. Recipes run in
+bash whatever your shell is. The `.deb` needs GTK 4.22 and libadwaita 1.9 (Ubuntu 26.04 or
 later); on older distributions use the Flatpak, which brings them in the GNOME runtime.
+
+The `justfile` has the recipes that are common to all platforms. The recipes of one platform
+are in the module of that platform: `linux.just`, `macos.just` and `windows.just`. The name of
+the module is the target, not the host: `just linux deb` also runs on macOS, in Docker.
+A module without a recipe name runs its `build` recipe: `just windows` is `just windows build`.
+To give it an argument, write the recipe name: `just windows build aarch64-pc-windows-msvc`.
+`just --list linux` lists one module. On Linux, `just linux flatpak-status` shows the version
+of the running kukka, and `just linux flatpak-info` shows the version, the Flatpak commit and
+the date of the installed package. The modules need just 1.42.0 or later.
 
 Sections below are filled in as each part lands.
 
@@ -36,7 +46,7 @@ commands on the core crates.
    ```sh
    sudo apt-get install -y --no-install-recommends \
        build-essential pkg-config git curl ca-certificates xz-utils perl \
-       libfontconfig-dev shellcheck just flatpak podman-docker
+       libfontconfig-dev shellcheck flatpak podman-docker
    ```
 
    | Package | Used by |
@@ -45,18 +55,26 @@ commands on the core crates.
    | `build-essential` | The C compiler and the linker that cargo uses. |
    | `curl`, `perl`, `xz-utils` | `scripts/ci/lib.sh` downloads tools with `curl` and checks them with `shasum`, which is in `perl`. The Zig archive is a `.tar.xz` file. |
    | `shellcheck` | `just lint workflows`. |
-   | `just` | The recipes of the `justfile`. |
    | `flatpak` | `just install`, which installs the Flatpak for the current user. |
    | `podman-docker` | The `docker` command that `scripts/linux.sh` calls. Docker Engine (`docker.io`) is an alternative. |
 
-2. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
+2. Install just with [Homebrew](https://brew.sh) (install Homebrew first if it is not there):
+
+   ```sh
+   brew install just
+   ```
+
+   Do not use the apt package: the modules of the `justfile` need just 1.42.0 or later, and apt
+   of Ubuntu 24.04 has 1.21.0, which stops at the `justfile` with a parse error.
+
+3. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
 
    ```sh
    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
        --default-toolchain stable --component clippy,rustfmt
    ```
 
-3. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
+4. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
    version):
 
    ```sh
@@ -66,10 +84,10 @@ commands on the core crates.
    sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
    ```
 
-4. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
-   `just windows-setup`.
+5. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
+   `just windows setup`.
 
-5. Do a check of the host: `just lint` and `just test`.
+6. Do a check of the host: `just lint` and `just test`.
 
 `just lint` downloads the pinned versions of actionlint and cbindgen into `target/ci-tools`
 when they are not on `PATH`. No step installs them.
@@ -171,9 +189,9 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 
 | Task | Command |
 |---|---|
-| Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows-setup` |
+| Set up the cross toolchain (Rust MSVC target, latest cargo-xwin; Zig separately) | `just windows setup` |
 | Release build (`target/windows/x86_64-pc-windows-msvc/release/kukka.exe`) | `just windows` |
-| Type check + lints | `just windows-clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
+| Type check + lints | `just windows clippy` (`CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target x86_64-pc-windows-msvc`) |
 | Build `kukka.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |

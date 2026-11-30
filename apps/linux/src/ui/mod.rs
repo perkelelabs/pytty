@@ -32,6 +32,7 @@ mod shortcuts_page;
 mod split;
 mod tab;
 mod terminal;
+mod top_row;
 mod window;
 
 use adw::prelude::*;

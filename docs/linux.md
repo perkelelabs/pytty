@@ -27,7 +27,8 @@ config; GTK mirrors it:
 | `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
-| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/window.rs` | `KukkaWindow`: `AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/tab.rs` | `TabContent`: one split tree (a core tab, or the pinned group); places its panes and dividers at `Workspace::tab_rects`, and the find panel over the searched pane |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
@@ -65,8 +66,12 @@ config; GTK mirrors it:
 KukkaWindow (AdwApplicationWindow)            one per core WindowId
   AdwTabOverview                               live thumbnails, "New Tab" -> core new_tab
     AdwToolbarView
-      AdwHeaderBar                             new tab | AdwWindowTitle (active tab title) | AdwTabButton, primary menu
-      AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
+      GtkBox .kukka-top-row (TopRow)           window controls (start) | new tab | GtkStack | drag gap |
+                                               AdwTabButton | primary menu | window controls (end)
+        GtkStack                               one of:
+          AdwWindowTitle                       one tab: the active tab title
+          AdwTabBar                            two tabs or more; drag to reorder, between windows, or out
+      ConfigBanner                             while the config has problems
       AdwToastOverlay
         PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
           AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
@@ -84,6 +89,36 @@ PaneView (GtkOverlay; the overlay is the drop highlight)
     GtkCenterBox .kukka-pane-title           title bar, while TabSnapshot::title_bars: title | pin
     GtkGraphicsOffload > TerminalWidget
 ```
+
+### Top row
+
+One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of content and
+3 px above and below it.
+
+- **Title or tabs**: the stack shows the title or the tab bar as `AdwTabBar:tabs-revealed`
+  says. libadwaita reveals the tabs with two tabs or more, and with one tab while a tab of
+  any window is dragged. The stack is vertically homogeneous, so the row has one height for
+  both, and the terminal keeps its rows when a second tab opens or closes.
+- **Many tabs**: a tab is never narrower than libadwaita makes it; when the tabs do not fit,
+  the tab bar scrolls. libadwaita scrolls to each tab that opens, and to a tab that is
+  selected while it has a place in the bar (`select_page` in `adw-tab-box.c` ignores a tab
+  without a width). A bar that comes on screen after its tabs (a restored window, the
+  window of a tmux client, the end of full screen) would thus show the last tab that
+  opened. So `show_selected_tab` scrolls each time the bar maps, after the first layout: it
+  emits `notify::selected-page` of the tab view, on which the bar scrolls to the selected
+  tab. A window that becomes narrower does not scroll its bar; the selected tab can then
+  be out of view until the next selection.
+- **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
+  title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
+  empty. A drag on a tab moves the tab.
+- **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
+  top bar, stays, as on Windows. F10 then goes to the program in the terminal. With the
+  mouse, Toggle Full Screen in the right-click menu of a pane (`terminal_context`) ends full
+  screen. The hotkey window keeps its tabs: there full screen is a `position`.
+- **Height**: the CSS in `KukkaApplication::load_css` replaces the larger heights of
+  libadwaita with minimum heights, so a larger text scale makes the row higher. It uses
+  nodes and classes of libadwaita itself (`tabbox`, `tab`, `.collapse-spacing`). If a later
+  version renames one, the row becomes higher and still works.
 
 ### Pane title bars
 
@@ -518,9 +553,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `gdk_display_translate_key`, press/repeat/release) and calls `Workspace::key`, which runs
   bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
   accelerators; a window-level key controller does the same lookup when focus is outside a
-  terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
-  Key repeats of a held shortcut go to the core as `Repeat`, and the core performs the
-  action again only when it is one that repeats
+  terminal (buttons and tabs of the top row). Defaults are Ctrl+Shift based;
+  `[keybindings]` overrides. Key repeats of a held shortcut go to the core as `Repeat`, and
+  the core performs the action again only when it is one that repeats
   ([core-api.md](core-api.md#held-shortcuts)).
 - **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit
   `AppUi::BroadcastChooser(pane)`: the terminal shows `broadcast_choices(pane)` as a
@@ -790,7 +825,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
   CPU readers can map the dmabuf.
 - **GTK shows these dmabufs correctly under headless weston** (2026-11-22,
-  `KUKKA_GPU=1 KUKKA_LOG=trace just screenshot tour`: the fedora:44 container with the render
+  `KUKKA_GPU=1 KUKKA_LOG=trace just linux screenshot tour`: the fedora:44 container with the render
   node of the host, radv of Mesa 26.2.6). The screenshots are correct. GTK releases the
   previous frame approximately 2 ms after it gets the next frame, thus each pane keeps 2
   buffers. Mutter is not verified yet.
@@ -891,11 +926,11 @@ and placement, with different support on each desktop.
    window (`hotkey.profile` at the window's zoom, `Workspace::hotkey_font_config`) at the
    scale of the screen (`gdk::Monitor::scale`, from `kukka_render::cell_metrics`), plus the
    padding on both sides and what the window always adds (`quick::window_frame`: the CSS
-   border and padding of the window, 5 pixels at each side on X11 without a compositor, and
-   the area of the top bars, 6 pixels with every bar hidden), in whole logical pixels that
-   hold the cells, as the terminal widget measures itself. The tab bar and the config
-   problem banner are not counted: the tab bar shows only with two tabs or more, and both
-   take rows from the terminal while they show, so the window keeps its size (ADR 0001).
+   border and padding of the window, 5 pixels at each side on X11 without a compositor), in
+   whole logical pixels that hold the cells, as the terminal widget measures itself. The
+   row of the tabs and the config problem banner are not counted: the row shows only with
+   two tabs or more, and both take rows from the terminal while they show, so the window
+   keeps its size (ADR 0001).
    The find panel is an overlay of its pane (ADR 0003) and adds nothing. The size follows a
    change of the options, the profile and the zoom of the hotkey window (`FontSizeChanged`
    calls `quick::config_changed`) at once while the window shows, and the screen that the
@@ -907,8 +942,9 @@ and placement, with different support on each desktop.
    The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
    do its new tabs; another profile in the preferences applies at once to its open tabs that
    used the old one (`Workspace::follow_hotkey_profile`: colours, font, timestamps).
-   On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
-   bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
+   On each desktop the quick terminal has no title bar (`set_decorated(false)`): its top row
+   has only the tabs and shows when it has two tabs or more (`TopRow::show_only_tabs`). On
+   X11 it also has
    `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no
    API for the pointer or another app's window, so `quick::x11` uses Xlib through `x11-dl`
    (`gdk4-x11` with its `xlib` feature, which `ashpd` already builds): `XMoveWindow` on the
@@ -1137,7 +1173,7 @@ and placement, with different support on each desktop.
    extensions turned off (no button), an error of GNOME or of the check (Install).
 
    **A new GNOME release** (each six months): run `COMPOSITOR=gnome
-   KUKKA_GNOME_EXTENSION=on just screenshot extension-gnome` with the new GNOME Shell in
+   KUKKA_GNOME_EXTENSION=on just linux screenshot extension-gnome` with the new GNOME Shell in
    the image (Fedora's next release), or check in the new GNOME Shell and Mutter source
    that each API below still exists; then add the major version to `shell-version` in
    `metadata.json` and to `SHELL_VERSIONS` in `gnome_extension.rs` (a unit test checks that
@@ -1178,8 +1214,8 @@ and placement, with different support on each desktop.
    a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
    primary monitor, as Mutter makes the monitor with the most pixels primary), and
    `extension-scale` with `on` at monitor scale 1, 1.5
-   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
-   screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
+   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with
+   `just linux screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
    `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
    `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
    `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
@@ -1408,7 +1444,7 @@ The number is the time in seconds since kukka started. The logger shows only the
 of kukka's crates (targets that start with `kukka`), because wgpu and naga write too many
 lines at `debug`. An empty value or `off` sets no logger. A different value writes one
 line to stderr and sets no logger. `scripts/linux.sh` gives `KUKKA_LOG` to the container,
-for example `KUKKA_LOG=debug just screenshot tour`.
+for example `KUKKA_LOG=debug just linux screenshot tour`.
 
 Lines about the dmabuf pool (see "Trim" in "Terminal pane"). `#<n>` is the number of the
 pool, unique in the process. A pane gets a new pool when it gets a new renderer. Buffer ids
@@ -1472,6 +1508,23 @@ scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/to
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
 scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
+scripts/linux.sh screenshot top-row          # the top row: one height with 1 to 20 tabs, the same
+                                             # grid, title, window controls at the left, text
+                                             # scale 1.25 and 2, narrow, full screen with and
+                                             # without the config problem banner, relaunch in
+                                             # full screen; prints "top-row-check <name>: ok|FAIL"
+scripts/linux.sh screenshot tabs-restore     # 21 tabs: the selected one (first, middle, last) is in
+                                             # view after three relaunches and after full screen;
+                                             # prints "tabs-restore<-relaunch n>-check <name>:
+                                             # ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: the window from
+                                             # the title, the drag gap and the new tab button, a
+                                             # tab, a pane over a tab; the wheel over 20 tabs; prints
+                                             # "top-row-mouse-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of a pane, with the
+                                             # mouse: full screen and back, the keys reach the
+                                             # shell, a program with mouse reporting gets the
+                                             # click; prints "pane-menu-check <name>: ok|FAIL"
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)
@@ -1513,7 +1566,7 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
                                              # extension-install (no variable), and
                                              # extension-absent (COMPOSITOR=sway
                                              # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
-                                             # KUKKA_DESKTOP=GNOME); just screenshot-gnome46
+                                             # KUKKA_DESKTOP=GNOME); just linux screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
@@ -1541,7 +1594,8 @@ scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask
 scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
-scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the two tabs
+                                             # back; prints "restore-relaunch-check <name>: ok|FAIL"
 scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
                                              # on; "processes-relaunch-check <what>: ok|FAIL"
 scripts/linux.sh screenshot processes-close  # the same with the last window's close button: no
@@ -1670,7 +1724,9 @@ debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's ste
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
 `find` / `find-regex`, `find-close`, `find-panel` (checks the place and state of the find
-panel), `in-quick <step>` (a step on the quick terminal), `resize w h`, `exec <shell command>`, `save-texture <path>` (the
+panel), `in-quick <step>` (a step on the quick terminal), `top-bars` (checks the height of
+the top bars), `gtk-setting <name> <value>` (text scale, place of the window controls),
+`resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
 `close-window` (the close button; saves the final screenshot first), `close-all` (every
@@ -1692,13 +1748,13 @@ error. Which one: `mutter` starts fast; use it for checks that the app makes its
 size, state, grid, quit), where GNOME's placement and size rules matter but the top bar
 does not. `gnome` adds the whole shell: use it when a check needs the top bar's work area,
 the frame of a window as the shell sees it, the keyboard focus (a virtual keyboard), the
-pointer on a second screen, or a capture of the screen (`quick-gnome`). `just
+pointer on a second screen, or a capture of the screen (`quick-gnome`). `just linux
 screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset against GNOME
 Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
 `docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
 dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
-kukka against the same shell, as with `just screenshot`.
+kukka against the same shell, as with `just linux screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

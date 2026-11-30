@@ -981,6 +981,70 @@ fn jumps_between_prompts() {
     );
 }
 
+fn prompt_marks(vt: &mut Vt, view: &mut RenderView) -> Vec<(u16, Option<i32>)> {
+    let frame = vt.begin_render(view).unwrap().finish().unwrap();
+    frame.prompt_marks().to_vec()
+}
+
+#[test]
+fn primary_prompt_marks_do_not_show_on_the_alternate_screen() {
+    let mut vt = Vt::new(20, 10).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed(b"\x1b]133;A\x07$ one\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+    vt.feed(b"\x1b]133;A\x07$ two\r\n\x1b]133;C\x07out\r\n\x1b]133;D;1\x07");
+    let marks = [(0, Some(0)), (2, Some(1))];
+    assert_eq!(prompt_marks(&mut vt, &mut view), marks);
+    vt.feed(b"\x1b[?1049h");
+    assert_eq!(prompt_marks(&mut vt, &mut view), []);
+    vt.feed(b"\x1b[?1049l");
+    assert_eq!(prompt_marks(&mut vt, &mut view), marks);
+}
+
+#[test]
+fn alternate_prompt_marks_do_not_show_on_the_primary_screen() {
+    let mut vt = Vt::new(20, 10).unwrap();
+    let mut view = RenderView::new().unwrap();
+    vt.feed(b"\x1b[?1049h\x1b[4;1H\x1b]133;A\x07$ ");
+    assert_eq!(prompt_marks(&mut vt, &mut view), [(3, None)]);
+    vt.feed(b"\x1b[?1049l");
+    assert_eq!(prompt_marks(&mut vt, &mut view), []);
+}
+
+#[test]
+fn prompt_jumps_use_only_the_marks_of_the_active_screen() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    vt.feed(b"\x1b]133;A\x07$ one\r\n\r\n\x1b]133;A\x07$ two\r\n\r\n\r\n\r\n\r\n\r\n");
+    vt.feed(b"\x1b[?1049h\x1b[2;1H\x1b]133;A\x07$ alt");
+    vt.scroll(Scroll::Prompt(2));
+    assert_eq!(vt.viewport_top(), 0);
+    vt.feed(b"\x1b[?1049l");
+    // Prompts are on rows 0 and 2; the alternate screen has one on row 1.
+    vt.scroll(Scroll::Prompt(-1));
+    assert_eq!(vt.viewport_top(), 2);
+    vt.scroll(Scroll::Prompt(-1));
+    assert_eq!(vt.viewport_top(), 0);
+}
+
+#[test]
+fn trigger_highlights_do_not_show_on_the_alternate_screen() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    let mut view = RenderView::new().unwrap();
+    let highlights = |vt: &mut Vt, view: &mut RenderView| -> Vec<(u16, u16, u16)> {
+        let frame = vt.begin_render(view).unwrap().finish().unwrap();
+        let highlights = frame.trigger_highlights();
+        highlights.iter().map(|h| (h.row, h.start, h.end)).collect()
+    };
+    vt.feed(b"an error\r\n");
+    let lines = vt.trigger_screen_lines(0..1);
+    let red = Rgb { r: 255, g: 0, b: 0 };
+    assert!(vt.add_trigger_highlight(&lines[0], 3..8, red, None));
+    assert_eq!(highlights(&mut vt, &mut view), [(0, 3, 7)]);
+    vt.feed(b"\x1b[?1049h");
+    assert_eq!(highlights(&mut vt, &mut view), []);
+    vt.feed(b"\x1b[?1049l");
+    assert_eq!(highlights(&mut vt, &mut view), [(0, 3, 7)]);
+}
+
 #[test]
 fn reports_hyperlinks() {
     let mut vt = Vt::new(20, 2).unwrap();

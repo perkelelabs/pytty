@@ -1,9 +1,9 @@
 # The height and the width in rows and columns with kukka's GNOME Shell extension:
 # COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on, also with GNOME Shell 46 (`just
-# screenshot-gnome46 hotkey-size-gnome`). Screens: 1600x1000 with the top bar (work
-# area 1600x968 at y 32) and 1280x800 at its right. Cells of 9x18 pixels, a padding
-# of 6 at each side and 6 pixels of the empty top bars: 160 columns are 1452 pixels,
-# 20 rows 378. kukka sends the extension the pixels, and the extension puts the window
+# linux screenshot-gnome46 hotkey-size-gnome`). Screens: 1600x1000 with the top bar (work
+# area 1600x968 at y 32) and 1280x800 at its right. Cells of 9x18 pixels and a padding
+# of 6 at each side: 160 columns are 1452 pixels, 20 rows 372. kukka sends the extension
+# the pixels, and the extension puts the window
 # at the centre of its edge. On the narrower second screen 160 columns do not fit: the
 # window is as wide as that screen. Checks print "hotkey-size-gnome-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 160\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
@@ -26,7 +26,7 @@ expect-quick hide hidden
 gaction app.toggle-quick-terminal
 expect-quick narrow-shown shown
 exec /src/docker/quick-frame.sh hotkey-size-gnome narrow-screen '1600,0 1280x320'
-check-grid narrow-grid 140x16
+check-grid narrow-grid 140x17
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-gnome-narrow.png
 # Back on the wide screen, with 20 rows: each position.
 exec /src/docker/quick-frame.sh --pointer 800 500
@@ -36,7 +36,7 @@ gaction app.toggle-quick-terminal
 expect-quick hide-again hidden
 gaction app.toggle-quick-terminal
 expect-quick rows-shown shown
-exec /src/docker/quick-frame.sh hotkey-size-gnome top '74,32 1452x378'
+exec /src/docker/quick-frame.sh hotkey-size-gnome top '74,32 1452x372'
 check-grid rows-grid 160x20
 do preferences
 prefs hotkey
@@ -48,13 +48,13 @@ prefs-shows width-unit Width = columns
 prefs-cut no-cut
 shot prefs
 prefs-choose Position=Bottom
-exec /src/docker/quick-frame.sh hotkey-size-gnome bottom '74,622 1452x378'
+exec /src/docker/quick-frame.sh hotkey-size-gnome bottom '74,628 1452x372'
 prefs-choose Position=Left
-exec /src/docker/quick-frame.sh hotkey-size-gnome left '0,327 1452x378'
+exec /src/docker/quick-frame.sh hotkey-size-gnome left '0,330 1452x372'
 prefs-choose Position=Right
-exec /src/docker/quick-frame.sh hotkey-size-gnome right '148,327 1452x378'
+exec /src/docker/quick-frame.sh hotkey-size-gnome right '148,330 1452x372'
 prefs-choose Position=Center
-exec /src/docker/quick-frame.sh hotkey-size-gnome center '74,327 1452x378'
+exec /src/docker/quick-frame.sh hotkey-size-gnome center '74,330 1452x372'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-gnome-center.png
 # A share of the height and columns of the width, while the window shows.
 prefs-choose Height=%
