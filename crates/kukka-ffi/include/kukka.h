@@ -308,6 +308,11 @@ typedef enum {
    * the file selected. A link of `pane` was opened.
    */
   KUKKA_EVENT_KIND_SHOW_IN_FILE_MANAGER,
+  /**
+   * A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
+   * the program, `text` the reason.
+   */
+  KUKKA_EVENT_KIND_PROGRAM_FAILED,
 } KukkaEventKind;
 
 /**

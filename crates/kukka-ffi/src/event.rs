@@ -87,6 +87,9 @@ pub enum KukkaEventKind {
     /// Show `text` in the file manager: a folder (`code` is 1), or the folder of a file with
     /// the file selected. A link of `pane` was opened.
     ShowInFileManager,
+    /// A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
+    /// the program, `text` the reason.
+    ProgramFailed,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -254,7 +257,9 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                     }
                     Event::ProgramFailed { program, error } => {
                         log::error!("{program} did not start: {error}");
-                        continue;
+                        let mut e = b(KukkaEventKind::ProgramFailed).text(&error);
+                        e.title = Some(c_string(&program));
+                        e
                     }
                     Event::StatusChanged(status) => {
                         let mut e = b(KukkaEventKind::StatusChanged);
@@ -505,30 +510,36 @@ mod tests {
     use super::*;
     use std::ffi::c_void;
 
+    fn string(s: *const c_char) -> String {
+        if s.is_null() {
+            return String::new();
+        }
+        unsafe { std::ffi::CStr::from_ptr(s) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
     unsafe extern "C" fn collect(userdata: *mut c_void, event: *const KukkaEvent) {
         let out = unsafe { &mut *userdata.cast::<Vec<(KukkaEventKind, String)>>() };
         let e = unsafe { &*event };
-        let text = if e.text.is_null() {
-            String::new()
-        } else {
-            unsafe { std::ffi::CStr::from_ptr(e.text) }
-                .to_string_lossy()
-                .into_owned()
-        };
+        let mut text = string(e.text);
+        if e.kind == KukkaEventKind::ProgramFailed {
+            text = format!("{}: {text}", string(e.title));
+        }
         out.push((e.kind, text));
     }
 
-    /// The core decides: no `OPEN_FILE` comes for a folder.
-    #[test]
-    fn a_click_on_a_folder_asks_for_the_file_manager() {
-        let dir = std::env::temp_dir().join(format!("kukka-ffi-folder-{}", std::process::id()));
+    /// The events of a click on a folder in a pane, with `rules` in the config: what asks the
+    /// frontend for something about a link.
+    fn click_on_a_folder(name: &str, rules: &str) -> (String, Vec<(KukkaEventKind, String)>) {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        let command = format!(
-            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"echo {}; read x\"]\n",
+        let config = format!(
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"echo {}; read x\"]\n{rules}",
             dir.display()
         );
-        std::fs::write(&path, command).unwrap();
+        std::fs::write(&path, config).unwrap();
         let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
         let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
         let window = unsafe { crate::kukka_app_open_window(app) };
@@ -539,29 +550,43 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let mut events: Vec<(KukkaEventKind, String)> = Vec::new();
-        unsafe { kukka_app_poll_events(app, Some(collect), (&raw mut events).cast()) };
+        // The second poll has what the first one pushed for the session.
+        for _ in 0..2 {
+            unsafe { kukka_app_poll_events(app, Some(collect), (&raw mut events).cast()) };
+        }
         assert!(
             !unsafe { crate::kukka_app_open_file(app, pane, c_path.as_ptr(), 0, 0) },
             "the frontend opens the file"
         );
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
-        let asked: Vec<_> = events
-            .into_iter()
-            .filter(|(kind, _)| {
-                matches!(
-                    kind,
-                    KukkaEventKind::OpenFile | KukkaEventKind::ShowInFileManager
-                )
-            })
-            .collect();
-        assert_eq!(
-            asked,
-            [(
-                KukkaEventKind::ShowInFileManager,
-                dir.to_str().unwrap().to_owned()
-            )]
-        );
+        events.retain(|(kind, _)| {
+            matches!(
+                kind,
+                KukkaEventKind::OpenFile
+                    | KukkaEventKind::ShowInFileManager
+                    | KukkaEventKind::ProgramFailed
+            )
+        });
+        (dir.to_str().unwrap().to_owned(), events)
+    }
+
+    /// The core decides: no `OPEN_FILE` comes for a folder.
+    #[test]
+    fn a_click_on_a_folder_asks_for_the_file_manager() {
+        let (dir, events) = click_on_a_folder("folder", "");
+        assert_eq!(events, [(KukkaEventKind::ShowInFileManager, dir)]);
+    }
+
+    #[test]
+    fn a_program_that_does_not_start_is_an_event() {
+        let rule = "[[links.open]]\nkind = \"folder\"\nprogram = \"/no/such/viewer\"\n";
+        let (_, events) = click_on_a_folder("failed", rule);
+        let [(KukkaEventKind::ProgramFailed, text)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        let reason = text.strip_prefix("/no/such/viewer: ");
+        assert!(reason.is_some_and(|reason| !reason.is_empty()), "{text}");
     }
 
     #[test]
