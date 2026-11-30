@@ -326,8 +326,45 @@ path with spaces gets quotes. A command whose program kukka cannot find or run i
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
-Rules in the config file select the program that opens a link. The first rule that matches a
-link wins, so move a rule up to put it before another:
+### Open Links: the program that opens a link
+
+A link opens as usual without a rule: a web address in the browser of the system, a folder in the
+file manager, an image in its default application, and another file in the editor, or in its
+default application when no editor is set. The **Open Links** page of Settings (Preferences on Linux)
+is after Link Rules. Its rules select another program for some links.
+
+Some web pages in Microsoft Edge, and all other pages in the browser of the system:
+
+1. Click **Add Rule** (Windows: **New rule**).
+2. **Kind of link**: Web address.
+3. **Only links that match**: `https://github.com/rust-lang/*`. The `*` stands for any text.
+4. **Open with**: Program.
+5. **Program**: Microsoft Edge.
+6. Click **Save** (Windows: **Add Rule**).
+
+Markdown files in Glow, in a new kukka window that closes when Glow ends:
+
+1. Click **Add Rule** (Windows: **New rule**).
+2. **Kind of link**: Other file.
+3. **Only links that match**: `*.md`.
+4. **Open with**: Program in a new window.
+5. **Program**: Glow (Markdown).
+6. Click **Save** (Windows: **Add Rule**).
+
+The **Program** list has the programs that kukka finds on your computer for this kind of link. For
+another program, choose its file, or type a command. A program that kukka cannot find is not saved,
+and Settings tells why. The first rule that matches a link wins, so move a rule up to put it before
+another. Remove asks first. A program from the list also sets **Open with**: a program of the
+terminal such as Glow opens in a new kukka window. (On Linux a tab that you selected stays.)
+
+The kinds of link are: **Web address**, **Folder**, **Image** (by the extension of the file), **File
+with a line number** (such as `main.rs:12`) and **Other file**. **Open with** can also be the editor
+(for a file or a folder), the file manager or the default of the system. A new window or tab
+starts in the folder of the file and closes when the program ends. If the program ends with an
+error right after it starts, it stays open and a line tells the exit status: Enter starts the program
+again, Ctrl+D closes it.
+
+In the file the rules are `[[links.open]]`:
 
 ```toml
 # Some web pages in another browser. The other pages open in the browser of the system.
@@ -354,15 +391,11 @@ open = "window"
 program = "glow -p {path}"
 ```
 
-`kind` is `web`, `folder`, `image`, `file_line` (a path with a line, such as `main.rs:12`) or
-`file` (all other files). `open` is `program`, `window` or `tab` (the program in a new kukka
-window or tab), `editor`, `file_manager` or `system`. A link without a rule opens as the default
-of its kind: a web address in the browser of the system, a folder in the file manager, an image
-in its default application, and another file in the editor, or in its default application
-when no editor is set. A new window or tab starts in the folder of the file and closes when the
-program ends. If the program ends with an error right after it starts, it stays open and a line
-tells the exit status: Enter starts the program again, Ctrl+D closes it. The patterns and
+`kind` is `web`, `folder`, `image`, `file_line` or `file`. `open` is `program`, `window` or `tab` (the
+program in a new kukka window or tab), `editor`, `file_manager` or `system`. The patterns and
 placeholders are in [config.md](config.md#linksopen-the-program-that-opens-a-link).
+
+### Link Rules: your own links
 
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
 Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a

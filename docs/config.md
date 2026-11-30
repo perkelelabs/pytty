@@ -267,7 +267,7 @@ window of tmux. Both start in the folder that you click, or in the folder of the
 address a window starts where new windows do and a tab in the directory of its pane. They close when
 the program ends (`close_on_exit`), but they stay open when it ends with an error less than 3 seconds after it
 starts, before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D
-closes the pane. When a program cannot start, kukka tells the reason (macOS, Windows: in the log).
+closes the pane. When a program cannot start, kukka tells the reason.
 
 A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
 placeholder or an `open` that does not fit the kind.

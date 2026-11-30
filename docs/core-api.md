@@ -666,7 +666,7 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 | `OpenUrl(url)` | Open the address with the default application of the system (the browser for a web address) |
 | `OpenFile { path, line, column, directory }` | Open the file or the folder with its default application of the system. `path` is absolute; `line` and `column` are for an application that can use them |
 | `ShowInFileManager { path, directory }` | `directory`: show the folder `path`. Else: show the folder of the file `path` with the file selected |
-| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end |
+| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `KUKKA_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
 | `WorkspaceEvent::WindowOpened`, `LayoutChanged` | As always: the program of a rule can run in a new window or tab |
 
 - A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
@@ -1373,8 +1373,9 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   `url` and `action` (select, url, email, file); the rules of Open Links
   (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
   (program, window, tab, editor, file_manager, system) and `program`, which shows only for
-  `open` program, window and tab. No settings window shows `LinkOpen` yet. `LinkKind::from_value`
-  turns the value of `kind` (`None`: the default `web`) into the kind for `link_programs`.
+  `open` program, window and tab. `LinkKind::from_value` turns the value of `kind` (`None`: the
+  default `web`) into the kind for `link_programs`. `check_entry` does not look for the program:
+  a settings window writes the rule only when `editors::check_command` finds it.
 - `check_entry` is what the config would say about the entry, with the profiles of the
   config: a regex that is empty or does not compile, a colour that is no colour, `send_text`
   without `text`, `set_user_var` without `var`, a profile that does not exist, a link rule
@@ -1623,7 +1624,13 @@ for files). `programs_to_find`, `installed_programs(platform, kind, state)` and
 `ProgramChoice { name, command, place }`: `command` is the `program` of the rule and
 `choice.open()` its `open` (`window` for a program of the terminal). `chosen_command(platform,
 path)` is the command for a chosen program that is not known (`open -a` for a macOS app), and
-`editors::check_command` checks that the program of a command exists.
+`editors::check_command` checks that the program of a command exists. The C ABI
+(`crates/kukka-ffi/src/link_programs.rs`; `kind` is the value of the field, NULL for its default):
+`kukka_installed_link_programs(kind, callback, userdata)` gives a `KukkaLinkProgram { name, command,
+open }` for each known program that is installed, `kukka_link_program_for_path(kind, program,
+callback, userdata)` gives one for a program or an app that the user chose (`name` is NULL when it
+is not known; `open` is NULL when the form keeps its value), and `kukka_editor_problem` is
+`check_command`.
 
 ### Sections
 
