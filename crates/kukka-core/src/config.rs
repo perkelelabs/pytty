@@ -225,7 +225,7 @@ section! {
         timestamp_repeat_mark: bool = true, "Timestamp repeat mark";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
-        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell.
+        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. The program of a link also does not close its pane then, but only when it ends with an error.
         close_on_exit: bool = true, "Close on exit";
         /// Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027).
         grapheme_clustering: bool = true, "Grapheme clustering";
@@ -462,9 +462,9 @@ section! {
 section! {
     /// `[links]`: smart selection rules and the editor for semantic history.
     pub struct LinksConfig {
-        /// Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
+        /// Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click.
         editor: String = String::new(), "Editor";
-        /// Run the editor in a new tab (for terminal editors such as vim).
+        /// Run the editor in a new tab, in the folder of the file (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";
         /// Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`.
         /// Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended.

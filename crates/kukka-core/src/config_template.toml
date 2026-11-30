@@ -120,7 +120,7 @@
 
 [links]
 # handlers = { issue = ["tracker", "open", "{url}"] }  # OSC 8 only, detached
-# editor = "code --goto {path}:{line}:{column}"  # opens clicked paths and this file; default: system handler
+# editor = "code --goto {path}:{line}:{column}"  # opens clicked files (no folders, no images) and this file; default: system handler
 # editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
 # Plain file paths are detected only with a local or unknown OSC 7 host.
 # open = []                   # or [[links.open]] tables (below): which program opens a link

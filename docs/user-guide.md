@@ -310,7 +310,9 @@ editor = "code --goto {path}:{line}:{column}"
 # editor_in_terminal = true
 ```
 
-Without an editor, files open with the system's default application. The editor also
+Without an editor, files open with the system's default application. Folders open in the file
+manager and images in their default application, also with an editor. A terminal editor starts in
+the folder of the file. The editor also
 opens the config file (**Open Configuration**, and the edit button next to the file in
 Settings); without one, the system's default application for `.toml` files opens it.
 kukka does not read `$EDITOR`.
@@ -325,8 +327,7 @@ and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
 Rules in the config file select the program that opens a link. The first rule that matches a
-link wins, so move a rule up to put it before another. kukka reads and checks these rules, but
-the apps do not use them yet:
+link wins, so move a rule up to put it before another:
 
 ```toml
 # Some web pages in another browser. The other pages open in the browser of the system.
@@ -358,8 +359,10 @@ program = "glow -p {path}"
 window or tab), `editor`, `file_manager` or `system`. A link without a rule opens as the default
 of its kind: a web address in the browser of the system, a folder in the file manager, an image
 in its default application, and another file in the editor, or in its default application
-when no editor is set. The patterns and placeholders are in
-[config.md](config.md#linksopen-the-program-that-opens-a-link).
+when no editor is set. A new window or tab starts in the folder of the file and closes when the
+program ends. If the program ends with an error right after it starts, it stays open and a line
+tells the exit status: Enter starts the program again, Ctrl+D closes it. The patterns and
+placeholders are in [config.md](config.md#linksopen-the-program-that-opens-a-link).
 
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
 Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a

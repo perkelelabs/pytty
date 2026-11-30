@@ -734,12 +734,11 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
-  `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column, .. }` runs
-  `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
-  `perform_with(NewTab, SpawnOptions { command })`, else as a detached process with
-  `session.start_program`). When no editor is set, `GtkFileLauncher` opens the file, and
-  inside Flatpak `xdg-open` on the host. `ProgramFailed` (a program that did not start, also
-  one of `links.handlers`) shows a toast with the reason. See "Links in the Flatpak". The
+  The core starts the program of a rule (`[[links.open]]`) and the editor. `OpenUrl` goes to
+  `GtkUriLauncher`; `OpenFile` (the default application) goes to `GtkFileLauncher`, and inside
+  Flatpak to `xdg-open` on the host. `ShowInFileManager` opens the folder, or the folder of the
+  file, in the same way; the file is not selected. `ProgramFailed` (a program that did not start)
+  shows a toast with the reason. See "Links in the Flatpak". The
   pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
@@ -1295,18 +1294,19 @@ those of the host. Thus three parts of a link use the host:
   answer, also no answer, for one second (`path_kinds.rs`). Without an answer the text is
   not a link. The first lookup starts an agent that does not run (panes of the pty daemon
   do not need it), so the text can become a link one second later.
-- **The program.** A program of `links.handlers` and an editor that is not in a tab start
+- **The program.** A program of `links.handlers`, a rule (`[[links.open]]`) and an editor that
+  are not in a window or a tab start
   with `flatpak-spawn --host` (`Session::start_program`, `kukka_pty::spawn_on_host`). There
   is no fallback to the sandbox. The Flatpak session helper finds the program in its own
   `PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin`
-  first). Terminal tabs use the same `PATH` (the host agent runs from the same helper), and
+  first). Windows and tabs use the same `PATH` (the host agent runs from the same helper), and
   the editor chooser too (`flatpak-spawn --host /bin/sh -c ...`). `flatpak-spawn` itself
   always starts, so a program that ends with an error in the first 3 s is a failure. The
   host agent (`FindProgram`) then tells if the program is missing; else the toast gives the
   exit status. kukka does not read the error text of `flatpak-spawn`: the program gets the
   same stderr, and a pipe there breaks when kukka quits before the program ends.
 - **The system application.** A web address goes to `GtkUriLauncher`, because the portal
-  runs on the host. A file without an editor opens with `xdg-open` on the host:
+  runs on the host. A file or folder of `OpenFile` opens with `xdg-open` on the host:
   `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
 
 `startup.run` starts in the sandbox. The real sandbox of the installed Flatpak was tested
@@ -1612,7 +1612,9 @@ scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal
                                              # closed, then app.quit): never saved
 scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor,
                                              # also for a file:// address; the toast of a
-                                             # handler that cannot start
+                                             # handler that cannot start; rules of
+                                             # [[links.open]] with a program, a window and a
+                                             # tab ("links-check <name>: ok|FAIL")
 COMPOSITOR=x11 scripts/linux.sh screenshot links-flatpak  # the programs of links go through
                                              # `flatpak-spawn --host` (a fake one); prints
                                              # "links-flatpak-check <name>: ok|FAIL"

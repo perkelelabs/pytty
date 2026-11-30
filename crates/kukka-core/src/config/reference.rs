@@ -50,8 +50,8 @@ const LINK_OPEN_NOTE: &str = r#"### `[[links.open]]`: the program that opens a l
 
 Each `[[links.open]]` table is a rule. The first rule that matches a link selects what opens it
 (ADR 0020). `[[links.rules]]` finds the text of a link and does not select a program, and a
-command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. The core
-has the rules, but the apps do not use them yet: they open links as without the rules.
+command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. **Open
+Configuration** uses `editor` and no rule.
 
 | Field | Value |
 |---|---|
@@ -87,6 +87,14 @@ address; for files `{path}` is the full path, and `{line}` and `{column}` are th
 (1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
 `links.editor` (in a tab with `editor_in_terminal`), and is the default application when that
 is empty.
+
+A new window has the size of the settings, also when you click in the hotkey window. A new tab
+opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a
+window of tmux. Both start in the folder that you click, or in the folder of the file; for a web
+address a window starts where new windows do and a tab in the directory of its pane. They close when
+the program ends (`close_on_exit`), but they stay open when it ends with an error less than 3 seconds after it
+starts, before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D
+closes the pane. When a program cannot start, kukka tells the reason (macOS, Windows: in the log).
 
 A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
 placeholder or an `open` that does not fit the kind.
@@ -216,9 +224,12 @@ Then:
   Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
   same.
 
-A command that a script or the editor of a link gives closes its pane as before. Typed
+The program of a link (a rule of `links.open`, the editor) in a window or a tab also stays
+ended, but only when it ends with an error: a viewer that ends with status 0 closes its pane.
+A command that a script gives closes its pane as before. Typed
 input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
-one second after it started. The exit status does not decide: `exit` gives the status of
+one second after it started. For your login shell and a command of this file the exit status
+does not decide: `exit` gives the status of
 the last command, and a program such as `true` ends with status 0 but leaves nothing to
 see.
 

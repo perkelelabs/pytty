@@ -11,8 +11,9 @@ its kind. `[[links.rules]]` finds the text of links and selects no program.
 ## Decision
 
 - Each link has one kind. A rule has one kind, an optional pattern and what opens the link.
-- The core decides (`Config::open_with`). It gives a frontend one of three answers: the
-  system, the file manager, or a command with its place (detached, a window, a tab).
+- The core decides (`Config::open_with`) and starts the command, detached or in a new window or
+  tab. A frontend opens only what needs the platform: the default application of the system and
+  the file manager.
 - Without a rule a folder opens in the file manager and an image in the default application
   of the system, also when `links.editor` is set. `links.editor` is for the other files.
 - `links.handlers` keeps its form and its meaning: it is for OSC 8 hyperlinks only and comes

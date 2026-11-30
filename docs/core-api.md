@@ -277,7 +277,7 @@ for example "Needs two or more panes".
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
 | `find` | Find | `ShowFind`; the find bar calls `search_query` |
 | `find_next` `find_previous` | Find Next... | `SearchUpdated` (next walks into older output) |
-| `open_link` | Open Link | `Pane { event: OpenUrl / OpenFile }` for the underlined link or a selection that is one (disabled otherwise) |
+| `open_link` | Open Link | opens the underlined link or a selection that is one (disabled otherwise): the core starts the program of a rule or the editor, else `Pane { event: OpenUrl / OpenFile / ShowInFileManager }` |
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
@@ -289,7 +289,7 @@ for example "Needs two or more panes".
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
-| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the pane's `OpenFile { path, .. }`; `cmd+alt+,` / `ctrl+alt+,` |
+| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the core starts the editor; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
@@ -320,7 +320,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column, directory }` (open them), `ProgramFailed { program, error }` (a program of `session.start_program` did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
@@ -341,7 +341,9 @@ pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), belo
 contents of the old one, and a config warning names the command (see [Problems](#problems)).
 The login shell, and with `close_on_exit = false` any program, stays ended: `key` takes
 Enter (start it again, a new pane in the same place) and Ctrl+D (close the pane) for it.
-A command given through `SpawnOptions::command` closes as before. Thus the pane id of a
+The program of a link (below, [Links](#links-and-smart-selection)) in a window or a tab stays ended
+too, but only when it ended at once with an error. A command given through
+`SpawnOptions::command` closes as before. Thus the pane id of a
 pane can change after its `ChildExited`: frontends drop the views of panes that leave the
 layout and make views for new ones, as for tmux.
 
@@ -653,12 +655,26 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   asked for with OSC 22, else `MouseShape::Default` (the arrow) while the program has mouse
   reporting on, else `MouseShape::Text` (the I-beam).
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
-  a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
-  or `Event::OpenFile { path, line, column, directory }` (through `WorkspaceEvent::Pane`):
-  open URLs with the system handler and files in the configured editor. The core runs
-  configured OSC 8 handlers itself when the link is opened.
+  a selection that is a URL or an existing file), opens the link. The core runs configured
+  OSC 8 handlers and asks `config.open_with` for the others
+  (`workspace/link_opening.rs`, in the next `poll_events`). It starts the program of a rule and
+  the editor itself. A frontend gets an event of the pane (`WorkspaceEvent::Pane`) only for what
+  needs the platform, and reads no link option of the config:
+
+| Event | Frontend does |
+|---|---|
+| `OpenUrl(url)` | Open the address with the default application of the system (the browser for a web address) |
+| `OpenFile { path, line, column, directory }` | Open the file or the folder with its default application of the system. `path` is absolute; `line` and `column` are for an application that can use them |
+| `ShowInFileManager { path, directory }` | `directory`: show the folder `path`. Else: show the folder of the file `path` with the file selected |
+| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end |
+| `WorkspaceEvent::WindowOpened`, `LayoutChanged` | As always: the program of a rule can run in a new window or tab |
+
+- A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
+  window of tmux's, where it is a tab of kukka (`perform_with(NewTab)` asks tmux for a window and
+  drops the command). Both start in the folder of the link.
 - `session.start_program(argv)` starts a program of the user outside the terminal (the core
-  uses it for the handlers): on the host in the Flatpak, directly elsewhere. It does not
+  uses it for handlers, rules and the editor; a frontend can use it for a program of the
+  system): on the host in the Flatpak, directly elsewhere. It does not
   wait. `Event::ProgramFailed { program, error }` follows when the program cannot start; in
   the Flatpak also when it ends with an error in the first 3 s.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
@@ -1464,7 +1480,7 @@ whose command does not start runs the login shell instead (`spawn_pane`), also i
 sessions, new tabs and splits. Both add a warning at the entry, for example
 ``program `/no/such` does not exist; panes start your login shell instead``, and send
 `ConfigReloaded` again without a reload when the warnings change. Commands given through
-`SpawnOptions::command` (scripting, the editor of a link) are not replaced: their error
+`SpawnOptions::command` (scripting, the program of a link) are not replaced: their error
 goes to the caller. Settings windows check a new program before they write it:
 `config.find_program(profile, program) -> Result<PathBuf, ProgramError>` (`None`: the
 default profile) blocks, so call it on a worker thread with a clone of the config; `~/` is
@@ -1559,14 +1575,12 @@ preset with light and dark colours keeps one of them.
 `[[links.rules]]` add smart selection rules (`name`, `regex`, then `url` with `$0`/`$1`...
 for a URL template, or `action` = `select`/`url`/`email`/`file`), tried before the built-in
 ones; `config.link_rules()` compiles them once and new sessions get them through
-`session_config`, existing panes on reload. Invalid regexes are warnings. For
-`Event::OpenFile { path, line, column, .. }`, `config.editor_command(path, line, column)` gives
+`session_config`, existing panes on reload. Invalid regexes are warnings.
+`config.editor_command(path, line, column)` gives
 the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
-system's handler; with `links.editor_in_terminal` run it in a new tab
-(`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
-detached process (`session.start_program`). The `open_config` action uses the same editor:
-with `links.editor` set, it sends the pane's `Event::OpenFile` (no line, no column) for the
-config file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
+system's handler. The core runs it, in a new tab with `links.editor_in_terminal`, otherwise as a
+detached process. The `open_config` action uses the editor and no rule; without an editor it
+sends `WorkspaceEvent::OpenConfig(path)` for the system's handler.
 
 `kukka_core::editors` is for the editor chooser of a settings window.
 `known_editors(platform)` is the table of known editors (name, programs to look for,
@@ -1597,8 +1611,8 @@ The first rule that matches wins, else the default of the kind: the file manager
 `links.editor` (in a tab with `links.editor_in_terminal`) for a file that is no image, else the
 system. `argv` is for the program, not for a shell. The rules compile once for each config. A rule
 with a problem is not used, and the problem is one of `config.diagnostics`. The
-`Handler` of an OSC 8 hyperlink (`links.handlers`) comes before `open_with`. No frontend calls
-`open_with` yet: they use `editor_command` as above.
+`Handler` of an OSC 8 hyperlink (`links.handlers`) comes before `open_with`. Only the workspace
+calls `open_with` (see [Links](#links-and-smart-selection)).
 
 `kukka_core::link_programs` is for the `Program` field of a rule. `known_programs(platform, kind)`
 is the table of known programs for a `LinkKind` (browsers, image viewers, programs of the terminal

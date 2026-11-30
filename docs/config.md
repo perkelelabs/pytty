@@ -107,7 +107,7 @@ offers Open Configuration.
 | `timestamps` | bool | `false` | Show when each line was printed, in a column at the right of the pane: the terminal is 10 columns narrower. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
 | `timestamp_repeat_mark` | bool | `true` | With timestamps: a line printed in the same second as the line above it shows two thin vertical lines (a ditto mark) in place of the same time, so you see where a burst of output ends. Off: such lines show nothing. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
-| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. |
+| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. The program of a link also does not close its pane then, but only when it ends with an error. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
 | `bold_is_bright` | bool | `false` | Bold text in colours 0-7 uses the bright variants. |
 | `minimum_contrast` | number, 1 to 21 | `1.0` | Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA. |
@@ -213,8 +213,8 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `editor` | string | `""` | Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
-| `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
+| `editor` | string | `""` | Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click. |
+| `editor_in_terminal` | bool | `false` | Run the editor in a new tab, in the folder of the file (for terminal editors such as vim). |
 | `handlers` | table | `{}` | Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`. Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended. |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host. |
 | `open` | table | `{}` | `[[links.open]]` rules (name, kind, pattern, open, program): the first one that matches a link selects what opens it. |
@@ -223,8 +223,8 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 Each `[[links.open]]` table is a rule. The first rule that matches a link selects what opens it
 (ADR 0020). `[[links.rules]]` finds the text of a link and does not select a program, and a
-command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. The core
-has the rules, but the apps do not use them yet: they open links as without the rules.
+command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. **Open
+Configuration** uses `editor` and no rule.
 
 | Field | Value |
 |---|---|
@@ -260,6 +260,14 @@ address; for files `{path}` is the full path, and `{line}` and `{column}` are th
 (1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
 `links.editor` (in a tab with `editor_in_terminal`), and is the default application when that
 is empty.
+
+A new window has the size of the settings, also when you click in the hotkey window. A new tab
+opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a
+window of tmux. Both start in the folder that you click, or in the folder of the file; for a web
+address a window starts where new windows do and a tab in the directory of its pane. They close when
+the program ends (`close_on_exit`), but they stay open when it ends with an error less than 3 seconds after it
+starts, before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D
+closes the pane. When a program cannot start, kukka tells the reason (macOS, Windows: in the log).
 
 A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
 placeholder or an `open` that does not fit the kind.
@@ -378,9 +386,12 @@ Then:
   Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
   same.
 
-A command that a script or the editor of a link gives closes its pane as before. Typed
+The program of a link (a rule of `links.open`, the editor) in a window or a tab also stays
+ended, but only when it ends with an error: a viewer that ends with status 0 closes its pane.
+A command that a script gives closes its pane as before. Typed
 input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
-one second after it started. The exit status does not decide: `exit` gives the status of
+one second after it started. For your login shell and a command of this file the exit status
+does not decide: `exit` gives the status of
 the last command, and a program such as `true` ends with status 0 but leaves nothing to
 see.
 
