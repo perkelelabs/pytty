@@ -401,6 +401,12 @@ impl EntryKind {
         self.fields()
             .iter()
             .map(|field| match table.get(field.key)? {
+                // A form that has the default selected gives `None` too.
+                toml::Value::String(text)
+                    if field.kind == EntryFieldKind::Choice && text == field.default =>
+                {
+                    None
+                }
                 toml::Value::String(text) => Some(self.encode(field, text)),
                 toml::Value::Boolean(true) => Some("true".to_owned()),
                 _ => None,
@@ -1152,6 +1158,21 @@ text = "$0"
             Some("hunter2\n"),
             "the trigger gets a real newline"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_choice_that_is_the_default_has_no_value() {
+        // As a form gives it back, so that an unchanged entry equals the saved one.
+        let (dir, file) = temp_file(
+            "default-choice",
+            "[[triggers]]\nregex = 'a'\naction = \"highlight\"\n",
+        );
+        let kind = EntryKind::Trigger;
+        let entries = file.load().unwrap().entries(kind);
+        assert_eq!(entries, [entry(kind, &[("regex", "a")])]);
+        file.set_entry(kind, 0, &entries[0]).unwrap();
+        assert!(text_of(&file).contains("action = \"highlight\""));
         let _ = std::fs::remove_dir_all(dir);
     }
 
