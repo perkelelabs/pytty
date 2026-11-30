@@ -35,7 +35,7 @@ final class SettingsModel {
     /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
     private(set) var colorOverrides: [ConfigOption] = []
     private(set) var profileColorOverrides: [ConfigOption] = []
-    /// The triggers and the link rules of the config, for their pages.
+    /// The triggers, the link rules and the rules of Open Links of the config, for their pages.
     private(set) var entries: [EntryKind: [EntryInfo]] = [:]
     /// Every action with its shortcuts, for the Keyboard Shortcuts page.
     private(set) var shortcuts: [ShortcutInfo] = []
@@ -58,6 +58,11 @@ final class SettingsModel {
     /// rule (`ConfigOption.isColorOverride`). The top-level section ("", "General") is shown:
     /// `default_profile` picks a profile.
     static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
+    /// Options that a page of its own edits, with its tab: no row in their section.
+    static let optionTabs = [
+        "links.rules": SettingsWindowController.linkRulesTab,
+        "links.open": SettingsWindowController.openLinksTab,
+    ]
 
     init(core: Core) {
         self.core = core
@@ -70,7 +75,8 @@ final class SettingsModel {
         var bySection: [String: Section] = [:]
         let all = core.configOptions()
         colorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
-        for option in all where !Self.fileOnlySections.contains(option.section) && !option.isColorOverride {
+        for option in all where !Self.fileOnlySections.contains(option.section) && !option.isColorOverride
+            && Self.optionTabs[option.key] == nil {
             if bySection[option.section] == nil {
                 order.append(option.section)
                 bySection[option.section] = Section(id: option.section, title: option.sectionTitle, options: [])
@@ -85,7 +91,7 @@ final class SettingsModel {
         }
         loadProfileOptions()
         problems = core.configProblems()
-        for kind in [EntryKind.trigger, .linkRule] { entries[kind] = core.entries(kind) }
+        for kind in EntryKind.allCases { entries[kind] = core.entries(kind) }
         shortcuts = core.shortcuts()
         onReload()
     }
@@ -96,6 +102,7 @@ final class SettingsModel {
 
     /// Whether `reveal(key)` can lead to a row.
     func canReveal(_ key: String) -> Bool {
+        if Self.optionTabs[key] != nil { return true }
         if key.hasPrefix("profiles.") {
             let rest = key.dropFirst("profiles.".count)
             return rest.lastIndex(of: ".").map { dot in profiles.contains { $0.name == rest[..<dot] } } ?? false
@@ -104,9 +111,13 @@ final class SettingsModel {
     }
 
     /// Leads to the row of option `key` (`profiles.<name>.<field>` to the page of the
-    /// profile); false when no page has it.
+    /// profile, a list to its page); false when no page has it.
     @discardableResult
     func reveal(_ key: String) -> Bool {
+        if let tab = Self.optionTabs[key] {
+            showSection(tab)
+            return true
+        }
         if key.hasPrefix("profiles.") {
             let rest = key.dropFirst("profiles.".count)
             guard let dot = rest.lastIndex(of: "."), profiles.contains(where: { $0.name == rest[..<dot] }) else { return false }

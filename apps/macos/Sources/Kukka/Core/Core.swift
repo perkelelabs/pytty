@@ -701,7 +701,8 @@ extension Core {
         return result
     }
 
-    /// Why `command` cannot be the `links.editor` value; nil when it can run.
+    /// Why `command` cannot be the `links.editor` value or the program of a rule of Open Links;
+    /// nil when it can run.
     static func editorProblem(_ command: String) -> String? {
         guard let raw = kukka_editor_problem(command) else { return nil }
         defer { kukka_string_free(raw) }

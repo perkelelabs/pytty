@@ -2,7 +2,7 @@ import AppKit
 import KukkaCore
 import SwiftUI
 
-/// The Triggers page and the Link Rules page: the entries of the list as rows (title and
+/// The Triggers, Link Rules and Open Links pages: the entries of the list as rows (title and
 /// subtitle from the core) with Move Up, Move Down, Edit and Remove, and a button that adds
 /// one. A form (`EntryForm`) edits an entry in a sheet. Everything about the entries (their
 /// fields, the texts, the checks, the writes that keep the comments of the file) is the
@@ -100,9 +100,10 @@ private enum EntryEditing: Identifiable {
     }
 }
 
-/// The form of one entry: a control for each field, the problem of the core under a field
-/// the user has changed, and "Save" only while the draft has no problem and differs from the
-/// saved entry. A field that its `only_when` hides is passed as unset, as the core asks.
+/// The form of one entry: a control for each field, the problem of the core (or of a program
+/// that cannot run) under a field the user has changed, and "Save" only while the draft has no
+/// problem and differs from the saved entry. A field that its `only_when` hides is passed as
+/// unset, as the core asks.
 private struct EntryForm: View {
     let model: SettingsModel
     let kind: EntryKind
@@ -126,13 +127,35 @@ private struct EntryForm: View {
     }
 
     private func shown(_ field: EntryField) -> Bool {
-        guard let name = field.onlyWhenField, let at = fields.firstIndex(where: { $0.key == name }), at < values.count
-        else { return true }
-        return field.onlyWhenValues.contains(values[at] ?? fields[at].defaultValue ?? "")
+        guard let name = field.onlyWhenField, let value = current(of: name) else { return true }
+        return field.onlyWhenValues.contains(value)
+    }
+
+    /// The value of the field `key`, or its default.
+    private func current(of key: String) -> String? {
+        guard let at = fields.firstIndex(where: { $0.key == key }), at < values.count else { return nil }
+        return values[at] ?? fields[at].defaultValue ?? ""
+    }
+
+    /// Selects a choice of the field `key`; the default is not written.
+    private func set(_ key: String, to value: String) {
+        guard let at = fields.firstIndex(where: { $0.key == key }), at < values.count else { return }
+        values[at] = value == fields[at].defaultValue ? nil : value
+    }
+
+    private func check() -> [EntryProblem] {
+        guard values.count == fields.count else { return [] }
+        var problems = model.checkEntry(kind, effective)
+        for (field, command) in zip(fields, effective) where field.kind == KUKKA_ENTRY_FIELD_KIND_PROGRAM {
+            if let message = Core.editorProblem(command ?? "") {
+                problems.append(EntryProblem(field: field.key, message: message))
+            }
+        }
+        return problems
     }
 
     var body: some View {
-        let problems = values.count == fields.count ? model.checkEntry(kind, effective) : []
+        let problems = check()
         VStack(alignment: .leading, spacing: 12) {
             Text(editing.isNew ? kind.addLabel : "Edit \(kind.noun)").font(.headline)
             Form {
@@ -203,6 +226,10 @@ private struct EntryForm: View {
                 // A profile that the config no longer has stays selectable, as the entry names it.
                 ForEach(profileNames(values[index]), id: \.self) { Text($0).tag($0) }
             }
+        case KUKKA_ENTRY_FIELD_KIND_PROGRAM:
+            LinkProgramField(
+                title: field.title, kind: current(of: "kind") ?? "", command: $values[index],
+                setOpen: { set("open", to: $0) })
         default:
             TextField(field.title, text: Binding(
                 get: { values[index] ?? "" }, set: { values[index] = $0.isEmpty ? nil : $0 }))
@@ -214,6 +241,53 @@ private struct EntryForm: View {
     private func profileNames(_ current: String?) -> [String] {
         let names = model.profileNames
         return current.map { names.contains($0) ? names : names + [$0] } ?? names
+    }
+}
+
+/// The Program field of a rule of Open Links: the installed programs for the kind of link of
+/// the rule. A program also sets what the rule opens the link with: the program, or the
+/// program in a new window for a program of the terminal.
+private struct LinkProgramField: View {
+    let title: String
+    /// The kind of link of the rule.
+    let kind: String
+    @Binding var command: String?
+    let setOpen: (String) -> Void
+    @State private var programs: [LinkProgram] = []
+    /// Custom Command is selected.
+    @State private var custom = false
+
+    var body: some View {
+        ProgramPicker(
+            emptyTitle: "Select a Program",
+            programs: programs.map { (name: $0.name ?? $0.command, command: $0.command) },
+            command: command ?? "",
+            text: Binding(get: { command ?? "" }, set: { edit($0) }), custom: $custom,
+            message: "Choose the application or the program that opens these links.",
+            select: { command in use(programs.first { $0.command == command }) },
+            submit: {},
+            choose: { path in
+                if let program = Core.linkProgram(forPath: path, kind: kind) { use(program) }
+            }
+        ) { Text(title) }
+        .onChange(of: kind, initial: true) { old, new in
+            // A program of the list for another kind of link does not fit.
+            if old != new, programs.contains(where: { $0.command == command }) { command = nil }
+            programs = Core.installedLinkPrograms(new)
+        }
+    }
+
+    /// A field also sets its text when the user did not change it.
+    private func edit(_ text: String) {
+        guard text != command ?? "" else { return }
+        custom = true
+        command = text.isEmpty ? nil : text
+    }
+
+    private func use(_ program: LinkProgram?) {
+        custom = false
+        command = program?.command
+        if let open = program?.open { setOpen(open) }
     }
 }
 

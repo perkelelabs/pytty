@@ -276,9 +276,9 @@ private struct TextRow<Label: View>: View {
     }
 }
 
-/// `links.editor`: System Default, the installed editors and Custom Command. The field
-/// shows the command of the choice. A custom command, typed or chosen with "Choose…", is
-/// written only when its program can run; else the reason shows under the field.
+/// `links.editor`: System Default, the installed editors and Custom Command
+/// (`ProgramPicker`). A custom command, typed or chosen with "Choose…", is written only when
+/// its program can run; else the reason shows under the field.
 private struct EditorRow<Label: View>: View {
     let model: SettingsModel
     let option: ConfigOption
@@ -289,34 +289,18 @@ private struct EditorRow<Label: View>: View {
     @State private var editing = false
     @State private var problem: String?
 
-    /// The tag of Custom Command: never a command, which cannot hold a NUL.
-    private static var customTag: String { "\u{0}custom" }
-
     /// The command in effect; empty for the system's handler.
     private var command: String { TOML.unquote(option.value).trimmingCharacters(in: .whitespaces) }
 
-    private var isKnown: Bool { command.isEmpty || choices.contains { $0.command == command } }
-
     var body: some View {
-        let selection = Binding<String>(
-            get: { editing || !isKnown ? Self.customTag : command },
-            set: { select($0) })
         VStack(alignment: .leading, spacing: 4) {
-            Picker(selection: selection) {
-                Text("System Default").tag("")
-                ForEach(choices, id: \.command) { choice in
-                    Text(choice.name ?? choice.command).tag(choice.command)
-                }
-                Text("Custom Command").tag(Self.customTag)
-            } label: { label() }
-            if !selection.wrappedValue.isEmpty {
-                HStack {
-                    TextField("Command", text: $text)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { apply(text, inTerminal: nil) }
-                    Button("Choose\u{2026}") { choose() }
-                }
-            }
+            ProgramPicker(
+                emptyTitle: "System Default",
+                programs: choices.map { (name: $0.name ?? $0.command, command: $0.command) },
+                command: command, text: $text, custom: $editing,
+                message: "Choose the program of the editor.",
+                select: { select($0) }, submit: { apply(text, inTerminal: nil) }, choose: { choose($0) }
+            ) { label() }
             if let problem {
                 Text(problem).font(.caption).foregroundStyle(.red)
             }
@@ -332,16 +316,13 @@ private struct EditorRow<Label: View>: View {
     private func showCommand() {
         text = command
         editing = false
+        let isKnown = command.isEmpty || choices.contains { $0.command == command }
         problem = isKnown ? nil : Core.editorProblem(command)
     }
 
-    private func select(_ tag: String) {
-        if tag == Self.customTag {
-            editing = true
-            return
-        }
-        let choice = choices.first { $0.command == tag }
-        write(tag, inTerminal: choice?.inTerminal ?? false)
+    private func select(_ command: String) {
+        let choice = choices.first { $0.command == command }
+        write(command, inTerminal: choice?.inTerminal ?? false)
     }
 
     /// Writes `command` when its program can run, else shows why not.
@@ -363,21 +344,9 @@ private struct EditorRow<Label: View>: View {
         if let inTerminal { model.set(editorInTerminalKey, inTerminal ? "true" : "") }
     }
 
-    /// A program from the Open panel. A known editor's program, or its app bundle, gives
-    /// the command of that editor.
-    private func choose() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the program of the editor."
-        panel.prompt = "Choose"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        var url: URL?
-        #if DEBUG || KUKKA_AUTOMATION
-        url = DebugAutomation.chosenFile.take()
-        #endif
-        if url == nil, panel.runModal() == .OK { url = panel.url }
-        guard let url, let choice = Core.editor(forProgram: url.path) else { return }
+    /// A known editor's program, or its app bundle, gives the command of that editor.
+    private func choose(_ path: String) {
+        guard let choice = Core.editor(forProgram: path) else { return }
         text = choice.command
         editing = true
         apply(choice.command, inTerminal: choice.name == nil ? nil : choice.inTerminal)
