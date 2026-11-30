@@ -1,9 +1,9 @@
-# Second launch: the same shell with its screen, and the program answers with its parent's
-# pid, the shell's. Each check prints "processes-close-relaunch-check <what>: ok|FAIL".
-# This run ends the programs when it quits: nothing stays behind.
+# Next launch: the same shell (its pid) and program. The first line fails when the app did not
+# end by itself: the runner quits it after the last step, which keeps the programs as well.
+exec [ -e /tmp/kukka-still-open ] && r=FAIL || r=ok; echo "processes-close-relaunch-check ended-by-close: $r"
 expect-windows 1
-check-text screen inner=
+check-text screen inner-42
 type again\n
-check-text program got-again-
-type echo "now=$$"\n
-check-text shell now=
+check-text program got-again
+type [ $$ = $(cat /tmp/kukka-shell) ] && echo same-$((40+2))\n
+check-text shell same-42

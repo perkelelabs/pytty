@@ -1,8 +1,10 @@
-# First launch: a shell with a program waiting for input, and the user closes the last
-# window with its close button. The app ends with it, so with [restore] processes that is a
-# quit: nothing asks, and both run on in the pty daemon (the script keeps them, as for a
-# user). Before, the close asked about the program and ended it.
+# A click on the close button of the last window while a program runs, COMPOSITOR=x11
+# (docker/mouse-click.sh). It is a quit that keeps the program ([restore] processes): nothing
+# asks, and the next launch shows it. Checks print "processes-close-relaunch-check <name>:
+# ok|FAIL".
 keep-programs
-type clear; echo "shell=$$"; sh -c 'echo "inner=$$"; read word; echo "got-$word-$PPID"'\n
-expect inner=
-close-window
+type echo $$ > /tmp/kukka-shell; clear; sh -c 'echo "inner-$((6*7))"; read word; echo "got-$word"'\n
+expect inner-42
+save-texture /src/build/linux/processes-close.png
+exec /src/docker/mouse-click.sh 894 15 1
+exec timeout 8 tail --pid=$PPID -f /dev/null; [ $? != 124 ] || touch /tmp/kukka-still-open

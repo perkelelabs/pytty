@@ -93,7 +93,7 @@ step_screenshots() {
     case $name in
       quick | quick-screens | download | new-tab-profile | hotkey-size-sway) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
-      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu) vars=(COMPOSITOR=x11) ;;
+      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | processes-close) vars=(COMPOSITOR=x11) ;;
       window-size | window-state | ended-state | timestamps-restore) vars=(COMPOSITOR=mutter) ;;
       quick-gnome | notifications) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
