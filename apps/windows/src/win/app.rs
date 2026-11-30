@@ -783,9 +783,11 @@ impl App {
                     Err(err) => log!("save dialog failed: {err}"),
                 }
             }
-            Event::OpenFile {
-                path, line, column, ..
-            } => self.open_file_at(pane, &path, line, column),
+            Event::OpenFile { path, .. } => shell_open(&path.display().to_string(), None),
+            Event::ShowInFileManager { path, directory } => {
+                let folder = path.parent().filter(|_| !directory).unwrap_or(&path);
+                shell_open(&folder.display().to_string(), None);
+            }
             Event::ProgramFailed { program, error } => {
                 log!("starting {program} failed: {error}");
             }
@@ -815,44 +817,6 @@ impl App {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
-    /// the system's handler for the file.
-    fn open_file_at(
-        &self,
-        pane: PaneId,
-        path: &std::path::Path,
-        line: Option<u32>,
-        column: Option<u32>,
-    ) {
-        let (command, in_terminal) = {
-            let ws = self.ws();
-            (
-                ws.config().editor_command(path, line, column),
-                ws.config().links.editor_in_terminal,
-            )
-        };
-        let Some(command) = command else {
-            shell_open(&path.display().to_string(), None);
-            return;
-        };
-        if in_terminal {
-            let options = kukka_core::workspace::SpawnOptions {
-                command: Some(command),
-                ..Default::default()
-            };
-            let result = self
-                .ws()
-                .perform_with(kukka_core::Action::NewTab, pane, &options);
-            if let Err(err) = result {
-                log!("opening {} in a tab failed: {err}", path.display());
-            }
-            return;
-        }
-        if let Err(err) = kukka_core::spawn_detached(&command) {
-            log!("starting the editor failed: {err}");
         }
     }
 

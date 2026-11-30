@@ -112,11 +112,7 @@ fn on_host(argv: &[String]) -> Vec<String> {
 /// host agent, which has the `PATH` that starts programs, finds it now.
 fn start_failure(found: Option<Result<PathBuf, ProgramError>>, status: ExitStatus) -> String {
     match (found, status) {
-        // The PATH of a host can be too long for a message.
-        (Some(Err(ProgramError::NotInPath(_))), _) => "the program is not in PATH".to_owned(),
-        (Some(Err(err)), _) if !matches!(err, ProgramError::Unchecked(_)) => {
-            format!("the program {err}")
-        }
+        (Some(Err(err)), _) if !matches!(err, ProgramError::Unchecked(_)) => err.reason(),
         (
             _,
             ExitStatus {

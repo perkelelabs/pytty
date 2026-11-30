@@ -213,14 +213,23 @@ pub enum Event {
     /// The search's match count, selection or completeness changed: new output, the
     /// history search in the background, find next/previous. Only the latest is queued.
     SearchUpdated(SearchStatus),
-    /// Open a URL (a link was opened): with the system's handler.
+    /// Open a URL with the system's default application, for example the browser. (From a
+    /// session: a link was opened. The workspace asks the rules first, and a frontend gets
+    /// this only when the system opens it.)
     OpenUrl(String),
-    /// Open a file (semantic history: a path, maybe with a position, was opened) in the
-    /// configured editor or with the system's handler.
+    /// Open a file or a folder with the system's default application for it. (From a session
+    /// and to a frontend as [`Event::OpenUrl`].)
     OpenFile {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// The path is a folder.
+        directory: bool,
+    },
+    /// Show a folder in the file manager, or the folder of a file with the file selected.
+    /// Only from the workspace.
+    ShowInFileManager {
+        path: PathBuf,
         /// The path is a folder.
         directory: bool,
     },

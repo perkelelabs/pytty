@@ -505,16 +505,21 @@ impl Config {
             ) => match self.editor_command(path, line, column) {
                 Some(argv) => OpenWith::Command {
                     argv,
-                    place: if self.links.editor_in_terminal {
-                        OpenPlace::Tab
-                    } else {
-                        OpenPlace::Detached
-                    },
+                    place: self.editor_place(),
                 },
                 None => OpenWith::System,
             },
             // The check of the rules lets no web address go to the editor.
             (Opener::Editor, OpenItem::Address(_)) => OpenWith::System,
+        }
+    }
+
+    /// Where `links.editor` runs.
+    pub(crate) fn editor_place(&self) -> OpenPlace {
+        if self.links.editor_in_terminal {
+            OpenPlace::Tab
+        } else {
+            OpenPlace::Detached
         }
     }
 

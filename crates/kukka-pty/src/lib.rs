@@ -361,6 +361,17 @@ impl fmt::Display for ProgramError {
     }
 }
 
+impl ProgramError {
+    /// The problem as a message of its own. It does not name the directories of `PATH`, which
+    /// can be too long for one.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NotInPath(_) => "the program is not in PATH".to_owned(),
+            _ => format!("the program {self}"),
+        }
+    }
+}
+
 impl std::error::Error for ProgramError {}
 
 impl From<ProgramError> for io::Error {

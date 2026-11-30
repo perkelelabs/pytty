@@ -2,12 +2,9 @@
 //! hotkey window, Find in All Panes, the command palette and close confirmation.
 
 use std::ffi::{CString, c_char, c_void};
-use std::path::PathBuf;
 
 use kukka_core::workspace::{WindowFrame, WindowState};
-use kukka_core::{
-    Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, SpawnOptions, TabId, WindowId,
-};
+use kukka_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
 
 use crate::app::{KukkaApp, app, pane};
 use crate::search::KukkaSearchCase;
@@ -59,8 +56,9 @@ pub unsafe extern "C" fn kukka_app_set_hover(
         .is_some_and(|hit| hit.target.is_some())
 }
 
-/// A click with the link modifier held: opens the link at (`x`, `y`) (`OPEN_URL` /
-/// `OPEN_FILE` follow). Returns false when there is none; then the click is a normal one.
+/// A click with the link modifier held: opens the link at (`x`, `y`). The core starts the
+/// program of a rule or the editor, or `OPEN_URL`, `OPEN_FILE` or `SHOW_IN_FILE_MANAGER`
+/// follows. Returns false when there is no link; then the click is a normal one.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).
@@ -104,12 +102,12 @@ pub unsafe extern "C" fn kukka_app_mouse_shape(app: *mut KukkaApp, pane: u64) ->
     }
 }
 
-/// Opens a file from `OPEN_FILE` with `links.editor` (in a new tab with
-/// `links.editor_in_terminal`, else as a detached process). Returns false when no editor is
-/// configured: open it with the system's handler.
+/// Returns false and does nothing. The core starts the editor, and `OPEN_FILE` is only for
+/// the system's default application: the function stays for a frontend that still calls it and
+/// opens the file itself on false.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `path` is a valid string.
+/// Always safe: no argument is read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_open_file(
     app: *mut KukkaApp,
@@ -118,31 +116,8 @@ pub unsafe extern "C" fn kukka_app_open_file(
     line: u32,
     column: u32,
 ) -> bool {
-    let app = unsafe { self::app(app) };
-    let Some(path) = (unsafe { read_str(path) }).map(PathBuf::from) else {
-        return false;
-    };
-    let config = app.ws.config();
-    let Some(command) = config.editor_command(
-        &path,
-        (line > 0).then_some(line),
-        (column > 0).then_some(column),
-    ) else {
-        return false;
-    };
-    if config.links.editor_in_terminal {
-        let spawn = SpawnOptions {
-            command: Some(command),
-            ..SpawnOptions::default()
-        };
-        return log_err(
-            "editor",
-            app.ws
-                .perform_with(Action::NewTab, self::pane(pane), &spawn),
-        )
-        .unwrap_or(false);
-    }
-    log_err("editor", kukka_core::spawn_detached(&command)).is_some()
+    let _ = (app, pane, path, line, column);
+    false
 }
 
 // ---- input method -------------------------------------------------------------------

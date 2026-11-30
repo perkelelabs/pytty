@@ -277,8 +277,8 @@ typedef enum {
    */
   KUKKA_EVENT_KIND_OPEN_URL,
   /**
-   * Open the file `text` at line `count` / column `index` (0 / -1 when not given):
-   * `kukka_app_open_file`, else the system's handler. `code` is 1 for a folder.
+   * Open the file or folder `text` (`code` is 1 for a folder) with the system's default
+   * application. `count` is its line and `index` its column (0 / -1 when not given).
    */
   KUKKA_EVENT_KIND_OPEN_FILE,
   /**
@@ -303,6 +303,11 @@ typedef enum {
    * desktop: its pane came into view or closed. One event for each notification.
    */
   KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION,
+  /**
+   * Show `text` in the file manager: a folder (`code` is 1), or the folder of a file with
+   * the file selected. A link of `pane` was opened.
+   */
+  KUKKA_EVENT_KIND_SHOW_IN_FILE_MANAGER,
 } KukkaEventKind;
 
 /**
@@ -1745,8 +1750,9 @@ void kukka_app_take_notifications(KukkaApp *app, KukkaEventCallback callback, vo
 bool kukka_app_set_hover(KukkaApp *app, uint64_t pane, float x, float y, bool held);
 
 /**
- * A click with the link modifier held: opens the link at (`x`, `y`) (`OPEN_URL` /
- * `OPEN_FILE` follow). Returns false when there is none; then the click is a normal one.
+ * A click with the link modifier held: opens the link at (`x`, `y`). The core starts the
+ * program of a rule or the editor, or `OPEN_URL`, `OPEN_FILE` or `SHOW_IN_FILE_MANAGER`
+ * follows. Returns false when there is no link; then the click is a normal one.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).
@@ -1760,12 +1766,12 @@ bool kukka_app_open_link(KukkaApp *app, uint64_t pane, float x, float y);
 KukkaMouseShape kukka_app_mouse_shape(KukkaApp *app, uint64_t pane);
 
 /**
- * Opens a file from `OPEN_FILE` with `links.editor` (in a new tab with
- * `links.editor_in_terminal`, else as a detached process). Returns false when no editor is
- * configured: open it with the system's handler.
+ * Returns false and does nothing. The core starts the editor, and `OPEN_FILE` is only for
+ * the system's default application: the function stays for a frontend that still calls it and
+ * opens the file itself on false.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `path` is a valid string.
+ * Always safe: no argument is read.
  */
 bool kukka_app_open_file(KukkaApp *app,
                          uint64_t pane,

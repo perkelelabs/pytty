@@ -67,8 +67,8 @@ pub enum KukkaEventKind {
     ShowUi,
     /// Open `text` (a URL) with the system's handler.
     OpenUrl,
-    /// Open the file `text` at line `count` / column `index` (0 / -1 when not given):
-    /// `kukka_app_open_file`, else the system's handler. `code` is 1 for a folder.
+    /// Open the file or folder `text` (`code` is 1 for a folder) with the system's default
+    /// application. `count` is its line and `index` its column (0 / -1 when not given).
     OpenFile,
     /// What `pane`'s programs report changed (OSC 7501 / 21337 / 9;4): `code` is the
     /// `KukkaProgramState` of the record that needs the user most, `title` its program,
@@ -84,6 +84,9 @@ pub enum KukkaEventKind {
     /// Remove the desktop notification `count` (`kukka_app_register_notification`) from the
     /// desktop: its pane came into view or closed. One event for each notification.
     WithdrawNotification,
+    /// Show `text` in the file manager: a folder (`code` is 1), or the folder of a file with
+    /// the file selected. A link of `pane` was opened.
+    ShowInFileManager,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -241,6 +244,12 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         e.code = i32::from(directory);
                         e.count = u64::from(line.unwrap_or(0));
                         e.index = column.map_or(-1, i64::from);
+                        e
+                    }
+                    Event::ShowInFileManager { path, directory } => {
+                        let mut e =
+                            b(KukkaEventKind::ShowInFileManager).text(&path.to_string_lossy());
+                        e.code = i32::from(directory);
                         e
                     }
                     Event::ProgramFailed { program, error } => {
@@ -507,6 +516,52 @@ mod tests {
                 .into_owned()
         };
         out.push((e.kind, text));
+    }
+
+    /// The core decides: no `OPEN_FILE` comes for a folder.
+    #[test]
+    fn a_click_on_a_folder_asks_for_the_file_manager() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let command = format!(
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"echo {}; read x\"]\n",
+            dir.display()
+        );
+        std::fs::write(&path, command).unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !unsafe { crate::kukka_app_open_link(app, pane, 0.0, 0.0) } {
+            assert!(std::time::Instant::now() < deadline, "no link");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut events: Vec<(KukkaEventKind, String)> = Vec::new();
+        unsafe { kukka_app_poll_events(app, Some(collect), (&raw mut events).cast()) };
+        assert!(
+            !unsafe { crate::kukka_app_open_file(app, pane, c_path.as_ptr(), 0, 0) },
+            "the frontend opens the file"
+        );
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+        let asked: Vec<_> = events
+            .into_iter()
+            .filter(|(kind, _)| {
+                matches!(
+                    kind,
+                    KukkaEventKind::OpenFile | KukkaEventKind::ShowInFileManager
+                )
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            [(
+                KukkaEventKind::ShowInFileManager,
+                dir.to_str().unwrap().to_owned()
+            )]
+        );
     }
 
     #[test]

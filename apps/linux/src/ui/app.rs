@@ -14,7 +14,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
-use kukka_core::workspace::{AppUi, SpawnOptions, WindowState};
+use kukka_core::workspace::{AppUi, WindowState};
 use kukka_core::{
     Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
     Workspace, WorkspaceEvent,
@@ -746,9 +746,11 @@ impl KukkaApplication {
                     |_| {},
                 );
             }
-            Event::OpenFile {
-                path, line, column, ..
-            } => self.open_file(pane, &path, line, column),
+            Event::OpenFile { path, .. } => self.open_file(pane, &path),
+            Event::ShowInFileManager { path, directory } => {
+                let folder = path.parent().filter(|_| !directory).unwrap_or(&path);
+                self.open_file(pane, folder);
+            }
             Event::ProgramFailed { program, error } => {
                 self.start_failed(pane, &program, &error);
             }
@@ -790,56 +792,23 @@ impl KukkaApplication {
         }
     }
 
-    /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
-    /// the system's handler for the file. Inside Flatpak both run on the host, as the shells
-    /// do: the portal behind `GtkFileLauncher` opens only files that the sandbox can open.
-    fn open_file(
-        &self,
-        pane: PaneId,
-        path: &std::path::Path,
-        line: Option<u32>,
-        column: Option<u32>,
-    ) {
-        let (command, in_terminal) = with_ws(|ws| {
-            (
-                ws.config().editor_command(path, line, column),
-                ws.config().links.editor_in_terminal,
-            )
-        });
-        match command {
-            Some(command) if in_terminal => {
-                let spawn = SpawnOptions {
-                    command: Some(command),
-                    ..SpawnOptions::default()
-                };
-                if let Err(err) =
-                    with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn))
-                {
-                    self.start_failed(pane, "the editor", &err);
-                }
-                self.pump();
-            }
-            Some(command) => self.start_program(pane, &command),
-            None if super::host::in_flatpak() => {
+    /// `Event::OpenFile`: the system's default application for the file or the folder. Inside
+    /// Flatpak `xdg-open` on the host: the portal behind `GtkFileLauncher` opens only files
+    /// that the sandbox can open. `Event::ProgramFailed` says when it did not start.
+    fn open_file(&self, pane: PaneId, path: &std::path::Path) {
+        if super::host::in_flatpak() {
+            if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
                 let path = path.to_string_lossy().into_owned();
-                self.start_program(pane, &["xdg-open".to_owned(), path]);
+                session.start_program(&["xdg-open".to_owned(), path]);
             }
-            None => {
-                let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
-                launcher.launch(
-                    self.window_of(pane).as_ref(),
-                    gio::Cancellable::NONE,
-                    |_| {},
-                );
-            }
+            return;
         }
-    }
-
-    /// Starts `command` on the host; `Event::ProgramFailed` says when it did not start.
-    fn start_program(&self, pane: PaneId, command: &[String]) {
-        if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
-            session.start_program(command);
-        }
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+        launcher.launch(
+            self.window_of(pane).as_ref(),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
     }
 
     fn start_failed(&self, pane: PaneId, program: &str, err: &dyn std::fmt::Display) {
