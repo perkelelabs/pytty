@@ -8,7 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 mod unix;
@@ -277,6 +277,39 @@ pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
         return found;
     }
     sys::find_program(command)
+}
+
+/// What is at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind {
+    /// Nothing, or nothing that this user can see.
+    Missing,
+    /// Anything but a folder.
+    File,
+    Folder,
+}
+
+impl PathKind {
+    /// What this process sees at `path`, at the end of symbolic links.
+    fn local(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Self::Folder,
+            Ok(_) => Self::File,
+            Err(_) => Self::Missing,
+        }
+    }
+}
+
+/// What the programs in the terminals see at `path`, which must be absolute. Inside a
+/// Flatpak sandbox, which does not have the files of the host, the host agent answers. It
+/// is an error when the agent does not answer within 100 ms or is still to be started;
+/// elsewhere the file system answers, however long that takes.
+pub fn path_kind(path: &Path) -> io::Result<PathKind> {
+    #[cfg(target_os = "linux")]
+    if let Some(kind) = flatpak::path_kind(path) {
+        return kind;
+    }
+    Ok(PathKind::local(path))
 }
 
 /// Why a program cannot start. `Display` completes "the program ...".

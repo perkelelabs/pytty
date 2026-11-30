@@ -21,34 +21,35 @@
 //! fields a side knows are ignored (so messages can grow).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags,
 };
 
 use crate::{
-    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyReader, PtySize, PtyWriter, unix,
+    Command, ExitStatus, PathKind, ProcessInfo, ProgramError, Pty, PtyReader, PtySize, PtyWriter,
+    unix,
 };
 
 /// Bumped when an older agent could no longer serve a newer client (or the reverse). The
 /// persistent daemon's socket carries it in its name, so another major version is simply
 /// not found.
 pub(crate) const PROTOCOL_MAJOR: u16 = 1;
-/// Bumped when messages are added. 1: [`Request::FindProgram`].
-pub(crate) const PROTOCOL_MINOR: u16 = 1;
+/// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
+pub(crate) const PROTOCOL_MINOR: u16 = 2;
 
 /// How long to wait for the agent's answer to the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -56,6 +57,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 512 << 20;
 /// Output kept per session while no client is attached; older output is dropped.
 pub(crate) const DETACHED_OUTPUT: usize = 4 << 20;
+/// Path lookups of an agent that can run at one time. A lookup on a disk that hangs keeps
+/// its thread.
+const MAX_PATH_LOOKUPS: usize = 8;
 /// How often a client whose agent died looks whether a child is still there.
 const ORPHAN_POLL: Duration = Duration::from_millis(500);
 
@@ -340,6 +344,11 @@ pub(crate) enum Request {
         req: u64,
         spec: SpawnSpec,
     },
+    /// What is at an absolute path. The answer can come after the answers to later requests.
+    PathKind {
+        req: u64,
+        path: Vec<u8>,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -406,6 +415,10 @@ pub(crate) enum Reply {
     Program {
         req: u64,
         found: Result<Vec<u8>, ProgramError>,
+    },
+    PathKind {
+        req: u64,
+        kind: PathKind,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -481,6 +494,13 @@ impl Encoder {
             Err(ProgramError::NotExecutable) => self.u8(6),
             Err(ProgramError::Unchecked(reason)) => self.u8(7).bytes(reason.as_bytes()),
         }
+    }
+    fn path_kind(&mut self, kind: PathKind) -> &mut Self {
+        self.u8(match kind {
+            PathKind::Missing => 0,
+            PathKind::File => 1,
+            PathKind::Folder => 2,
+        })
     }
     /// The frame: length prefix and payload.
     fn frame(&self) -> Vec<u8> {
@@ -570,6 +590,14 @@ impl Decoder<'_> {
             tag => return Err(invalid(&format!("unknown program result {tag}"))),
         })
     }
+    fn path_kind(&mut self) -> io::Result<PathKind> {
+        Ok(match self.u8()? {
+            0 => PathKind::Missing,
+            1 => PathKind::File,
+            2 => PathKind::Folder,
+            tag => return Err(invalid(&format!("unknown path kind {tag}"))),
+        })
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -625,6 +653,11 @@ impl Request {
                 e.spec(spec);
                 e
             }
+            Request::PathKind { req, path } => {
+                let mut e = Encoder::message(12, *req);
+                e.bytes(path);
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -658,6 +691,10 @@ impl Request {
             11 => Request::FindProgram {
                 req,
                 spec: d.spec()?,
+            },
+            12 => Request::PathKind {
+                req,
+                path: d.bytes()?,
             },
             _ => Request::Unknown { req },
         })
@@ -738,6 +775,11 @@ impl Reply {
                 e.found(found);
                 e
             }
+            Reply::PathKind { req, kind } => {
+                let mut e = Encoder::message(12, *req);
+                e.path_kind(*kind);
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -800,6 +842,10 @@ impl Reply {
                 req,
                 found: d.found()?,
             },
+            12 => Reply::PathKind {
+                req,
+                kind: d.path_kind()?,
+            },
             _ => Reply::Unknown,
         })
     }
@@ -817,7 +863,8 @@ impl Reply {
             | Reply::Attached { req, .. }
             | Reply::Done { req }
             | Reply::Sessions { req, .. }
-            | Reply::Program { req, .. } => Some(*req),
+            | Reply::Program { req, .. }
+            | Reply::PathKind { req, .. } => Some(*req),
         }
     }
 
@@ -951,7 +998,8 @@ pub(crate) struct Client {
 
 #[derive(Default)]
 struct State {
-    replies: HashMap<u64, (Reply, Option<OwnedFd>)>,
+    /// The requests that callers wait for, each with its reply once that is here.
+    replies: HashMap<u64, Option<(Reply, Option<OwnedFd>)>>,
     exits: HashMap<u64, ExitStatus>,
     /// Sessions this client detached from: their children are no longer its concern.
     detached: HashSet<u64>,
@@ -1017,7 +1065,10 @@ impl Client {
                         // Number 0 is for requests nobody waits on.
                         (_, Some(0) | None) => {}
                         (_, Some(req)) => {
-                            state.replies.insert(req, (reply, fd));
+                            // Without a slot, the caller gave up waiting.
+                            if let Some(slot) = state.replies.get_mut(&req) {
+                                *slot = Some((reply, fd));
+                            }
                         }
                     }
                     client.changed.notify_all();
@@ -1077,10 +1128,22 @@ impl Client {
         deadline: Option<Instant>,
     ) -> io::Result<(Reply, Option<OwnedFd>)> {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
-        self.send(&request(req), None)?;
+        self.state.lock().replies.insert(req, None);
+        let sent = self.send(&request(req), None);
         let mut state = self.state.lock();
+        let reply = sent.and_then(|()| self.wait_reply(&mut state, req, deadline));
+        state.replies.remove(&req);
+        reply
+    }
+
+    fn wait_reply(
+        &self,
+        state: &mut MutexGuard<'_, State>,
+        req: u64,
+        deadline: Option<Instant>,
+    ) -> io::Result<(Reply, Option<OwnedFd>)> {
         loop {
-            if let Some(reply) = state.replies.remove(&req) {
+            if let Some(reply) = state.replies.get_mut(&req).and_then(Option::take) {
                 return Ok(reply);
             }
             if state.closed {
@@ -1091,14 +1154,14 @@ impl Client {
             }
             match deadline {
                 Some(deadline) => {
-                    if self.changed.wait_until(&mut state, deadline).timed_out() {
+                    if self.changed.wait_until(state, deadline).timed_out() {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
                             "the pty agent did not answer",
                         ));
                     }
                 }
-                None => self.changed.wait(&mut state),
+                None => self.changed.wait(state),
             }
         }
     }
@@ -1154,6 +1217,19 @@ impl Client {
                 "unexpected reply of the kukka pty agent".into(),
             )),
             Err(err) => Err(ProgramError::Unchecked(err.to_string())),
+        }
+    }
+
+    /// What the agent sees at `path`, when it answers within `timeout`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn path_kind(&self, path: &Path, timeout: Duration) -> io::Result<PathKind> {
+        let path = path.as_os_str().as_bytes().to_vec();
+        let deadline = Instant::now() + timeout;
+        match self.call_until(|req| Request::PathKind { req, path }, Some(deadline))? {
+            (Reply::PathKind { kind, .. }, _) => Ok(kind),
+            // An agent of an older minor version does not know the request.
+            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
+            _ => Err(invalid("unexpected reply to path kind")),
         }
     }
 
@@ -1337,6 +1413,9 @@ pub(crate) struct Server {
     clients: Mutex<usize>,
     /// Called when a persistent agent has no client and no session left.
     on_idle: Box<dyn Fn() + Send + Sync>,
+    path_kind: fn(&Path) -> PathKind,
+    /// How many threads look at a path now.
+    path_lookups: AtomicUsize,
 }
 
 struct Entry {
@@ -1472,6 +1551,8 @@ impl Server {
             sessions: Mutex::default(),
             clients: Mutex::new(0),
             on_idle: Box::new(on_idle),
+            path_kind: PathKind::local,
+            path_lookups: AtomicUsize::new(0),
         })
     }
 
@@ -1582,6 +1663,7 @@ impl Server {
                     .map(|path| path.into_os_string().into_vec());
                 connection.reply(&Reply::Program { req, found }, None)
             }
+            Request::PathKind { req, path } => self.look_at_path(connection, req, path),
             Request::Foreground { req, id } => {
                 let process = session(id)
                     .and_then(|e| e.master.foreground_process(&e.child))
@@ -1670,6 +1752,35 @@ impl Server {
                 connection.reply(&Reply::Done { req }, None)
             }
             Request::Unknown { req } => connection.fail(req, "unknown request"),
+        }
+    }
+
+    /// Answers [`Request::PathKind`] on a thread: a slow disk must not delay the other
+    /// requests of the client.
+    fn look_at_path(
+        self: &Arc<Self>,
+        connection: &Arc<Connection>,
+        req: u64,
+        path: Vec<u8>,
+    ) -> io::Result<()> {
+        if self.path_lookups.fetch_add(1, Ordering::SeqCst) >= MAX_PATH_LOOKUPS {
+            self.path_lookups.fetch_sub(1, Ordering::SeqCst);
+            return connection.fail(req, "too many path lookups wait for a disk");
+        }
+        let (server, client) = (self.clone(), connection.clone());
+        let spawned = std::thread::Builder::new()
+            .name("kukka-pty-path".into())
+            .spawn(move || {
+                let kind = (server.path_kind)(Path::new(OsStr::from_bytes(&path)));
+                server.path_lookups.fetch_sub(1, Ordering::SeqCst);
+                let _ = client.reply(&Reply::PathKind { req, kind }, None);
+            });
+        match spawned {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                self.path_lookups.fetch_sub(1, Ordering::SeqCst);
+                connection.fail(req, err.to_string())
+            }
         }
     }
 
@@ -1777,7 +1888,7 @@ impl Server {
     }
 }
 
-fn spawn_spec(spec: &SpawnSpec, launcher: Option<&std::path::Path>) -> io::Result<Pty> {
+fn spawn_spec(spec: &SpawnSpec, launcher: Option<&Path>) -> io::Result<Pty> {
     let [cols, rows, cell_width, cell_height] = spec.size;
     unix::spawn_via(
         &host_command(spec),
@@ -1863,6 +1974,10 @@ mod tests {
                     ..SpawnSpec::default()
                 },
             },
+            Request::PathKind {
+                req: 10,
+                path: b"/home/u/a b".to_vec(),
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -1939,6 +2054,10 @@ mod tests {
                 Err(ProgramError::Unchecked("agent gone".into())),
             ]
             .map(|found| Reply::Program { req: 9, found }),
+        )
+        .chain(
+            [PathKind::Missing, PathKind::File, PathKind::Folder]
+                .map(|kind| Reply::PathKind { req: 10, kind }),
         ) {
             let frame = reply.encode();
             assert_eq!(Reply::decode(&frame[4..]).unwrap(), reply);
@@ -2040,6 +2159,161 @@ mod tests {
             missing.err().map(|err| err.to_string()).as_deref(),
             Some("does not exist")
         );
+    }
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn the_agent_tells_what_a_path_is() {
+        let (_server, client) = pair(false);
+        let dir = std::env::temp_dir().join(format!("kukka-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a file"), "").unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("folder link")).unwrap();
+        std::os::unix::fs::symlink("gone", dir.join("dangling")).unwrap();
+        let kind = |name: &str| client.path_kind(&dir.join(name), SOON).unwrap();
+        assert_eq!(kind("a file"), PathKind::File);
+        assert_eq!(kind(""), PathKind::Folder);
+        assert_eq!(kind("folder link"), PathKind::Folder);
+        assert_eq!(kind("dangling"), PathKind::Missing);
+        assert_eq!(kind("no such file"), PathKind::Missing);
+        assert_eq!(kind("a file/below"), PathKind::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Like [`pair`], with an agent whose file system answers through `lookup`.
+    fn pair_with_lookup(lookup: fn(&Path) -> PathKind) -> Arc<Client> {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let mut server = Server::new(false, None, || {});
+        Arc::get_mut(&mut server).unwrap().path_kind = lookup;
+        server.accept(theirs).unwrap();
+        let link = Link {
+            socket: ours,
+            local: true,
+            persistent: false,
+            process: None,
+        };
+        Client::connect(link).unwrap()
+    }
+
+    #[test]
+    fn a_slow_path_delays_no_other_request() {
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        static MAY_ANSWER: AtomicBool = AtomicBool::new(false);
+        let client = pair_with_lookup(|path| {
+            if path == Path::new("/slow") {
+                ASKED.store(true, Ordering::SeqCst);
+                while !MAY_ANSWER.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+            }
+            PathKind::File
+        });
+        let slow = {
+            let client = client.clone();
+            std::thread::spawn(move || client.path_kind(Path::new("/slow"), SOON))
+        };
+        while !ASKED.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        assert!(client.default_shell().is_ok());
+        let fast = client.path_kind(Path::new("/fast"), SOON);
+        assert_eq!(fast.unwrap(), PathKind::File);
+        MAY_ANSWER.store(true, Ordering::SeqCst);
+        assert_eq!(slow.join().unwrap().unwrap(), PathKind::File);
+    }
+
+    #[test]
+    fn paths_on_a_disk_that_hangs_take_few_threads() {
+        static MAY_ANSWER: AtomicBool = AtomicBool::new(false);
+        let client = pair_with_lookup(|_| {
+            while !MAY_ANSWER.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            PathKind::Folder
+        });
+        let error = |timeout| {
+            let answer = client.path_kind(Path::new("/hangs"), timeout);
+            answer.unwrap_err().kind()
+        };
+        for _ in 0..MAX_PATH_LOOKUPS {
+            assert_eq!(error(Duration::from_millis(1)), io::ErrorKind::TimedOut);
+        }
+        assert_eq!(error(SOON), io::ErrorKind::Other, "refused, not started");
+        MAY_ANSWER.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + SOON;
+        while client.path_kind(Path::new("/hangs"), SOON).is_err() {
+            assert!(Instant::now() < deadline, "the threads did not end");
+        }
+    }
+
+    /// A client of an agent that answers each request after the hello with `answer`.
+    fn client_of(answer: impl Fn(Request) -> Reply + Send + 'static) -> Arc<Client> {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut receiver = Receiver::new(theirs.try_clone().unwrap());
+            while let Ok(Some(payload)) = receiver.next() {
+                let reply = match Request::decode(&payload).unwrap() {
+                    Request::Hello { req, .. } => Reply::Hello {
+                        req,
+                        major: PROTOCOL_MAJOR,
+                        minor: 1,
+                        pid: 1,
+                    },
+                    request => answer(request),
+                };
+                if send_frame(&theirs, &reply.encode(), None).is_err() {
+                    return;
+                }
+            }
+        });
+        let link = Link {
+            socket: ours,
+            local: false,
+            persistent: false,
+            process: None,
+        };
+        Client::connect(link).unwrap()
+    }
+
+    #[test]
+    fn a_late_answer_is_dropped() {
+        static MAY_ANSWER: AtomicBool = AtomicBool::new(false);
+        let client = client_of(|request| match request {
+            Request::PathKind { req, .. } => {
+                while !MAY_ANSWER.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                let kind = PathKind::File;
+                Reply::PathKind { req, kind }
+            }
+            Request::DefaultShell { req } => Reply::DefaultShell {
+                req,
+                program: b"/bin/sh".to_vec(),
+            },
+            request => panic!("{request:?}"),
+        });
+        let late = client.path_kind(Path::new("/a"), Duration::from_millis(10));
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        MAY_ANSWER.store(true, Ordering::SeqCst);
+        // Answered after the late one, on the same connection.
+        assert_eq!(client.default_shell().unwrap(), "/bin/sh");
+        assert!(client.state.lock().replies.is_empty());
+    }
+
+    /// An agent of a minor version before the request answers at once, with a failure.
+    #[test]
+    fn an_agent_without_the_path_request_gives_an_error() {
+        let client = client_of(|request| match request {
+            Request::PathKind { req, .. } => Reply::Failed {
+                req,
+                message: "unknown request".into(),
+            },
+            request => panic!("{request:?}"),
+        });
+        let error = client.path_kind(Path::new("/a"), SOON).unwrap_err();
+        assert_eq!(error.to_string(), "unknown request");
     }
 
     /// A program started through a local agent gets the client's environment and the

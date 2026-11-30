@@ -16,23 +16,27 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::remote::{Client, Link, Server};
-use crate::{Command, ProgramError, Pty, PtySize};
+use crate::{Command, PathKind, ProgramError, Pty, PtySize};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
 const AGENT_IN_APP: &str = "libexec/kukka-host-agent";
+/// How long a path lookup waits for the agent: the UI thread asks while the pointer moves.
+const PATH_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Running inside a Flatpak sandbox (`KUKKA_PTY_NATIVE=1` forces native terminals).
 pub(crate) fn in_sandbox() -> bool {
     Path::new("/.flatpak-info").exists() && std::env::var_os("KUKKA_PTY_NATIVE").is_none()
 }
 
+static AGENT: OnceLock<Option<Arc<Client>>> = OnceLock::new();
+
 /// The agent connection, started on first use; `None` outside Flatpak or when the agent
 /// cannot run on the host (then terminals run inside the sandbox).
 fn agent() -> Option<Arc<Client>> {
-    static AGENT: OnceLock<Option<Arc<Client>>> = OnceLock::new();
     AGENT
         .get_or_init(|| {
             if !in_sandbox() {
@@ -63,6 +67,19 @@ pub(crate) fn default_shell_program() -> Option<OsString> {
 
 pub(crate) fn find_program(command: &Command) -> Option<Result<PathBuf, ProgramError>> {
     agent().map(|client| client.find_program(command))
+}
+
+/// Never starts the agent on the caller's thread, which waits for [`PATH_TIMEOUT`] at most.
+/// (Panes that a new launch takes over from the daemon do not start it.)
+pub(crate) fn path_kind(path: &Path) -> Option<io::Result<PathKind>> {
+    if !in_sandbox() {
+        return None;
+    }
+    let Some(agent) = AGENT.get() else {
+        std::thread::spawn(agent);
+        return Some(Err(io::ErrorKind::WouldBlock.into()));
+    };
+    Some(agent.as_ref()?.path_kind(path, PATH_TIMEOUT))
 }
 
 /// Start the agent on the host with one end of a socket pair, and greet it.
