@@ -224,6 +224,12 @@ pub enum Event {
         /// The path is a folder.
         directory: bool,
     },
+    /// A program started with [`Session::start_program`] (for a link, an editor) did not
+    /// start: tell the user.
+    ProgramFailed {
+        program: String,
+        error: String,
+    },
     /// The program sent a file to be saved (OSC 1337 File with `inline=0`, iTerm2's
     /// `it2dl`). Ask the user before writing it anywhere, e.g. to the downloads folder.
     Download {
@@ -1901,9 +1907,7 @@ impl Session {
         };
         self.shared.push_events([match target {
             LinkTarget::Handler(argv) => {
-                if let Err(err) = kukka_pty::spawn_detached(&argv) {
-                    eprintln!("kukka: hyperlink handler {}: {err}", argv[0]);
-                }
+                self.start_program(&argv);
                 return true;
             }
             LinkTarget::Url(url) => Event::OpenUrl(url),
@@ -1920,6 +1924,23 @@ impl Session {
             },
         }]);
         true
+    }
+
+    /// Start a program of the user for this pane, outside its terminal, and do not wait for
+    /// it: on the host inside Flatpak ([`kukka_pty::spawn_on_host`]).
+    /// [`Event::ProgramFailed`] says why it did not start.
+    pub fn start_program(&self, argv: &[String]) {
+        // The program can outlive the pane.
+        let shared = Arc::downgrade(&self.shared);
+        let program = argv.first().cloned().unwrap_or_default();
+        let failed = move |error| {
+            if let Some(shared) = shared.upgrade() {
+                shared.push_events([Event::ProgramFailed { program, error }]);
+            }
+        };
+        if let Err(err) = kukka_pty::spawn_on_host(argv, failed.clone()) {
+            failed(err.to_string());
+        }
     }
 
     /// What [`Session::open_link`] would open.

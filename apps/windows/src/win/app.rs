@@ -786,6 +786,9 @@ impl App {
             Event::OpenFile {
                 path, line, column, ..
             } => self.open_file_at(pane, &path, line, column),
+            Event::ProgramFailed { program, error } => {
+                log!("starting {program} failed: {error}");
+            }
             Event::ClipboardReadRequest { target, confirm } => {
                 self.clipboard_read(pane, target, confirm)
             }

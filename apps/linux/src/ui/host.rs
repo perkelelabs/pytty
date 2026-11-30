@@ -1,4 +1,4 @@
-//! Programs on the host. Inside Flatpak, kukka starts them with `flatpak-spawn --host`
+//! Looks for programs on the host. Inside Flatpak, kukka does so with `flatpak-spawn --host`
 //! (see docs/linux.md#packaging-and-flatpak), and a file from the file chooser portal has a
 //! path in the document portal, not its path on the host.
 
@@ -11,7 +11,7 @@ use gtk::gio::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::editors::ProgramState;
 
-fn in_flatpak() -> bool {
+pub fn in_flatpak() -> bool {
     Path::new("/.flatpak-info").exists()
 }
 
@@ -38,11 +38,6 @@ fn subprocess<S: AsRef<OsStr>>(
     gio::Subprocess::newv(&argv, flags)
 }
 
-/// Starts `command` on the host and does not wait for it.
-pub fn spawn(command: &[String]) -> Result<(), glib::Error> {
-    subprocess(command, gio::SubprocessFlags::NONE).map(drop)
-}
-
 /// One line for each program: `found`, `missing` or `noexec`. A bare name is found in
 /// `PATH` as `posix_spawnp` finds it. `command -v` also accepts a path that cannot run,
 /// thus a path is tested here.
@@ -55,7 +50,7 @@ const LOOKUP: &str = r#"for p do
   esac
 done"#;
 
-/// Looks for `programs` on the host, as a command from [`spawn`] finds them.
+/// Looks for `programs` on the host, as the start of a program there finds them.
 pub async fn program_states(programs: &[String]) -> Result<Vec<ProgramState>, String> {
     let mut command = vec!["/bin/sh", "-c", LOOKUP, "sh"];
     command.extend(programs.iter().map(String::as_str));

@@ -262,6 +262,22 @@ pub fn spawn_detached_with_env(argv: &[String], env: &[(String, String)]) -> io:
     }
 }
 
+/// Start a program of the user (for a link, an editor) outside the terminal and return
+/// without waiting for it. Inside Flatpak it runs on the host, never in the sandbox, and
+/// `failed` gets the reason, on another thread, when it ends with an error within 3 s.
+/// Elsewhere a program that cannot start is an `Err` and `failed` is not called.
+pub fn spawn_on_host(
+    argv: &[String],
+    failed: impl FnOnce(String) + Send + 'static,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if flatpak::in_flatpak() && !argv.is_empty() {
+        return flatpak::spawn_on_host(argv, failed);
+    }
+    let _ = failed;
+    spawn_detached(argv)
+}
+
 /// Where [`spawn`] finds the program of `command`, without starting it. Unix: a path with a
 /// `/` as it is (a relative one in the working directory that the child gets), a bare name
 /// in the `PATH` of the child's environment ([`Command::env`] can set it). Windows, as

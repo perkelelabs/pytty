@@ -749,6 +749,9 @@ impl KukkaApplication {
             Event::OpenFile {
                 path, line, column, ..
             } => self.open_file(pane, &path, line, column),
+            Event::ProgramFailed { program, error } => {
+                self.start_failed(pane, &program, &error);
+            }
             Event::ClipboardReadRequest { target, confirm } => {
                 self.answer_clipboard_read(pane, target, confirm)
             }
@@ -788,7 +791,8 @@ impl KukkaApplication {
     }
 
     /// `Event::OpenFile`: `links.editor` (in a new tab with `links.editor_in_terminal`), else
-    /// the system's handler for the file.
+    /// the system's handler for the file. Inside Flatpak both run on the host, as the shells
+    /// do: the portal behind `GtkFileLauncher` opens only files that the sandbox can open.
     fn open_file(
         &self,
         pane: PaneId,
@@ -811,15 +815,14 @@ impl KukkaApplication {
                 if let Err(err) =
                     with_ws(|ws| ws.perform_with(kukka_core::Action::NewTab, pane, &spawn))
                 {
-                    self.editor_failed(pane, &err);
+                    self.start_failed(pane, "the editor", &err);
                 }
                 self.pump();
             }
-            // Inside Flatpak the editor runs on the host, as the shells do.
-            Some(command) => {
-                if let Err(err) = super::host::spawn(&command) {
-                    self.editor_failed(pane, &err);
-                }
+            Some(command) => self.start_program(pane, &command),
+            None if super::host::in_flatpak() => {
+                let path = path.to_string_lossy().into_owned();
+                self.start_program(pane, &["xdg-open".to_owned(), path]);
             }
             None => {
                 let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
@@ -832,10 +835,17 @@ impl KukkaApplication {
         }
     }
 
-    fn editor_failed(&self, pane: PaneId, err: &dyn std::fmt::Display) {
-        glib::g_warning!("kukka", "editor: {err}");
+    /// Starts `command` on the host; `Event::ProgramFailed` says when it did not start.
+    fn start_program(&self, pane: PaneId, command: &[String]) {
+        if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
+            session.start_program(command);
+        }
+    }
+
+    fn start_failed(&self, pane: PaneId, program: &str, err: &dyn std::fmt::Display) {
+        glib::g_warning!("kukka", "{program}: {err}");
         if let Some(win) = self.window_of(pane) {
-            win.toast(&format!("Cannot start the editor: {err}"));
+            win.toast(&format!("Cannot start {program}: {err}"));
         }
     }
 

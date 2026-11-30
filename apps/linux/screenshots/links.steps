@@ -8,3 +8,17 @@ hover 8 0
 shot hover
 ctrl-click 38 0
 exec for i in $(seq 100); do [ -s /src/build/linux/links-opened.txt ] && break; sleep 0.05; done; echo "opened: $(tail -1 /src/build/linux/links-opened.txt)"
+# A file address of this machine opens as a file, with its line (PATH:LINE as Node.js prints it).
+exec printf '[links]\neditor = "sh -c \\"echo $1 > /src/build/linux/links-opened.txt\\" sh {path}:{line}"\n[links.handlers]\ntest = ["no-such-handler"]\n' > ~/.config/kukka/config.toml && rm -f /src/build/linux/links-opened.txt
+do reload_config
+type clear && echo file:///tmp/note.txt:$((1+1))\n
+expect file:///tmp/note.txt:2
+ctrl-click 12 0
+exec for i in $(seq 100); do [ -s /src/build/linux/links-opened.txt ] && break; sleep 0.05; done; grep -qx /tmp/note.txt:2 /src/build/linux/links-opened.txt && echo "links-check file-address: ok" || { echo "links-check file-address: FAIL"; cat /src/build/linux/links-opened.txt; }
+# A handler that cannot start: a toast says why (links-no-handler.png).
+exec printf '\033]8;;test:x\033\\linked\033]8;;\033\\ text\n' > /tmp/osc8.txt
+type clear && cat /tmp/osc8.txt\n
+expect linked text
+ctrl-click 2 0
+exec sleep 0.5
+shot no-handler

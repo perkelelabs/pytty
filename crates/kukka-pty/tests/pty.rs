@@ -17,6 +17,33 @@ fn read_to_end(mut reader: impl Read) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Outside a Flatpak, this machine is the host.
+#[cfg(unix)]
+#[test]
+fn programs_on_the_host_start_directly_outside_flatpak() {
+    use std::sync::mpsc::channel;
+
+    let output = std::env::temp_dir().join(format!("kukka-host-{}", std::process::id()));
+    let _ = std::fs::remove_file(&output);
+    let argv = |program: &str| {
+        let script = r#"printf %s "$1" > "$2.part" && mv "$2.part" "$2""#;
+        [program, "-c", script, "sh", "a b", output.to_str().unwrap()].map(String::from)
+    };
+    let (failed, failure) = channel();
+    kukka_pty::spawn_on_host(&argv("/bin/sh"), move |err| failed.send(err).unwrap()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !output.exists() {
+        assert!(std::time::Instant::now() < deadline, "did not start");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "a b");
+    assert!(failure.try_recv().is_err());
+    let _ = std::fs::remove_file(&output);
+
+    assert!(kukka_pty::spawn_on_host(&argv("/no/such/program"), |_| {}).is_err());
+    assert!(kukka_pty::spawn_on_host(&[], |_| {}).is_err());
+}
+
 #[cfg(unix)]
 fn sh(script: &str) -> Command {
     Command::new("/bin/sh").arg("-c").arg(script)

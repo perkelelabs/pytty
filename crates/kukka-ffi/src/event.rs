@@ -243,6 +243,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         e.index = column.map_or(-1, i64::from);
                         e
                     }
+                    Event::ProgramFailed { program, error } => {
+                        log::error!("{program} did not start: {error}");
+                        continue;
+                    }
                     Event::StatusChanged(status) => {
                         let mut e = b(KukkaEventKind::StatusChanged);
                         let record = status.attention();

@@ -706,6 +706,32 @@ fn opening_an_osc8_link_runs_the_handler_with_the_original_uri() {
     std::fs::remove_file(output).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_handler_that_cannot_start_is_reported() {
+    let mut config = kukka_core::Config::default();
+    let missing = "/no/such/handler";
+    (config.links.handlers).insert("example".into(), vec![missing.into()]);
+    let Some(mut h) = Harness::spawn_with(
+        &[
+            "/bin/sh",
+            "-c",
+            r"printf '\033]8;;example:x\007open\033]8;;\007'; read x",
+        ],
+        |session| session.link_rules = config.link_rules(),
+    ) else {
+        return;
+    };
+    h.wait_for_text("open");
+    assert!(h.session.open_link(Some(CellPoint { col: 1, row: 0 })));
+    h.wait_for("the failure", |h| {
+        h.events.iter().any(
+            |event| matches!(event, Event::ProgramFailed { program, .. } if program == missing),
+        )
+    });
+    h.session.write(b"\n");
+}
+
 // Semantic history resolves paths against the directory the shell reports (OSC 7).
 #[cfg(unix)]
 #[test]
