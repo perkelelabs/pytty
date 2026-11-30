@@ -263,6 +263,8 @@ struct Effects {
 /// An OSC 133 prompt, tracked as the content scrolls.
 struct PromptMark {
     at: TrackedGridRef,
+    /// Made on the alternate screen: `at` is a position on that screen.
+    alt_screen: bool,
     exit_code: Option<i32>,
 }
 
@@ -709,8 +711,18 @@ impl Vt {
         }
         self.marks.push(PromptMark {
             at,
+            alt_screen: self.alt_screen(),
             exit_code: None,
         });
+    }
+
+    /// The marks made on the active screen, each with its screen row.
+    fn active_screen_marks(&self) -> impl Iterator<Item = (u32, &PromptMark)> {
+        let alt_screen = self.alt_screen();
+        self.marks
+            .iter()
+            .filter(move |mark| mark.alt_screen == alt_screen)
+            .filter_map(|mark| Some((mark.at.point(PointSpace::Screen).ok()??.y, mark)))
     }
 
     /// Bytes the terminal wants written back to the child (query responses, encoded
@@ -997,10 +1009,8 @@ impl Vt {
     fn prompt_row(&self, n: isize) -> Option<usize> {
         let top = self.scrollbar().offset;
         let mut rows: Vec<u64> = self
-            .marks
-            .iter()
-            .filter_map(|mark| mark.at.point(PointSpace::Screen).ok().flatten())
-            .map(|point| u64::from(point.y))
+            .active_screen_marks()
+            .map(|(row, _)| u64::from(row))
             .collect();
         rows.sort_unstable();
         rows.dedup();
@@ -1519,13 +1529,15 @@ impl Vt {
             u16::try_from(y).ok().filter(|&y| y < rows)
         };
         let prompts = self
-            .marks
-            .iter()
-            .filter_map(|mark| {
-                let point = mark.at.point(PointSpace::Screen).ok()??;
-                Some((to_viewport(point.y)?, mark.exit_code))
-            })
+            .active_screen_marks()
+            .filter_map(|(row, mark)| Some((to_viewport(row)?, mark.exit_code)))
             .collect();
+        // Triggers leave highlights on the primary screen only.
+        let triggers = if self.alt_screen() {
+            Vec::new()
+        } else {
+            self.triggers.visible(scrollbar.offset, rows)
+        };
         let (matches, active_match) = match &mut self.search {
             Some(search) => {
                 search.sync(&self.term, self.generation, self.size.cols);
@@ -1551,7 +1563,7 @@ impl Vt {
             active_match,
             copy_mode: copy.is_some(),
             copy_cursor,
-            triggers: self.triggers.visible(scrollbar.offset, rows),
+            triggers,
         }
     }
 }

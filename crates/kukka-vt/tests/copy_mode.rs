@@ -170,6 +170,38 @@ fn draws_its_cursor_instead_of_the_terminals() {
     assert!(!cursor(&mut vt, &mut view).visible, "the program's again");
 }
 
+/// 20x6 on the alternate screen, with a prompt on its row 2 and prompts on rows 0 and 4 of
+/// the primary one.
+fn prompts_on_both_screens() -> Vt {
+    let mut vt = Vt::new(20, 6).unwrap();
+    vt.feed(b"\x1b]133;A\x07$ one\r\n\r\n\r\n\r\n\x1b]133;A\x07$ two");
+    vt.feed(b"\x1b[?1049h\x1b[3;1H\x1b]133;A\x07$ alt\x1b[4;1H");
+    vt
+}
+
+#[test]
+fn jumps_between_the_prompts_of_the_primary_screen() {
+    let mut vt = prompts_on_both_screens();
+    vt.feed(b"\x1b[?1049l");
+    vt.enter_copy_mode();
+    keys(&mut vt, "[");
+    assert_eq!(at(&vt), (0, 0));
+    keys(&mut vt, "]");
+    assert_eq!(at(&vt), (0, 4));
+}
+
+#[test]
+fn jumps_between_the_prompts_of_the_alternate_screen() {
+    let mut vt = prompts_on_both_screens();
+    vt.enter_copy_mode();
+    keys(&mut vt, "]");
+    assert_eq!(at(&vt), (0, 3), "no prompt below");
+    keys(&mut vt, "[");
+    assert_eq!(at(&vt), (0, 2));
+    keys(&mut vt, "[");
+    assert_eq!(at(&vt), (0, 2), "no prompt above");
+}
+
 #[test]
 fn follows_output_and_ends_with_the_screen() {
     let mut vt = terminal();

@@ -444,7 +444,8 @@ trigger.
 - Actions: `highlight` adds a `TriggerHighlight` overlay (and recolours the text with
   `text_color`), `mark` a prompt-style gutter mark, `notify` an `Event::Notification` with an
   empty title, `send_text` writes to the program, `set_user_var` sets `session.user_var`.
-  `$0`, `$1`... and `${name}` expand to the match and its groups.
+  `$0`, `$1`... and `${name}` expand to the match and its groups. `TriggerHighlight`
+  overlays do not show while the alternate screen is active.
 - Triggers see output from when they are set: not what a pane showed before a reload, nor
   restored contents.
 
@@ -663,6 +664,7 @@ scripts send) the core knows where prompts, commands and their output are:
 
 - Prompt rows carry an `OverlayKind::PromptMark { success }` overlay (`None` while the
   command runs, then whether it exited 0). `scroll_to_prompt:-1/1` jump between prompts.
+  The marks and the jumps use only the prompts of the active screen (normal or alternate).
 - `Event::Semantic(mark)` passes every mark on.
 - `Event::CommandFinished { exit_code, duration, command_line }` follows `D`: `duration`
   runs from `C`, `command_line` is the text between the end of the prompt (`B`) and the

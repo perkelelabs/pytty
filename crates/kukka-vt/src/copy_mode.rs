@@ -491,10 +491,8 @@ impl Vt {
     /// The row of the `count`th prompt above (`older`) or below `row`.
     fn prompt_from(&self, row: u64, older: bool, count: u32) -> Option<u64> {
         let mut rows: Vec<u64> = self
-            .marks
-            .iter()
-            .filter_map(|mark| mark.at.point(PointSpace::Screen).ok().flatten())
-            .map(|point| u64::from(point.y))
+            .active_screen_marks()
+            .map(|(row, _)| u64::from(row))
             .collect();
         rows.sort_unstable();
         rows.dedup();
