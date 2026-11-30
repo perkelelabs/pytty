@@ -1320,11 +1320,11 @@ last field of `KukkaConfigOption`) names what it counts.
 
 ### Triggers and link rules as entries
 
-A settings window lists and edits `[[triggers]]` and `[[links.rules]]` as entries, with one
-code path for both lists (`config/entries.rs`). An `EntryKind` (`Trigger`, `LinkRule`)
-describes the list; an entry is `EntryValues = Vec<Option<String>>`, one text value for each
-field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend builds its form
-from the fields and needs no code for each kind.
+A settings window lists and edits `[[triggers]]`, `[[links.rules]]` and `[[links.open]]` as
+entries, with one code path for all lists (`config/entries.rs`). An `EntryKind` (`Trigger`,
+`LinkRule`, `LinkOpen`) describes the list; an entry is `EntryValues = Vec<Option<String>>`, one
+text value for each field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend
+builds its form from the fields and needs no code for each kind.
 
 ```rust
 kind.title() / description() / add_label() / noun() / empty_text()   // the texts of the list
@@ -1341,26 +1341,34 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
 
 - `EntryFieldKind` says what the user edits: `Text`, `Regex` (check it while typing with
   `check_regex`), `Color` (`#rrggbb` or a name), `Choice` (one of `choices`; `default` applies
-  when the value is `None`, so a form that has the default selected passes `None`), `Bool`,
-  `Profile` (a profile name or `None` for all). `only_when: Some((field, values))` says that
-  a field matters only while another field has one of the values (the colour of a trigger
-  only for `highlight`): the form hides it, and the core ignores its value when it is hidden.
+  when the value is `None`, so a form that has the default selected passes `None`, and
+  `config.entries` gives `None` for it), `Bool`, `Profile` (a profile name or `None` for all),
+  `Program` (a command that starts a program: see `kukka_core::link_programs` under
+  [Links](#links-and-semantic-history)). `only_when: Some((field, values))` says that a field
+  matters only while another field has one of the values (the colour of a trigger only for
+  `highlight`): the form hides it, and the core ignores its value when it is hidden.
 - The `text` of a trigger is shown and taken with backslash escapes: the form shows a line
   break as `\n`, a carriage return as `\r`, a tab as `\t` and a backslash as `\\`, and the
   core turns them back before it writes (`hunter2\n` becomes `text = "hunter2\n"`), so a
   basic user can type a Return. Another backslash stays as typed. The help of the field says so.
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
-  `url` and `action` (select, url, email, file).
+  `url` and `action` (select, url, email, file); the rules of Open Links
+  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
+  (program, window, tab, editor, file_manager, system) and `program`, which shows only for
+  `open` program, window and tab. No settings window shows `LinkOpen` yet. `LinkKind::from_value`
+  turns the value of `kind` (`None`: the default `web`) into the kind for `link_programs`.
 - `check_entry` is what the config would say about the entry, with the profiles of the
   config: a regex that is empty or does not compile, a colour that is no colour, `send_text`
   without `text`, `set_user_var` without `var`, a profile that does not exist, a link rule
-  with `url` and `action`. The edits refuse an entry with a problem: `ConfigError::Invalid`
-  with the key `triggers.<index>.<field>` (`links.rules.<index>.<field>`); nothing is written.
+  with `url` and `action`, a rule of Open Links with a bad pattern, without its program, or with
+  a command, a placeholder or an `open` that does not fit. The edits refuse an entry with a
+  problem: `ConfigError::Invalid` with the key `triggers.<index>.<field>`
+  (`links.rules.<index>.<field>`, `links.open.<index>.<field>`); nothing is written.
 - An `index` is the place in `config.entries(kind)`. The items that kukka skips (ADR 0004)
   are not in that list and stay in the file as written; the writer finds the right item of the
   file. The order of the file is the order of the list: triggers all run in that order, and
-  the first link rule that matches wins.
+  the first link rule and the first rule of Open Links that matches wins.
 - The writes are `ConfigFile::add_entry`, `set_entry`, `delete_entry` and `move_entry`, which
   the workspace methods call and then apply the config (`ConfigReloaded`), like
   `set_profile_rules`. They keep the comments of the file: a changed field keeps the comment
@@ -1370,9 +1378,9 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
 The C ABI gives the same to Swift (`crates/kukka-ffi/src/entries.rs`; `kind` is
-`KUKKA_ENTRY_TRIGGER` or `KUKKA_ENTRY_LINK_RULE`; an entry is an array of `count` strings
-with NULL for a value that is not set): `kukka_entry_text(kind, which)` (0 title, 1
-description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
+`KUKKA_ENTRY_TRIGGER`, `KUKKA_ENTRY_LINK_RULE` or `KUKKA_ENTRY_LINK_OPEN`; an entry is an array
+of `count` strings with NULL for a value that is not set): `kukka_entry_text(kind, which)`
+(0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
 `KukkaEntryField` for each field), `kukka_app_entries` (a `KukkaEntry` for each entry: the
 values, the title and subtitle, and its first problem or NULL), `kukka_app_entry_summary`
 (title and subtitle of a draft), `kukka_app_check_entry` (calls back for each problem of a
@@ -1388,9 +1396,9 @@ skipped and the rest of the file applies (ADR 0004, `config/check.rs`): an unkno
 section, a value of the wrong type, a number outside the range of its option, a value that
 the kind of its option does not take (`PercentOrCount`). The skipped option has its default
 (a field of a profile: the general setting), also when the previous file had a good value
-for it. An item of `[[triggers]]`, `[[links.rules]]` or `profiles.<name>.when` with a fault is
-skipped as a whole. `config.load_problems()` lists the skipped entries in file order, with
-messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
+for it. An item of `[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or
+`profiles.<name>.when` with a fault is skipped as a whole. `config.load_problems()` lists the
+skipped entries in file order, with messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
 ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
 to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
 value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
@@ -1571,6 +1579,35 @@ gives the reason why a `links.editor` value cannot run: a quote that is not clos
 program that is missing or cannot run. `editor_for_program(platform, path)` turns a program
 that the user chose into the command of the known editor of that name (or of that macOS app
 bundle), and `program_command(path)` quotes any other program.
+
+`[[links.open]]` selects what opens a link (`config/link_open.rs`, ADR 0020, the rules and
+patterns are in [config.md](config.md#linksopen-the-program-that-opens-a-link)).
+`config.open_with(&item)` gives the answer for one link:
+
+```rust
+OpenItem::Address(uri)                                       // each URI; only http and https have rules
+OpenItem::File { path, line, column, directory }             // `path` is absolute
+
+OpenWith::System                                             // the default application of the system
+OpenWith::FileManager                                        // show the folder, or the file in its folder
+OpenWith::Command { argv, place: OpenPlace::{Detached, Window, Tab} }
+```
+
+The first rule that matches wins, else the default of the kind: the file manager for a folder,
+`links.editor` (in a tab with `links.editor_in_terminal`) for a file that is no image, else the
+system. `argv` is for the program, not for a shell. The rules compile once for each config. A rule
+with a problem is not used, and the problem is one of `config.diagnostics`. The
+`Handler` of an OSC 8 hyperlink (`links.handlers`) comes before `open_with`. No frontend calls
+`open_with` yet: they use `editor_command` as above.
+
+`kukka_core::link_programs` is for the `Program` field of a rule. `known_programs(platform, kind)`
+is the table of known programs for a `LinkKind` (browsers, image viewers, programs of the terminal
+for files). `programs_to_find`, `installed_programs(platform, kind, state)` and
+`program_for_path(platform, kind, path)` are as for editors and give a
+`ProgramChoice { name, command, place }`: `command` is the `program` of the rule and
+`choice.open()` its `open` (`window` for a program of the terminal). `chosen_command(platform,
+path)` is the command for a chosen program that is not known (`open -a` for a macOS app), and
+`editors::check_command` checks that the program of a command exists.
 
 ### Sections
 

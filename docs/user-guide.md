@@ -324,6 +324,43 @@ path with spaces gets quotes. A command whose program kukka cannot find or run i
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
+Rules in the config file select the program that opens a link. The first rule that matches a
+link wins, so move a rule up to put it before another. kukka reads and checks these rules, but
+the apps do not use them yet:
+
+```toml
+# Some web pages in another browser. The other pages open in the browser of the system.
+[[links.open]]
+name = "Rust"
+kind = "web"
+pattern = "https://github.com/rust-lang/*"
+open = "program"
+program = "microsoft-edge {url}"
+
+# Images in an image viewer.
+[[links.open]]
+name = "Images"
+kind = "image"
+open = "program"
+program = "eog {path}"
+
+# Markdown files in Glow, in a new kukka window that closes when Glow ends.
+[[links.open]]
+name = "Markdown"
+kind = "file"
+pattern = "*.md"
+open = "window"
+program = "glow -p {path}"
+```
+
+`kind` is `web`, `folder`, `image`, `file_line` (a path with a line, such as `main.rs:12`) or
+`file` (all other files). `open` is `program`, `window` or `tab` (the program in a new kukka
+window or tab), `editor`, `file_manager` or `system`. A link without a rule opens as the default
+of its kind: a web address in the browser of the system, a folder in the file manager, an image
+in its default application, and another file in the editor, or in its default application
+when no editor is set. The patterns and placeholders are in
+[config.md](config.md#linksopen-the-program-that-opens-a-link).
+
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
 Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a
 regular expression and the address to open, where `$0` is the match), on macOS in Settings >
