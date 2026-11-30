@@ -1703,13 +1703,7 @@ impl Settings {
             return;
         };
         let new = settings_model::entry_value(&kind.fields()[at], &value);
-        let shown = |values: &EntryValues| -> Vec<bool> {
-            kind.fields()
-                .iter()
-                .map(|f| settings_model::is_shown(kind, f, values))
-                .collect()
-        };
-        let layout_changed = {
+        {
             let mut current = self.entry.borrow_mut();
             let Some((_, values)) = current.as_mut() else {
                 return;
@@ -1717,16 +1711,11 @@ impl Settings {
             if values[at] == new {
                 return;
             }
-            let before = shown(values);
             values[at] = new;
             settings_model::hide_unused(kind, values);
-            before != shown(values)
-        };
+        }
         self.entry_touched.set(true);
         self.save_entry(kind);
-        if layout_changed {
-            self.post_rebuild();
-        }
     }
 
     /// Writes the entry that the form shows when it has no problem; else shows the problem.
@@ -1735,17 +1724,54 @@ impl Settings {
         else {
             return;
         };
-        self.show_entry_problems(&values);
-        let Some(index) = index else { return };
-        if !app.ws().config().check_entry(kind, &values).is_empty() {
-            return;
+        let complete = app.ws().config().check_entry(kind, &values).is_empty();
+        let result = index
+            .filter(|_| complete)
+            .map(|index| app.ws().set_entry(kind, index, &values));
+        // Before the reload: it finds the entries in the rows, and does not build them again.
+        if !self.update_entry_rows(kind) {
+            self.post_rebuild();
         }
-        let result = app.ws().set_entry(kind, index, &values);
+        self.show_entry_problems(&values);
         match result {
-            Ok(()) => self.set_status("", false),
-            Err(err) => self.set_status(&err.to_string(), true),
+            Some(Ok(())) => self.set_status("", false),
+            Some(Err(err)) => self.set_status(&err.to_string(), true),
+            None => return,
         }
         app.pump();
+    }
+
+    /// Gives the rows the values of the form; their controls stay, and with them the focus.
+    /// False when the page needs other rows.
+    fn update_entry_rows(&self, kind: EntryKind) -> bool {
+        let options = self.entry_rows(kind);
+        {
+            let mut rows = self.rows.borrow_mut();
+            if !rows
+                .iter()
+                .map(|row| &row.option.key)
+                .eq(options.iter().map(|option| &option.key))
+            {
+                return false;
+            }
+            for (row, option) in rows.iter_mut().zip(options) {
+                if option.key == settings_model::ENTRY_SELECT {
+                    row.schemes = self.shown_profiles.borrow().clone();
+                }
+                row.option = option;
+            }
+        }
+        for row in self.rows.borrow().iter() {
+            if row.option.key == settings_model::ENTRY_SELECT {
+                // SAFETY: our own combo.
+                unsafe { SendMessageW(row.control, CB_RESETCONTENT, None, None) };
+                for name in &row.schemes {
+                    add_combo_item(row.control, name);
+                }
+                set_control_value(row);
+            }
+        }
+        true
     }
 
     /// A text field of the entry changes: show the problems of the form with the text.
