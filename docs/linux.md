@@ -45,9 +45,11 @@ config; GTK mirrors it:
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
 | `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
-| `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
+| `src/ui/entry_editor.rs` | The Triggers, Link Rules and Open Links pages: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
-| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
+| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: System Default, the installed editors, a checked custom command |
+| `src/ui/program_field.rs` | The Program field of a rule of Open Links: the installed programs for its kind of link, a program from the file chooser, a checked custom command |
+| `src/ui/program_chooser.rs` | The rows that the two share: the list, the command, the file chooser and the check of a command |
 | `src/ui/file_manager.rs` | Shows a folder, or a file in its folder, with the D-Bus service `org.freedesktop.FileManager1` |
 | `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
@@ -204,7 +206,7 @@ page scrolls to its header, so its items can be below the visible part.
   `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
   row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
   hotkey"), `TextList` to a list editor, `Environment` to an environment editor and
-  `Profile` to a profile picker (see below); a table has the Triggers or Link Rules editor and the colour
+  `Profile` to a profile picker (see below); a table has the Triggers, Link Rules or Open Links editor and the colour
   lists have no row (colours come from schemes). Every edit is `ws.set_config(key,
   value)`: validated, written with the user's comments kept, applied at once
   (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
@@ -255,25 +257,42 @@ page scrolls to its header, so its items can be below the visible part.
   (rules without a field are left out). A pattern that the core refuses shows on its row
   in the error style. Search finds the page, "New Profile" and the field titles
   ("Profiles › Appearance"); the search result shows the Profiles page.
-- **Triggers and Link Rules pages** (`entry_editor.rs`). `EntryEditor` serves both lists
-  of tables, because the core describes the fields (`EntryKind::fields`, see
+- **Triggers, Link Rules and Open Links pages** (`entry_editor.rs`). `EntryEditor` serves the
+  lists of tables, because the core describes the fields (`EntryKind::fields`, see
   [core-api.md](core-api.md#triggers-and-link-rules-as-entries)). The Triggers page is
-  after Profiles in the sidebar; Link Rules is the page after it (the
-  `links.rules` option of the schema has no row on Other). The page
+  after Profiles in the sidebar; Link Rules and Open Links are the pages after it (the
+  `links.rules` and `links.open` options of the schema have no row on Other, and a problem about
+  them leads to their page). The page
   shows the description of the list and an `AdwExpanderRow` per entry, titled with the
   summary of its values (`Config::entry_summary`: the regular expression, "Highlight"),
   with up, down and remove buttons as suffixes and a row per field: an `AdwEntryRow` for
   text, a regular expression and a colour, an `AdwComboRow` for a choice and for the
-  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A field that
+  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A help text of more than 100
+  characters is behind an info button (a popover); a choice then shows its selection as the
+  subtitle, because beside a long text the selection was cut to "...". A field that
   `only_when` hides is not shown (the colours of a trigger only for Highlight). "Add
-  Trigger" and "Add Link Rule" open an empty entry (a draft) that is written when saved.
-  Each change asks the core (`Config::check_entry`): a field with a problem has the
-  error style, the problem shows in a row with the message (after the first change of
-  the entry), and "Save" is off while there is a problem or nothing changed. Save writes
+  Trigger", "Add Link Rule" and "Add Rule" open an empty entry (a draft) that is written when
+  saved. Each change asks the core (`Config::check_entry`): a field with a problem has the
+  error style, the problem shows in a row with the message (for a draft after its first
+  change), and "Save" is off while there is a problem or nothing changed. Save writes
   `ws.set_entry` or, for a draft, `ws.add_entry`; the refresh builds the rows again when
   the list of the config changed (the expanded entry stays open), and a draft stays.
   Remove asks first (`AdwAlertDialog`; a draft goes at once), then `ws.delete_entry`;
-  up and down call `ws.move_entry`. Search finds "Triggers" and "Link Rules".
+  up and down call `ws.move_entry`. Search finds "Triggers", "Link Rules" and "Open Links".
+- **Program field** (`program_field.rs`, the program of a rule of Open Links). The value is a
+  command. The list has "Select a Program" (no command), the known programs that are installed
+  for the kind of link of the rule (`kukka_core::link_programs`), "Choose Program…" and Custom
+  Command. The Command row shows only for Custom Command, which starts with the command
+  that was selected. One host command finds the known programs of all kinds when the window
+  opens. A known program also sets "Open with" (`ProgramChoice::open`): a program of
+  the terminal needs a window, and it stays in a tab when the user selected a tab. "Choose
+  Program…" opens the file chooser; a known program (`link_programs::program_for_path`) gets
+  its arguments. When the kind changes, the list changes and the command stays: the core
+  says when its placeholder does not fit. The core does not look for the program, so the
+  field does: 150 ms after an edit and when the entry is opened, it asks the host
+  (`editors::check_command`). Only the result for the command that the form shows counts. Save
+  is off until that result is there and good; else the problem row of the form has the
+  reason. A rule of the file whose program is missing shows it when it is opened.
 - **Environment editor** (`env_editor.rs`): an `Environment` option is an
   `AdwExpanderRow` with a row "NAME=value" per variable, a Remove button and "Add
   Variable". A row is written when it is applied (all variables as one table) and when it
@@ -319,7 +338,8 @@ page scrolls to its header, so its items can be below the visible part.
   `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
   the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
   it, the "Command" entry row shows the command of the selection (hidden for System
-  Default) and has a "Choose Program" button (`GtkFileDialog`). The chooser also owns the
+  Default) and has a "Choose Program" button (`GtkFileDialog`). These two rows and the check
+  are `program_chooser.rs`, which the Program field of Open Links uses too. The chooser also owns the
   "Editor runs in a tab" switch: a known editor writes `links.editor_in_terminal` (on for
   a terminal editor, removed for the others), System Default removes both keys, and the
   switch is dimmed while no editor is set. A custom command (applied in the entry, or a
@@ -1329,7 +1349,7 @@ preset `links-flatpak` runs the native app with a fake `flatpak-spawn`. Not test
 complete app in a real Flatpak (`docker/flatpak-test.sh` has a check for it).
 
 A program from the file chooser portal comes as a path in the document portal
-(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the editor chooser asks the portal for its host path
+(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the program chooser asks the portal for its host path
 (`org.freedesktop.portal.Documents.GetHostPaths`, xdg-desktop-portal 1.17 and later). Not
 verified in a real Flatpak (the screenshot presets run the native binary).
 
@@ -1723,6 +1743,14 @@ COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Lin
                                              # at a line, custom commands that are refused,
                                              # the file chooser (xclip and xdotool), Open in
                                              # Text Editor; prints "editor-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot open-links  # the Open Links page with fake programs:
+                                             # two rules made in the window, clicks on links
+                                             # that use them, order, remove, search, a narrow
+                                             # window; "open-links-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot open-links-program  # its Program field: the list of
+                                             # each kind of link, commands that are refused,
+                                             # the file chooser, a check that ends late;
+                                             # "open-links-program-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
                                              # result scrolls the row into view (a new window,
                                              # a shown page, Keyboard Shortcuts, a list option,

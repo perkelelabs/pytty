@@ -147,11 +147,6 @@ impl ProgramChooser {
             .map_or(Selected::Custom, Selected::Known)
     }
 
-    /// The command of the known program `index`.
-    pub fn known_command(&self, index: usize) -> Option<String> {
-        Some(self.known.borrow().get(index)?.command.clone())
-    }
-
     /// Replaces the known programs of the list. The caller selects an item after that.
     pub fn set_known(&self, known: Vec<Known>) {
         let labels: Vec<&str> = std::iter::once(self.nothing)

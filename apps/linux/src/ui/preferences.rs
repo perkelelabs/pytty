@@ -24,7 +24,7 @@ use kukka_core::{Appearance, Config, ConfigError, Theme, Workspace};
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
-use super::entry_editor::{EntryEditor, LINK_RULES_PAGE, TRIGGERS_PAGE};
+use super::entry_editor::{EntryEditor, LINK_RULES_PAGE, OPEN_LINKS_PAGE, TRIGGERS_PAGE};
 use super::env_editor::EnvEditor;
 use super::extent_row::ExtentRow;
 use super::list_editor::ListEditor;
@@ -252,6 +252,7 @@ pub struct Prefs {
     editor: Option<Rc<EditorChooser>>,
     triggers: Rc<EntryEditor>,
     link_rules: Rc<EntryEditor>,
+    open_links: Rc<EntryEditor>,
     schemes_page: SchemesPage,
     profiles_page: ProfilesPage,
     shortcuts: Rc<ShortcutsPage>,
@@ -283,6 +284,7 @@ impl Prefs {
             problems.attach(&stack);
             let triggers = EntryEditor::new(EntryKind::Trigger, weak.clone());
             let link_rules = EntryEditor::new(EntryKind::LinkRule, weak.clone());
+            let open_links = EntryEditor::new(EntryKind::LinkOpen, weak.clone());
             let (preview, pickers, lists, envs, profile_pickers, extents, editor, search) =
                 add_pages(
                     app,
@@ -291,7 +293,7 @@ impl Prefs {
                     (&schemes_page, &profiles_page),
                     &shortcuts,
                     &overrides,
-                    [&triggers, &link_rules],
+                    [&triggers, &link_rules, &open_links],
                 );
             // Also while the Problems page, first in the sidebar, shows.
             stack.set_visible_child_name("appearance");
@@ -509,6 +511,7 @@ impl Prefs {
                 editor,
                 triggers,
                 link_rules,
+                open_links,
                 schemes_page,
                 profiles_page,
                 shortcuts,
@@ -631,6 +634,7 @@ impl Prefs {
         self.shortcuts.update();
         self.triggers.update();
         self.link_rules.update();
+        self.open_links.update();
         self.profiles_page.update(&list, rebuild);
         self.update_problems();
     }
@@ -754,7 +758,7 @@ fn add_pages(
     (schemes_page, profiles_page): (&SchemesPage, &ProfilesPage),
     shortcuts: &Rc<ShortcutsPage>,
     overrides: &ColorOverrides,
-    [triggers, link_rules]: [&Rc<EntryEditor>; 2],
+    [triggers, link_rules, open_links]: [&Rc<EntryEditor>; 3],
 ) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
@@ -821,7 +825,7 @@ fn add_pages(
                     group
                 }
             };
-            // The link rules have their own editor, below the groups of the page.
+            // The link rules and the rules of Open Links have pages of their own.
             if option.kind == OptionKind::Table {
                 continue;
             }
@@ -948,6 +952,19 @@ fn add_pages(
                 page: LINK_RULES_PAGE,
                 row: link_rules.add.clone().upcast(),
                 key: Some("links.rules".to_owned()),
+            });
+            stack.add_titled_with_icon(
+                &open_links.page(),
+                Some(OPEN_LINKS_PAGE),
+                "Open Links",
+                "adw-external-link-symbolic",
+            );
+            search.push(SearchItem {
+                title: "Open Links".to_owned(),
+                subtitle: "Open Links".to_owned(),
+                page: OPEN_LINKS_PAGE,
+                row: open_links.add.clone().upcast(),
+                key: Some("links.open".to_owned()),
             });
         }
         if name == "hotkey" {
