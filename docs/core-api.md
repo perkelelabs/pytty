@@ -1735,7 +1735,11 @@ the process group) can never signal a recycled pid. Windows: ConPTY from a sidel
 `conpty.dll` (with `OpenConsole.exe`) next to the executable when present, which also gets
 `PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES` (0x08, current value from microsoft/terminal
 `conpty-static.h`); otherwise kernel32's pseudo console with no flags. Default shell:
-`pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`.
+`pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`. The program is found before the
+spawn, in the directories where `CreateProcessW` looks, and `CreateProcessW` gets its full
+path. The arguments of a `.cmd` or `.bat` file, which cmd.exe runs, are quoted for cmd.exe, so
+text in them (`&`, `|`, `%VAR%`, `"`) cannot run a command (see
+[windows.md](windows.md#conpty)).
 
 Terminals can also live in another process (Unix): `Daemon::connect(dir, program)` reaches
 the persistent daemon `kukka-ptyd` for a private state directory (starting it when none

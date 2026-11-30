@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{HANDLE, HMODULE, WAIT_FAILED};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, HMODULE, WAIT_FAILED};
 use windows::Win32::System::Console::{COORD, HPCON};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -232,7 +232,7 @@ fn start_process(command: &Command, hpcon: HPCON) -> io::Result<(OwnedHandle, u3
         Some(program) => (program.to_owned(), command.args.clone()),
         None => (default_shell(), Vec::new()),
     };
-    let mut command_line = command_line(&program, &args);
+    let (application, mut command_line) = start_line(&program, &args)?;
     let environment = environment_block(command);
     let cwd = command.working_dir().map(|dir| wide(dir.as_os_str()));
 
@@ -265,7 +265,7 @@ fn start_process(command: &Command, hpcon: HPCON) -> io::Result<(OwnedHandle, u3
         // SAFETY: all buffers are NUL-terminated and alive for the call.
         unsafe {
             CreateProcessW(
-                None,
+                PCWSTR(application.as_ptr()),
                 Some(PWSTR(command_line.as_mut_ptr())),
                 None,
                 None,
@@ -319,32 +319,51 @@ pub(crate) fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
         return Err(ProgramError::Empty);
     }
     let program = Path::new(program);
-    // A name without an extension gets `.exe`, also with a directory part.
-    let name = match program.extension() {
-        Some(_) => program.to_owned(),
-        None => program.with_extension("exe"),
-    };
-    if program
-        .parent()
-        .is_some_and(|dir| !dir.as_os_str().is_empty())
-    {
+    let name = with_exe(program);
+    if has_directory(program) {
         return runnable(&name).map(|()| name);
     }
+    search_directories()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| runnable(candidate).is_ok())
+        .ok_or_else(|| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            ProgramError::NotInPath(path.to_string_lossy().into_owned())
+        })
+}
+
+/// A name without an extension gets `.exe`, also with a directory part.
+fn with_exe(program: &Path) -> PathBuf {
+    match program.extension() {
+        Some(_) => program.to_owned(),
+        None => program.with_extension("exe"),
+    }
+}
+
+fn has_directory(program: &Path) -> bool {
+    program
+        .parent()
+        .is_some_and(|dir| !dir.as_os_str().is_empty())
+}
+
+/// The directories where `CreateProcessW` (without an application name) looks for a bare name.
+fn search_directories() -> impl Iterator<Item = PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let current_dir = std::env::current_dir()
+        .ok()
+        .filter(|_| std::env::var_os("NoDefaultCurrentDirectoryInExePath").is_none());
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
-        .map(|root| [root.join("System32"), root]);
+        .map(|root| [root.join("System32"), root.join("System"), root]);
+    let path: Vec<PathBuf> = std::env::split_paths(&path).collect();
     exe_dir
         .into_iter()
-        .chain(std::env::current_dir().ok())
+        .chain(current_dir)
         .chain(system.into_iter().flatten())
-        .chain(std::env::split_paths(&path))
-        .map(|dir| dir.join(&name))
-        .find(|candidate| runnable(candidate).is_ok())
-        .ok_or_else(|| ProgramError::NotInPath(path.to_string_lossy().into_owned()))
+        .chain(path)
 }
 
 /// Whether `path` is a file with an extension of `PATHEXT` (the types Windows runs).
@@ -366,6 +385,122 @@ fn runnable(path: &Path) -> Result<(), ProgramError> {
         Ok(())
     } else {
         Err(ProgramError::NotExecutable)
+    }
+}
+
+/// The application and the command line (NUL-terminated) that start `program` with `args`.
+/// `CreateProcessW` gets the application, because it would otherwise look for the program
+/// itself: the quotes are right only for the file that they were made for.
+fn start_line(program: &OsStr, args: &[OsString]) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    if args.iter().any(|arg| has_byte(arg, b"\0")) {
+        return Err(invalid_argument("an argument has a NUL character"));
+    }
+    let file = program_file(Path::new(program))?;
+    if is_batch_file(&file) {
+        let line = batch_command_line(&file, args)?;
+        Ok((wide(cmd_exe()?.as_os_str()), line))
+    } else {
+        Ok((wide(file.as_os_str()), command_line(program, args)))
+    }
+}
+
+/// The full path of the file that `CreateProcessW` starts for `program`, as Windows reads it:
+/// without `..`, and without dots and spaces at the end.
+fn program_file(program: &Path) -> io::Result<PathBuf> {
+    let name = with_exe(program);
+    let mut candidates: Box<dyn Iterator<Item = PathBuf>> = if has_directory(program) {
+        Box::new([name, program.to_owned()].into_iter())
+    } else {
+        Box::new(search_directories().map(move |dir| dir.join(&name)))
+    };
+    candidates
+        .find_map(|path| std::path::absolute(path).ok().filter(|path| path.is_file()))
+        .ok_or_else(file_not_found)
+}
+
+/// Never looked for in the directories of a search: a batch file must not run another cmd.exe.
+fn cmd_exe() -> io::Result<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .map(|root| Path::new(&root).join(r"System32\cmd.exe"))
+        .ok_or_else(file_not_found)
+}
+
+fn file_not_found() -> io::Error {
+    io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND.0.cast_signed())
+}
+
+/// Whether `CreateProcessW` runs `file`, a full path, in cmd.exe: the end of the text decides
+/// (also for a file with the name `.cmd`, which has no extension).
+fn is_batch_file(file: &Path) -> bool {
+    let text = file.as_os_str().as_encoded_bytes();
+    let end = &text[text.len().saturating_sub(4)..];
+    end.eq_ignore_ascii_case(b".cmd") || end.eq_ignore_ascii_case(b".bat")
+}
+
+fn has_byte(text: &OsStr, bytes: &[u8]) -> bool {
+    text.as_encoded_bytes()
+        .iter()
+        .any(|byte| bytes.contains(byte))
+}
+
+fn invalid_argument(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+/// The command line that runs the batch file `script` in cmd.exe, which reads it as a command
+/// before the program in the script sees it: the quotes of [`command_line`] let `&calc` in an
+/// argument run (CVE-2024-24576). The rules are those of `std::process::Command`.
+fn batch_command_line(script: &Path, args: &[OsString]) -> io::Result<Vec<u16>> {
+    // `/v:OFF`: `!` is text. `/e:ON`: for `%` in `append_for_cmd`. `/d`: no AutoRun commands.
+    let mut line: Vec<u16> = "cmd.exe /e:ON /v:OFF /d /c \"".encode_utf16().collect();
+    append_for_cmd(&mut line, script.as_os_str(), true);
+    for arg in args {
+        if has_byte(arg, b"\r\n") {
+            return Err(invalid_argument(
+                "a batch file cannot get an argument with a line break",
+            ));
+        }
+        line.push(u16::from(b' '));
+        append_for_cmd(&mut line, arg, needs_quotes_for_cmd(arg));
+    }
+    line.extend([u16::from(b'"'), 0]);
+    Ok(line)
+}
+
+/// All text but what is known to be safe. A `\` at the end too: a script can put the argument
+/// in quotes of its own.
+fn needs_quotes_for_cmd(arg: &OsStr) -> bool {
+    let safe = |c: char| c.is_alphanumeric() || r"#$*+-./:?@\_".contains(c);
+    arg.is_empty()
+        || arg.as_encoded_bytes().ends_with(br"\")
+        || char::decode_utf16(arg.encode_wide()).any(|c| !c.is_ok_and(safe))
+}
+
+fn append_for_cmd(line: &mut Vec<u16>, text: &OsStr, quoted: bool) {
+    let (quote, backslash, percent) = (u16::from(b'"'), u16::from(b'\\'), u16::from(b'%'));
+    if quoted {
+        line.push(quote);
+    }
+    let mut backslashes = 0;
+    for c in text.encode_wide() {
+        if c == backslash {
+            backslashes += 1;
+        } else {
+            if c == quote {
+                // `""` is a quote for the program, and stays in the quotes for cmd.exe.
+                line.extend(std::iter::repeat_n(backslash, backslashes));
+                line.push(quote);
+            } else if c == percent {
+                // `%cd:~,%` is always empty: it takes the `%` that would start a variable.
+                line.extend("%%cd:~,".encode_utf16());
+            }
+            backslashes = 0;
+        }
+        line.push(c);
+    }
+    if quoted {
+        line.extend(std::iter::repeat_n(backslash, backslashes));
+        line.push(quote);
     }
 }
 
@@ -645,5 +780,255 @@ mod tests {
         }
         assert_eq!(split[0], program);
         assert_eq!(&split[1..], &args[..]);
+    }
+
+    /// Text that cmd.exe reads as more than text when it is not quoted for it.
+    const HOSTILE: &[&str] = &[
+        "https://example.com/?a=1&b=2",
+        "https://example.com/&echo.>pwned",
+        r#"https://example.com/"&echo.>pwned&""#,
+        r#"https://example.com/\"&echo.>pwned&rem "#,
+        "https://example.com/^&echo.>pwned",
+        "https://example.com/|echo.>pwned",
+        "https://example.com/100%OS%25?x=%PATH%",
+        "https://example.com/%CMDCMDLINE:~-1%&echo.>pwned",
+        "https://example.com/!OS!",
+        "https://example.com/<a>(b)",
+        "a,b;c=d",
+        r"C:\dir with space\a & b, c.txt",
+        r"C:\dir with space\",
+        r"C:\dir\",
+        "tab\there",
+        "'single' `back`",
+        "a\u{a0}b\u{3000}c",
+        "J\u{f6}rg",
+        "",
+    ];
+
+    /// An empty directory whose name has `name`.
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kukka {name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const OUTPUT: &str = "KUKKA_TEST_ARGUMENTS";
+
+    /// The arguments of `--exact` that run only [`writes_its_arguments`].
+    fn writer() -> [String; 2] {
+        let module = module_path!().split_once("::").unwrap().1;
+        ["--exact".into(), format!("{module}::writes_its_arguments")]
+    }
+
+    /// The program of the test below (this test binary): it writes the arguments that it got
+    /// after those of [`writer`]. Without that test it does nothing.
+    #[test]
+    fn writes_its_arguments() {
+        if let Some(output) = std::env::var_os(OUTPUT) {
+            let args: Vec<String> = std::env::args().skip(3).collect();
+            std::fs::write(output, args.join("\n")).unwrap();
+        }
+    }
+
+    /// Runs `program` in a terminal with `args`; what [`writes_its_arguments`] got.
+    fn arguments_in_a_pane(program: &Path, args: &[&str], cwd: &Path) -> Option<String> {
+        use std::io::Read;
+
+        let output = cwd.join("output");
+        let command = Command::new(program)
+            .args(args)
+            .env(OUTPUT, &output)
+            .cwd(cwd);
+        let mut pty = crate::spawn(&command, PtySize::new(80, 24)).unwrap();
+        let reader = std::thread::spawn(move || {
+            let _ = pty.reader.read_to_end(&mut Vec::new());
+        });
+        pty.child.wait().unwrap();
+        reader.join().unwrap();
+        drop((pty.writer, pty.master));
+        let text = std::fs::read_to_string(&output).ok();
+        let _ = std::fs::remove_file(output);
+        text
+    }
+
+    /// Each text of `texts` that does not come unchanged as the last argument of a pane, or
+    /// that ran a command. The programs: this test binary, and batch files that give it their
+    /// arguments, as `code.cmd` does. `name` is in the directory of the batch files.
+    fn not_text(name: &str, texts: &[&str]) -> Vec<String> {
+        let dir = temp_dir(name);
+        let exe = std::env::current_exe().unwrap();
+        let [exact, test] = writer();
+        let script = format!("@echo off\r\n\"{}\" {exact} {test} %*\r\n", exe.display());
+        for name in ["tool.cmd", "tool.BAT"] {
+            std::fs::write(dir.join(name), &script).unwrap();
+        }
+        let mut wrong = Vec::new();
+        for text in texts {
+            for (program, args) in [
+                (exe.clone(), vec![exact.as_str(), &test, text]),
+                (dir.join("tool.cmd"), vec![text]),
+                // Windows reads it as `tool.BAT`.
+                (dir.join("tool.BAT. ."), vec![text]),
+            ] {
+                let got = arguments_in_a_pane(&program, &args, &dir);
+                let files = std::fs::read_dir(&dir).unwrap().count();
+                if got.as_deref() != Some(text) || files != 2 {
+                    let program = program.file_name().unwrap().display();
+                    wrong.push(format!(
+                        "{program}: {text:?} came as {got:?}, {files} files"
+                    ));
+                }
+                let _ = std::fs::remove_file(dir.join("pwned"));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        wrong
+    }
+
+    fn text(wide: &[u16]) -> String {
+        let (end, text) = wide.split_last().unwrap();
+        assert_eq!(*end, 0, "NUL-terminated");
+        String::from_utf16(text).unwrap()
+    }
+
+    /// The application and the command line for `program`.
+    fn start(program: &Path, args: &[&str]) -> io::Result<(String, String)> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (application, line) = start_line(program.as_os_str(), &args)?;
+        Ok((text(&application), text(&line)))
+    }
+
+    #[test]
+    fn the_file_that_starts_decides_how_arguments_are_quoted() {
+        let dir = temp_dir("types");
+        let files = [
+            "tool.cmd",
+            "Other.BaT",
+            ".cmd",
+            "plain.exe",
+            "tool.cmd.exe",
+            "noext",
+        ];
+        for file in files {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let cmd = text(&wide(cmd_exe().unwrap().as_os_str()));
+        for (name, file) in [
+            ("tool.cmd", "tool.cmd"),
+            ("TOOL.CMD", "TOOL.CMD"),
+            ("tool.cmd.", "tool.cmd"),
+            ("tool.cmd ", "tool.cmd"),
+            ("tool.cmd. . ", "tool.cmd"),
+            ("other.bat", "other.bat"),
+            (".cmd", ".cmd"),
+            (r".\x\..\tool.cmd", "tool.cmd"),
+            ("x/../tool.cmd", "tool.cmd"),
+        ] {
+            let (application, line) = start(&dir.join(name), &["&calc"]).unwrap();
+            assert_eq!(application, cmd, "{name}");
+            let script = dir.join(file);
+            assert_eq!(
+                line,
+                format!(
+                    r#"cmd.exe /e:ON /v:OFF /d /c ""{}" "&calc"""#,
+                    script.display()
+                ),
+                "{name}"
+            );
+        }
+        for (name, file) in [
+            ("plain.exe", "plain.exe"),
+            ("plain", "plain.exe"),
+            ("plain.exe. ", "plain.exe"),
+            ("tool.cmd.exe", "tool.cmd.exe"),
+            ("noext", "noext"),
+        ] {
+            let program = dir.join(name);
+            let (application, line) = start(&program, &["&calc"]).unwrap();
+            assert_eq!(application, dir.join(file).to_str().unwrap(), "{name}");
+            assert_eq!(line, format!("\"{}\" &calc", program.display()), "{name}");
+        }
+        for name in ["missing.cmd", "tool", "", "tool.cmd\"", "tool.cmd\0"] {
+            let err = start(&dir.join(name), &["&calc"]).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::NotFound, "{name:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `cmd /c ...` as the command of a pane: the user writes for cmd.exe.
+    #[test]
+    fn cmd_itself_gets_its_arguments_as_they_are() {
+        let cmd = text(&wide(cmd_exe().unwrap().as_os_str()));
+        for program in ["cmd", "cmd.exe", "CMD.EXE"] {
+            let (application, line) =
+                start(Path::new(program), &["/d", "/c", "echo %OS% & echo 1>x"]).unwrap();
+            assert!(application.eq_ignore_ascii_case(&cmd), "{application}");
+            assert_eq!(line, format!("{program} /d /c \"echo %OS% & echo 1>x\""));
+        }
+    }
+
+    #[test]
+    fn arguments_that_cannot_be_text_are_an_error() {
+        let dir = temp_dir("errors");
+        let script = dir.join("tool.cmd");
+        std::fs::write(&script, "").unwrap();
+        let exe = std::env::current_exe().unwrap();
+        for (program, arg) in [
+            (&script, "a\nb"),
+            (&script, "a\r&calc"),
+            (&script, "a\0b"),
+            (&exe, "a\0b"),
+        ] {
+            let err = start(program, &[arg]).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{arg:?}");
+        }
+        let (_, line) = start(&exe, &["a\nb"]).unwrap();
+        assert!(line.ends_with("a\nb"), "a program can get a line break");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn arguments_of_a_batch_file_are_quoted_for_cmd() {
+        let line = |arg: &str| {
+            let line = batch_command_line(Path::new(r"C:\a b\t.cmd"), &[arg.into()]).unwrap();
+            let line = text(&line);
+            let start = r#"cmd.exe /e:ON /v:OFF /d /c ""C:\a b\t.cmd" "#;
+            let rest = line.strip_prefix(start).unwrap();
+            rest.strip_suffix('"').unwrap().to_owned()
+        };
+        for (arg, quoted) in [
+            // A script can compare it with `%1`.
+            ("build", "build"),
+            (r"C:\dir\a-b_1.txt", r"C:\dir\a-b_1.txt"),
+            ("", r#""""#),
+            ("a b", r#""a b""#),
+            ("a&b", r#""a&b""#),
+            (r"C:\dir\", r#""C:\dir\\""#),
+            (r#"a"b"#, r#""a""b""#),
+            (r#"a\"b"#, r#""a\\""b""#),
+            ("%OS%", r#""%%cd:~,%OS%%cd:~,%""#),
+            ("a\u{a0}b", "\"a\u{a0}b\""),
+            ("J\u{f6}rg", "J\u{f6}rg"),
+        ] {
+            assert_eq!(line(arg), quoted, "{arg:?}");
+        }
+    }
+
+    /// A link of the terminal is an argument of the program of a pane: it must never run a
+    /// command, also when the program is a batch file, which cmd.exe runs.
+    #[test]
+    fn arguments_reach_a_pane_as_text() {
+        let wrong = not_text("arguments", HOSTILE);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_batch_file_can_be_in_any_directory() {
+        let wrong = not_text(
+            "a & 100%OS% (b) ^c",
+            &["https://example.com/?a=1&b=2", "plain"],
+        );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

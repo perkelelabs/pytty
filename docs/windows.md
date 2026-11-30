@@ -487,6 +487,18 @@ the kernel32 pseudo console. `conpty.dll` looks for `OpenConsole.exe` in its own
 first (then `<arch>\OpenConsole.exe`), so both files sit flat next to the exe. Binaries are never
 committed.
 
+The program of a pane can be a batch file (`.cmd`, `.bat`) whose arguments come from the
+terminal: a link in a rule of Open Links, a file for an editor in a tab. cmd.exe runs a batch file
+and reads its command line as commands, so `kukka-pty` (`conpty.rs`) starts
+`%SystemRoot%\System32\cmd.exe /e:ON /v:OFF /d /c` itself, with the quotes of
+`std::process::Command` (CVE-2024-24576). The file that `CreateProcessW` gets decides, as a full
+path without dots and spaces at its end (CVE-2024-43402). An argument with a line break for a
+batch file, or with a NUL character for any program, fails the spawn. A batch file with plain
+arguments (letters, digits and `#$*+-./:?@\_`) gets them without quotes. `/d` means that the
+AutoRun commands of cmd.exe do not run. cmd.exe as the program that the user writes
+(`cmd /c ...`) is not changed: there the arguments are commands, so do not put `{url}` or
+`{path}` in such a command.
+
 ## Packaging
 
 `apps/windows/packaging/package.ps1 -Target <triple>` turns a release build (plus
