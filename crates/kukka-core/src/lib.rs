@@ -13,6 +13,7 @@ mod frame;
 pub mod hotkey_frame;
 pub mod import;
 pub mod layout;
+pub mod link_programs;
 pub mod links;
 pub mod palette;
 mod path_kinds;

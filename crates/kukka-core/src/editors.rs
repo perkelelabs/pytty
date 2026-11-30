@@ -200,10 +200,10 @@ pub fn known_editors(platform: Platform) -> &'static [KnownEditor] {
     }
 }
 
-/// The programs of `editor` to look for, with the home directory for `~/`.
-fn candidates(editor: &KnownEditor) -> impl Iterator<Item = String> {
-    editor.programs.iter().map(|program| {
-        if program.starts_with("~/") {
+/// `programs` as a lookup finds them, with the home directory for `~/`.
+pub(crate) fn candidates(programs: &'static [&'static str]) -> impl Iterator<Item = String> {
+    programs.iter().map(|program| {
+        if program.starts_with("~/") || program.starts_with(r"~\") {
             expand_home(program).to_string_lossy().into_owned()
         } else {
             (*program).to_owned()
@@ -215,7 +215,7 @@ fn candidates(editor: &KnownEditor) -> impl Iterator<Item = String> {
 pub fn editor_programs(platform: Platform) -> Vec<String> {
     known_editors(platform)
         .iter()
-        .flat_map(candidates)
+        .flat_map(|editor| candidates(editor.programs))
         .collect()
 }
 
@@ -228,7 +228,7 @@ pub fn installed_editors(
     known_editors(platform)
         .iter()
         .filter_map(|editor| {
-            let program = candidates(editor).find(|p| state(p) == ProgramState::Found)?;
+            let program = candidates(editor.programs).find(|p| state(p) == ProgramState::Found)?;
             Some(EditorChoice {
                 name: editor.name,
                 command: editor.command(&program),
@@ -243,32 +243,37 @@ pub fn installed_editors(
 /// `vim.basic` is Vim and `notepad++.exe` is Notepad++. A known program inside `program`
 /// (a macOS app bundle such as `/Applications/Zed.app`) is used in its place.
 pub fn editor_for_program(platform: Platform, program: &str) -> Option<EditorChoice> {
-    let stem = |program: &str| {
-        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        name.split_once('.')
-            .map_or(name, |(stem, _)| stem)
-            .to_owned()
-    };
-    let chosen = stem(program);
-    let bundle = format!("{}/", program.trim_end_matches('/'));
     known_editors(platform).iter().find_map(|editor| {
-        let program = match editor.programs.iter().find(|p| p.starts_with(&bundle)) {
-            Some(inside) => *inside,
-            None if editor
-                .programs
-                .iter()
-                .any(|p| stem(p).eq_ignore_ascii_case(&chosen)) =>
-            {
-                program
-            }
-            None => return None,
-        };
+        let program = known_program(editor.programs, program)?;
         Some(EditorChoice {
             name: editor.name,
             command: editor.command(program),
             in_terminal: editor.in_terminal,
         })
     })
+}
+
+/// The program to run when the user chose `chosen` (a path) and it is one of `programs`: `chosen`
+/// when a program has its name, or the program inside `chosen` (a macOS app bundle).
+pub(crate) fn known_program<'a>(
+    programs: &'static [&'static str],
+    chosen: &'a str,
+) -> Option<&'a str> {
+    let stem = |program: &str| {
+        let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        name.split_once('.')
+            .map_or(name, |(stem, _)| stem)
+            .to_owned()
+    };
+    let bundle = format!("{}/", chosen.trim_end_matches('/'));
+    if let Some(inside) = programs.iter().find(|p| p.starts_with(&bundle)) {
+        return Some(inside);
+    }
+    let name = stem(chosen);
+    programs
+        .iter()
+        .any(|p| stem(p).eq_ignore_ascii_case(&name))
+        .then_some(chosen)
 }
 
 /// `program` as the start of a `links.editor` value: quoted when it has spaces or other
