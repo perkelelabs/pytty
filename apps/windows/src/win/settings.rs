@@ -1303,10 +1303,7 @@ impl Settings {
         }
         // A field of an entry: the form checks it, and keeps its spaces.
         if self.is_entry_field(index) {
-            return self.entry_commit(
-                index,
-                ConfigValue::Text(window_text(self.rows.borrow()[index].control)),
-            );
+            return self.entry_commit(index, ConfigValue::Text(text));
         }
         // An editor command that cannot run is not written.
         if editor && let Some(problem) = settings_model::editor_problem(&text) {
