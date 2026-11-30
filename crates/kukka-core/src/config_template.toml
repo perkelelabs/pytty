@@ -123,11 +123,18 @@
 # editor = "code --goto {path}:{line}:{column}"  # opens clicked paths and this file; default: system handler
 # editor_in_terminal = false  # true for terminal editors, e.g. editor = "nvim +{line} {path}"
 # Plain file paths are detected only with a local or unknown OSC 7 host.
+# open = []                   # or [[links.open]] tables (below): which program opens a link
 # rules = []                  # or [[links.rules]] tables, tried before the built-in rules:
 # [[links.rules]]
 # name = "jira"
 # regex = '\b[A-Z]+-\d+\b'
 # url = "https://jira.example.com/browse/$0"  # $0 = match, $1... = groups; or action = "select"
+# [[links.open]]              # the first rule that matches a link opens it
+# name = "Rust"
+# kind = "web"                # web, folder, image, file_line (path:12), file (other files)
+# pattern = "https://github.com/rust-lang/*"  # files: "*.md" or "~/notes/**"; unset: all
+# open = "program"            # program, window or tab (program in a new one), editor, file_manager, system
+# program = "firefox {url}"   # files: {path}, {line}, {column}
 
 [shell_integration]
 # enabled = true              # zsh, bash 4.4+, fish, nushell, PowerShell: nothing to install

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::link_open::fill_path;
 use super::schema::{ConfigValue, OptionKind, Setting, choice};
 use super::{Config, ConfigDiagnostic};
 use crate::links::{LinkAction, LinkRule, LinkRules};
@@ -140,26 +141,7 @@ impl Config {
         if template.is_empty() {
             return None;
         }
-        let words = shlex::split(template)?;
-        let path = path.to_string_lossy();
-        let (line, column) = (
-            line.unwrap_or(1).to_string(),
-            column.unwrap_or(1).to_string(),
-        );
-        let mut has_path = false;
-        let mut command: Vec<String> = words
-            .iter()
-            .map(|word| {
-                has_path |= word.contains("{path}");
-                word.replace("{path}", &path)
-                    .replace("{line}", &line)
-                    .replace("{column}", &column)
-            })
-            .collect();
-        if !has_path {
-            command.push(path.into_owned());
-        }
-        Some(command)
+        Some(fill_path(&shlex::split(template)?, path, line, column))
     }
 }
 

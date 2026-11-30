@@ -119,7 +119,7 @@ impl CompiledRules {
                 let cwd = rule
                     .cwd
                     .as_deref()
-                    .and_then(|pattern| match cwd_globs(pattern) {
+                    .and_then(|pattern| match path_globs(pattern) {
                         Ok(set) => Some(set),
                         Err(err) => {
                             out.problems
@@ -215,7 +215,7 @@ impl ProfileRule {
             }
         }
         if let Some(pattern) = &self.cwd {
-            cwd_globs(pattern).map_err(|err| invalid("cwd", err))?;
+            path_globs(pattern).map_err(|err| invalid("cwd", err))?;
         }
         if *self == Self::default() {
             return Err(("", MATCHES_NOTHING.into()));
@@ -224,8 +224,11 @@ impl ProfileRule {
     }
 }
 
-/// The glob of a host, user or program name.
-fn name_glob(pattern: &str, case_insensitive: bool) -> Result<GlobMatcher, globset::Error> {
+/// The glob of a name (of a host, a user, a program, a file).
+pub(super) fn name_glob(
+    pattern: &str,
+    case_insensitive: bool,
+) -> Result<GlobMatcher, globset::Error> {
     let glob = GlobBuilder::new(pattern)
         .case_insensitive(case_insensitive)
         .build()?;
@@ -233,7 +236,7 @@ fn name_glob(pattern: &str, case_insensitive: bool) -> Result<GlobMatcher, globs
 }
 
 /// `dir/**` also matches `dir` itself.
-fn cwd_globs(pattern: &str) -> Result<GlobSet, globset::Error> {
+pub(super) fn path_globs(pattern: &str) -> Result<GlobSet, globset::Error> {
     let expanded = expand_home(pattern).to_string_lossy().into_owned();
     let mut patterns = vec![expanded.clone()];
     if let Some(base) = expanded

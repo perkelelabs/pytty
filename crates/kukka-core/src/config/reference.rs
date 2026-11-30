@@ -19,9 +19,10 @@ const PLATFORM_DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Notes under the table of a section: what a platform does not support.
-const SECTION_NOTES: &[(&str, &str)] = &[(
-    "hotkey",
-    "`height` and `width` are a share of the screen as text with a `%` (`height = \"40%\"`) \
+const SECTION_NOTES: &[(&str, &str)] = &[
+    (
+        "hotkey",
+        "`height` and `width` are a share of the screen as text with a `%` (`height = \"40%\"`) \
 or a number of rows or columns (`width = 160`). Both apply at every position but \
 `fullscreen`, and neither is ever more than the screen (its part without panels and docks): \
 on a narrow screen a width of 160 columns becomes the width of the screen. A window that is \
@@ -40,7 +41,77 @@ the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway \
 and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window \
 is on every workspace. On X11 every option works. Details: \
 [linux.md](linux.md#quick-terminal-and-global-hotkey).",
-)];
+    ),
+    ("links", LINK_OPEN_NOTE),
+];
+
+/// The note of `[links]`.
+const LINK_OPEN_NOTE: &str = r#"### `[[links.open]]`: the program that opens a link
+
+Each `[[links.open]]` table is a rule. The first rule that matches a link selects what opens it
+(ADR 0020). `[[links.rules]]` finds the text of a link and does not select a program, and a
+command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. The core
+has the rules, but the apps do not use them yet: they open links as without the rules.
+
+| Field | Value |
+|---|---|
+| `name` | A name for the rule (optional) |
+| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `pattern` | The links of the kind that the rule is for; unset: all |
+| `open` | `program` (default), `window` (the program in a new kukka window), `tab` (the program in a new kukka tab), `editor`, `file_manager` or `system` (the default application) |
+| `program` | For `program`, `window` and `tab`: the command |
+
+| `kind` | Links | Without a rule |
+|---|---|---|
+| `web` | `http` and `https` addresses | The browser of the system |
+| `folder` | Folders | The file manager |
+| `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
+| `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `file` | All other files | `editor`, else the default application |
+
+Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
+
+- A web address: upper and lower case are the same. In the host, `*` stays in the host; after
+  it, `*` matches all characters. Thus `https://github.com/acme-*` matches
+  `https://github.com/Acme-Labs/x/pull/1` and not `https://github.com/other/acme-x`, and
+  `https://*.example.com/*` does not match `https://other.org/?q=https://x.example.com/`. Without
+  `https://` or `http://` the pattern is for both, and without a path it is for all pages of the
+  host (`https://example.com/` is only the front page). A port is a part of the host.
+- A file or a folder: a pattern without `/` is for the name (`*.md`). A pattern with `/` is for
+  the full path and starts with `/`, `~/` (your home directory), a drive or a wildcard. In a
+  path, `*` stays in one directory and `**` crosses directories. The case of the letters counts.
+
+The command starts with the name or the path of a program. kukka gives it the arguments as
+they are, and no shell reads them: quotes only keep the spaces of an argument. `{url}` is the
+address; for files `{path}` is the full path, and `{line}` and `{column}` are the place in it
+(1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
+`links.editor` (in a tab with `editor_in_terminal`), and is the default application when that
+is empty.
+
+A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
+placeholder or an `open` that does not fit the kind.
+
+```toml
+[[links.open]]
+name = "Rust"
+kind = "web"
+pattern = "https://github.com/rust-lang/*"
+open = "program"
+program = "microsoft-edge {url}"
+
+[[links.open]]
+name = "Images"
+kind = "image"
+open = "program"
+program = "eog {path}"
+
+[[links.open]]
+name = "Markdown"
+kind = "file"
+pattern = "*.md"
+open = "window"
+program = "glow -p {path}"
+```"#;
 
 const INTRO: &str = "# Configuration reference
 
@@ -69,11 +140,11 @@ kukka skips an entry that it cannot use and applies the rest of the file: an unk
 section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
 scheme or profile name. A skipped option has its default value (in a profile: the general
 setting), also after a reload when the file had a good value for it before. An item of
-`[[triggers]]`, `[[links.rules]]` or the `when` rules of a profile with a fault is skipped as
-a whole. A banner at the top of each terminal window shows the problems with their lines and
-columns until the file has none, so typos never pass silently; `kukka doctor` lists each
-one. Only a TOML syntax error (an unclosed quote or bracket, a key two times) stops the
-whole file: at start kukka uses the defaults, and after a change the previous settings stay
+`[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or the `when` rules of a profile with a
+fault is skipped as a whole. A banner at the top of each terminal window shows the problems
+with their lines and columns until the file has none, so typos never pass silently;
+`kukka doctor` lists each one. Only a TOML syntax error (an unclosed quote or bracket, a key two
+times) stops the whole file: at start kukka uses the defaults, and after a change the previous settings stay
 in effect. The settings window can change options while the file has problems. A change
 keeps the skipped entries of the other options as they are; the new value or the reset of
 an option replaces the skipped entries in it.
@@ -89,10 +160,10 @@ first in its sidebar while the file has problems, lists each problem in the word
 banner, with its line, what its fix removes and the same button. A problem of an option
 leads to the row of the option. A fix removes only the faulty entry, with the comment at the
 end of its line; the comments and blank lines above it and the rest of the file stay. An
-unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]` or `when` go
-as a whole, so kukka asks first and names the settings that go (one typo in a trigger does
-not make the trigger worthless: to keep it, correct the line in the file). A fix acts on the
-file as it is now, and only when the entry at that place is still the reported faulty one;
+unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]`,
+`[[links.open]]` or `when` go as a whole, so kukka asks first and names the settings that go
+(one typo in a trigger does not make the trigger worthless: to keep it, correct the line in the
+file). A fix acts on the file as it is now, and only when the entry at that place is still the reported faulty one;
 else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
 offers Open Configuration.
 ";
