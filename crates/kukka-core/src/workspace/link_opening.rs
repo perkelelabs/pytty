@@ -99,12 +99,19 @@ impl Workspace {
                 .map(|window| self.focused_pane(window)),
             OpenPlace::Tab => self.open_tab(pane, &spawn, false),
         };
-        if let Err(err) = opened {
-            let error = self.why_not_started(&program, &err);
-            self.push(WorkspaceEvent::Pane {
-                pane,
-                event: Event::ProgramFailed { program, error },
-            });
+        match opened {
+            Ok(opened) => {
+                if let Some(opened) = opened {
+                    self.keep_on_error(opened);
+                }
+            }
+            Err(err) => {
+                let error = self.why_not_started(&program, &err);
+                self.push(WorkspaceEvent::Pane {
+                    pane,
+                    event: Event::ProgramFailed { program, error },
+                });
+            }
         }
     }
 

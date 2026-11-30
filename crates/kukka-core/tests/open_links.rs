@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, CellPoint, Config, Event, GridSize, Notify, PaneId, SpawnOptions, WindowId, Workspace,
-    WorkspaceEvent,
+    Action, CellPoint, Config, Event, GridSize, KeyCode, KeyEvent, Mods, Notify, PaneId,
+    SpawnOptions, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -519,6 +519,93 @@ fn a_program_that_is_missing_is_reported() {
     assert_eq!(h.failed(pane).0, "/no/such/viewer");
     assert_eq!(h.ws.windows(), [window]);
     assert_eq!(h.tabs(window), 1);
+}
+
+#[test]
+fn a_program_that_ends_at_once_with_an_error_leaves_its_window_open() {
+    let files = Files::new("error");
+    let note = files.path("note.md");
+    let script = "echo no such theme; exit 3";
+    let config = rule(
+        "file",
+        "*.md",
+        "window",
+        &format!(r#"/bin/sh -c "{script}" viewer"#),
+    );
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap()]);
+    let first = h.ws.window_of(pane).unwrap();
+
+    h.click(pane, 0);
+    let (window, opened) = h.other_window(first).unwrap();
+    let notice = "ended right after it started (exit status 3).";
+    h.wait_until("the notice", |h| {
+        h.screen(opened)
+            .contains("Press Enter to start it again, or Ctrl+D to close this pane.")
+    });
+    let text = h.screen(opened);
+    assert!(text.contains("no such theme"), "the output stays: {text}");
+    // The command in the notice can wrap: the whole text on one line.
+    let line = text.replace('\n', "");
+    assert!(line.contains("[kukka] /bin/sh -c"), "{text}");
+    assert!(line.contains(notice), "{text}");
+
+    // Enter starts it again: it fails again and the window stays again.
+    let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+    assert!(h.ws.key(opened, &enter).unwrap());
+    h.wait_until("the second notice", |h| {
+        let pane = h.ws.focused_pane(window);
+        pane.is_some_and(|pane| h.screen(pane).matches("Press Enter").count() == 2)
+    });
+    let again = h.ws.focused_pane(window).unwrap();
+    let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
+    assert!(h.ws.key(again, &ctrl_d).unwrap());
+    h.wait_until("the window closes", |h| h.ws.windows() == [first]);
+}
+
+#[test]
+fn a_tab_that_ends_at_once_with_an_error_stays_open() {
+    let files = Files::new("tab-error");
+    let note = files.path("note.md");
+    let config = rule("file", "*.md", "tab", r#"/bin/sh -c "exit 3""#);
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap()]);
+    let window = h.ws.window_of(pane).unwrap();
+
+    h.click(pane, 0);
+    let tab = h.ws.focused_pane(window).unwrap();
+    h.wait_until("the notice", |h| {
+        h.screen(tab).contains("exit status 3") && h.screen(tab).contains("Press Enter")
+    });
+    assert_eq!(h.tabs(window), 2);
+}
+
+#[test]
+fn a_program_that_ends_at_once_without_an_error_closes_its_window() {
+    let files = Files::new("early-exit");
+    let note = files.path("note.md");
+    let config = rule("file", "*.md", "window", r#"/bin/sh -c "exit 0""#);
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap()]);
+    let first = h.ws.window_of(pane).unwrap();
+
+    h.click(pane, 0);
+    let (window, _) = h.other_window(first).unwrap();
+    h.wait_until("the window closes", |h| {
+        h.events.contains(&WorkspaceEvent::WindowClosed(window))
+    });
+    assert_eq!(h.ws.windows(), [first]);
+}
+
+/// Scripting (`kukka new-window -- command`) is as before: the caller asked for the command.
+#[test]
+fn a_window_of_scripting_that_ends_at_once_with_an_error_closes() {
+    let mut h = Harness::new("", &[]);
+    let spawn = SpawnOptions {
+        command: Some(["/bin/sh", "-c", "exit 3"].map(str::to_owned).into()),
+        ..SpawnOptions::default()
+    };
+    let window = h.ws.open_window_with(None, &spawn).unwrap();
+    h.wait_until("the window closes", |h| {
+        h.events.contains(&WorkspaceEvent::WindowClosed(window))
+    });
 }
 
 fn config_file(files: &Files, links: &str) -> PathBuf {
