@@ -285,6 +285,7 @@ pub fn terminal_context() -> gio::Menu {
             ],
             "win.do",
         ),
+        section(&[Core("toggle_fullscreen")], "win.do"),
         section(
             &[Core("clear_scrollback"), Core("reset_terminal")],
             "win.do",

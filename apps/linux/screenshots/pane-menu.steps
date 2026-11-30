@@ -1,0 +1,27 @@
+# Toggle Full Screen in the right-click menu of a pane, with the mouse: COMPOSITOR=x11
+# (docker/mouse-click.sh; the item is 60 px to the right of the click and 273 px below it).
+# In full screen the top row with the main menu is hidden, and the item is the way back. The
+# shell gets the keys after each click: it prints a sum that is not in the typed text. A
+# program with mouse reporting gets the right click itself. Checks print
+# "pane-menu-check <name>: ok|FAIL".
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+exec /src/docker/mouse-click.sh 200 200 3 60 273
+check-size full-screen 922x592 fullscreen
+top-bars no-row 0
+exec xdotool type 'expr 1000 + 234'; xdotool key Return
+check-text typed-full-screen 1234
+exec /src/docker/mouse-click.sh 200 200 3
+exec xwd -root -silent | magick xwd:- /src/build/linux/pane-menu-full-screen.png; xdotool key Escape; sleep 0.5
+exec /src/docker/mouse-click.sh 200 200 3 60 273
+check-size back 922x592 normal
+top-bars row 30
+exec xdotool type 'expr 2000 + 345'; xdotool key Return
+check-text typed-back 2345
+type clear; printf '\\e[?1000h\\e[?1006h'; read -r click; printf '\\e[?1006l\\e[?1000l'; expr 3000 + 456\n
+exec sleep 0.5
+exec /src/docker/mouse-click.sh 200 200 3 60 273
+check-size reported-no-full-screen 922x592 normal
+check-text reported [<2;
+exec xdotool key Return
+check-text typed-reported 3456
