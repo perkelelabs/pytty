@@ -77,6 +77,9 @@ modules:
         # libghostty-vt from the pinned Ghostty checkout and pre-fetched Zig packages
         GHOSTTY_SOURCE_DIR: /run/build/kukka/ghostty
         GHOSTTY_ZIG_SYSTEM_DIR: /run/build/kukka/ghostty/vendor/p
+      # Not a secret: the variable of docker/flatpak-build.sh with the version (kukka-version)
+      secret-env:
+        - KUKKA_GIT_DESCRIBE
     build-commands:
       - cargo --offline build --release -p kukka-linux
       - install -Dm755 target/release/kukka-linux /app/bin/kukka
@@ -88,6 +91,13 @@ modules:
       - install -Dm755 target/${FLATPAK_ARCH}-unknown-linux-musl/release/kukka-host-agent -t /app/libexec
       - install -Dm644 apps/linux/data/dev.kukka.Kukka.desktop -t /app/share/applications
       - install -Dm644 apps/linux/data/dev.kukka.Kukka.metainfo.xml -t /app/share/metainfo
+      # `flatpak info` shows the version of the newest release in the metainfo. A build that is
+      # not a release adds itself, as a snapshot.
+      - version=$(/app/bin/kukka --version | cut -d' ' -f2);
+        case $version in [0-9]*) ;; *)
+          sed -i "s|<releases>|&\n    <release type=\"snapshot\" version=\"$version\" date=\"$(date -u +%F)\"/>|"
+            /app/share/metainfo/dev.kukka.Kukka.metainfo.xml;;
+        esac
       - sed 's|/usr/bin/kukka|/app/bin/kukka|' apps/linux/data/dev.kukka.Kukka.service
         > dev.kukka.Kukka.service
       - install -Dm644 dev.kukka.Kukka.service -t /app/share/dbus-1/services

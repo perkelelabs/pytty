@@ -1191,7 +1191,8 @@ extern "C" {
 uint32_t kukka_abi_version(void);
 
 /**
- * Library version as a static NUL-terminated UTF-8 string. Never free it.
+ * The version to show to people (`1.2.3`, `git-4ec246b4f4`) as a static NUL-terminated UTF-8
+ * string. Never free it.
  */
 const char *kukka_version(void);
 

@@ -20,6 +20,7 @@ kukka focus --pane 12
 kukka toggle-hotkey-window                  # also `kukka --toggle-quick-terminal`
 kukka notify --title Build "finished"
 kukka status                                # version and protocol of the running app
+kukka --version                             # version of this program, also without the app
 kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
 kukka import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
 kukka doctor                                # check config, fonts, shell integration, app, terminfo, GPU
@@ -29,6 +30,13 @@ kukka doctor                                # check config, fonts, shell integra
 (every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Relative
 `--cwd` directories are resolved by the CLI. Errors go to stderr with exit status 1; usage
 errors exit with 2.
+
+The [version](building.md#version) of `kukka --version` is the one of the installed program;
+`kukka status` gives the one of the app that runs, which is the older one after an update
+until you start kukka again. In the Flatpak, start the commands with
+`flatpak run dev.kukka.Kukka`, for example `flatpak run dev.kukka.Kukka status`. It finds the
+app that runs when the two have the same `$XDG_RUNTIME_DIR` on the host, as in one desktop
+session: Flatpak then gives them one runtime directory in the sandbox, where the socket is.
 
 `kukka --toggle-quick-terminal` is an alias of `toggle-hotkey-window` that also starts kukka
 with the hotkey window shown when it is not running (bind it as a desktop shortcut where
@@ -51,7 +59,7 @@ when its scripting server is available.
 
 | Platform | `kukka` is |
 |---|---|
-| Linux, Windows | the app itself: `kukka` with a subcommand runs the CLI and exits, anything else starts the app (`kukka_cli::run(args)` at the top of `main`) |
+| Linux, Windows | the app itself: `kukka` with a subcommand, `--help` or `--version` runs the CLI and exits, anything else starts the app (`kukka_cli::run(args)` at the top of `main`) |
 | macOS | a separate binary (cargo target `kukka-cli`) in `Kukka.app/Contents/Resources/bin/kukka`; the app's "Install Command Line Tool" menu item links it into your `PATH` (or `ln -s /Applications/Kukka.app/Contents/Resources/bin/kukka /usr/local/bin/kukka`) |
 
 ## The socket
@@ -85,7 +93,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 
 | `cmd` | Fields | Result |
 |---|---|---|
-| `hello` | | `{version, protocol, pid}` |
+| `hello` | | `{version, protocol, pid}`; `version` is a text for people ([version](building.md#version)), do not compare it |
 | `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |

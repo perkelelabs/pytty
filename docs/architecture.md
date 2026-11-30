@@ -37,6 +37,7 @@ crates/
   kukka-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
   kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
+  kukka-version  The version that kukka shows to people (docs/building.md#version)
   kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
   kukka-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
                  outlive the app (`[restore] processes`); see "The pty daemon" below

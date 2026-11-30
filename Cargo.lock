@@ -1717,6 +1717,7 @@ dependencies = [
  "kukka-ipc",
  "kukka-render",
  "kukka-text",
+ "kukka-version",
  "serde_json",
  "windows-sys 0.61.2",
 ]
@@ -1764,6 +1765,7 @@ dependencies = [
  "kukka-pty",
  "kukka-render",
  "kukka-text",
+ "kukka-version",
  "log",
 ]
 
@@ -1788,6 +1790,7 @@ version = "0.1.0"
 dependencies = [
  "interprocess",
  "kukka-core",
+ "kukka-version",
  "libc",
  "parking_lot",
  "serde",
@@ -1809,6 +1812,7 @@ dependencies = [
  "kukka-core",
  "kukka-ipc",
  "kukka-render",
+ "kukka-version",
  "libadwaita",
  "libc",
  "log",
@@ -1906,6 +1910,10 @@ dependencies = [
  "windows-numerics",
  "yeslogic-fontconfig-sys",
 ]
+
+[[package]]
+name = "kukka-version"
+version = "0.1.0"
 
 [[package]]
 name = "kukka-vt"

@@ -23,7 +23,10 @@ valid TOML (for example a missing quote or bracket) does kukka read none of it: 
 gives the line, and the previous settings stay in effect (at start, the defaults).
 
 If something does not work as expected, run `kukka doctor` in a kukka window: it checks the
-config, fonts, shell integration and the terminal setup and says what to fix.
+config, fonts, shell integration and the terminal setup and says what to fix. When you report
+a problem, give the version: `kukka --version` prints it (in the Flatpak, outside kukka:
+`flatpak run dev.kukka.Kukka --version`). A release has a number such as `1.2.3`; a build of
+another commit has the name of that commit, such as `git-4ec246b4f4`.
 
 The settings window edits the same file and keeps your comments. From a shell:
 

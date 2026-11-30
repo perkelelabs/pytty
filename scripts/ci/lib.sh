@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Sourced by the scripts in scripts/ci (docs/ci.md); not run on its own.
+# Sourced by the scripts in scripts/ci (docs/ci.md), scripts/linux.sh and build-core.sh; not run
+# on its own.
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
@@ -31,6 +32,14 @@ usage() {
 
 # The workspace version ([workspace.package] in Cargo.toml), which every package carries.
 workspace_version() { sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1; }
+
+# What git says about the source tree, for KUKKA_GIT_DESCRIBE: crates/kukka-version makes the
+# version that kukka shows from it. The same command as in its build script, which cannot ask
+# git in a container. Empty outside a git checkout.
+git_describe() {
+  git -C "$ROOT" --git-dir=.git describe --tags --always --long --dirty --abbrev=10 \
+    --match "v$(workspace_version)" 2>/dev/null || true
+}
 
 # Downloaded tools (outside the cached target dirs, which rust-cache prunes).
 KUKKA_UA='kukka-dev (https://github.com/matti/kukka)'

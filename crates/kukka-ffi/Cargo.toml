@@ -16,6 +16,7 @@ kukka-ipc = { path = "../kukka-ipc" }
 kukka-pty = { path = "../kukka-pty" }
 kukka-render = { path = "../kukka-render" }
 kukka-text = { path = "../kukka-text" }
+kukka-version = { path = "../kukka-version" }
 log = "0.4"
 
 [lints]

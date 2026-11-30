@@ -1405,6 +1405,12 @@ library, so the manifest adds the matching official `rust-std` musl archive (sha
 bump it with the extension) as the agent's sysroot; the app itself builds with the plain
 extension.
 
+A Flatpak that is not a release adds its [version](building.md#version) to the installed
+metainfo as a release of the type `snapshot` (a build command of the manifest), because
+`flatpak info` and `flatpak list` show the version of the newest release there. The manifest
+gets `KUKKA_GIT_DESCRIBE` from the environment of `flatpak-builder` with `secret-env`,
+because the value of a variable in `env` is fixed.
+
 ### Before publishing
 
 Open items for a Flathub (or other public) release. Deferred while the repository is

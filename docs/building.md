@@ -95,6 +95,35 @@ when they are not on `PATH`. No step installs them.
 When a build on the host stops because a system library or a tool is missing, add the package
 to the command and the table in step 1.
 
+## Version
+
+kukka shows one of these versions to people: in `kukka --version`, `kukka status`,
+`kukka doctor`, the About dialog (macOS, Linux) and, for a Flatpak, `flatpak info`:
+
+| Version | The build is from |
+|---|---|
+| `0.1.0` | the commit of the tag `v0.1.0`, without changes; `0.1.0` is the version of the workspace in `Cargo.toml` |
+| `git-4ec246b4f4` | a different commit |
+| `git-4ec246b4f4-dirty` | that commit with changes in tracked files |
+| `dev` | a source tree that git does not know, or a container run that makes no package (`scripts/linux.sh test` or `screenshot`) |
+
+`crates/kukka-version` makes the string (`src/rule.rs`). Its build script runs `git describe`
+in the source tree. The container of a Linux package build cannot do that (the git data of a
+worktree is not in it), so `scripts/linux.sh package` runs the same command
+(`git_describe` in `scripts/ci/lib.sh`) on the host and gives the output to the build in
+`KUKKA_GIT_DESCRIBE`. Set this variable to build from a source archive: for a release,
+`KUKKA_GIT_DESCRIBE=v0.1.0-0-g<commit>`.
+
+A change in a tracked file or a commit builds `kukka-version` and the crates that show the
+version again (`kukka-ipc`, `kukka-cli`, `kukka-ffi`, the Linux and Windows apps). With
+`KUKKA_GIT_DESCRIBE`, only a change of its value does that; `apps/macos/scripts/build-core.sh`
+sets it for this reason.
+
+Programs and package formats compare versions, so they get the version of the workspace:
+`TERM_PROGRAM_VERSION`, XTVERSION, `Info.plist`, the Windows version resource and
+`DisplayVersion`, kukka-setup, the `.deb` and `.rpm` versions and the names of the package
+files.
+
 ## Core crates
 
 `kukka-pty`, `kukka-vt` and `kukka-core` build and test on every platform. The first build

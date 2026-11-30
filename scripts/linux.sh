@@ -22,7 +22,8 @@
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/ci/lib.sh
+source "$(dirname "$0")/ci/lib.sh"
 IMAGE=kukka-linux:dev
 
 # Builds docker/<Dockerfile> as <tag> (cached when unchanged). KUKKA_LINUX_PREBUILT=1 uses the
@@ -64,7 +65,7 @@ run() {
         -v "$TARGET_VOLUME":/target \
         -v kukka-zig-cache:/root/.cache/zig \
         -v kukka-ghostty-cache:/root/.cache/kukka \
-        -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL \
+        -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL -e KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE:-}" \
         -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e KUKKA_LAYOUT -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
@@ -87,6 +88,8 @@ case "$cmd" in
     package)
         # Native packages into build/linux/packages, then install each into a clean
         # container and screenshot the installed app (KUKKA_NO_PACKAGE_TEST=1 skips that).
+        # Only a package needs a version: other runs show `dev`, and a commit builds nothing again.
+        export KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE-$(git_describe)}"
         for kind in ${1:-rpm deb}; do
             case "$kind" in
                 rpm) run docker/package.sh rpm ;;
@@ -98,7 +101,7 @@ case "$cmd" in
                     # Offline sources follow Cargo.lock, which changes often: refresh first.
                     run docker/flatpak-sources.sh
                     docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v kukka-flatpak:/flatpak \
-                        -v kukka-flatpak-system:/var/lib/flatpak \
+                        -v kukka-flatpak-system:/var/lib/flatpak -e KUKKA_GIT_DESCRIBE \
                         -w /src "$IMAGE" docker/flatpak-build.sh
                     if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
                         docker run --rm --ulimit core=0 --privileged ${DEVICES[@]+"${DEVICES[@]}"} \

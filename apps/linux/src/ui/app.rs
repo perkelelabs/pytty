@@ -1228,7 +1228,7 @@ impl KukkaApplication {
             .application_name("kukka")
             .application_icon(APP_ID)
             .developer_name("The kukka contributors")
-            .version(env!("CARGO_PKG_VERSION"))
+            .version(kukka_version::VERSION)
             .license_type(gtk::License::MitX11)
             .comments("A fast terminal with tabs, splits and a hotkey window.")
             .build();

@@ -1,0 +1,10 @@
+[package]
+name = "kukka-version"
+description = "The version that kukka shows to people"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
