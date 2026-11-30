@@ -26,6 +26,7 @@ mod problems_page;
 mod profile_picker;
 mod profile_rules;
 mod profiles_page;
+mod program_chooser;
 mod quick;
 mod render;
 mod scheme_preview;

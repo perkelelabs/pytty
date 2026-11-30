@@ -859,7 +859,7 @@ fn add_pages(
                 OptionKind::Shortcut => shortcuts.hotkey_row(option),
                 _ if option.key == editor_chooser::EDITOR => {
                     let chooser = EditorChooser::new(weak.clone());
-                    let row = chooser.row.clone().upcast();
+                    let row = chooser.program.row.clone().upcast();
                     editor = Some(chooser);
                     row
                 }
@@ -882,7 +882,7 @@ fn add_pages(
             if option.key == editor_chooser::EDITOR
                 && let Some(chooser) = &editor
             {
-                group.add(&chooser.command);
+                group.add(&chooser.program.command);
                 group.add(&chooser.problem);
             }
             search.push(SearchItem {

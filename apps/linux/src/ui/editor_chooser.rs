@@ -6,8 +6,8 @@
 //! the row below it tells why. That row also shows why a command from the file cannot run.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -16,14 +16,12 @@ use kukka_core::config::ConfigValue;
 use kukka_core::editors::{self, EditorChoice, ProgramState};
 
 use super::app::with_ws;
-use super::host;
 use super::preferences::Prefs;
+use super::program_chooser::{self, Known, ProgramChooser, Selected};
 
 pub const EDITOR: &str = "links.editor";
 pub const IN_TERMINAL: &str = "links.editor_in_terminal";
 const SYSTEM_DEFAULT: &str = "System Default";
-const CUSTOM: &str = "Custom Command";
-const CHOOSE: &str = "Choose Program";
 
 /// What a successful check of a command does.
 enum Then {
@@ -34,22 +32,19 @@ enum Then {
 }
 
 pub struct EditorChooser {
-    /// "Editor": System Default, the installed editors, Custom Command.
-    pub row: adw::ComboRow,
-    /// The command of the selected editor, or a custom command.
-    pub command: adw::EntryRow,
+    /// "Editor" (System Default, the installed editors, Custom Command), and the command of the
+    /// selected editor or a custom command.
+    pub program: Rc<ProgramChooser>,
     /// Why the command cannot run; hidden when it can.
     pub problem: adw::ActionRow,
     /// "Editor runs in a tab".
     pub in_terminal: adw::SwitchRow,
-    /// The installed editors: the items between System Default and Custom Command.
+    /// The installed editors.
     choices: RefCell<Vec<EditorChoice>>,
     /// The values of the config that the rows show.
     shown: RefCell<Option<(String, bool)>>,
-    /// True while the rows change to show the config: their signals write nothing.
+    /// True while the switch changes to show the config: it writes nothing.
     updating: Cell<bool>,
-    /// The number of the last check of a command: the result of an earlier one is old.
-    checks: Cell<u64>,
     prefs: Weak<Prefs>,
     me: Weak<Self>,
 }
@@ -62,25 +57,8 @@ impl EditorChooser {
             editor.expect("the schema has links.editor"),
             in_terminal.expect("the schema has links.editor_in_terminal"),
         );
-        // The selection is the subtitle: beside a long help text it would be cut.
-        let row = adw::ComboRow::builder()
-            .title(editor.title)
-            .use_subtitle(true)
-            .tooltip_text(&editor.help)
-            .build();
-        let command = adw::EntryRow::builder()
-            .title("Command")
-            .show_apply_button(true)
-            .tooltip_text(&editor.help)
-            .build();
-        let browse = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
-            .tooltip_text(CHOOSE)
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        browse.update_property(&[gtk::accessible::Property::Label(CHOOSE)]);
-        command.add_suffix(&browse);
+        let program = ProgramChooser::new(editor.title, &editor.help, SYSTEM_DEFAULT, false);
+        program.command.set_show_apply_button(true);
         let problem = adw::ActionRow::builder()
             .use_markup(false)
             .visible(false)
@@ -92,28 +70,26 @@ impl EditorChooser {
             .subtitle(&in_terminal.help)
             .build();
         let chooser = Rc::new_cyclic(|me| Self {
-            row,
-            command,
+            program,
             problem,
             in_terminal,
             choices: RefCell::default(),
             shown: RefCell::default(),
             updating: Cell::new(false),
-            checks: Cell::new(0),
             prefs,
             me: me.clone(),
         });
         let me = Rc::downgrade(&chooser);
-        chooser.row.connect_selected_notify(glib::clone!(
+        chooser.program.connect_selected(glib::clone!(
             #[strong]
             me,
-            move |_| {
+            move |selected| {
                 if let Some(chooser) = me.upgrade() {
-                    chooser.selected();
+                    chooser.selected(selected);
                 }
             }
         ));
-        chooser.command.connect_apply(glib::clone!(
+        chooser.program.command.connect_apply(glib::clone!(
             #[strong]
             me,
             move |_| {
@@ -122,7 +98,7 @@ impl EditorChooser {
                 }
             }
         ));
-        browse.connect_clicked(glib::clone!(
+        chooser.program.browse.connect_clicked(glib::clone!(
             #[strong]
             me,
             move |_| {
@@ -138,7 +114,6 @@ impl EditorChooser {
                 chooser.write(IN_TERMINAL, ConfigValue::Bool(row.is_active()));
             }
         });
-        chooser.set_choices(Vec::new());
         chooser.update();
         chooser.detect();
         chooser
@@ -158,62 +133,36 @@ impl EditorChooser {
     }
 
     fn show(&self, editor: &str, in_terminal: bool) {
-        let index = self.index_of(editor);
+        let program = &self.program;
+        let item = program.item_of(editor);
+        program.select(item);
+        program.set_command(editor);
+        program.command.set_visible(item != Selected::Nothing);
         self.updating.set(true);
-        self.row.set_selected(index);
-        self.set_command(editor);
-        self.command.set_visible(index != 0);
         self.in_terminal.set_active(in_terminal);
         // The system's handler does not use it.
         self.in_terminal.set_sensitive(!editor.is_empty());
         self.updating.set(false);
         self.show_problem(None);
-        if index == self.custom_index() {
+        if item == Selected::Custom {
             self.check(editor.to_owned(), Then::Show);
         } else {
             // A check that is still running is for another command.
-            self.checks.set(self.checks.get() + 1);
+            program.cancel_check();
         }
-    }
-
-    /// Puts `text` in the Command row. It is not an edit, so the row shows no apply button
-    /// (the row marks a change only while it has the button).
-    fn set_command(&self, text: &str) {
-        self.command.set_show_apply_button(false);
-        self.command.set_text(text);
-        self.command.set_show_apply_button(true);
-    }
-
-    fn index_of(&self, editor: &str) -> u32 {
-        if editor.is_empty() {
-            return 0;
-        }
-        match self
-            .choices
-            .borrow()
-            .iter()
-            .position(|c| c.command == editor)
-        {
-            Some(i) => i as u32 + 1,
-            None => self.custom_index(),
-        }
-    }
-
-    fn custom_index(&self) -> u32 {
-        self.choices.borrow().len() as u32 + 1
     }
 
     fn set_choices(&self, choices: Vec<EditorChoice>) {
-        let names = choices.iter().map(|c| c.name);
-        let labels: Vec<&str> = std::iter::once(SYSTEM_DEFAULT)
-            .chain(names)
-            .chain(std::iter::once(CUSTOM))
-            .collect();
-        let model = gtk::StringList::new(&labels);
+        self.program.set_known(
+            choices
+                .iter()
+                .map(|choice| Known {
+                    name: choice.name,
+                    command: choice.command.clone(),
+                })
+                .collect(),
+        );
         self.choices.replace(choices);
-        self.updating.set(true);
-        self.row.set_model(Some(&model));
-        self.updating.set(false);
         let shown = self.shown.borrow().clone();
         if let Some((editor, in_terminal)) = shown {
             self.show(&editor, in_terminal);
@@ -223,20 +172,12 @@ impl EditorChooser {
     /// Finds the installed editors on the host.
     fn detect(&self) {
         let platform = Platform::current();
-        let programs = editors::editor_programs(platform);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
-            let states = match host::program_states(&programs).await {
-                Ok(states) => states,
-                Err(err) => {
-                    glib::g_warning!("kukka", "cannot look for editors: {err}");
-                    return;
-                }
-            };
-            let Some(chooser) = me.upgrade() else {
+            let found = program_chooser::find(editors::editor_programs(platform)).await;
+            let (Some(found), Some(chooser)) = (found, me.upgrade()) else {
                 return;
             };
-            let found: HashMap<String, ProgramState> = programs.into_iter().zip(states).collect();
             chooser.set_choices(editors::installed_editors(platform, |program| {
                 found.get(program).copied().unwrap_or(ProgramState::Missing)
             }));
@@ -244,22 +185,20 @@ impl EditorChooser {
     }
 
     /// The user selected an item: write it, or for Custom Command start the edit.
-    fn selected(&self) {
-        if self.updating.get() {
-            return;
-        }
-        let index = self.row.selected();
-        if index == self.custom_index() {
-            self.command.set_visible(true);
-            self.command.grab_focus();
-            return;
-        }
-        let choice = index
-            .checked_sub(1)
-            .and_then(|i| self.choices.borrow().get(i as usize).cloned());
-        let (editor, in_terminal) = match choice {
-            Some(choice) => (ConfigValue::Text(choice.command), choice.in_terminal),
-            None => (ConfigValue::Unset, false),
+    fn selected(&self, selected: Selected) {
+        let (editor, in_terminal) = match selected {
+            Selected::Nothing => (ConfigValue::Unset, false),
+            Selected::Known(index) => {
+                let Some(choice) = self.choices.borrow().get(index).cloned() else {
+                    return;
+                };
+                (ConfigValue::Text(choice.command), choice.in_terminal)
+            }
+            Selected::Choose | Selected::Custom => {
+                self.program.command.set_visible(true);
+                self.program.command.grab_focus();
+                return;
+            }
         };
         self.write(EDITOR, editor);
         self.write(IN_TERMINAL, terminal_value(in_terminal));
@@ -267,7 +206,7 @@ impl EditorChooser {
 
     /// Enter or the apply button in the Command row.
     fn apply(&self) {
-        let text = self.command.text().trim().to_owned();
+        let text = self.program.command.text().trim().to_owned();
         if text.is_empty() {
             self.write(EDITOR, ConfigValue::Unset);
         } else {
@@ -278,40 +217,26 @@ impl EditorChooser {
     /// The file chooser: the program becomes the command, with the arguments of a known
     /// editor of the same name.
     fn browse(&self) {
-        let dialog = gtk::FileDialog::builder()
-            .title("Choose the Editor Program")
-            .modal(true)
-            .build();
         let parent = self.prefs.upgrade().map(|prefs| prefs.window.clone());
         let me = self.me.clone();
         glib::spawn_future_local(async move {
-            let file = match dialog.open_future(parent.as_ref()).await {
-                Ok(file) => file,
-                Err(err) => {
-                    if !err.matches(gtk::DialogError::Dismissed)
-                        && let Some(chooser) = me.upgrade()
-                    {
-                        chooser.toast(&format!("Cannot choose a program: {err}"));
-                    }
-                    return;
-                }
-            };
-            let path = host::host_path(&file).await;
+            let chosen =
+                program_chooser::choose("Choose the Editor Program", parent.as_ref()).await;
             let Some(chooser) = me.upgrade() else {
                 return;
             };
-            let Some(path) = path else {
-                chooser.toast("Cannot find the path of the program on this computer");
-                return;
+            let path = match chosen {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(message) => return chooser.toast(&message),
             };
-            let path = path.to_string_lossy();
             let (command, in_terminal) =
                 match editors::editor_for_program(Platform::current(), &path) {
                     Some(choice) => (choice.command, Some(choice.in_terminal)),
                     None => (editors::program_command(&path), None),
                 };
-            chooser.set_command(&command);
-            chooser.command.set_visible(true);
+            chooser.program.set_command(&command);
+            chooser.program.command.set_visible(true);
             chooser.check(command, Then::Write { in_terminal });
         });
     }
@@ -319,32 +244,13 @@ impl EditorChooser {
     /// Looks for the program of `command` on the host, then does `then` or shows why the
     /// command cannot run.
     fn check(&self, command: String, then: Then) {
-        let id = self.checks.get() + 1;
-        self.checks.set(id);
-        let program = match editors::command_program(&command) {
-            Ok(Some(program)) => program,
-            Ok(None) => return,
-            Err(problem) => {
-                self.show_problem(Some(&problem));
-                return;
-            }
-        };
+        let program = self.program.clone();
         let me = self.me.clone();
         glib::spawn_future_local(async move {
-            let states = host::program_states(std::slice::from_ref(&program)).await;
-            let Some(chooser) = me.upgrade() else {
+            let result = program.check(&command, Duration::ZERO).await;
+            let (Some(result), Some(chooser)) = (result, me.upgrade()) else {
                 return;
             };
-            if chooser.checks.get() != id {
-                return;
-            }
-            let result = states
-                .map_err(|err| format!("Cannot look for the program: {err}"))
-                .and_then(|mut states| {
-                    editors::check_command(&command, |_| {
-                        states.pop().unwrap_or(ProgramState::Missing)
-                    })
-                });
             if let Err(problem) = result {
                 chooser.show_problem(Some(&problem));
                 return;
@@ -362,10 +268,11 @@ impl EditorChooser {
     fn show_problem(&self, problem: Option<&str>) {
         self.problem.set_title(problem.unwrap_or_default());
         self.problem.set_visible(problem.is_some());
+        let command = &self.program.command;
         if problem.is_some() {
-            self.command.add_css_class("error");
+            command.add_css_class("error");
         } else {
-            self.command.remove_css_class("error");
+            command.remove_css_class("error");
         }
     }
 
