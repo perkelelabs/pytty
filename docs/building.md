@@ -46,7 +46,7 @@ commands on the core crates.
    ```sh
    sudo apt-get install -y --no-install-recommends \
        build-essential pkg-config git curl ca-certificates xz-utils perl \
-       libfontconfig-dev shellcheck just flatpak podman-docker
+       libfontconfig-dev shellcheck flatpak podman-docker
    ```
 
    | Package | Used by |
@@ -55,18 +55,26 @@ commands on the core crates.
    | `build-essential` | The C compiler and the linker that cargo uses. |
    | `curl`, `perl`, `xz-utils` | `scripts/ci/lib.sh` downloads tools with `curl` and checks them with `shasum`, which is in `perl`. The Zig archive is a `.tar.xz` file. |
    | `shellcheck` | `just lint workflows`. |
-   | `just` | The recipes of the `justfile`. |
    | `flatpak` | `just install`, which installs the Flatpak for the current user. |
    | `podman-docker` | The `docker` command that `scripts/linux.sh` calls. Docker Engine (`docker.io`) is an alternative. |
 
-2. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
+2. Install just with [Homebrew](https://brew.sh) (install Homebrew first if it is not there):
+
+   ```sh
+   brew install just
+   ```
+
+   Do not use the apt package: the modules of the `justfile` need just 1.42.0 or later, and apt
+   of Ubuntu 24.04 has 1.21.0, which stops at the `justfile` with a parse error.
+
+3. Install Rust with rustup. The version must be the `rust-version` in `Cargo.toml` or later:
 
    ```sh
    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
        --default-toolchain stable --component clippy,rustfmt
    ```
 
-3. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
+4. Install Zig 0.16.0 from the ziglang.org archive (the build of libghostty-vt needs this
    version):
 
    ```sh
@@ -76,10 +84,10 @@ commands on the core crates.
    sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig
    ```
 
-4. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
+5. Install the Windows cross toolchain (the Rust MSVC target and `cargo-xwin`):
    `just windows setup`.
 
-5. Do a check of the host: `just lint` and `just test`.
+6. Do a check of the host: `just lint` and `just test`.
 
 `just lint` downloads the pinned versions of actionlint and cbindgen into `target/ci-tools`
 when they are not on `PATH`. No step installs them.
