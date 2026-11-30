@@ -10,8 +10,8 @@ use common::{script, without_pty};
 use kukka_core::frame_types::{Attrs, OverlayKind};
 use kukka_core::{
     CellPoint, Event, Frame, GridSize, KeyCode, KeyEvent, LinkTarget, Mods, MouseAction,
-    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchCover,
-    SearchQuery, Session, SessionConfig, Theme,
+    MouseButton, MouseEvent, MouseOutcome, MouseShape, ScreenPoint, Scroll, SearchQuery, Session,
+    SessionConfig, Theme,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -599,7 +599,7 @@ fn the_find_panel_leaves_the_grid_and_the_pty_alone() {
     };
     h.wait_for_text("row 59");
     let before = h.session.size();
-    h.session.set_search_cover(Some(SearchCover {
+    h.session.set_search_cover(Some(kukka_core::SearchCover {
         left: 70 * CELL_W,
         bottom: 2 * CELL_H,
     }));

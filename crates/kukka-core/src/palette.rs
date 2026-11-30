@@ -535,6 +535,7 @@ mod tests {
     }
 
     /// Every enabled item comes before every disabled one.
+    #[cfg(unix)]
     fn assert_disabled_last(items: &[PaletteItem]) {
         let titles: Vec<(&str, bool)> = items
             .iter()
