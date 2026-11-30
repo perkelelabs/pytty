@@ -22,6 +22,9 @@ finish-args:
   # also keeps kukka's own GNOME custom shortcut for the hotkey window
   # (docs/linux.md#packaging-and-flatpak)
   - --talk-name=org.freedesktop.Flatpak
+  # A click on a folder, or a rule of links.open: the file manager of the host shows the
+  # folder, with the file selected. The sandbox does not see the service without this
+  - --talk-name=org.freedesktop.FileManager1
   # The host's ~/.config/kukka (the core prefers $HOST_XDG_CONFIG_HOME inside Flatpak)
   - --filesystem=xdg-config/kukka:create
   # Global shortcut and notifications go through portals (no extra permissions); without

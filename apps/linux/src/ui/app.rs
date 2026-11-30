@@ -7,6 +7,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adw::prelude::*;
@@ -22,7 +23,7 @@ use kukka_core::{
 
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
-use super::{debug, gnome_extension, hotkey, preferences, quick};
+use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick};
 use crate::APP_ID;
 
 /// The app's action (and option) that toggles the quick terminal.
@@ -748,8 +749,7 @@ impl KukkaApplication {
             }
             Event::OpenFile { path, .. } => self.open_file(pane, &path),
             Event::ShowInFileManager { path, directory } => {
-                let folder = path.parent().filter(|_| !directory).unwrap_or(&path);
-                self.open_file(pane, folder);
+                self.show_in_file_manager(pane, path, directory);
             }
             Event::ProgramFailed { program, error } => {
                 self.start_failed(pane, &program, &error);
@@ -795,7 +795,7 @@ impl KukkaApplication {
     /// `Event::OpenFile`: the system's default application for the file or the folder. Inside
     /// Flatpak `xdg-open` on the host: the portal behind `GtkFileLauncher` opens only files
     /// that the sandbox can open. `Event::ProgramFailed` says when it did not start.
-    fn open_file(&self, pane: PaneId, path: &std::path::Path) {
+    fn open_file(&self, pane: PaneId, path: &Path) {
         if super::host::in_flatpak() {
             if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
                 let path = path.to_string_lossy().into_owned();
@@ -807,8 +807,49 @@ impl KukkaApplication {
         launcher.launch(
             self.window_of(pane).as_ref(),
             gio::Cancellable::NONE,
-            |_| {},
+            glib::clone!(
+                #[weak(rename_to = app)]
+                self,
+                #[to_owned]
+                path,
+                move |result| {
+                    if let Err(err) = result
+                        && !err.matches(gtk::DialogError::Dismissed)
+                    {
+                        app.open_failed(pane, &path, err.message());
+                    }
+                }
+            ),
         );
+    }
+
+    /// `Event::ShowInFileManager`. A desktop without the service of a file manager opens the
+    /// folder with its default application.
+    fn show_in_file_manager(&self, pane: PaneId, path: PathBuf, directory: bool) {
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            async move {
+                match file_manager::show(&path, directory).await {
+                    Ok(()) => {}
+                    Err(file_manager::Problem::NoService) => {
+                        let folder = path.parent().filter(|_| !directory).unwrap_or(&path);
+                        app.open_file(pane, folder);
+                    }
+                    Err(file_manager::Problem::Failed(reason)) => {
+                        app.open_failed(pane, &path, &reason);
+                    }
+                }
+            }
+        ));
+    }
+
+    fn open_failed(&self, pane: PaneId, path: &Path, reason: &str) {
+        let path = path.display();
+        glib::g_warning!("kukka", "{path}: {reason}");
+        if let Some(win) = self.window_of(pane) {
+            win.toast(&format!("Cannot open {path}: {reason}"));
+        }
     }
 
     fn start_failed(&self, pane: PaneId, program: &str, err: &dyn std::fmt::Display) {

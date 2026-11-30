@@ -48,6 +48,7 @@ config; GTK mirrors it:
 | `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
 | `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
+| `src/ui/file_manager.rs` | Shows a folder, or a file in its folder, with the D-Bus service `org.freedesktop.FileManager1` |
 | `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
@@ -736,9 +737,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
   The core starts the program of a rule (`[[links.open]]`) and the editor. `OpenUrl` goes to
   `GtkUriLauncher`; `OpenFile` (the default application) goes to `GtkFileLauncher`, and inside
-  Flatpak to `xdg-open` on the host. `ShowInFileManager` opens the folder, or the folder of the
-  file, in the same way; the file is not selected. `ProgramFailed` (a program that did not start)
-  shows a toast with the reason. See "Links in the Flatpak". The
+  Flatpak to `xdg-open` on the host. `ShowInFileManager` calls the D-Bus service
+  `org.freedesktop.FileManager1` (`file_manager.rs`): `ShowFolders` for a folder, `ShowItems` for a
+  file, which is then selected in its folder. The startup id of the call is an activation token of
+  the Wayland compositor, so the window of the file manager gets the focus. X11 and a compositor
+  without `xdg-activation` give no token. A desktop without the service opens the folder
+  as `OpenFile` does. A failure of these and `ProgramFailed` (a program that did not start)
+  show a toast with the reason. See "Links in the Flatpak". The
   pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
@@ -1259,7 +1264,8 @@ shell and exit statuses come from the agent, because host PIDs are invisible in 
 sandbox. The agent is a static musl binary, so it runs against any host's libc. If it does
 not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=all`
 (GPU rendering and host PTYs; it includes `dri`), Wayland/X11,
-`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`) and
+`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`),
+`--talk-name=org.freedesktop.FileManager1` (a click on a folder) and
 `--filesystem=xdg-config/kukka:create` (the host's config; the core prefers
 `$HOST_XDG_CONFIG_HOME` in Flatpak).
 
@@ -1287,7 +1293,7 @@ terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
 **Links in the Flatpak.** The sandbox has the GNOME runtime (it has `nano`, but no `code`
 and no browser), it does not have the home directory, and its `/tmp` and `/usr` are not
-those of the host. Thus three parts of a link use the host:
+those of the host. Thus these parts of a link use the host:
 
 - **The path.** A path is a link only when it exists. `kukka_pty::path_kind` asks the host
   agent (`PathKind` request, ADR 0021) and waits for 100 ms at most. The core keeps each
@@ -1308,6 +1314,11 @@ those of the host. Thus three parts of a link use the host:
 - **The system application.** A web address goes to `GtkUriLauncher`, because the portal
   runs on the host. A file or folder of `OpenFile` opens with `xdg-open` on the host:
   `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
+- **The file manager.** `org.freedesktop.FileManager1` is a service of the host. Without
+  `--talk-name=org.freedesktop.FileManager1` the sandbox does not see it ("ServiceUnknown",
+  tested with the installed Flatpak, 2026-11-30). The permission is small: the service only shows
+  files and folders. `flatpak-builder-lint` has no finding for it. Without the service, `xdg-open`
+  on the host opens the folder.
 
 `startup.run` starts in the sandbox. The real sandbox of the installed Flatpak was tested
 (2026-11-30) with a small program that uses this `kukka-pty` and this agent: paths in the
@@ -1618,6 +1629,10 @@ scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click 
 COMPOSITOR=x11 scripts/linux.sh screenshot links-flatpak  # the programs of links go through
                                              # `flatpak-spawn --host` (a fake one); prints
                                              # "links-flatpak-check <name>: ok|FAIL"
+scripts/linux.sh screenshot file-manager     # a fake org.freedesktop.FileManager1: a folder, a
+                                             # file, an error (toast), and no service; with
+                                             # COMPOSITOR=sway or mutter also the activation
+                                             # token; "file-manager-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
                                              # "pane" (disabled actions dimmed, last), the
                                              # end of the full list, Enter on a disabled row

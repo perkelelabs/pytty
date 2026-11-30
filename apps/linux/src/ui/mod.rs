@@ -8,6 +8,7 @@ mod editor_chooser;
 mod entry_editor;
 mod env_editor;
 mod extent_row;
+mod file_manager;
 mod find_panel;
 mod global_find;
 mod gnome_extension;
