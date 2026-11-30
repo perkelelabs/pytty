@@ -33,8 +33,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Programs outlive the app (`restore.processes`, on by default; macOS and Linux): quitting,
   a crash or an update leaves the programs in the panes running in a small daemon
   (`kukka-ptyd`), and the next launch shows them again with their screens, without tmux.
-  Closing a pane, tab or window ends its programs as always (on Linux closing the last
-  window quits, so they run on); `quit_and_end_programs` quits and ends them all. On
+  Closing a pane, tab or window ends its programs as always (on Linux the close
+  button of the last window quits, so they run on); `quit_and_end_programs` quits and ends them all. On
   Linux, also in the Flatpak, the daemon and each program run in systemd scopes of their
   own. Windows ends programs with the app.
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM

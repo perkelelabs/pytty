@@ -494,11 +494,11 @@ of the core), also not on "Other" or in search.
   daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
   executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
   `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
-  the next launch attaches to them. The app ends with its last window, so closing that
-  window (close button, Alt+F4; the request goes through `close_windows`) is a quit: its
+  the next launch attaches to them. The app ends with its last window, so its close
+  button (or Alt+F4; the request goes through `close_windows`) is a quit: its
   programs keep running and come back with it, and the question names only the programs
-  that quitting ends. Closing a window while others stay open ends its programs, as does
-  Close Window and closing a pane or tab. While the quick terminal exists, closing the last
+  that quitting ends. Closing a window while others stay open ends its programs, as do
+  Close Window (also of the last window) and closing a pane or tab. While the quick terminal exists, closing the last
   normal window is a close (the app runs on). The quick terminal is not saved, so quitting
   ends its programs (and asks first when one is busy). Surviving a logout needs the user's
   systemd manager to outlive the session: `loginctl enable-linger` (kukka does not turn it
@@ -1384,8 +1384,8 @@ What then happens to a pane's program:
 
 | Event | The program |
 |---|---|
-| Quit (`quit`), closing the last window | keeps running in its scope; the next launch attaches to it |
-| `quit_and_end_programs`, closing its pane, tab or a window that is not the last | is hung up |
+| Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
+| `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
 | The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
@@ -1598,8 +1598,9 @@ scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.
                                              # back; prints "restore-relaunch-check <name>: ok|FAIL"
 scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
                                              # on; "processes-relaunch-check <what>: ok|FAIL"
-scripts/linux.sh screenshot processes-close  # the same with the last window's close button: no
-                                             # question, "processes-close-relaunch-check"
+COMPOSITOR=x11 scripts/linux.sh screenshot processes-close  # the same with a click on the
+                                             # close button of the last window
+scripts/linux.sh screenshot processes-close-full-screen  # a close request in full screen
 scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
                                              # full-screen program (no times); prints
                                              # "timestamps-check <name>: ok|FAIL"

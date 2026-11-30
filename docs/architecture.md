@@ -115,7 +115,7 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   attaches anyway, shows the buffered output and changes the terminal's size and back, so
   full-screen programs repaint (SIGWINCH).
 - **What ends a program.** Closing its pane, tab or window (a hang-up, as always; on Linux
-  the desktop closing the last window is a quit, as the app ends with it),
+  the close button of the last window is a quit, as the app ends with it),
   `quit_and_end_programs`, a quit for the panes that are not saved (the hotkey window,
   `restore.skip`; the quit question names them), or turning `processes` off (sessions left from before are ended
   at the next launch). A client that says goodbye (`EndAll`, sent on every clean quit after
