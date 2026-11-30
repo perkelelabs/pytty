@@ -27,9 +27,6 @@ const AGENT_IN_APP: &str = "libexec/kukka-host-agent";
 /// How long a path lookup waits for the agent: the UI thread asks while the pointer moves.
 const PATH_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// How long `flatpak-spawn` is watched for a program that cannot start.
-const START_TIMEOUT: Duration = Duration::from_secs(3);
-
 pub(crate) fn in_flatpak() -> bool {
     Path::new("/.flatpak-info").exists()
 }
@@ -97,7 +94,7 @@ pub(crate) fn spawn_on_host(
     failed: impl FnOnce(String) + Send + 'static,
 ) -> io::Result<()> {
     let program = Command::new(&argv[0]);
-    unix::spawn_watched(&on_host(argv), START_TIMEOUT, move |status| {
+    unix::spawn_watched(&on_host(argv), unix::START_TIMEOUT, move |status| {
         failed(start_failure(find_program(&program), status));
     })
 }
@@ -111,15 +108,9 @@ fn on_host(argv: &[String]) -> Vec<String> {
 /// Why a program on the host failed. Only `status` comes back from it; `found` is where the
 /// host agent, which has the `PATH` that starts programs, finds it now.
 fn start_failure(found: Option<Result<PathBuf, ProgramError>>, status: ExitStatus) -> String {
-    match (found, status) {
-        (Some(Err(err)), _) if !matches!(err, ProgramError::Unchecked(_)) => err.reason(),
-        (
-            _,
-            ExitStatus {
-                code: Some(code), ..
-            },
-        ) => format!("exit status {code}"),
-        (_, ExitStatus { signal, .. }) => format!("signal {}", signal.unwrap_or_default()),
+    match found {
+        Some(Err(err)) if !matches!(err, ProgramError::Unchecked(_)) => err.reason(),
+        _ => status.failure(),
     }
 }
 

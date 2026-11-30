@@ -211,6 +211,15 @@ impl ExitStatus {
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
+
+    /// Why a program that ended like this failed.
+    #[cfg(unix)]
+    fn failure(&self) -> String {
+        match self.code {
+            Some(code) => format!("exit status {code}"),
+            None => format!("signal {}", self.signal.unwrap_or_default()),
+        }
+    }
 }
 
 /// A spawned child process and its terminal, split into parts that can move to different
@@ -263,9 +272,11 @@ pub fn spawn_detached_with_env(argv: &[String], env: &[(String, String)]) -> io:
 }
 
 /// Start a program of the user (for a link, an editor) outside the terminal and return
-/// without waiting for it. Inside Flatpak it runs on the host, never in the sandbox, and
-/// `failed` gets the reason, on another thread, when it ends with an error within 3 s.
-/// Elsewhere a program that cannot start is an `Err` and `failed` is not called.
+/// without waiting for it. Inside Flatpak it runs on the host, never in the sandbox. A program
+/// that cannot start is an `Err`; inside Flatpak `failed` tells it, because `flatpak-spawn` itself
+/// starts. `failed` also gets the reason, on another thread, when the program ends with an error
+/// (an exit status that is not 0, or a signal) within 3 s. Not on Windows, where the exit status
+/// does not tell: `explorer.exe` ends with 1 after it showed a folder.
 pub fn spawn_on_host(
     argv: &[String],
     failed: impl FnOnce(String) + Send + 'static,
@@ -274,6 +285,13 @@ pub fn spawn_on_host(
     if flatpak::in_flatpak() && !argv.is_empty() {
         return flatpak::spawn_on_host(argv, failed);
     }
+    #[cfg(unix)]
+    if !argv.is_empty() {
+        return unix::spawn_watched(argv, unix::START_TIMEOUT, move |status| {
+            failed(status.failure());
+        });
+    }
+    #[cfg(windows)]
     let _ = failed;
     spawn_detached(argv)
 }

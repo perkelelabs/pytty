@@ -676,8 +676,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 - `session.start_program(argv)` starts a program of the user outside the terminal (the core
   uses it for handlers, rules and the editor; a frontend can use it for a program of the
   system): on the host in the Flatpak, directly elsewhere. It does not
-  wait. `Event::ProgramFailed { program, error }` follows when the program cannot start; in
-  the Flatpak also when it ends with an error in the first 3 s.
+  wait. `Event::ProgramFailed { program, error }` follows when the program cannot start, and
+  on Linux and macOS also when it ends with an error in the first 3 s.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
   the pointer (any rule, also git hashes and addresses).
 - `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`
@@ -1726,9 +1726,9 @@ Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: a
 agent's `FindProgram` request). `path_kind(&Path) -> io::Result<PathKind>` tells what the
 programs in the terminals see at a path: `Missing`, `File` or `Folder` (in Flatpak the host
 agent's `PathKind` request, with a limit of 100 ms). `spawn_on_host(argv, failed)` starts a
-program outside the terminal: in Flatpak with `flatpak-spawn --host`, where `failed` gets the
-reason, on another thread, when the program ends with an error in the first 3 s; elsewhere
-as `spawn_detached` does. The environment gets
+program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
+`spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
+error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded

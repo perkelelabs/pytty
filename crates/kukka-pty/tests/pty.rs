@@ -45,6 +45,25 @@ fn programs_on_the_host_start_directly_outside_flatpak() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_program_on_the_host_that_ends_with_an_error_is_reported() {
+    use std::sync::mpsc::channel;
+
+    let run = |script: &str| {
+        let (failed, failure) = channel();
+        let argv = ["/bin/sh", "-c", script].map(String::from);
+        kukka_pty::spawn_on_host(&argv, move |err| failed.send(err).unwrap()).unwrap();
+        // The sender goes when the program has ended.
+        failure
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .ok()
+    };
+    assert_eq!(run("exit 3").as_deref(), Some("exit status 3"));
+    assert_eq!(run("kill -TERM $$").as_deref(), Some("signal 15"));
+    assert_eq!(run("exit 0"), None);
+}
+
+#[cfg(unix)]
 fn sh(script: &str) -> Command {
     Command::new("/bin/sh").arg("-c").arg(script)
 }

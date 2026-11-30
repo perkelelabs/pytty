@@ -21,7 +21,6 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -241,9 +240,12 @@ pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::R
     reap_in_background(start_detached(argv, env)?, |_| {})
 }
 
+/// How long a program of the user is watched for an error: one that cannot do its work (no
+/// such file, no such app for `open -a`) ends at once.
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Like [`spawn_detached`]. `failed` gets the exit status, on another thread, of a process
 /// that ends with an error within `limit`.
-#[cfg(target_os = "linux")]
 pub(crate) fn spawn_watched(
     argv: &[String],
     limit: Duration,
@@ -894,7 +896,6 @@ mod tests {
         assert_eq!(output.trim(), "--scope-exec /bin/echo /bin/echo a b");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_watched_program_reports_an_early_failure() {
         use std::sync::mpsc::{RecvTimeoutError, channel};
