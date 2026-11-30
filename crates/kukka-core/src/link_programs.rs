@@ -4,7 +4,7 @@
 //! ([`crate::editors`]).
 
 use crate::action::Platform;
-use crate::config::{LinkKind, LinkOpener, OpenPlace};
+use crate::config::{LinkKind, LinkOpener, OpenPlace, PLACEHOLDERS};
 use crate::editors::{ProgramState, candidates, known_program, program_command};
 
 /// A program that the settings windows offer when one of its programs is installed.
@@ -360,6 +360,42 @@ pub fn chosen_command(platform: Platform, program: &str) -> String {
     }
 }
 
+/// `command`, the `program` of a rule for `kind`, as a list shows it to a person: the name of the
+/// known program that it runs, else its program and arguments without the placeholders.
+pub fn describe_command(platform: Platform, kind: LinkKind, command: &str) -> String {
+    let runs = |known: &KnownProgram| {
+        candidates(known.programs)
+            .any(|program| known.choice(platform, &program).command == command)
+    };
+    if let Some(known) = known_programs(platform, kind)
+        .iter()
+        .find(|known| runs(known))
+    {
+        return known.name.to_owned();
+    }
+    let words = shlex::split(command).unwrap_or_default();
+    let shown: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !is_placeholder(word))
+        .collect();
+    if shown.is_empty() {
+        command.to_owned()
+    } else {
+        shown.join(" ")
+    }
+}
+
+/// Whether `word` has placeholders and no other text (`{path}`, `+{line}:{column}`).
+fn is_placeholder(word: &str) -> bool {
+    let rest = PLACEHOLDERS
+        .iter()
+        .fold(word.to_owned(), |rest, placeholder| {
+            rest.replace(placeholder, "")
+        });
+    rest != word && !rest.contains(char::is_alphanumeric)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -579,6 +615,65 @@ mod tests {
                 .any(|p| p.starts_with(&home) && p.ends_with("chrome.exe")),
             "{programs:?}"
         );
+    }
+
+    #[test]
+    fn the_command_of_a_known_program_has_its_name() {
+        for platform in PLATFORMS {
+            for kind in LinkKind::ALL {
+                for known in known_programs(platform, kind) {
+                    for program in candidates(known.programs) {
+                        let command = known.choice(platform, &program).command;
+                        assert_eq!(
+                            describe_command(platform, kind, &command),
+                            known.name,
+                            "{platform:?} {command}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_command_shows_its_program_and_arguments() {
+        for (kind, command, expected) in [
+            (
+                LinkKind::Web,
+                "firefox --new-window {url}",
+                "firefox --new-window",
+            ),
+            // Known, but for another kind.
+            (LinkKind::Image, "firefox {path}", "firefox"),
+            (
+                LinkKind::File,
+                "/usr/local/bin/glow -p {path}",
+                "/usr/local/bin/glow -p",
+            ),
+            (LinkKind::FileLine, "ed +{line}:{column} {path}", "ed"),
+            (LinkKind::FileLine, "ed {path}:{line}:{column}", "ed"),
+            (
+                LinkKind::Image,
+                "'/opt/view/my viewer'",
+                "/opt/view/my viewer",
+            ),
+            // A placeholder in a word that says more.
+            (LinkKind::Image, "view --file={path}", "view --file={path}"),
+            (
+                LinkKind::File,
+                "sh -c 'less {path}' sh",
+                "sh -c less {path} sh",
+            ),
+            // A draft that does not parse, or that has no program.
+            (LinkKind::File, "less '{path}", "less '{path}"),
+            (LinkKind::File, "{path}", "{path}"),
+        ] {
+            assert_eq!(
+                describe_command(Platform::Linux, kind, command),
+                expected,
+                "{command}"
+            );
+        }
     }
 
     #[test]

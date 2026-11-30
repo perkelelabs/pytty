@@ -58,6 +58,7 @@ exec xdotool key ctrl+a && xdotool type --delay 5 'eog --fullscreen' && sleep 0.
 prefs-row Save
 exec sleep 0.5
 exec c=~/.config/kukka/config.toml; grep -qx 'program = "eog --fullscreen"' $c && grep -qx 'kind = "image"' $c && grep -qx 'open = "program"' $c && echo "open-links-program-check custom-written: ok" || { echo "open-links-program-check custom-written: FAIL"; cat $c; }
+prefs-shows custom-summary Image = Image: eog --fullscreen
 shot custom
 # The file chooser: the path is pasted (Ctrl+L, Ctrl+V), the location entry completes typed text.
 # A known program gets its arguments, another program is quoted. Cancel changes nothing.

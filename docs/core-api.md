@@ -1347,7 +1347,8 @@ builds its form from the fields and needs no code for each kind.
 kind.title() / description() / add_label() / noun() / empty_text()   // the texts of the list
 kind.fields() -> &[EntryField { key, title, help, kind, choices, default, only_when }]
 config.entries(kind) -> Vec<EntryValues>            // the list, in file order
-config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"
+config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"; "*.md",
+                                                    // "Other file: Glow (Markdown) in a new window"
 config.check_entry(kind, &values) -> Vec<FieldProblem { field, message }>
 config::check_regex("(") -> Some("Invalid regex: unclosed group")   // also "The regex is empty"
 ws.add_entry(kind, &values)?        // at the end of the list
@@ -1624,7 +1625,9 @@ for files). `programs_to_find`, `installed_programs(platform, kind, state)` and
 `ProgramChoice { name, command, place }`: `command` is the `program` of the rule and
 `choice.open()` its `open` (`window` for a program of the terminal). `chosen_command(platform,
 path)` is the command for a chosen program that is not known (`open -a` for a macOS app), and
-`editors::check_command` checks that the program of a command exists. The C ABI
+`editors::check_command` checks that the program of a command exists. `describe_command(platform,
+kind, command)` is the command for a person, as `config.entry_summary` shows it: the name of a known
+program ("Microsoft Edge"), else the command without its placeholders. The C ABI
 (`crates/kukka-ffi/src/link_programs.rs`; `kind` is the value of the field, NULL for its default):
 `kukka_installed_link_programs(kind, callback, userdata)` gives a `KukkaLinkProgram { name, command,
 open }` for each known program that is installed, `kukka_link_program_for_path(kind, program,

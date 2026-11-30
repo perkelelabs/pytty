@@ -374,7 +374,7 @@ impl Opener {
         let program = command_program(command)
             .map_err(problem)?
             .ok_or_else(|| problem("Select the program that opens these links".to_owned()))?;
-        if let Some(placeholder) = [URL, PATH, LINE, COLUMN]
+        if let Some(placeholder) = PLACEHOLDERS
             .into_iter()
             .find(|placeholder| program.contains(placeholder))
         {
@@ -402,6 +402,8 @@ const URL: &str = "{url}";
 const PATH: &str = "{path}";
 const LINE: &str = "{line}";
 const COLUMN: &str = "{column}";
+/// The placeholders of the `program` of a rule.
+pub(crate) const PLACEHOLDERS: [&str; 4] = [URL, PATH, LINE, COLUMN];
 
 /// The arguments of the command `words` for a file: `{path}`, `{line}` and `{column}` filled in
 /// (a line and a column that are not known are 1), and the path at the end when no word has

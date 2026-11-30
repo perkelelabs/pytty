@@ -36,7 +36,7 @@ shot edge
 prefs-row Save
 exec sleep 0.5
 exec c=~/.config/kukka/config.toml; printf '%s\n' '# mine' '[links]' '' '[[links.open]]' 'kind = "web"' 'pattern = "https://github.com/AMD-*"' 'open = "program"' 'program = "microsoft-edge {url}"' | diff - $c && echo "open-links-check web-written: ok" || { echo "open-links-check web-written: FAIL"; cat $c; }
-prefs-shows web-title https://github.com/AMD-* = Web address
+prefs-shows web-summary https://github.com/AMD-* = Web address: Microsoft Edge
 shot saved
 # The second rule: Other file, a pattern, "Program in a new window", Glow, Save.
 prefs-row Add Rule
@@ -53,6 +53,7 @@ shot glow
 prefs-row Save
 exec sleep 0.5
 exec c=~/.config/kukka/config.toml; grep -qx 'kind = "file"' $c && grep -qx 'pattern = "\*.md"' $c && grep -qx 'open = "window"' $c && grep -qx 'program = "glow -p {path}"' $c && grep -q '^# mine' $c && echo "open-links-check file-written: ok" || { echo "open-links-check file-written: FAIL"; cat $c; }
+prefs-shows file-summary *.md = Other file: Glow (Markdown) in a new window
 shot two-rules
 # A click uses them: Edge for the page, Glow in a window for the note. Another page starts neither.
 type clear && echo https://github.com/AMD-AGI/spur/pull/$((1+1)) https://example.com/x /tmp/notes/a.md\n

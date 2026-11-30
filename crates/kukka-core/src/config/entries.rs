@@ -22,6 +22,8 @@ use super::profiles::{comment_lines, keep_comments, last_position};
 use super::schema::{Choice, OptionKind, Setting};
 use super::triggers::{TriggerActionName, TriggerConfig, compile_one, regex_problem};
 use super::{Config, ConfigError, ConfigFile};
+use crate::action::Platform;
+use crate::link_programs::describe_command;
 
 /// A list of the config that is edited as entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,11 +575,20 @@ impl Config {
                 if let Some(pattern) = pattern.filter(|pattern| *pattern != title) {
                     subtitle.push_str(&format!(" {pattern}"));
                 }
+                // "Program", "Program in a new window", "Editor".
                 let how = label("open").unwrap_or_default();
-                subtitle.push_str(&match (text("program"), text("open")) {
-                    (Some(program), None) => format!(": {program}"),
-                    (Some(program), Some(_)) => format!(": {how}, {program}"),
-                    (None, _) => format!(": {how}"),
+                let program = text("program").zip(how.strip_prefix("Program"));
+                subtitle.push_str(&match program {
+                    Some((command, place)) => {
+                        let link_kind = text("kind").and_then(LinkKind::from_value);
+                        let program = describe_command(
+                            Platform::current(),
+                            link_kind.unwrap_or_default(),
+                            command,
+                        );
+                        format!(": {program}{place}")
+                    }
+                    None => format!(": {how}"),
                 });
                 (title.to_owned(), subtitle)
             }
@@ -1345,24 +1356,57 @@ program = "glow -p {path}"
             ]
         );
         let summary = |values: &EntryValues| config.entry_summary(kind, values);
+        let (title, subtitle) = summary(&entries[0]);
+        assert_eq!(title, "AMD GitHub");
+        // The command of the file is the one of Linux.
+        let edge = if cfg!(any(windows, target_os = "macos")) {
+            "microsoft-edge"
+        } else {
+            "Microsoft Edge"
+        };
         assert_eq!(
-            summary(&entries[0]),
-            (
-                "AMD GitHub".into(),
-                "Web address https://github.com/AMD-*: microsoft-edge {url}".into()
-            )
+            subtitle,
+            format!("Web address https://github.com/AMD-*: {edge}")
         );
         assert_eq!(
             summary(&entries[1]),
             (
                 "*.md".into(),
-                "Other file: Program in a new window, glow -p {path}".into()
+                "Other file: Glow (Markdown) in a new window".into()
             )
         );
         assert_eq!(
             summary(&entry(kind, &[("kind", "image"), ("open", "system")])),
             ("Image".into(), "Image: System default".into())
         );
+        let subtitle = |open: &str, program: &str| {
+            let pairs = [("kind", "file"), ("open", open), ("program", program)];
+            let pairs = if program.is_empty() {
+                &pairs[..2]
+            } else {
+                &pairs[..]
+            };
+            summary(&entry(kind, pairs)).1
+        };
+        for (open, program, expected) in [
+            ("program", "viewer {path}", "Other file: viewer"),
+            (
+                "window",
+                "viewer -x {path}",
+                "Other file: viewer -x in a new window",
+            ),
+            (
+                "tab",
+                "glow -p {path}",
+                "Other file: Glow (Markdown) in a new tab",
+            ),
+            ("tab", "", "Other file: Program in a new tab"),
+            ("editor", "", "Other file: Editor"),
+            ("file_manager", "", "Other file: File manager"),
+            ("system", "", "Other file: System default"),
+        ] {
+            assert_eq!(subtitle(open, program), expected);
+        }
         assert_eq!(
             summary(&kind.empty_values()),
             ("New rule".into(), "Web address: Program".into())
