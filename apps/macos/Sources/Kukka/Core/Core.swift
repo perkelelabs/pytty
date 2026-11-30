@@ -749,11 +749,6 @@ extension Core {
 
     func mouseShape(_ pane: PaneID) -> KukkaMouseShape { kukka_app_mouse_shape(handle, pane.raw) }
 
-    /// Opens a file in `links.editor`; false: use the system's handler.
-    func openFile(_ pane: PaneID, path: String, line: Int, column: Int) -> Bool {
-        kukka_app_open_file(handle, pane.raw, path, UInt32(max(line, 0)), UInt32(max(column, 0)))
-    }
-
     /// The IME composition, caret as a UTF-8 byte offset; nil ends it.
     func setPreedit(_ pane: PaneID, text: String?, caret: Int) {
         kukka_app_set_preedit(handle, pane.raw, text, caret)
