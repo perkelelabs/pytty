@@ -124,6 +124,8 @@ import KukkaCore
 ///                       and press Return (field:nosuch {path})
 ///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
 ///                       Open panel is skipped and returns the path
+///   openpanel:<path>    the next Open panel of the Settings is skipped and returns the path
+///                       (ui-ax presses the button)
 ///   hotkey              toggle the hotkey window
 ///   quit             quit and end the programs in the panes (`quit_and_end_programs`), so
 ///                       a run leaves none behind
@@ -765,6 +767,8 @@ enum DebugAutomation {
             editor.selectAll(nil)
             editor.insertText(arg, replacementRange: editor.selectedRange())
             editor.insertNewline(nil)
+        case "openpanel":
+            chosenFile = URL(filePath: arg)
         case "choose":
             chosenFile = URL(filePath: arg)
             guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window) else {
@@ -809,7 +813,8 @@ enum DebugAutomation {
         "chooser",
     ]
 
-    /// What the next Open panel of the Settings returns instead of showing (`choose:`).
+    /// What the next Open panel of the Settings returns instead of showing (`choose:`,
+    /// `openpanel:`).
     static var chosenFile: URL?
 
     /// The first editable text field of a window (the Settings tab shown).
