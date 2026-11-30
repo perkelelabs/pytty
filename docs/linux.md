@@ -104,6 +104,9 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
   title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
   empty. A drag on a tab moves the tab.
+- **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
+  top bar, stays, as on Windows. F10 then goes to the program in the terminal. The hotkey
+  window keeps its tabs: there full screen is a `position`.
 - **Height**: the CSS in `KukkaApplication::load_css` replaces the larger heights of
   libadwaita with minimum heights, so a larger text scale makes the row higher. It uses
   nodes and classes of libadwaita itself (`tabbox`, `tab`, `.collapse-spacing`). If a later
@@ -1495,8 +1498,9 @@ scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoo
 scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
 scripts/linux.sh screenshot top-row          # the top row: one height with 1 to 20 tabs, the same
                                              # grid, title, window controls at the left, text
-                                             # scale 1.25 and 2, narrow; prints
-                                             # "top-row-check <name>: ok|FAIL"
+                                             # scale 1.25 and 2, narrow, full screen with and
+                                             # without the config problem banner, relaunch in
+                                             # full screen; prints "top-row-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: the window from
                                              # the title, the drag gap and the new tab button, a
                                              # tab, a pane over a tab; prints

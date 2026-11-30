@@ -3,7 +3,9 @@
 # 100x30 cells and its program gets no SIGWINCH when a second tab opens and closes. It is also
 # 30 high with a title of other scripts, with the window controls at the left, in the
 # narrowest window, and with a text scale of 1.25; at 2 it is higher, the same with one tab
-# and two. Checks print "top-row-check <name>: ok|FAIL".
+# and two. Full screen hides the row, but not the config problem banner. The window is full
+# screen at quit: top-row.steps2 opens it again without the row. Checks print
+# "top-row-check <name>: ok|FAIL".
 type PS1='$ '; clear; n=0; trap 'n=$((n+1))' WINCH; echo re''ady\n
 expect ready
 top-bars one-tab 30
@@ -70,3 +72,29 @@ resize 100 400
 exec sleep 0.5
 top-bars narrow 30
 shot narrow
+resize 912 582
+window-state fullscreen
+top-bars full-screen 0
+check-grid full-screen-grid 140x44
+shot full-screen
+exec mkdir -p ~/.config/kukka && printf '[window\n' > ~/.config/kukka/config.toml
+do reload_config
+banner full-screen-banner config.toml:1:
+top-bars full-screen-banner-only 0
+shot full-screen-banner
+window-state unfullscreen
+check-size normal 912x582 normal
+top-bars banner-and-row 30
+banner banner-stays config.toml:1:
+shot banner
+window-state fullscreen
+top-bars full-screen-again 0
+exec rm ~/.config/kukka/config.toml
+do reload_config
+banner no-banner hidden
+top-bars full-screen-no-banner 0
+window-state unfullscreen
+top-bars row-back 30
+check-grid row-back-grid 100x30
+window-state fullscreen
+top-bars at-quit 0

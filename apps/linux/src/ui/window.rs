@@ -163,6 +163,12 @@ impl KukkaWindow {
         };
         win.connect_maximized_notify(track_state);
         win.connect_fullscreened_notify(track_state);
+        win.connect_fullscreened_notify(|win| {
+            // The hotkey window keeps its tabs: there full screen is a place (`position`).
+            if !win.hides_on_close() {
+                win.top_row().root.set_visible(!win.is_fullscreen());
+            }
+        });
         win.connect_is_active_notify(|win| {
             if let Some(id) = win.imp().id.get() {
                 let active = win.is_active();

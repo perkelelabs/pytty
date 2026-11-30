@@ -174,6 +174,10 @@ or more. When the tabs do not fit, the mouse wheel scrolls them.
 To move the window, drag its title, the empty space to the right of the tabs, or one of
 the buttons. To move a tab, drag it: in the row, to another window, or out of the window.
 
+Full screen hides the row. The keyboard shortcuts, the command palette (`Ctrl+Shift+P`) and
+the right-click menu of a pane still work. The shortcut of Toggle Full Screen (`F11`) ends
+full screen and shows the row again.
+
 ## Profiles and automatic switching
 
 A profile is a named set of settings, such as a command, a directory, environment

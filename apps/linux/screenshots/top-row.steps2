@@ -1,0 +1,6 @@
+# The window comes back full screen, without the row; the row comes back with the normal size.
+expect-windows 1
+check-size restored 912x582 fullscreen
+top-bars restored 0
+window-state unfullscreen
+top-bars restored-row 30
