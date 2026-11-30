@@ -7,6 +7,7 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::FileTypeExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -414,8 +415,22 @@ fn program_file(program: &Path) -> io::Result<PathBuf> {
         Box::new(search_directories().map(move |dir| dir.join(&name)))
     };
     candidates
-        .find_map(|path| std::path::absolute(path).ok().filter(|path| path.is_file()))
+        .find_map(|path| {
+            std::path::absolute(path)
+                .ok()
+                .filter(|path| has_program(path))
+        })
         .ok_or_else(file_not_found)
+}
+
+/// Whether a file is at `path`, without opening it, as `std::process::Command` looks: Windows
+/// starts an app execution alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`), but no
+/// program can open it.
+fn has_program(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| {
+        let kind = metadata.file_type();
+        !kind.is_dir() && !kind.is_symlink_dir()
+    })
 }
 
 /// Never looked for in the directories of a search: a batch file must not run another cmd.exe.
@@ -949,10 +964,43 @@ mod tests {
             assert_eq!(application, dir.join(file).to_str().unwrap(), "{name}");
             assert_eq!(line, format!("\"{}\" &calc", program.display()), "{name}");
         }
-        for name in ["missing.cmd", "tool", "", "tool.cmd\"", "tool.cmd\0"] {
+        std::fs::create_dir(dir.join("folder.exe")).unwrap();
+        for name in [
+            "missing.cmd",
+            "tool",
+            "",
+            "folder.exe",
+            "tool.cmd\"",
+            "tool.cmd\0",
+        ] {
             let err = start(&dir.join(name), &["&calc"]).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::NotFound, "{name:?}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The name that `CreateProcessW` gets decides, not the file that a link leads to: Windows
+    /// does not run `link.exe` in cmd.exe.
+    #[test]
+    fn a_link_counts_by_its_own_name() {
+        use std::os::windows::fs::symlink_file;
+
+        let dir = temp_dir("links");
+        for (file, link) in [("tool.cmd", "link.exe"), ("tool.exe", "link.cmd")] {
+            std::fs::write(dir.join(file), "").unwrap();
+            if symlink_file(dir.join(file), dir.join(link)).is_err() {
+                eprintln!("no permission to make a link: not tested");
+                return;
+            }
+        }
+        let cmd = text(&wide(cmd_exe().unwrap().as_os_str()));
+        let link = dir.join("link.exe");
+        let (application, line) = start(&link, &["&calc"]).unwrap();
+        assert_eq!(application, link.to_str().unwrap());
+        assert!(line.ends_with("\" &calc"), "{line}");
+        let (application, line) = start(&dir.join("link.cmd"), &["&calc"]).unwrap();
+        assert_eq!(application, cmd);
+        assert!(line.ends_with("\" \"&calc\"\""), "{line}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
