@@ -18,7 +18,7 @@
 - Verify every platform before calling work done: macOS native, Windows via `just windows`, Linux via Docker `fedora:44`
 - Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
 - Keep docs/ accurate when behaviour or commands change
-- Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`
+- Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`. A new recipe of one platform goes to the module of that platform (`linux.just`, `macos.just`, `windows.just`)
 - All Rust code uses the default rustfmt style (no `rustfmt.toml`). Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them
 - Use conventional commits, because the release changelog is generated from them. Types: `feat`, `fix`, `docs`, `chore`. After the type, start with a capitalized verb in present tense (`feat: Remove X from Y`, `fix: Prevent X from doing Y`). Title at most 72 characters, body lines at most 80. A commit that changes only tests is `chore`. For a breaking change, use `feat!` or `fix!` and start the body with `BREAKING CHANGE: <what breaks and why>`
 
