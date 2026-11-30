@@ -100,6 +100,8 @@ pub enum OpenWith {
     System,
     /// The file manager: it shows a folder, and the folder of a file with the file selected.
     FileManager,
+    /// Start the editor `argv`, in a tab with `links.editor_in_terminal`.
+    Editor { argv: Vec<String> },
     /// Start `argv` (the program and its arguments, not for a shell) at `place`.
     Command { argv: Vec<String>, place: OpenPlace },
 }
@@ -503,23 +505,11 @@ impl Config {
                     path, line, column, ..
                 },
             ) => match self.editor_command(path, line, column) {
-                Some(argv) => OpenWith::Command {
-                    argv,
-                    place: self.editor_place(),
-                },
+                Some(argv) => OpenWith::Editor { argv },
                 None => OpenWith::System,
             },
             // The check of the rules lets no web address go to the editor.
             (Opener::Editor, OpenItem::Address(_)) => OpenWith::System,
-        }
-    }
-
-    /// Where `links.editor` runs.
-    pub(crate) fn editor_place(&self) -> OpenPlace {
-        if self.links.editor_in_terminal {
-            OpenPlace::Tab
-        } else {
-            OpenPlace::Detached
         }
     }
 

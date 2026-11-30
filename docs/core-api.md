@@ -671,7 +671,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 
 - A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
   window of tmux's, where it is a tab of kukka (`perform_with(NewTab)` asks tmux for a window and
-  drops the command). Both start in the folder of the link.
+  drops the command). Both start in the folder of the link. The editor in a tab
+  (`links.editor_in_terminal`) starts in the directory of the pane.
 - `session.start_program(argv)` starts a program of the user outside the terminal (the core
   uses it for handlers, rules and the editor; a frontend can use it for a program of the
   system): on the host in the Flatpak, directly elsewhere. It does not
@@ -1604,6 +1605,7 @@ OpenItem::File { path, line, column, directory }             // `path` is absolu
 
 OpenWith::System                                             // the default application of the system
 OpenWith::FileManager                                        // show the folder, or the file in its folder
+OpenWith::Editor { argv }                                    // `links.editor`
 OpenWith::Command { argv, place: OpenPlace::{Detached, Window, Tab} }
 ```
 

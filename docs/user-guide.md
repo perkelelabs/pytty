@@ -312,7 +312,7 @@ editor = "code --goto {path}:{line}:{column}"
 
 Without an editor, files open with the system's default application. Folders open in the file
 manager and images in their default application, also with an editor. A terminal editor starts in
-the folder of the file. The editor also
+the directory of the pane that you click in. The editor also
 opens the config file (**Open Configuration**, and the edit button next to the file in
 Settings); without one, the system's default application for `.toml` files opens it.
 kukka does not read `$EDITOR`.

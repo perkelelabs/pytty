@@ -121,6 +121,15 @@ impl Harness {
         (h, pane)
     }
 
+    /// A window whose pane starts in `directory`.
+    fn window_in(&mut self, directory: &Path) -> WindowId {
+        let spawn = SpawnOptions {
+            cwd: Some(directory.to_owned()),
+            ..SpawnOptions::default()
+        };
+        self.ws.open_window_with(None, &spawn).unwrap()
+    }
+
     fn shows_links(&self, pane: PaneId) -> bool {
         self.links
             .iter()
@@ -311,11 +320,7 @@ fn a_tab_for_a_web_address_starts_in_the_directory_of_the_pane() {
     let files = Files::new("web-tab");
     let config = rule("web", "", "tab", VIEWER);
     let mut h = Harness::new(&config, &[ADDRESS]);
-    let spawn = SpawnOptions {
-        cwd: Some(files.dir.clone()),
-        ..SpawnOptions::default()
-    };
-    let window = h.ws.open_window_with(None, &spawn).unwrap();
+    let window = h.window_in(&files.dir);
     let pane = h.ws.focused_pane(window).unwrap();
     h.wait_until("the link", |h| h.shows_links(pane));
 
@@ -432,6 +437,37 @@ fn an_editor_in_the_terminal_gets_a_tab() {
     let expected = format!("{} at 7", files.path("main.rs").display());
     h.wait_until("the editor", |h| h.screen(tab).contains(&expected));
     assert_eq!(h.asked(pane), []);
+}
+
+/// An editor needs the root of the project, which the pane is in: not the folder of the file.
+#[test]
+fn an_editor_in_a_tab_starts_in_the_directory_of_the_pane() {
+    let files = Files::new("editor-directory");
+    let project = files.path("project");
+    std::fs::create_dir(&project).unwrap();
+    let at = format!("{}:7", files.path("main.rs").display());
+    let note = files.path("note.md");
+    let config = format!(
+        "[links]\neditor = '''{VIEWER}'''\neditor_in_terminal = true\n\
+         [[links.open]]\nkind = \"file\"\nopen = \"editor\"\n"
+    );
+    let mut h = Harness::new(&config, &[&at, note.to_str().unwrap()]);
+    let window = h.window_in(&project);
+    let pane = h.ws.focused_pane(window).unwrap();
+    h.wait_until("the links", |h| h.shows_links(pane));
+    let expected = format!("in:{}", project.display());
+
+    for (index, what) in ["no rule", "a rule with the editor"]
+        .into_iter()
+        .enumerate()
+    {
+        h.click(pane, index as u16);
+        let tab = h.ws.focused_pane(window).unwrap();
+        assert_ne!(tab, pane, "{what}");
+        h.wait_until("the editor", |h| h.screen(tab).contains("in:"));
+        let text = h.screen(tab);
+        assert!(text.contains(&expected), "{what}: {text}");
+    }
 }
 
 #[test]
@@ -667,16 +703,24 @@ fn open_configuration_runs_a_terminal_editor_in_a_tab() {
     let files = Files::new("config-tab");
     let path = config_file(
         &files,
-        "[links]\neditor = '''/bin/sh -c \"echo editing $1; read x\" sh'''\n\
-         editor_in_terminal = true\n",
+        &format!("[links]\neditor = '''{VIEWER}'''\neditor_in_terminal = true\n"),
     );
-    let (mut h, pane) = load(&path);
-    let window = h.ws.window_of(pane).unwrap();
+    let (mut h, _) = load(&path);
+    let project = files.path("project");
+    std::fs::create_dir(&project).unwrap();
+    let window = h.window_in(&project);
+    let pane = h.ws.focused_pane(window).unwrap();
 
     assert!(h.ws.perform(Action::OpenConfig, pane).unwrap());
     assert_eq!(h.tabs(window), 2);
     let tab = h.ws.focused_pane(window).unwrap();
-    h.wait_until("the editor", |h| h.screen(tab).contains("editing"));
+    h.wait_until("the editor", |h| h.screen(tab).contains("in:"));
+    let text = h.screen(tab);
+    assert!(
+        text.contains(&format!("viewer:{}", path.display()))
+            && text.contains(&format!("in:{}", project.display())),
+        "{text}"
+    );
 }
 
 #[test]

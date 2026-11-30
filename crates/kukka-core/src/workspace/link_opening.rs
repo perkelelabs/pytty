@@ -30,7 +30,8 @@ pub(super) fn opened_link(event: &Event) -> Option<OpenItem<'_>> {
     }
 }
 
-/// Where a program that opens `item` starts: the folder, or the folder of the file.
+/// Where the program of a rule that opens `item` in a window or a tab starts: the folder, or the
+/// folder of the file. An editor starts in the directory of the pane: it needs the project.
 fn folder<'a>(item: &OpenItem<'a>) -> Option<&'a Path> {
     match *item {
         OpenItem::Address(_) => None,
@@ -53,6 +54,7 @@ impl Workspace {
             OpenWith::Command { argv, place } => {
                 return self.start_for(pane, argv, place, folder(&item));
             }
+            OpenWith::Editor { argv } => return self.start_editor(pane, argv),
             OpenWith::FileManager => match event {
                 Event::OpenFile {
                     path, directory, ..
@@ -69,13 +71,22 @@ impl Workspace {
         let Some(argv) = self.config.editor_command(path, None, None) else {
             return false;
         };
-        let place = self.config.editor_place();
-        self.start_for(pane, argv, place, path.parent());
+        self.start_editor(pane, argv);
         true
     }
 
+    fn start_editor(&mut self, pane: PaneId, argv: Vec<String>) {
+        let place = if self.config.links.editor_in_terminal {
+            OpenPlace::Tab
+        } else {
+            OpenPlace::Detached
+        };
+        self.start_for(pane, argv, place, None);
+    }
+
     /// Start the program `argv` for `pane` at `place`; in a window or a tab it starts in
-    /// `folder`. [`Event::ProgramFailed`] follows when it does not start.
+    /// `folder`, or where new windows and tabs do. [`Event::ProgramFailed`] follows when it
+    /// does not start.
     fn start_for(
         &mut self,
         pane: PaneId,

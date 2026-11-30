@@ -70,11 +70,19 @@ fn at(path: &Path, line: u32, column: Option<u32>) -> OpenItem<'_> {
     }
 }
 
+fn words(argv: &[&str]) -> Vec<String> {
+    argv.iter().map(|word| (*word).to_owned()).collect()
+}
+
 fn command(argv: &[&str], place: OpenPlace) -> OpenWith {
     OpenWith::Command {
-        argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+        argv: words(argv),
         place,
     }
+}
+
+fn editor(argv: &[&str]) -> OpenWith {
+    OpenWith::Editor { argv: words(argv) }
 }
 
 fn detached(argv: &[&str]) -> OpenWith {
@@ -124,12 +132,12 @@ fn the_example_of_the_plan() {
     );
     assert_eq!(
         config.open_with(&at(note, 7, None)),
-        detached(&["code", "--goto", "/home/user/notes/result.md:7:1"]),
+        editor(&["code", "--goto", "/home/user/notes/result.md:7:1"]),
         "a line is for the editor"
     );
     assert_eq!(
         config.open_with(&file(Path::new("/src/main.rs"))),
-        detached(&["code", "--goto", "/src/main.rs:1:1"])
+        editor(&["code", "--goto", "/src/main.rs:1:1"])
     );
     assert_eq!(
         config.open_with(&folder(Path::new("/home/user/notes"))),
@@ -155,29 +163,26 @@ fn defaults_without_a_rule() {
     }
     assert_eq!(none.open_with(&folder(folder_path)), OpenWith::FileManager);
 
-    let editor = config("[links]\neditor = \"code --goto {path}:{line}:{column}\"\n");
+    let code = config("[links]\neditor = \"code --goto {path}:{line}:{column}\"\n");
     assert_eq!(
-        editor.open_with(&at(path, 3, Some(7))),
-        detached(&["code", "--goto", "/a b/c.rs:3:7"])
+        code.open_with(&at(path, 3, Some(7))),
+        editor(&["code", "--goto", "/a b/c.rs:3:7"])
     );
     assert_eq!(
-        editor.open_with(&file(path)),
-        detached(&["code", "--goto", "/a b/c.rs:1:1"])
+        code.open_with(&file(path)),
+        editor(&["code", "--goto", "/a b/c.rs:1:1"])
     );
-    assert_eq!(editor.open_with(&file(image)), OpenWith::System);
+    assert_eq!(code.open_with(&file(image)), OpenWith::System);
+    assert_eq!(code.open_with(&folder(folder_path)), OpenWith::FileManager);
     assert_eq!(
-        editor.open_with(&folder(folder_path)),
-        OpenWith::FileManager
-    );
-    assert_eq!(
-        editor.open_with(&OpenItem::Address("https://example.com")),
+        code.open_with(&OpenItem::Address("https://example.com")),
         OpenWith::System
     );
 
     let vim = config("[links]\neditor = \"nvim +{line}\"\neditor_in_terminal = true\n");
     assert_eq!(
         vim.open_with(&at(path, 3, None)),
-        command(&["nvim", "+3", "/a b/c.rs"], OpenPlace::Tab)
+        editor(&["nvim", "+3", "/a b/c.rs"])
     );
 }
 
@@ -256,10 +261,10 @@ fn each_way_to_open() {
         command(&["viewer", "/x.d"], OpenPlace::Window)
     );
     assert_eq!(open("/x.e"), command(&["viewer", "/x.e"], OpenPlace::Tab));
-    assert_eq!(open("/x.png"), detached(&["code", "/x.png"]));
+    assert_eq!(open("/x.png"), editor(&["code", "/x.png"]));
     assert_eq!(
         config.open_with(&folder(Path::new("/x"))),
-        detached(&["code", "/x"])
+        editor(&["code", "/x"])
     );
 }
 

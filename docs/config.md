@@ -214,7 +214,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `editor` | string | `""` | Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click. |
-| `editor_in_terminal` | bool | `false` | Run the editor in a new tab, in the folder of the file (for terminal editors such as vim). |
+| `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `handlers` | table | `{}` | Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`. Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended. |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host. |
 | `open` | table | `{}` | `[[links.open]]` rules (name, kind, pattern, open, program): the first one that matches a link selects what opens it. |
@@ -258,8 +258,8 @@ The command starts with the name or the path of a program. kukka gives it the ar
 they are, and no shell reads them: quotes only keep the spaces of an argument. `{url}` is the
 address; for files `{path}` is the full path, and `{line}` and `{column}` are the place in it
 (1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
-`links.editor` (in a tab with `editor_in_terminal`), and is the default application when that
-is empty.
+`links.editor` (with `editor_in_terminal` in a tab, in the directory of its pane), and is the
+default application when that is empty.
 
 A new window has the size of the settings, also when you click in the hotkey window. A new tab
 opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a

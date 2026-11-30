@@ -464,7 +464,7 @@ section! {
     pub struct LinksConfig {
         /// Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click.
         editor: String = String::new(), "Editor";
-        /// Run the editor in a new tab, in the folder of the file (for terminal editors such as vim).
+        /// Run the editor in a new tab (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";
         /// Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`.
         /// Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended.

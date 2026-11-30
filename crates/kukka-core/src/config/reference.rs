@@ -85,8 +85,8 @@ The command starts with the name or the path of a program. kukka gives it the ar
 they are, and no shell reads them: quotes only keep the spaces of an argument. `{url}` is the
 address; for files `{path}` is the full path, and `{line}` and `{column}` are the place in it
 (1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
-`links.editor` (in a tab with `editor_in_terminal`), and is the default application when that
-is empty.
+`links.editor` (with `editor_in_terminal` in a tab, in the directory of its pane), and is the
+default application when that is empty.
 
 A new window has the size of the settings, also when you click in the hotkey window. A new tab
 opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a
