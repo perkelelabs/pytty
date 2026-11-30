@@ -19,7 +19,8 @@ use crate::session::Cwd;
 /// What opening a match does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkAction {
-    /// Open it as a URL; `www.` gets `https://`.
+    /// Open it as a URL; `www.` gets `https://`. A `file://` address of this machine opens
+    /// as a file when the file exists.
     Url,
     /// An email address, opened as `mailto:`.
     Email,
@@ -78,7 +79,7 @@ impl LinkRules {
         self
     }
 
-    fn hyperlink_target(&self, uri: String) -> LinkTarget {
+    fn hyperlink_target(&self, uri: String, cwd: Option<&Cwd>) -> LinkTarget {
         if let Some((scheme, _)) = uri.split_once(':')
             && let Some(command) = self.handlers.get(&scheme.to_ascii_lowercase())
             && let Some((program, args)) = command.split_first()
@@ -90,7 +91,7 @@ impl LinkRules {
             }
             LinkTarget::Handler(argv)
         } else {
-            LinkTarget::Url(uri)
+            url_target(uri, cwd, &self.paths)
         }
     }
 
@@ -191,7 +192,7 @@ pub(crate) fn hit_test(
             text: uri.clone(),
             start,
             end,
-            target: Some(rules.hyperlink_target(uri)),
+            target: Some(rules.hyperlink_target(uri, cwd)),
             rule: "osc8".to_owned(),
         });
     }
@@ -265,7 +266,7 @@ fn resolve(
             } else {
                 url.to_owned()
             };
-            (at(url.len()), Some(LinkTarget::Url(full)))
+            (at(url.len()), Some(url_target(full, cwd, paths)))
         }
         LinkAction::Email => {
             let email = text.trim_end_matches('.');
@@ -284,7 +285,7 @@ fn resolve(
         LinkAction::Template(template) => {
             let mut url = String::new();
             caps.expand(template, &mut url);
-            (at(text.len()), Some(LinkTarget::Url(url)))
+            (at(text.len()), Some(url_target(url, cwd, paths)))
         }
         LinkAction::Select => (at(text.len()), None),
     })
@@ -312,6 +313,28 @@ fn trim_url(url: &str) -> &str {
         end -= c.len_utf8();
     }
     &url[..end]
+}
+
+/// The file of a `file://` address of this machine when it exists, else the address.
+fn url_target(url: String, cwd: Option<&Cwd>, paths: &PathKinds) -> LinkTarget {
+    file_url_target(&url, cwd, paths).unwrap_or(LinkTarget::Url(url))
+}
+
+fn file_url_target(url: &str, cwd: Option<&Cwd>, paths: &PathKinds) -> Option<LinkTarget> {
+    if !url.get(..7)?.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let address = Cwd::parse(url)?;
+    // In a remote directory, an address without a host is a file of that machine.
+    if !address.is_local() || cwd.is_some_and(|c| !c.is_local()) {
+        return None;
+    }
+    let mut path = address.path.to_str()?;
+    if cfg!(windows) {
+        // `file:///C:/x` names `C:/x`.
+        path = path.trim_start_matches('/');
+    }
+    file_target(path, None, paths).map(|(_, target)| target)
 }
 
 /// An existing file named by `text` (`path`, `path:line` or `path:line:column`, a trailing
@@ -549,15 +572,91 @@ mod tests {
         );
         assert_eq!(target(9), LinkTarget::Url("https://example.org".into()));
         assert_eq!(
-            rules.hyperlink_target("https:x".into()),
+            rules.hyperlink_target("https:x".into(), None),
             LinkTarget::Handler(vec!["web viewer".into(), "https:x".into()])
         );
         for uri in ["other:foo", "empty:foo"] {
             assert_eq!(
-                rules.hyperlink_target(uri.into()),
+                rules.hyperlink_target(uri.into(), None),
                 LinkTarget::Url(uri.into())
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_addresses_of_this_machine_lead_to_files() {
+        let host = kukka_pty::hostname().unwrap();
+        let paths = PathKinds::with_lookup(|path| match path.to_str() {
+            Some("/host/a b.md") => Ok(PathKind::File),
+            Some("/host/folder") => Ok(PathKind::Folder),
+            _ => Ok(PathKind::Missing),
+        });
+        let rules = LinkRules {
+            paths: Arc::new(paths),
+            ..LinkRules::default()
+        };
+        let file = |line, column| LinkTarget::File {
+            path: "/host/a b.md".into(),
+            line,
+            column,
+            directory: false,
+        };
+        let folder = LinkTarget::File {
+            path: "/host/folder".into(),
+            line: None,
+            column: None,
+            directory: true,
+        };
+        let url = |url: &str| LinkTarget::Url(url.into());
+        let here = Cwd::parse("file://localhost/host").unwrap();
+        let elsewhere = Cwd::parse("file://other.invalid/host").unwrap();
+        for (address, cwd, expected) in [
+            ("file:///host/a%20b.md", &here, file(None, None)),
+            ("FILE://LocalHost/host/a%20b.md", &here, file(None, None)),
+            ("file:///host/folder", &here, folder.clone()),
+            (&format!("file://{host}/host/folder"), &here, folder),
+            // As Node.js prints them.
+            ("file:///host/a%20b.md:3:7", &here, file(Some(3), Some(7))),
+            // Not there, or not here.
+            ("file:///host/none", &here, url("file:///host/none")),
+            (
+                "file://other.invalid/host/folder",
+                &here,
+                url("file://other.invalid/host/folder"),
+            ),
+            (
+                "file:///host/folder",
+                &elsewhere,
+                url("file:///host/folder"),
+            ),
+            (
+                "ssh://localhost/host/folder",
+                &here,
+                url("ssh://localhost/host/folder"),
+            ),
+        ] {
+            assert_eq!(
+                rules.hyperlink_target(address.into(), Some(cwd)),
+                expected,
+                "OSC 8 {address}"
+            );
+            assert_eq!(
+                text_target(address, &rules, Some(cwd)),
+                Some(expected),
+                "printed {address}"
+            );
+        }
+        // A handler of the scheme comes first, for OSC 8 only.
+        let rules = rules.with_handlers([("file".into(), vec!["viewer".into()])].into());
+        assert_eq!(
+            rules.hyperlink_target("file:///host/folder".into(), Some(&here)),
+            LinkTarget::Handler(vec!["viewer".into(), "file:///host/folder".into()])
+        );
+        assert!(matches!(
+            text_target("file:///host/folder", &rules, Some(&here)),
+            Some(LinkTarget::File { .. })
+        ));
     }
 
     #[test]
