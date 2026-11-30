@@ -39,7 +39,7 @@ exec /src/docker/notifications.sh notifications before-click 2
 exec /src/docker/notifications.sh --click
 exec /src/docker/notifications.sh notifications clicked 0
 check-text clicked-tab tab-one
-check-window clicked-windows windows=1 tabs=2 panes=2 size=912x598
+check-window clicked-windows windows=1 tabs=2 panes=2 size=912x582
 # A pane that closes removes its notifications.
 do new_tab
 type sh /tmp/notify-twice.sh; sleep 2; exit\n

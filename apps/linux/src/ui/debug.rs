@@ -21,6 +21,8 @@
 //! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
 //! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
+//! | `top-bars <what> <height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the config problem banner, are `height` logical pixels high |
+//! | `gtk-setting <name> <value>` | Set a GTK setting of the app, as the desktop does (`gtk-decoration-layout`, `gtk-xft-dpi`: the text scale times 98304) |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
 //! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
@@ -375,6 +377,24 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, actual() == expected, &actual());
+            }
+            "top-bars" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || top_bars_height(win).to_string();
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
+            "gtk-setting" => {
+                let (name, value) = arg.split_once(' ').unwrap_or((arg, ""));
+                if let Some(settings) = gtk::Settings::default() {
+                    match value.parse::<i32>() {
+                        Ok(number) => settings.set_property(name, number),
+                        Err(_) => settings.set_property(name, value),
+                    }
+                }
             }
             "check-window" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -1279,6 +1299,15 @@ fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gt
         child = widget.next_sibling();
     }
     None
+}
+
+/// The height of the top bars of `win` without the config problem banner.
+fn top_bars_height(win: &KukkaWindow) -> i32 {
+    let bars = find(win.upcast_ref(), &|w| w.is::<adw::ToolbarView>())
+        .and_downcast::<adw::ToolbarView>()
+        .map_or(0, |view| view.top_bar_height());
+    let banner = win.banner().filter(|banner| banner.is_revealed());
+    bars - banner.map_or(0, |banner| banner.root.height())
 }
 
 /// What `row` shows, for `prefs-shows`: its style classes as `.class`, then for each mapped

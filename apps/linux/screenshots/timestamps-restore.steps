@@ -7,10 +7,10 @@ exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n[restore
 do reload_config
 check-grid open-grid 90x30
 timestamps open-column on
-check-size open-size 912x598 normal
+check-size open-size 912x582 normal
 resize 1000 650
 check-size resized-size 1000x650 normal
 type echo saved-$((6*7))\n
 expect saved-42
-check-grid resized-grid 99x32
+check-grid resized-grid 99x33
 close-all

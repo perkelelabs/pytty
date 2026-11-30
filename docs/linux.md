@@ -27,7 +27,8 @@ config; GTK mirrors it:
 | `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
-| `src/ui/window.rs` | `KukkaWindow`: header bar, `AdwTabBar`/`AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/window.rs` | `KukkaWindow`: `AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/tab.rs` | `TabContent`: one split tree (a core tab, or the pinned group); places its panes and dividers at `Workspace::tab_rects`, and the find panel over the searched pane |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
@@ -65,8 +66,12 @@ config; GTK mirrors it:
 KukkaWindow (AdwApplicationWindow)            one per core WindowId
   AdwTabOverview                               live thumbnails, "New Tab" -> core new_tab
     AdwToolbarView
-      AdwHeaderBar                             new tab | AdwWindowTitle (active tab title) | AdwTabButton, primary menu
-      AdwTabBar                                autohides with one tab; drag to reorder, between windows, or out
+      GtkBox .kukka-top-row (TopRow)           window controls (start) | new tab | GtkStack | drag gap |
+                                               AdwTabButton | primary menu | window controls (end)
+        GtkStack                               one of:
+          AdwWindowTitle                       one tab: the active tab title
+          AdwTabBar                            two tabs or more; drag to reorder, between windows, or out
+      ConfigBanner                             while the config has problems
       AdwToastOverlay
         PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
           AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
@@ -84,6 +89,25 @@ PaneView (GtkOverlay; the overlay is the drop highlight)
     GtkCenterBox .kukka-pane-title           title bar, while TabSnapshot::title_bars: title | pin
     GtkGraphicsOffload > TerminalWidget
 ```
+
+### Top row
+
+One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of content and
+3 px above and below it.
+
+- **Title or tabs**: the stack shows the title or the tab bar as `AdwTabBar:tabs-revealed`
+  says. libadwaita reveals the tabs with two tabs or more, and with one tab while a tab of
+  any window is dragged. The stack is vertically homogeneous, so the row has one height for
+  both, and the terminal keeps its rows when a second tab opens or closes.
+- **Many tabs**: a tab is never narrower than libadwaita makes it; when the tabs do not fit,
+  the tab bar scrolls.
+- **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
+  title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
+  empty. A drag on a tab moves the tab.
+- **Height**: the CSS in `KukkaApplication::load_css` replaces the larger heights of
+  libadwaita with minimum heights, so a larger text scale makes the row higher. It uses
+  nodes and classes of libadwaita itself (`tabbox`, `tab`, `.collapse-spacing`). If a later
+  version renames one, the row becomes higher and still works.
 
 ### Pane title bars
 
@@ -514,9 +538,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `gdk_display_translate_key`, press/repeat/release) and calls `Workspace::key`, which runs
   bound actions and encodes everything else (legacy, kitty keyboard protocol). GTK gets no
   accelerators; a window-level key controller does the same lookup when focus is outside a
-  terminal (header bar buttons). Defaults are Ctrl+Shift based; `[keybindings]` overrides.
-  Key repeats of a held shortcut go to the core as `Repeat`, and the core performs the
-  action again only when it is one that repeats
+  terminal (buttons and tabs of the top row). Defaults are Ctrl+Shift based;
+  `[keybindings]` overrides. Key repeats of a held shortcut go to the core as `Repeat`, and
+  the core performs the action again only when it is one that repeats
   ([core-api.md](core-api.md#held-shortcuts)).
 - **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit
   `AppUi::BroadcastChooser(pane)`: the terminal shows `broadcast_choices(pane)` as a
@@ -887,11 +911,11 @@ and placement, with different support on each desktop.
    window (`hotkey.profile` at the window's zoom, `Workspace::hotkey_font_config`) at the
    scale of the screen (`gdk::Monitor::scale`, from `kukka_render::cell_metrics`), plus the
    padding on both sides and what the window always adds (`quick::window_frame`: the CSS
-   border and padding of the window, 5 pixels at each side on X11 without a compositor, and
-   the area of the top bars, 6 pixels with every bar hidden), in whole logical pixels that
-   hold the cells, as the terminal widget measures itself. The tab bar and the config
-   problem banner are not counted: the tab bar shows only with two tabs or more, and both
-   take rows from the terminal while they show, so the window keeps its size (ADR 0001).
+   border and padding of the window, 5 pixels at each side on X11 without a compositor), in
+   whole logical pixels that hold the cells, as the terminal widget measures itself. The
+   row of the tabs and the config problem banner are not counted: the row shows only with
+   two tabs or more, and both take rows from the terminal while they show, so the window
+   keeps its size (ADR 0001).
    The find panel is an overlay of its pane (ADR 0003) and adds nothing. The size follows a
    change of the options, the profile and the zoom of the hotkey window (`FontSizeChanged`
    calls `quick::config_changed`) at once while the window shows, and the screen that the
@@ -903,8 +927,9 @@ and placement, with different support on each desktop.
    The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
    do its new tabs; another profile in the preferences applies at once to its open tabs that
    used the old one (`Workspace::follow_hotkey_profile`: colours, font, timestamps).
-   On each desktop the quick terminal has no title bar (`set_decorated(false)`, the header
-   bar hidden); the tab bar shows when it has two tabs or more. On X11 it also has
+   On each desktop the quick terminal has no title bar (`set_decorated(false)`): its top row
+   has only the tabs and shows when it has two tabs or more (`TopRow::show_only_tabs`). On
+   X11 it also has
    `_NET_WM_STATE_SKIP_TASKBAR` and `SKIP_PAGER`. GTK 4 has no call to move a window and no
    API for the pointer or another app's window, so `quick::x11` uses Xlib through `x11-dl`
    (`gdk4-x11` with its `xlib` feature, which `ashpd` already builds): `XMoveWindow` on the
@@ -1468,6 +1493,14 @@ scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/to
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
 scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
+scripts/linux.sh screenshot top-row          # the top row: one height with 1 to 20 tabs, the same
+                                             # grid, title, window controls at the left, text
+                                             # scale 1.25 and 2, narrow; prints
+                                             # "top-row-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: the window from
+                                             # the title, the drag gap and the new tab button, a
+                                             # tab, a pane over a tab; prints
+                                             # "top-row-mouse-check <name>: ok|FAIL"
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)
@@ -1664,7 +1697,9 @@ debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's ste
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
 `find` / `find-regex`, `find-close`, `find-panel` (checks the place and state of the find
-panel), `in-quick <step>` (a step on the quick terminal), `resize w h`, `exec <shell command>`, `save-texture <path>` (the
+panel), `in-quick <step>` (a step on the quick terminal), `top-bars` (checks the height of
+the top bars), `gtk-setting <name> <value>` (text scale, place of the window controls),
+`resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
 `close-window` (the close button; saves the final screenshot first), `close-all` (every

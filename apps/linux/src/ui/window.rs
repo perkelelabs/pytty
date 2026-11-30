@@ -23,6 +23,7 @@ use super::find_panel::FindPanel;
 use super::pinned::PinnedSplit;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
+use super::top_row::TopRow;
 use super::{keys, menus, preferences, problems_page};
 
 mod imp {
@@ -36,8 +37,7 @@ mod imp {
         pub pinned: OnceCell<PinnedSplit>,
         pub overview: OnceCell<adw::TabOverview>,
         pub toasts: OnceCell<adw::ToastOverlay>,
-        pub title: OnceCell<adw::WindowTitle>,
-        pub menu_button: OnceCell<gtk::MenuButton>,
+        pub top_row: OnceCell<TopRow>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
         pub find_panel: OnceCell<FindPanel>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
@@ -439,11 +439,7 @@ impl KukkaWindow {
         }
         if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
             self.set_title(Some(&active.title));
-            self.imp()
-                .title
-                .get()
-                .expect("built")
-                .set_title(&active.title);
+            self.top_row().title.set_title(&active.title);
         }
     }
 
@@ -533,6 +529,11 @@ impl KukkaWindow {
         page.set_needs_attention(rank <= 2 && !page.is_selected());
     }
 
+    /// The row at the top: window controls, buttons, and the title or the tabs.
+    pub fn top_row(&self) -> &TopRow {
+        self.imp().top_row.get().expect("built")
+    }
+
     /// Shows the config problem banner (`ProblemBanner::of` the problems); `None` hides it.
     pub fn show_problems(&self, banner: Option<ProblemBanner>) {
         self.imp().banner.get().expect("built").show(banner);
@@ -559,11 +560,9 @@ impl KukkaWindow {
 
     /// Config reloaded: menus show the new shortcuts, terminals pick up fonts and padding.
     pub fn config_changed(&self) {
-        let imp = self.imp();
         self.apply_opacity();
-        imp.menu_button
-            .get()
-            .expect("built")
+        self.top_row()
+            .menu_button
             .set_menu_model(Some(&menus::primary()));
         self.tab_view().set_menu_model(Some(&menus::tab_context()));
         self.terminals()
@@ -706,40 +705,7 @@ impl KukkaWindow {
         tab_view.set_shortcuts(adw::TabViewShortcuts::empty());
         tab_view.set_menu_model(Some(&menus::tab_context()));
 
-        let title = adw::WindowTitle::new("kukka", "");
-        let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&title));
-        header.pack_start(
-            &gtk::Button::builder()
-                .icon_name("tab-new-symbolic")
-                .action_name("win.do")
-                .action_target(&"new_tab".to_variant())
-                .tooltip_text("New Tab")
-                .build(),
-        );
-        let menu_button = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .menu_model(&menus::primary())
-            .primary(true)
-            .tooltip_text("Main Menu")
-            .build();
-        header.pack_end(&menu_button);
-        header.pack_end(
-            &adw::TabButton::builder()
-                .view(&tab_view)
-                .action_name("win.tab-overview")
-                .build(),
-        );
-
-        let tab_bar = adw::TabBar::builder()
-            .view(&tab_view)
-            .autohide(true)
-            .build();
-        // A pane dragged by its title bar over a tab selects that tab, to be dropped on a pane there.
-        tab_bar.setup_extra_drop_target(
-            gtk::gdk::DragAction::MOVE,
-            &[super::pane::PaneDrag::static_type()],
-        );
+        let top_row = TopRow::new(&tab_view);
         let banner = self.build_banner();
         // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
         self.build_find_panel();
@@ -747,9 +713,10 @@ impl KukkaWindow {
         let pinned = PinnedSplit::new(&tab_view);
         toasts.set_child(Some(&pinned));
 
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-        toolbar.add_top_bar(&tab_bar);
+        let toolbar = adw::ToolbarView::builder()
+            .css_classes(["kukka-bars"])
+            .build();
+        toolbar.add_top_bar(&top_row.root);
         toolbar.add_top_bar(&banner.root);
         toolbar.set_content(Some(&toasts));
 
@@ -770,7 +737,7 @@ impl KukkaWindow {
             }
         ));
         self.set_content(Some(&overview));
-        self.track_tab_drags(&overview, &tab_bar, &tab_view);
+        self.track_tab_drags(&overview, &top_row.tab_bar, &tab_view);
 
         tab_view.connect_selected_page_notify(glib::clone!(
             #[weak(rename_to = win)]
@@ -862,7 +829,7 @@ impl KukkaWindow {
             }
         ));
 
-        // Shortcuts while focus is outside a terminal (header bar buttons, tab bar).
+        // Shortcuts while focus is outside a terminal (buttons and tabs of the top row).
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(glib::clone!(
             #[weak(rename_to = win)]
@@ -893,10 +860,8 @@ impl KukkaWindow {
         imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
-        imp.title.set(title).expect("once");
-        imp.menu_button.set(menu_button).expect("once");
-        if imp.banner.set(banner).is_err() {
-            unreachable!("the window builds its banner once");
+        if imp.top_row.set(top_row).is_err() || imp.banner.set(banner).is_err() {
+            unreachable!("the window builds its bars once");
         }
         self.apply_opacity();
     }
@@ -1201,7 +1166,7 @@ impl KukkaWindow {
 
     /// The button of the main menu, for scripted checks.
     pub fn menu_button(&self) -> gtk::MenuButton {
-        self.imp().menu_button.get().expect("built").clone()
+        self.top_row().menu_button.clone()
     }
 
     fn setup_actions(&self) {

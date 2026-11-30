@@ -3,5 +3,5 @@
 expect-windows 3
 exec cat ~/.local/state/kukka/session.toml
 windows
-check-window layout windows=3 tabs=4 panes=4 size=912x598
+check-window layout windows=3 tabs=4 panes=4 size=912x582
 check-text contents kukka-42

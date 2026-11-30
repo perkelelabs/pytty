@@ -254,8 +254,8 @@ fn screen_scale(win: Option<&KukkaWindow>, monitor: Option<&gdk::Monitor>) -> f6
 }
 
 /// What the window adds to its tabs in logical pixels, across and along: its CSS border and
-/// padding (GTK draws a frame of 5 pixels at each side on X11 without a compositor), and the
-/// area of the top bars (6 pixels with every bar hidden). The tab bar and the config problem
+/// padding (GTK draws a frame of 5 pixels at each side on X11 without a compositor), and what
+/// the area of the top bars adds around them. The row of the tabs and the config problem
 /// banner do not count: they take rows from the terminal while they show (ADR 0001).
 fn window_frame(win: &KukkaWindow) -> (i32, i32) {
     use gtk::Orientation::Vertical;
@@ -289,32 +289,20 @@ fn window_frame(win: &KukkaWindow) -> (i32, i32) {
         true => widget.height(),
         false => natural(widget),
     };
-    let root: &gtk::Widget = win.upcast_ref();
-    let tab_bar = find_child::<adw::TabBar>(root)
-        .filter(adw::TabBar::is_tabs_revealed)
-        .map_or(0, |bar| height(bar.upcast_ref()));
+    // Not `is_visible`: that is false for each widget of a hidden window.
+    let row = &win.top_row().root;
+    let top_row = if row.get_visible() {
+        height(row.upcast_ref())
+    } else {
+        0
+    };
     let banner = win
         .banner()
         .filter(|banner| banner.is_revealed())
         .map_or(0, |banner| height(&banner.root));
     let tabs: &gtk::Widget = win.tab_view().upcast_ref();
-    let above = (height(&content) - height(tabs) - tab_bar - banner).max(0);
+    let above = (height(&content) - height(tabs) - top_row - banner).max(0);
     (across, along + above)
-}
-
-/// The first widget of type `T` under `root`.
-fn find_child<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
-    let mut child = root.first_child();
-    while let Some(widget) = child {
-        if let Some(found) = widget.downcast_ref::<T>() {
-            return Some(found.clone());
-        }
-        if let Some(found) = find_child(&widget) {
-            return Some(found);
-        }
-        child = widget.next_sibling();
-    }
-    None
 }
 
 /// Where the quick terminal goes for `position` and its `lengths`: `work` is the part of
@@ -427,9 +415,7 @@ pub fn setup(win: &KukkaWindow) {
     win.add_css_class("quick-terminal");
     win.set_hide_on_close(true);
     win.set_decorated(false);
-    if let Some(header) = find_header_bar(win.upcast_ref()) {
-        header.set_visible(false);
-    }
+    win.top_row().show_only_tabs();
     let desktop = Desktop::current();
     glib::g_info!("kukka", "quick terminal: {:?}", desktop);
     match desktop {
@@ -721,21 +707,6 @@ fn first_monitor() -> Option<gdk::Monitor> {
 
 fn x11_surface(win: &KukkaWindow) -> Option<gdk4_x11::X11Surface> {
     win.surface().and_downcast::<gdk4_x11::X11Surface>()
-}
-
-/// The header bar of the window's content (`KukkaWindow::build_ui` has one).
-fn find_header_bar(root: &gtk::Widget) -> Option<adw::HeaderBar> {
-    let mut child = root.first_child();
-    while let Some(widget) = child {
-        if let Some(header) = widget.downcast_ref::<adw::HeaderBar>() {
-            return Some(header.clone());
-        }
-        if let Some(header) = find_header_bar(&widget) {
-            return Some(header);
-        }
-        child = widget.next_sibling();
-    }
-    None
 }
 
 /// Slides `win` in (or `out`) over `animation_ms`, then runs `done`.

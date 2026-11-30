@@ -1,6 +1,6 @@
 # The height and the width in rows and columns on layer-shell: COMPOSITOR=sway (output
-# 1600x1000). Cells of 9x18 pixels, a padding of 6 at each side and 6 pixels of the empty
-# top bars: 100 columns are 912 pixels, 20 rows 378. The layer surface is anchored to
+# 1600x1000). Cells of 9x18 pixels and a padding of 6 at each side: 100 columns are 912
+# pixels, 20 rows 372. The layer surface is anchored to
 # its edge only, and the compositor puts it at the centre of that edge (see the grim
 # captures); as wide as the screen, it is anchored to both sides. Headless sway gives
 # the layer surface no keyboard focus, so the preset types into it through kukka. Checks
@@ -11,7 +11,7 @@ type seq 1 60\n
 expect 60
 gaction app.toggle-quick-terminal
 expect-windows 2
-quick-size top 912x378
+quick-size top 912x372
 check-grid grid 100x20
 in-quick type PS1='$ '; clear; echo "tput=$(tput cols)x$(tput lines)"\n
 in-quick check-text tput tput=100x20
@@ -19,19 +19,19 @@ exec sleep 0.3; grim /src/build/linux/hotkey-size-sway-top.png
 do preferences
 prefs hotkey
 prefs-choose Position=Left
-quick-size left 912x378
+quick-size left 912x372
 exec sleep 0.3; grim /src/build/linux/hotkey-size-sway-left.png
 prefs-choose Position=Bottom
-quick-size bottom 912x378
+quick-size bottom 912x372
 prefs-choose Position=Right
-quick-size right 912x378
+quick-size right 912x372
 exec sleep 0.3; grim /src/build/linux/hotkey-size-sway-right.png
 prefs-choose Position=Center
-quick-size center 912x378
+quick-size center 912x372
 check-grid center-grid 100x20
 # Wider than the screen: the whole width, anchored to both sides.
 prefs-choose Position=Top
 prefs-text Width = 300
-quick-size wide 1600x378
+quick-size wide 1600x372
 check-grid wide-grid 176x20
 exec sleep 0.3; grim /src/build/linux/hotkey-size-sway-wide.png

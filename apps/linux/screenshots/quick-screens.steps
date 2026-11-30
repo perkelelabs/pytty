@@ -27,7 +27,7 @@ quick-slide top-slide ready
 exec sed -i 's/^position = .*/position = "right"\nheight = 20/' ~/.config/kukka/config.toml
 do reload_config
 quick-slide right-rows-no-slide none
-quick-size right-rows-size 640x378
+quick-size right-rows-size 640x372
 in-quick do close_window
 expect-quick right-rows-closed hidden
 exec sleep 0.5; grim -g "1600,0 1280x800" /src/build/linux/quick-screens-before-rows.png

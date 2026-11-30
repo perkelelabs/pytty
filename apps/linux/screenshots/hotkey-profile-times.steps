@@ -20,7 +20,7 @@ expect-quick shown shown
 in-quick type echo with times\n
 timestamps-quick times-on on
 check-grid times-grid 90x20
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-times '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-times '339,0 922x382*'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-profile-times-on.png
 gaction app.toggle-quick-terminal
 expect-quick hidden hidden
@@ -54,6 +54,6 @@ in-quick type echo no times\n
 in-quick check-text text no times
 timestamps-quick no-times off
 check-grid no-times-grid 100x20
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-no-times '339,0 922x388*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-profile-times width-no-times '339,0 922x382*'
 timestamps main-times on
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-profile-times-off.png
