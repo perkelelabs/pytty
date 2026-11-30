@@ -475,9 +475,6 @@ mod tests {
 
     use super::*;
 
-    /// The default of an option such as `terminal.command`.
-    const NO_ITEMS: ConfigValue = ConfigValue::List(Vec::new());
-
     fn items(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
