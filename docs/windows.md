@@ -290,7 +290,7 @@ profile) a multi-line edit with one `NAME=value` on each line (`settings_model::
 `parse_env`: blank lines skipped, sorted by name; a line without `NAME=` is refused in the
 status line; the core checks the names), written when the edit loses the focus. `ColorList`
 and `Table` options have no row (`settings_model::sections` drops them: colours come from
-schemes, link rules have their own page). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
+schemes, the lists of link rules have their own pages). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
 selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
@@ -328,22 +328,27 @@ the profiles (also in the file) builds the page again; the rebuild is posted
 Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the
 file only.
 
-The Triggers and Link Rules pages (after Profiles; `settings_model::entry_page`, one list
-editor for both `EntryKind`s, everything from the core: `kind.fields()`, `config.entries`,
-`entry_summary`, `check_entry`, `ws.add_entry/set_entry/delete_entry/move_entry`) work like
-the Profiles page. The first card is a drop-down of the entries (their `entry_summary`
-titles) with the list's description as help (`kind.empty_text()` while the list is empty) and
-"New trigger" / "New link rule", which makes an empty draft with the first field focused.
+The Triggers, Link Rules and Open Links pages (after Profiles; `settings_model::entry_page`,
+one list editor for all `EntryKind`s, everything from the core: `kind.fields()`,
+`config.entries`, `entry_summary`, `check_entry`,
+`ws.add_entry/set_entry/delete_entry/move_entry`) work like the Profiles page. The first card
+is a drop-down of the entries (their `entry_summary` titles) with the list's description as
+help (`kind.empty_text()` while the list is empty) and "New trigger" / "New link rule" /
+"New rule", which makes an empty draft with the first field focused.
 A saved entry has an "Order" card ("Move up", "Move down", disabled at the ends) and a
 "Remove…" card (a task dialog before `ws.delete_entry`). Then one card for each field of the
 entry that its `only_when` shows: text and regex fields are edits, colours edit + swatch,
-choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`.
+choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`, the
+program of a rule of Open Links the control of the editor (below).
 Changes of a saved entry are written when the field loses the focus or the choice changes
-(`ws.set_entry`), only when `check_entry` finds no problem. While the user types, and after
+(`ws.set_entry`), only when `check_entry` finds no problem and the program is found
+(`settings_model::entry_problems`). The rows get the new values before the reload
+(`update_entry_rows`), so that their controls and the focus stay. While the user types, and after
 each change, the help of a field with a problem shows the core's message in the error colour
 (`Row::problem`). A choice that shows or hides fields builds the page again (the rebuild
 keeps the scroll position, and the form's values stay in `Settings::entry` while they are
-invalid). A draft is written by its "Add trigger" / "Add link rule" button (`ws.add_entry`);
+invalid). A draft is written by its "Add Trigger" / "Add Link Rule" / "Add Rule" button
+(`ws.add_entry`);
 with a problem it shows the problems instead. The page follows a change of the file
 (`lists_changed`).
 
@@ -387,15 +392,20 @@ shortcut that the hotkey takes first, or why the hotkey does not work: `App::reg
 keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
 layout, and the status line shows it while Settings is open.
 
-The editor (`links.editor`) also has its own control: a wider card with the
-command edit and a button that shows the current choice ("System Default", the name of a
-known editor, or "Custom"). The button opens a menu: System Default, the known editors that
-are installed (`kukka_core::editors`, found in `PATH` as `std::process::Command` finds
-them: VS Code as `code.cmd`), "Browse for a Program..." (the shell's Open dialog). A known
-editor also writes `links.editor_in_terminal` (on for a terminal editor, else removed);
-System Default removes both. A chosen program of a known editor gets that editor's
-arguments, another program is quoted. A typed or chosen command whose program is not found
-is not written: the status line gives the reason (`editors::check_command`).
+A command (`settings_model::CommandRow`: the editor `links.editor`, and the program of a rule of
+Open Links) has its own control: a wider card with the command edit and a button that shows the
+current choice ("System Default" for the editor, "Choose" for a rule without a program, the name
+of a known program, or "Custom" for a command that the user typed). The button opens a menu: the
+known programs that are installed (found in `PATH` as `std::process::Command` finds them: VS Code
+as `code.cmd`; or in their usual install directory), after System Default for the editor, and
+"Choose Program..." (the shell's Open dialog). The editor has `kukka_core::editors`; a rule has
+`kukka_core::link_programs` for its kind of link, so another kind gives another list. A known editor
+also writes `links.editor_in_terminal` (on for a terminal editor, else removed); System Default
+removes both. A known program of a rule also sets what opens the link ("Program", or "Program in
+a new window" for a program of the terminal). A chosen file of a known program gets that program's
+arguments, another file is quoted and keeps where it runs. A typed or chosen command whose
+program is not found is not written: the status line (editor) or the help of the field (rule)
+gives the reason (`editors::check_command`).
 
 Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:

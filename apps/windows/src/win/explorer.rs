@@ -1,8 +1,8 @@
 //! The file manager: opens a folder, or the folder of a file with the file selected.
 //!
 //! A file is selected with `SHOpenFolderAndSelectItems`, not with `explorer.exe /select,`: that
-//! command line has its own rules for commas and quotes, which are not the rules that
-//! `std::process::Command` quotes for, and it starts a new Explorer window each time.
+//! command line has rules of its own for commas and quotes, which are not the rules that
+//! `std::process::Command` quotes for.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};

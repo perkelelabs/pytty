@@ -7,13 +7,15 @@ use kukka_core::ShortcutInfo;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
     COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
-    EntryKind, EntryValues, OptionKind, PROFILES_DESCRIPTION, PercentOrCount, ProblemFix,
-    ProfileChoices, ProgramError, SchemeInfo, is_color_override_section,
+    EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PROFILES_DESCRIPTION,
+    PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
+    is_color_override_section,
 };
-use kukka_core::editors::{self, EditorChoice};
+use kukka_core::editors::{self, EditorChoice, ProgramState};
+use kukka_core::link_programs::{self, ProgramChoice};
 use kukka_core::{KeyChord, Platform};
 
-/// The option that the editor button chooses, and the option that it also sets.
+/// The option of the editor, and the option that a choice of an editor also sets.
 pub const EDITOR: &str = "links.editor";
 pub const IN_TERMINAL: &str = "links.editor_in_terminal";
 
@@ -96,6 +98,7 @@ pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
         (PROFILES, "Profiles"),
         (TRIGGERS, "Triggers"),
         (LINK_RULES, "Link Rules"),
+        (OPEN_LINKS, "Open Links"),
         (SHORTCUTS, "Keyboard Shortcuts"),
     ];
     for (offset, (key, title)) in pages.into_iter().enumerate() {
@@ -530,34 +533,106 @@ pub fn recorded_shortcut(chord: KeyChord) -> Result<ConfigValue, String> {
     Ok(ConfigValue::Text(chord.to_string()))
 }
 
-/// The known editors that this process finds in `PATH`, for the editor button's menu.
-pub fn installed_editors() -> Vec<EditorChoice> {
-    let path = std::env::var_os("PATH");
-    editors::installed_editors(Platform::current(), |program| {
-        editors::program_state(program, path.as_deref())
-    })
+// ---- Commands ----------------------------------------------------------------------------
+
+/// A row with a command: an edit, and a button with a menu of the programs that it offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandRow {
+    /// The editor (`links.editor`).
+    Editor,
+    /// The program of a rule of Open Links, for links of this kind.
+    Link(LinkKind),
 }
 
-/// Why `command` cannot be the `links.editor` value: its program is not in `PATH`, for
-/// example. `None` when it can run.
-pub fn editor_problem(command: &str) -> Option<String> {
+impl CommandRow {
+    /// The row of `option`, if it is a command; `values` is the form of its entry.
+    pub fn of(option: &ConfigOption, values: Option<&EntryValues>) -> Option<Self> {
+        if option.key == EDITOR {
+            return Some(Self::Editor);
+        }
+        let kind = entry_kind_of(option.section)?;
+        let key = option.key.strip_prefix(ENTRY_FIELD)?;
+        let field = kind.fields().iter().find(|field| field.key == key)?;
+        (field.kind == EntryFieldKind::Program)
+            .then(|| Self::Link(link_kind(kind, values.map_or(&[], Vec::as_slice))))
+    }
+
+    /// The menu: System Default for the editor, then the known programs that `state` finds.
+    pub fn choices(
+        self,
+        platform: Platform,
+        state: impl FnMut(&str) -> ProgramState,
+    ) -> Vec<ProgramChoice> {
+        match self {
+            Self::Editor => {
+                let system = ProgramChoice {
+                    name: "System Default",
+                    command: String::new(),
+                    place: OpenPlace::Detached,
+                };
+                let installed = editors::installed_editors(platform, state);
+                std::iter::once(system)
+                    .chain(installed.into_iter().map(editor_choice))
+                    .collect()
+            }
+            Self::Link(kind) => link_programs::installed_programs(platform, kind, state),
+        }
+    }
+
+    /// The menu on this computer.
+    pub fn installed(self) -> Vec<ProgramChoice> {
+        let path = std::env::var_os("PATH");
+        self.choices(Platform::current(), |program| {
+            editors::program_state(program, path.as_deref())
+        })
+    }
+
+    /// The known program that the user chose as a file, with the path in its command.
+    pub fn known(self, platform: Platform, path: &str) -> Option<ProgramChoice> {
+        match self {
+            Self::Editor => editors::editor_for_program(platform, path).map(editor_choice),
+            Self::Link(kind) => link_programs::program_for_path(platform, kind, path),
+        }
+    }
+
+    /// The text of the button: the choice that `command` is.
+    pub fn label(self, command: &str, choices: &[ProgramChoice]) -> &'static str {
+        let command = command.trim();
+        match choices.iter().find(|choice| choice.command == command) {
+            Some(choice) => choice.name,
+            None if command.is_empty() => "Choose",
+            None => "Custom",
+        }
+    }
+
+    /// The title of the Open dialog.
+    pub fn dialog_title(self) -> &'static str {
+        match self {
+            Self::Editor => "Choose the Editor Program",
+            Self::Link(_) => "Choose the Program",
+        }
+    }
+}
+
+fn editor_choice(editor: EditorChoice) -> ProgramChoice {
+    ProgramChoice {
+        name: editor.name,
+        command: editor.command,
+        place: if editor.in_terminal {
+            OpenPlace::Tab
+        } else {
+            OpenPlace::Detached
+        },
+    }
+}
+
+/// Why `command` cannot run: its program is not in `PATH`, for example. `None` when it can run.
+pub fn command_problem(command: &str) -> Option<String> {
     let path = std::env::var_os("PATH");
     editors::check_command(command, |program| {
         editors::program_state(program, path.as_deref())
     })
     .err()
-}
-
-/// The text of the editor button: the choice that `command` is.
-pub fn editor_label<'a>(command: &str, choices: &'a [EditorChoice]) -> &'a str {
-    let command = command.trim();
-    if command.is_empty() {
-        return "System Default";
-    }
-    choices
-        .iter()
-        .find(|choice| choice.command == command)
-        .map_or("Custom", |choice| choice.name)
 }
 
 // ---- Environment variables ---------------------------------------------------------------
@@ -598,10 +673,9 @@ pub fn parse_env(text: &str) -> Result<ConfigValue, String> {
     })
 }
 
-// ---- Triggers and Link Rules -------------------------------------------------------------
+// ---- Triggers, Link Rules and Open Links -------------------------------------------------
 
-/// The sections of the lists and of the shortcuts; they have no options of the schema. No page
-/// shows `OPEN_LINKS` yet.
+/// The sections of the lists and of the shortcuts; they have no options of the schema.
 pub const TRIGGERS: &str = "triggers";
 pub const LINK_RULES: &str = "link-rules";
 pub const OPEN_LINKS: &str = "open-links";
@@ -624,6 +698,7 @@ pub fn entry_kind_of(key: &str) -> Option<EntryKind> {
     match key {
         TRIGGERS => Some(EntryKind::Trigger),
         LINK_RULES => Some(EntryKind::LinkRule),
+        OPEN_LINKS => Some(EntryKind::LinkOpen),
         _ => None,
     }
 }
@@ -640,15 +715,61 @@ pub fn is_shown(kind: EntryKind, field: &EntryField, values: &[Option<String>]) 
     let Some((key, wanted)) = field.only_when else {
         return true;
     };
+    field_value(kind, key, values).is_none_or(|current| wanted.contains(&current))
+}
+
+/// What the field `key` has in `values`, or its default; `None` when `kind` has no such field.
+fn field_value<'a>(kind: EntryKind, key: &str, values: &'a [Option<String>]) -> Option<&'a str> {
     let fields = kind.fields();
-    let Some(at) = fields.iter().position(|f| f.key == key) else {
-        return true;
-    };
-    let current = values
-        .get(at)
-        .and_then(|v| v.as_deref())
-        .unwrap_or(fields[at].default);
-    wanted.contains(&current)
+    let at = fields.iter().position(|f| f.key == key)?;
+    let value = values.get(at).and_then(|v| v.as_deref());
+    Some(value.unwrap_or(fields[at].default))
+}
+
+/// The links that a rule with `values` is for.
+fn link_kind(kind: EntryKind, values: &[Option<String>]) -> LinkKind {
+    field_value(kind, "kind", values)
+        .and_then(LinkKind::from_value)
+        .unwrap_or_default()
+}
+
+/// What is wrong with the form: what the core finds, and a program that is not there.
+pub fn entry_problems(
+    config: &Config,
+    kind: EntryKind,
+    values: &[Option<String>],
+) -> Vec<FieldProblem> {
+    let mut problems = config.check_entry(kind, values);
+    for (field, value) in kind.fields().iter().zip(values) {
+        let to_check = field.kind == EntryFieldKind::Program
+            && is_shown(kind, field, values)
+            && problems.iter().all(|problem| problem.field != field.key);
+        if let Some(message) = value
+            .as_deref()
+            .filter(|_| to_check)
+            .and_then(command_problem)
+        {
+            problems.push(FieldProblem {
+                field: field.key,
+                message,
+            });
+        }
+    }
+    problems
+}
+
+/// Sets the program of a rule of Open Links, and what opens its links (`None`: as before).
+pub fn set_program(values: &mut EntryValues, command: &str, open: Option<&str>) {
+    for (field, value) in EntryKind::LinkOpen.fields().iter().zip(values) {
+        let new = match field.key {
+            "program" => Some(command),
+            "open" => open,
+            _ => None,
+        };
+        if let Some(new) = new {
+            *value = entry_value(field, &ConfigValue::from(new));
+        }
+    }
 }
 
 /// `values` without the fields that `is_shown` hides.
@@ -1212,20 +1333,251 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_button_names_the_choice() {
-        let code = EditorChoice {
+    fn the_program_button_names_the_choice() {
+        let code = ProgramChoice {
             name: "Visual Studio Code",
             command: "code --goto {path}:{line}:{column}".into(),
-            in_terminal: false,
+            place: OpenPlace::Detached,
         };
         let choices = [code.clone()];
-        assert_eq!(editor_label(" ", &choices), "System Default");
-        assert_eq!(editor_label(&code.command, &choices), "Visual Studio Code");
-        assert_eq!(editor_label("code {path}", &choices), "Custom");
-        assert_eq!(editor_problem(""), None);
+        for row in [CommandRow::Editor, CommandRow::Link(LinkKind::Web)] {
+            assert_eq!(row.label(&code.command, &choices), "Visual Studio Code");
+            assert_eq!(row.label("code {path}", &choices), "Custom");
+        }
+        let nothing = |row: CommandRow| {
+            let choices = row.choices(Platform::Windows, |_| ProgramState::Missing);
+            row.label(" ", &choices)
+        };
+        assert_eq!(nothing(CommandRow::Editor), "System Default");
+        assert_eq!(nothing(CommandRow::Link(LinkKind::Web)), "Choose");
+    }
+
+    #[test]
+    fn a_command_whose_program_is_not_there_has_a_problem() {
+        assert_eq!(command_problem(""), None);
         assert!(
-            editor_problem("kukka-no-such-editor {path}")
+            command_problem("kukka-no-such-editor {path}")
                 .is_some_and(|problem| problem.contains("kukka-no-such-editor"))
+        );
+        assert_eq!(command_problem(&own_program()), None);
+    }
+
+    /// A command that this computer has: the program that runs the test.
+    fn own_program() -> String {
+        let path = std::env::current_exe().unwrap();
+        editors::program_command(&path.to_string_lossy())
+    }
+
+    /// The form of a rule of Open Links.
+    fn open_rule(pairs: &[(&str, &str)]) -> EntryValues {
+        let kind = EntryKind::LinkOpen;
+        let mut values = kind.empty_values();
+        for (key, value) in pairs {
+            let at = kind.fields().iter().position(|f| f.key == *key).unwrap();
+            values[at] = Some((*value).to_owned());
+        }
+        values
+    }
+
+    #[test]
+    fn the_editor_and_the_program_of_a_rule_have_a_button_with_programs() {
+        assert_eq!(
+            CommandRow::of(&option(EDITOR), None),
+            Some(CommandRow::Editor)
+        );
+        assert_eq!(CommandRow::of(&option("font.family"), None), None);
+        let config = Config::default();
+        let of = |kind: EntryKind, values: &EntryValues| -> Vec<(String, CommandRow)> {
+            entry_page(&config, kind, Some((None, values)))
+                .iter()
+                .filter_map(|row| Some((row.key.clone(), CommandRow::of(row, Some(values))?)))
+                .collect()
+        };
+        let program = |kind: LinkKind| ("#field:program".to_owned(), CommandRow::Link(kind));
+        let open = EntryKind::LinkOpen;
+        assert_eq!(of(open, &open_rule(&[])), [program(LinkKind::Web)]);
+        assert_eq!(
+            of(open, &open_rule(&[("kind", "image"), ("open", "window")])),
+            [program(LinkKind::Image)]
+        );
+        assert_eq!(
+            of(open, &open_rule(&[("open", "system")])),
+            [],
+            "the program is hidden"
+        );
+        for kind in [EntryKind::Trigger, EntryKind::LinkRule] {
+            assert_eq!(of(kind, &kind.empty_values()), []);
+        }
+    }
+
+    #[test]
+    fn a_kind_of_link_offers_its_known_programs() {
+        let known = |row: CommandRow| -> Vec<&str> {
+            row.choices(Platform::Windows, |_| ProgramState::Found)
+                .iter()
+                .map(|choice| choice.name)
+                .collect()
+        };
+        let web = known(CommandRow::Link(LinkKind::Web));
+        assert!(web.contains(&"Microsoft Edge"), "{web:?}");
+        let images = known(CommandRow::Link(LinkKind::Image));
+        assert!(images.contains(&"IrfanView"), "{images:?}");
+        assert!(!images.contains(&"Microsoft Edge"), "{images:?}");
+        assert_eq!(known(CommandRow::Link(LinkKind::Folder)), [""; 0]);
+        let editors = known(CommandRow::Editor);
+        assert_eq!(editors[0], "System Default");
+        assert!(editors.contains(&"Notepad++"), "{editors:?}");
+        let vim = CommandRow::Editor
+            .choices(Platform::Windows, |_| ProgramState::Found)
+            .into_iter()
+            .find(|choice| choice.name == "Vim");
+        assert_eq!(vim.map(|choice| choice.place), Some(OpenPlace::Tab));
+        assert_eq!(
+            CommandRow::Link(LinkKind::Web)
+                .choices(Platform::Windows, |_| ProgramState::Missing)
+                .len(),
+            0,
+            "only installed programs"
+        );
+    }
+
+    #[test]
+    fn a_chosen_program_gets_the_arguments_of_a_known_one() {
+        let known = |row: CommandRow, path: &str| {
+            let choice = row.known(Platform::Windows, path)?;
+            Some((choice.command, choice.place))
+        };
+        let edge = r"D:\Apps\Edge\msedge.exe";
+        assert_eq!(
+            known(CommandRow::Link(LinkKind::Web), edge),
+            Some((format!(r"'{edge}' {{url}}"), OpenPlace::Detached))
+        );
+        let glow = r"C:\My Tools\glow.exe";
+        assert_eq!(
+            known(CommandRow::Link(LinkKind::File), glow),
+            Some((format!("'{glow}' -p {{path}}"), OpenPlace::Window))
+        );
+        assert_eq!(
+            known(CommandRow::Link(LinkKind::Image), glow),
+            None,
+            "not a program for images"
+        );
+        let vim = r"C:\vim\vim.exe";
+        assert_eq!(
+            known(CommandRow::Editor, vim),
+            Some((
+                format!("'{vim}' '+call cursor({{line}},{{column}})' {{path}}"),
+                OpenPlace::Tab
+            ))
+        );
+    }
+
+    #[test]
+    fn a_choice_sets_the_program_and_where_it_runs() {
+        let mut values = open_rule(&[("kind", "file"), ("pattern", "*.md")]);
+        set_program(&mut values, "glow -p {path}", Some("window"));
+        assert_eq!(
+            values,
+            open_rule(&[
+                ("kind", "file"),
+                ("pattern", "*.md"),
+                ("open", "window"),
+                ("program", "glow -p {path}"),
+            ])
+        );
+        set_program(&mut values, "'C:\\a b\\view.exe'", None);
+        assert_eq!(
+            values,
+            open_rule(&[
+                ("kind", "file"),
+                ("pattern", "*.md"),
+                ("open", "window"),
+                ("program", "'C:\\a b\\view.exe'"),
+            ]),
+            "a program that is not known keeps the place"
+        );
+        set_program(&mut values, "notepad {path}", Some("program"));
+        assert_eq!(
+            values,
+            open_rule(&[
+                ("kind", "file"),
+                ("pattern", "*.md"),
+                ("program", "notepad {path}"),
+            ]),
+            "the default place is not stored"
+        );
+    }
+
+    #[test]
+    fn a_rule_is_complete_when_its_program_is_there() {
+        let config = Config::default();
+        let kind = EntryKind::LinkOpen;
+        let problems = |pairs: &[(&str, &str)]| -> Vec<(&str, String)> {
+            entry_problems(&config, kind, &open_rule(pairs))
+                .into_iter()
+                .map(|p| (p.field, p.message))
+                .collect()
+        };
+        assert_eq!(problems(&[("program", &own_program())]), []);
+        assert_eq!(problems(&[("open", "system")]), []);
+        let missing = problems(&[("program", "kukka-no-such-viewer {url}")]);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "program");
+        assert!(missing[0].1.contains("kukka-no-such-viewer"), "{missing:?}");
+        assert_eq!(
+            problems(&[("program", "kukka-no-such-viewer {path}")]).len(),
+            1,
+            "one problem for each field: that of the core"
+        );
+        assert_eq!(
+            problems(&[("open", "system"), ("program", "kukka-no-such-viewer")]),
+            [],
+            "a hidden program does not count"
+        );
+        assert_eq!(
+            entry_problems(
+                &config,
+                EntryKind::Trigger,
+                &EntryKind::Trigger.empty_values()
+            ),
+            config.check_entry(EntryKind::Trigger, &EntryKind::Trigger.empty_values())
+        );
+    }
+
+    #[test]
+    fn the_open_links_page_has_the_fields_of_a_rule() {
+        let config = Config::parse(
+            "[[links.open]]\nkind = \"image\"\nprogram = \"mspaint {path}\"\n",
+            Some(std::path::Path::new("c.toml")),
+        )
+        .unwrap();
+        let kind = EntryKind::LinkOpen;
+        let entries = config.entries(kind);
+        let rows = entry_page(&config, kind, Some((Some(0), &entries[0])));
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                ENTRY_SELECT,
+                ENTRY_ORDER,
+                ENTRY_REMOVE,
+                "#field:name",
+                "#field:kind",
+                "#field:pattern",
+                "#field:open",
+                "#field:program",
+            ]
+        );
+        assert!(rows.iter().all(|r| r.section == OPEN_LINKS));
+        assert_eq!(rows[0].default, ConfigValue::from("New rule"));
+        assert_eq!(rows[4].value, ConfigValue::from("image"));
+        assert_eq!(rows[7].value, ConfigValue::from("mspaint {path}"));
+        assert_eq!(
+            entry_labels(&config, kind, true),
+            [
+                config.entry_summary(kind, &entries[0]).0.as_str(),
+                "New rule"
+            ]
         );
     }
 
@@ -1336,9 +1688,10 @@ mod tests {
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
         let profiles = keys.iter().position(|k| *k == PROFILES).unwrap();
         assert_eq!(
-            keys[profiles..profiles + 4],
-            [PROFILES, TRIGGERS, LINK_RULES, SHORTCUTS]
+            keys[profiles..profiles + 5],
+            [PROFILES, TRIGGERS, LINK_RULES, OPEN_LINKS, SHORTCUTS]
         );
+        assert_eq!(s[profiles + 3].title, "Open Links");
         assert!(
             s.iter()
                 .flat_map(|s| &s.options)
@@ -1346,6 +1699,7 @@ mod tests {
             "tables and colour lists have no row"
         );
         assert_eq!(entry_kind_of(LINK_RULES), Some(EntryKind::LinkRule));
+        assert_eq!(entry_kind_of(OPEN_LINKS), Some(EntryKind::LinkOpen));
         assert_eq!(entry_kind_of("font"), None);
     }
 
