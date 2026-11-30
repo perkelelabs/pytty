@@ -784,10 +784,7 @@ impl App {
                 }
             }
             Event::OpenFile { path, .. } => shell_open(&path.display().to_string(), None),
-            Event::ShowInFileManager { path, directory } => {
-                let folder = path.parent().filter(|_| !directory).unwrap_or(&path);
-                shell_open(&folder.display().to_string(), None);
-            }
+            Event::ShowInFileManager { path, directory } => super::explorer::show(path, directory),
             Event::ProgramFailed { program, error } => {
                 log!("starting {program} failed: {error}");
             }
