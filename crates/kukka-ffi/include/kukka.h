@@ -959,6 +959,27 @@ typedef struct {
   uint64_t content_present;
 } KukkaSurfaceTimeline;
 
+/**
+ * One program. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name in the menu; NULL for a program that is not known.
+   */
+  const char *name;
+  /**
+   * The `program` of the rule.
+   */
+  const char *command;
+  /**
+   * The `open` of the rule. NULL: keep the current value (it is not known if the program
+   * needs a terminal).
+   */
+  const char *open;
+} KukkaLinkProgram;
+
+typedef void (*KukkaLinkProgramCallback)(void *userdata, const KukkaLinkProgram *program);
+
 typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
 
 /**
@@ -1592,9 +1613,9 @@ KukkaShortcut kukka_parse_shortcut(const char *text);
 void kukka_installed_editors(KukkaEditorCallback callback, void *userdata);
 
 /**
- * Why `command` cannot be the `links.editor` value, for example "Cannot find the program
- * “x”" (owned, `kukka_string_free`); NULL when it can run (or it is empty: the system's
- * handler).
+ * Why `command` cannot be the `links.editor` value or the `program` of a rule of Open Links, for
+ * example "Cannot find the program “x”" (owned, `kukka_string_free`); NULL when it can run (or it
+ * is empty: the system's handler).
  *
  * # Safety
  * `command` is NULL or a valid string.
@@ -2189,6 +2210,32 @@ void kukka_surface_debug_record_screens(KukkaSurface *surface, bool on);
  * `surface` is live.
  */
 char *kukka_surface_debug_screens_take(KukkaSurface *surface);
+
+/**
+ * Calls `callback` for each known program that is installed (found in `PATH` or at its usual
+ * place), in the order of the menu. `kind` is the `kind` of the rule (NULL: its default);
+ * nothing for another text.
+ *
+ * # Safety
+ * `kind` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_installed_link_programs(const char *kind,
+                                   KukkaLinkProgramCallback callback,
+                                   void *userdata);
+
+/**
+ * Calls `callback` once with the values of the rule for `program`, a path or an app bundle that
+ * the user chose: those of the known program for this `kind`, else the command that starts it
+ * (`name` NULL). A command without a placeholder gets the link at its end. `kind` as for
+ * `kukka_installed_link_programs`.
+ *
+ * # Safety
+ * `kind` and `program` are NULL or valid strings; `callback` is valid.
+ */
+void kukka_link_program_for_path(const char *kind,
+                                 const char *program,
+                                 KukkaLinkProgramCallback callback,
+                                 void *userdata);
 
 /**
  * The title of item `index` (from 0) of the list option `key`: "Path to command", then
