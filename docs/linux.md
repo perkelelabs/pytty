@@ -821,7 +821,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
   CPU readers can map the dmabuf.
 - **GTK shows these dmabufs correctly under headless weston** (2026-11-22,
-  `KUKKA_GPU=1 KUKKA_LOG=trace just screenshot tour`: the fedora:44 container with the render
+  `KUKKA_GPU=1 KUKKA_LOG=trace just linux screenshot tour`: the fedora:44 container with the render
   node of the host, radv of Mesa 26.2.6). The screenshots are correct. GTK releases the
   previous frame approximately 2 ms after it gets the next frame, thus each pane keeps 2
   buffers. Mutter is not verified yet.
@@ -1169,7 +1169,7 @@ and placement, with different support on each desktop.
    extensions turned off (no button), an error of GNOME or of the check (Install).
 
    **A new GNOME release** (each six months): run `COMPOSITOR=gnome
-   KUKKA_GNOME_EXTENSION=on just screenshot extension-gnome` with the new GNOME Shell in
+   KUKKA_GNOME_EXTENSION=on just linux screenshot extension-gnome` with the new GNOME Shell in
    the image (Fedora's next release), or check in the new GNOME Shell and Mutter source
    that each API below still exists; then add the major version to `shell-version` in
    `metadata.json` and to `SHELL_VERSIONS` in `gnome_extension.rs` (a unit test checks that
@@ -1210,8 +1210,8 @@ and placement, with different support on each desktop.
    a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
    primary monitor, as Mutter makes the monitor with the most pixels primary), and
    `extension-scale` with `on` at monitor scale 1, 1.5
-   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with `just
-   screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
+   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with
+   `just linux screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
    `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
    `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
    `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
@@ -1440,7 +1440,7 @@ The number is the time in seconds since kukka started. The logger shows only the
 of kukka's crates (targets that start with `kukka`), because wgpu and naga write too many
 lines at `debug`. An empty value or `off` sets no logger. A different value writes one
 line to stderr and sets no logger. `scripts/linux.sh` gives `KUKKA_LOG` to the container,
-for example `KUKKA_LOG=debug just screenshot tour`.
+for example `KUKKA_LOG=debug just linux screenshot tour`.
 
 Lines about the dmabuf pool (see "Trim" in "Terminal pane"). `#<n>` is the number of the
 pool, unique in the process. A pane gets a new pool when it gets a new renderer. Buffer ids
@@ -1562,7 +1562,7 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
                                              # extension-install (no variable), and
                                              # extension-absent (COMPOSITOR=sway
                                              # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
-                                             # KUKKA_DESKTOP=GNOME); just screenshot-gnome46
+                                             # KUKKA_DESKTOP=GNOME); just linux screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
@@ -1742,13 +1742,13 @@ error. Which one: `mutter` starts fast; use it for checks that the app makes its
 size, state, grid, quit), where GNOME's placement and size rules matter but the top bar
 does not. `gnome` adds the whole shell: use it when a check needs the top bar's work area,
 the frame of a window as the shell sees it, the keyboard focus (a virtual keyboard), the
-pointer on a second screen, or a capture of the screen (`quick-gnome`). `just
+pointer on a second screen, or a capture of the screen (`quick-gnome`). `just linux
 screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset against GNOME
 Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
 `docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
 dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
-kukka against the same shell, as with `just screenshot`.
+kukka against the same shell, as with `just linux screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

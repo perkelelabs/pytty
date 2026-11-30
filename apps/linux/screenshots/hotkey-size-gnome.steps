@@ -1,6 +1,6 @@
 # The height and the width in rows and columns with kukka's GNOME Shell extension:
 # COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on, also with GNOME Shell 46 (`just
-# screenshot-gnome46 hotkey-size-gnome`). Screens: 1600x1000 with the top bar (work
+# linux screenshot-gnome46 hotkey-size-gnome`). Screens: 1600x1000 with the top bar (work
 # area 1600x968 at y 32) and 1280x800 at its right. Cells of 9x18 pixels and a padding
 # of 6 at each side: 160 columns are 1452 pixels, 20 rows 372. kukka sends the extension
 # the pixels, and the extension puts the window

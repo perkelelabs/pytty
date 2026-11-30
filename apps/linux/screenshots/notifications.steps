@@ -1,5 +1,5 @@
 # A desktop notification of a pane goes away when the pane comes into view: COMPOSITOR=gnome
-# (GNOME Shell 50; `just screenshot-gnome46 notifications` for GNOME Shell 46). The shell is
+# (GNOME Shell 50; `just linux screenshot-gnome46 notifications` for GNOME Shell 46). The shell is
 # the notification service, and docker/notifications.sh counts kukka's notifications in its
 # list (the list that the dock counts). A pane in a tab that is not selected posts two (OSC 9
 # and OSC 777): to select the tab removes both, also when the user closed one first. A click
