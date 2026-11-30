@@ -15,6 +15,7 @@ pub mod import;
 pub mod layout;
 pub mod links;
 pub mod palette;
+mod path_kinds;
 pub mod session;
 pub mod shell_integration;
 pub mod shell_quote;

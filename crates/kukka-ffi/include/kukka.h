@@ -269,7 +269,7 @@ typedef enum {
   KUKKA_EVENT_KIND_OPEN_URL,
   /**
    * Open the file `text` at line `count` / column `index` (0 / -1 when not given):
-   * `kukka_app_open_file`, else the system's handler.
+   * `kukka_app_open_file`, else the system's handler. `code` is 1 for a folder.
    */
   KUKKA_EVENT_KIND_OPEN_FILE,
   /**

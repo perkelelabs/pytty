@@ -221,6 +221,8 @@ pub enum Event {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// The path is a folder.
+        directory: bool,
     },
     /// The program sent a file to be saved (OSC 1337 File with `inline=0`, iTerm2's
     /// `it2dl`). Ask the user before writing it anywhere, e.g. to the downloads folder.
@@ -1905,7 +1907,17 @@ impl Session {
                 return true;
             }
             LinkTarget::Url(url) => Event::OpenUrl(url),
-            LinkTarget::File { path, line, column } => Event::OpenFile { path, line, column },
+            LinkTarget::File {
+                path,
+                line,
+                column,
+                directory,
+            } => Event::OpenFile {
+                path,
+                line,
+                column,
+                directory,
+            },
         }]);
         true
     }

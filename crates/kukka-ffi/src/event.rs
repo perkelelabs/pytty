@@ -68,7 +68,7 @@ pub enum KukkaEventKind {
     /// Open `text` (a URL) with the system's handler.
     OpenUrl,
     /// Open the file `text` at line `count` / column `index` (0 / -1 when not given):
-    /// `kukka_app_open_file`, else the system's handler.
+    /// `kukka_app_open_file`, else the system's handler. `code` is 1 for a folder.
     OpenFile,
     /// What `pane`'s programs report changed (OSC 7501 / 21337 / 9;4): `code` is the
     /// `KukkaProgramState` of the record that needs the user most, `title` its program,
@@ -231,8 +231,14 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         e
                     }
                     Event::OpenUrl(url) => b(KukkaEventKind::OpenUrl).text(&url),
-                    Event::OpenFile { path, line, column } => {
+                    Event::OpenFile {
+                        path,
+                        line,
+                        column,
+                        directory,
+                    } => {
                         let mut e = b(KukkaEventKind::OpenFile).text(&path.to_string_lossy());
+                        e.code = i32::from(directory);
                         e.count = u64::from(line.unwrap_or(0));
                         e.index = column.map_or(-1, i64::from);
                         e

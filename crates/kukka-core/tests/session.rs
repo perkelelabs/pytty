@@ -714,13 +714,13 @@ fn file_paths_with_positions_open_in_the_editor() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
     let script = format!(
-        "printf '\\033]7;file://localhost{}\\007src/main.rs:12:5: error'; read x",
+        "printf '\\033]7;file://localhost{}\\007src/main.rs:12:5: error\\r\\nsrc'; read x",
         dir.display()
     );
     let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", &script]) else {
         return;
     };
-    h.wait_for_text("error");
+    h.wait_for("the folder", |h| h.lines().iter().any(|l| l == "src"));
     let hit = h.session.hit_test(CellPoint { col: 3, row: 0 }).unwrap();
     assert_eq!(hit.text, "src/main.rs:12:5");
     assert_eq!(
@@ -728,17 +728,37 @@ fn file_paths_with_positions_open_in_the_editor() {
         Some(LinkTarget::File {
             path: dir.join("src/main.rs"),
             line: Some(12),
-            column: Some(5)
+            column: Some(5),
+            directory: false,
         })
     );
     assert!(h.session.open_link(Some(CellPoint { col: 0, row: 0 })));
     h.wait_for("the open request", |h| {
-        h.events
-            .iter()
-            .any(|e| matches!(e, Event::OpenFile { line: Some(12), .. }))
+        h.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::OpenFile {
+                    line: Some(12),
+                    directory: false,
+                    ..
+                }
+            )
+        })
     });
     // Not a file: nothing to open there.
     assert!(!h.session.open_link(Some(CellPoint { col: 20, row: 0 })));
+    assert!(h.session.open_link(Some(CellPoint { col: 0, row: 1 })));
+    h.wait_for("the open request for the folder", |h| {
+        h.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::OpenFile {
+                    directory: true,
+                    ..
+                }
+            )
+        })
+    });
     h.session.write(b"\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

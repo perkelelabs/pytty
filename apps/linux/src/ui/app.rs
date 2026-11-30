@@ -746,7 +746,9 @@ impl KukkaApplication {
                     |_| {},
                 );
             }
-            Event::OpenFile { path, line, column } => self.open_file(pane, &path, line, column),
+            Event::OpenFile {
+                path, line, column, ..
+            } => self.open_file(pane, &path, line, column),
             Event::ClipboardReadRequest { target, confirm } => {
                 self.answer_clipboard_read(pane, target, confirm)
             }

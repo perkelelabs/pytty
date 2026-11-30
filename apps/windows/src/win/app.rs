@@ -783,7 +783,9 @@ impl App {
                     Err(err) => log!("save dialog failed: {err}"),
                 }
             }
-            Event::OpenFile { path, line, column } => self.open_file_at(pane, &path, line, column),
+            Event::OpenFile {
+                path, line, column, ..
+            } => self.open_file_at(pane, &path, line, column),
             Event::ClipboardReadRequest { target, confirm } => {
                 self.clipboard_read(pane, target, confirm)
             }

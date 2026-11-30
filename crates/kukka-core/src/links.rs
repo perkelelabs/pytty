@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use kukka_pty::PathKind;
 use kukka_vt::{CellPoint, ScreenPoint, Vt};
 use regex::{Captures, Regex};
 
 use crate::action::Platform;
+use crate::path_kinds::PathKinds;
 use crate::session::Cwd;
 
 /// What opening a match does.
@@ -58,6 +60,7 @@ impl LinkRule {
 pub struct LinkRules {
     rules: Vec<LinkRule>,
     handlers: BTreeMap<String, Vec<String>>,
+    paths: Arc<PathKinds>,
 }
 
 impl LinkRules {
@@ -66,6 +69,7 @@ impl LinkRules {
         Self {
             rules: extra.into_iter().chain(BUILT_IN.iter().cloned()).collect(),
             handlers: BTreeMap::new(),
+            paths: Arc::default(),
         }
     }
 
@@ -145,6 +149,8 @@ pub enum LinkTarget {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// The path is a folder.
+        directory: bool,
     },
 }
 
@@ -203,7 +209,7 @@ pub(crate) fn hit_test(
             if whole.end() <= byte {
                 continue;
             }
-            let Some((range, target)) = resolve(&rule.action, &caps, cwd) else {
+            let Some((range, target)) = resolve(&rule.action, &caps, cwd, &rules.paths) else {
                 continue;
             };
             if !range.contains(&byte) {
@@ -236,7 +242,7 @@ pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> O
             if whole.range() != (0..text.len()) {
                 return None;
             }
-            resolve(&rule.action, &caps, cwd)?.1
+            resolve(&rule.action, &caps, cwd, &rules.paths)?.1
         })
 }
 
@@ -246,6 +252,7 @@ fn resolve(
     action: &LinkAction,
     caps: &Captures<'_>,
     cwd: Option<&Cwd>,
+    paths: &PathKinds,
 ) -> Option<(Range<usize>, Option<LinkTarget>)> {
     let whole = caps.get(0)?;
     let text = whole.as_str();
@@ -271,7 +278,7 @@ fn resolve(
             if cwd.is_some_and(|c| !c.is_local()) {
                 return None;
             }
-            let (len, target) = file_target(text, cwd.map(|c| c.path.as_path()))?;
+            let (len, target) = file_target(text, cwd.map(|c| c.path.as_path()), paths)?;
             (at(len), Some(target))
         }
         LinkAction::Template(template) => {
@@ -310,7 +317,7 @@ fn trim_url(url: &str) -> &str {
 /// An existing file named by `text` (`path`, `path:line` or `path:line:column`, a trailing
 /// period allowed), resolved against `cwd` and the home directory. Returns the length of
 /// the text that names it.
-fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
+fn file_target(text: &str, cwd: Option<&Path>, paths: &PathKinds) -> Option<(usize, LinkTarget)> {
     // `:column` and `:line` from the end, so a drive letter (`C:\x`) stays in the path.
     let mut path = text;
     let mut numbers = Vec::new();
@@ -330,7 +337,7 @@ fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
     if path.is_empty() {
         return None;
     }
-    let resolved = resolve_path(path, cwd)?;
+    let (resolved, directory) = resolve_path(path, cwd, paths)?;
     let len = if numbers.is_empty() {
         path.len()
     } else {
@@ -342,11 +349,13 @@ fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
             path: resolved,
             line: numbers.first().copied(),
             column: numbers.get(1).copied(),
+            directory,
         },
     ))
 }
 
-fn resolve_path(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+/// The full path, and whether it is a folder; `None` when nothing is there.
+fn resolve_path(path: &str, cwd: Option<&Path>, paths: &PathKinds) -> Option<(PathBuf, bool)> {
     let candidate = if let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
         etcetera::home_dir().ok()?.join(rest)
     } else {
@@ -357,7 +366,10 @@ fn resolve_path(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
             cwd?.join(path)
         }
     };
-    candidate.exists().then_some(candidate)
+    match paths.kind(&candidate)? {
+        PathKind::Missing => None,
+        kind => Some((candidate, kind == PathKind::Folder)),
+    }
 }
 
 #[cfg(test)]
@@ -380,7 +392,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kukka-links-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
-        let target = |text: &str| file_target(text, Some(&dir));
+        let paths = PathKinds::default();
+        let target = |text: &str| file_target(text, Some(&dir), &paths);
         assert_eq!(
             target("src/main.rs:12:5"),
             Some((
@@ -388,21 +401,62 @@ mod tests {
                 LinkTarget::File {
                     path: dir.join("src/main.rs"),
                     line: Some(12),
-                    column: Some(5)
+                    column: Some(5),
+                    directory: false,
                 }
             ))
         );
+        assert!(matches!(
+            target("src"),
+            Some((
+                3,
+                LinkTarget::File {
+                    directory: true,
+                    ..
+                }
+            ))
+        ));
         // End of a sentence.
         assert_eq!(target("src/main.rs.").map(|t| t.0), Some(11));
         assert_eq!(target("src/missing.rs:3"), None);
         assert_eq!(
-            file_target("src/main.rs", None),
+            file_target("src/main.rs", None, &paths),
             None,
             "relative without a cwd"
         );
         let absolute = dir.join("src/main.rs");
-        assert!(file_target(absolute.to_str().unwrap(), None).is_some());
+        assert!(file_target(absolute.to_str().unwrap(), None, &paths).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Flatpak: the paths are those of the host, which the sandbox does not have.
+    #[cfg(unix)]
+    #[test]
+    fn the_lookup_tells_what_a_path_is() {
+        let paths = PathKinds::with_lookup(|path| match path.to_str() {
+            Some("/host/notes.md") => Ok(PathKind::File),
+            Some("/host/folder") => Ok(PathKind::Folder),
+            Some("/host/slow") => Err(std::io::ErrorKind::TimedOut.into()),
+            _ => Ok(PathKind::Missing),
+        });
+        let cwd = Path::new("/host");
+        for (text, line, directory) in [
+            ("/host/notes.md", None, Some(false)),
+            ("notes.md:7", Some(7), Some(false)),
+            ("folder", None, Some(true)),
+            ("/host/slow", None, None),
+            // The file system of this process has it, the host does not.
+            (env!("CARGO_MANIFEST_DIR"), None, None),
+        ] {
+            let target = file_target(text, Some(cwd), &paths).map(|(_, target)| target);
+            let expected = directory.map(|directory| LinkTarget::File {
+                path: cwd.join(text.split(':').next().unwrap()),
+                line,
+                column: None,
+                directory,
+            });
+            assert_eq!(target, expected, "{text}");
+        }
     }
 
     #[test]
@@ -459,7 +513,7 @@ mod tests {
         )
         .unwrap();
         let caps = rule.regex.captures("see KUK-42 now").unwrap();
-        let (range, target) = resolve(&rule.action, &caps, None).unwrap();
+        let (range, target) = resolve(&rule.action, &caps, None, &PathKinds::default()).unwrap();
         assert_eq!(range, 4..10);
         assert_eq!(
             target,

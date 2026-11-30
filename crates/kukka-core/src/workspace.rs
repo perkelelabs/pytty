@@ -2249,6 +2249,7 @@ impl Workspace {
                             path,
                             line: None,
                             column: None,
+                            directory: false,
                         },
                     });
                 } else {
@@ -4165,7 +4166,7 @@ mod tests {
                 e,
                 WorkspaceEvent::Pane {
                     pane: p,
-                    event: Event::OpenFile { path: file, line: None, column: None },
+                    event: Event::OpenFile { path: file, line: None, column: None, directory: false },
                 } if *p == pane && *file == path
             )),
             "{events:?}"
