@@ -35,6 +35,21 @@ fail() {
 }
 run package-flatpak.png
 
+# Links: the sandbox has neither the path nor the editor. The host agent finds the path, and a
+# Ctrl-click starts the editor on the host. (The first lookup can come before the agent is
+# ready. That answer counts for a second, so the script hovers, waits and then clicks.)
+link=/opt/kukka-link
+mkdir -p ~/.config/kukka "$link"
+printf '[links]\neditor = "%s/editor {path}"\n' "$link" >~/.config/kukka/config.toml
+printf '#!/bin/sh\necho "$1" >%s/opened\n' "$link" >"$link/editor"
+chmod +x "$link/editor"
+touch "$link/note.txt"
+export KUKKA_DEBUG_SCRIPT=$'type clear && echo '"$link"$'/note.txt $((1+2))\\n\nexpect note.txt 3\nhover 3 0\nexec sleep 1.5\nctrl-click 3 0\nexec sleep 1'
+run package-flatpak-link.png
+[[ $(cat "$link/opened" 2>/dev/null) == "$link/note.txt" ]] \
+    || fail "Ctrl-click on a path of the host did not start the editor on the host"
+rm ~/.config/kukka/config.toml
+
 # Programs outlive the app (`[restore] processes`): the daemon is the host agent's --ptyd
 # mode on the host. The first launch leaves a program waiting for input and quits
 # (`keep-programs`); the daemon must still run. The second launch must show the same
