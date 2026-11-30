@@ -459,11 +459,15 @@ of the core), also not on "Other" or in search.
   daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
   executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
   `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
-  the next launch attaches to them. Closing the last window with its close button brings
-  the window back at the next launch as Quit does, but ends its programs, as closing any
-  window does; Quit (the app menu, the dock's Quit, a session end) keeps them. The quick
-  terminal is not saved, so quitting ends its programs (and asks first when one is busy). The
-  daemon's socket, lock and log are in the state
+  the next launch attaches to them. The app ends with its last window, so closing that
+  window (close button, Alt+F4; the request goes through `close_windows`) is a quit: its
+  programs keep running and come back with it, and the question names only the programs
+  that quitting ends. Closing a window while others stay open ends its programs, as does
+  Close Window and closing a pane or tab. While the quick terminal exists, closing the last
+  normal window is a close (the app runs on). The quick terminal is not saved, so quitting
+  ends its programs (and asks first when one is busy). Surviving a logout needs the user's
+  systemd manager to outlive the session: `loginctl enable-linger` (kukka does not turn it
+  on; see "The pty daemon and systemd"). The daemon's socket, lock and log are in the state
   directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
   `quit_and_end_programs` is in the command palette and can be bound. Without the daemon
   binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
@@ -503,7 +507,7 @@ socket when an instance is running and falls back to GApplication activation oth
 | Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
 | Drag out / "Move to New Window" | a pending `KukkaWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
 | Overview "New Tab" | `new_tab`, then the pump runs synchronously to return the new page |
-| Window close button | `close_window` |
+| Window close button | `close_windows`: `close_window`, or `quit` for the last window when programs are kept |
 
 Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME state).
 
@@ -1344,8 +1348,8 @@ What then happens to a pane's program:
 
 | Event | The program |
 |---|---|
-| Quit (`quit`) | keeps running in its scope; the next launch attaches to it |
-| `quit_and_end_programs`, closing its pane | is hung up |
+| Quit (`quit`), closing the last window | keeps running in its scope; the next launch attaches to it |
+| `quit_and_end_programs`, closing its pane, tab or a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
 | The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
@@ -1540,6 +1544,8 @@ scripts/linux.sh screenshot status           # failed progress in a background t
 scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
 scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
                                              # on; "processes-relaunch-check <what>: ok|FAIL"
+scripts/linux.sh screenshot processes-close  # the same with the last window's close button: no
+                                             # question, "processes-close-relaunch-check"
 scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a
                                              # full-screen program (no times); prints
                                              # "timestamps-check <name>: ok|FAIL"

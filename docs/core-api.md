@@ -746,7 +746,11 @@ Which windows are saved:
   app": some desktops quit an app by asking each of its windows to close. Give it the
   close requests that arrive together. When they are every open saved window, and more than
   one, it performs `quit` (one `ConfirmClose` for all running programs, then `Quit`, and all
-  windows are saved); otherwise it performs `close_window` on each one.
+  windows are saved); otherwise it performs `close_window` on each one. Closing the last
+  window (every open window, the hotkey window included) is a `quit` too where the app
+  ends with it (not on macOS) and quitting keeps programs (`[restore] processes` with a
+  daemon, not after `end_programs_on_quit()`): its programs run on and come back, and
+  `quit` asks only about the ones it ends.
 
 - `session.toml` holds the windows (normal frame, state, font size, active tab), their
   tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory

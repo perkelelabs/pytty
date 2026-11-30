@@ -180,7 +180,7 @@ impl Workspace {
         if restore.enabled {
             let saving = Saving {
                 contents: restore.contents,
-                processes: self.keeps_programs() && !self.processes.end_on_quit,
+                processes: self.quit_keeps_programs(),
             };
             return self.save(dir, saving);
         }
@@ -306,8 +306,11 @@ impl Workspace {
     /// windows" in the Windows taskbar ask each window of the app to close, one after the
     /// other. When `windows` are all the open saved windows, and more than one, that is a
     /// quit ([`Action::Quit`]): one question for the programs that still run, and every
-    /// window comes back at the next launch. Otherwise each window closes as with its close
-    /// button ([`Action::CloseWindow`]).
+    /// window comes back at the next launch. Closing the last window is a quit too when the
+    /// app ends with it (not on macOS) and quitting leaves the programs running
+    /// (`[restore] processes`): they run on and come back with it, as after Quit, where
+    /// closing it would end them. Otherwise each window closes as with its close button
+    /// ([`Action::CloseWindow`]).
     pub fn close_windows(&mut self, windows: &[WindowId]) -> Result<()> {
         let saved: Vec<WindowId> = self
             .windows
@@ -315,7 +318,16 @@ impl Workspace {
             .filter(|w| self.is_saved(w))
             .map(|w| w.id)
             .collect();
-        if saved.len() > 1 && saved.iter().all(|w| windows.contains(w)) {
+        let quits = match saved.len() {
+            0 => false,
+            1 => {
+                self.platform != Platform::MacOs
+                    && self.quit_keeps_programs()
+                    && self.windows.iter().all(|w| windows.contains(&w.id))
+            }
+            _ => saved.iter().all(|w| windows.contains(w)),
+        };
+        if quits {
             if let Some(pane) = self.focused_pane(saved[0]) {
                 self.perform(Action::Quit, pane)?;
             }

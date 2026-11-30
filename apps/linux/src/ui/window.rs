@@ -112,7 +112,8 @@ impl KukkaWindow {
         win.setup_actions();
         // The close button goes to the core (`KukkaApplication::request_close`): it closes the
         // window (asking first, `AppUi::ConfirmClose`, when programs still run) and
-        // `WindowClosed` destroys it.
+        // `WindowClosed` destroys it. The last window with `[restore] processes` is a quit
+        // instead (`Quit`): its programs run on in the pty daemon.
         win.connect_close_request(|win| {
             let imp = win.imp();
             if win.hides_on_close() || imp.core_closed.get() {

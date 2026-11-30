@@ -3,7 +3,9 @@
 //! the app. Quitting leaves them running and saves their session ids with the workspace;
 //! the next launch attaches to them again (see `restore.rs`), also after a crash, when
 //! nothing was saved: sessions nobody shows come back as tabs. Closing a pane hangs its
-//! program up as always, and `quit_and_end_programs` ends them all.
+//! program up as always, and `quit_and_end_programs` ends them all. Where the app ends
+//! with its last window (Linux), the desktop closing that window is a quit
+//! ([`Workspace::close_windows`]), so its programs run on too.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -128,12 +130,17 @@ impl Workspace {
         }
     }
 
+    /// Whether quitting now leaves programs running (not when it is to end them,
+    /// [`Workspace::end_programs_on_quit`]).
+    pub(super) fn quit_keeps_programs(&self) -> bool {
+        self.keeps_programs() && !self.processes.end_on_quit
+    }
+
     /// Whether quitting now leaves the pane's program running: it runs in a daemon
     /// session, and the pane is saved for the next launch to show it again (not one of
     /// the hotkey window, not skipped by `[restore] skip`).
     pub(super) fn outlives_quit(&self, pane: PaneId) -> bool {
-        self.keeps_programs()
-            && !self.processes.end_on_quit
+        self.quit_keeps_programs()
             && !self.skipped_on_save(pane)
             && (self.window_of(pane))
                 .and_then(|window| self.window(window))

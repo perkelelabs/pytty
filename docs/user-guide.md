@@ -618,7 +618,8 @@ it crashes and when you update it (`restore.processes`, on by default): the next
 shows the same shells and programs where they were, with their screens. A small helper
 (`kukka-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
-pane, tab or window ends its programs as always. To quit and end everything, use Quit and
+pane, tab or window ends its programs as always; on Linux, where kukka ends with its last
+window, closing that window is a quit and keeps them. To quit and end everything, use Quit and
 End Programs (`quit_and_end_programs`); to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
