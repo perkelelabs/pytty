@@ -233,8 +233,8 @@ pub enum Event {
         /// The path is a folder.
         directory: bool,
     },
-    /// A program started with [`Session::start_program`] (for a link, an editor) did not
-    /// start: tell the user.
+    /// A program for a link or an editor did not start, or ended with an error in the first 3 s
+    /// after [`Session::start_program`] (that is not reported on Windows): tell the user.
     ProgramFailed {
         program: String,
         error: String,
@@ -1937,7 +1937,8 @@ impl Session {
 
     /// Start a program of the user for this pane, outside its terminal, and do not wait for
     /// it: on the host inside Flatpak ([`kukka_pty::spawn_on_host`]).
-    /// [`Event::ProgramFailed`] says why it did not start.
+    /// [`Event::ProgramFailed`] says why it did not start, or that it ended with an error in the
+    /// first 3 s (not on Windows).
     pub fn start_program(&self, argv: &[String]) {
         // The program can outlive the pane.
         let shared = Arc::downgrade(&self.shared);
