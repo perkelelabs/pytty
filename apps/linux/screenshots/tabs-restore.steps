@@ -1,0 +1,37 @@
+# The selected tab of a window that opens with more tabs than the top row has space for is in
+# view. The first run ends with 21 tabs, the first one selected; the last tab opened in full
+# screen, where the row is hidden. tabs-restore.steps2 opens the session three times: the
+# selected tab is the first, the middle and the last one. Checks print
+# "tabs-restore<-relaunch n>-check <name>: ok|FAIL".
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do select_tab:1
+exec sleep 0.5
+selected-tab selected in-view
+window-state fullscreen
+top-bars full-screen 0
+do select_tab:20
+do new_tab
+do select_tab:1
+exec sleep 0.5
+window-state unfullscreen
+top-bars row-back 30
+exec sleep 1
+selected-tab after-full-screen in-view

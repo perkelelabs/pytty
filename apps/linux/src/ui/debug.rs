@@ -22,6 +22,7 @@
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
 //! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
 //! | `top-bars <what> <height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the config problem banner, are `height` logical pixels high |
+//! | `selected-tab <what> in-view\|out-of-view` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when all of the selected tab is in the visible part of the tab bar of this window (`in-view`), or not (`out-of-view`) |
 //! | `gtk-setting <name> <value>` | Set a GTK setting of the app, as the desktop does (`gtk-decoration-layout`, `gtk-xft-dpi`: the text scale times 98304) |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
 //! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
@@ -386,6 +387,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, actual() == expected, &actual());
+            }
+            "selected-tab" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let ok = || selected_tab(win).0 == (want == "in-view");
+                let start = Instant::now();
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, ok(), &selected_tab(win).1);
             }
             "gtk-setting" => {
                 let (name, value) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -1308,6 +1318,34 @@ fn top_bars_height(win: &KukkaWindow) -> i32 {
         .map_or(0, |view| view.top_bar_height());
     let banner = win.banner().filter(|banner| banner.is_revealed());
     bars - banner.map_or(0, |banner| banner.root.height())
+}
+
+/// For `selected-tab`: whether all of the selected tab is in the visible part of the tab bar,
+/// and where it is. `AdwTab` is not public; the selected one has the `SELECTED` state.
+fn selected_tab(win: &KukkaWindow) -> (bool, String) {
+    let bar = &win.top_row().tab_bar;
+    let selected = find(bar.upcast_ref(), &|w| {
+        w.type_().name() == "AdwTab" && w.state_flags().contains(gtk::StateFlags::SELECTED)
+    });
+    let Some(bounds) = selected
+        .filter(|tab| tab.is_mapped())
+        .and_then(|tab| tab.compute_bounds(bar))
+    else {
+        return (false, "not shown".to_owned());
+    };
+    let view = win.tab_view();
+    let position = view
+        .selected_page()
+        .map_or(0, |page| view.page_position(&page) + 1);
+    let (left, right) = (bounds.x(), bounds.x() + bounds.width());
+    (
+        left >= 0.0 && right <= bar.width() as f32,
+        format!(
+            "tab {position} of {}: {left}..{right} of {}",
+            view.n_pages(),
+            bar.width()
+        ),
+    )
 }
 
 /// What `row` shows, for `prefs-shows`: its style classes as `.class`, then for each mapped

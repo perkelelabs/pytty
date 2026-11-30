@@ -4,8 +4,8 @@
 # 30 high with a title of other scripts, with the window controls at the left, in the
 # narrowest window, and with a text scale of 1.25; at 2 it is higher, the same with one tab
 # and two. Full screen hides the row, but not the config problem banner. The window is full
-# screen at quit: top-row.steps2 opens it again without the row. Checks print
-# "top-row-check <name>: ok|FAIL".
+# screen at quit, with the second of 20 tabs selected: top-row.steps2 opens it again without
+# the row. Checks print "top-row-check <name>: ok|FAIL".
 type PS1='$ '; clear; n=0; trap 'n=$((n+1))' WINCH; echo re''ady\n
 expect ready
 top-bars one-tab 30
@@ -96,5 +96,6 @@ top-bars full-screen-no-banner 0
 window-state unfullscreen
 top-bars row-back 30
 check-grid row-back-grid 100x30
+do select_tab:2
 window-state fullscreen
 top-bars at-quit 0

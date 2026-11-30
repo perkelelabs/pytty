@@ -100,7 +100,14 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   any window is dragged. The stack is vertically homogeneous, so the row has one height for
   both, and the terminal keeps its rows when a second tab opens or closes.
 - **Many tabs**: a tab is never narrower than libadwaita makes it; when the tabs do not fit,
-  the tab bar scrolls.
+  the tab bar scrolls. libadwaita scrolls to each tab that opens, and to a tab that is
+  selected while it has a place in the bar (`select_page` in `adw-tab-box.c` ignores a tab
+  without a width). A bar that comes on screen after its tabs (a restored window, the
+  window of a tmux client, the end of full screen) would thus show the last tab that
+  opened. So `show_selected_tab` scrolls each time the bar maps, after the first layout: it
+  emits `notify::selected-page` of the tab view, on which the bar scrolls to the selected
+  tab. A window that becomes narrower does not scroll its bar; the selected tab can then
+  be out of view until the next selection.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
   title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
   empty. A drag on a tab moves the tab.
@@ -1501,9 +1508,13 @@ scripts/linux.sh screenshot top-row          # the top row: one height with 1 to
                                              # scale 1.25 and 2, narrow, full screen with and
                                              # without the config problem banner, relaunch in
                                              # full screen; prints "top-row-check <name>: ok|FAIL"
+scripts/linux.sh screenshot tabs-restore     # 21 tabs: the selected one (first, middle, last) is in
+                                             # view after three relaunches and after full screen;
+                                             # prints "tabs-restore<-relaunch n>-check <name>:
+                                             # ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: the window from
                                              # the title, the drag gap and the new tab button, a
-                                             # tab, a pane over a tab; prints
+                                             # tab, a pane over a tab; the wheel over 20 tabs; prints
                                              # "top-row-mouse-check <name>: ok|FAIL"
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
@@ -1574,7 +1585,8 @@ scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask
 scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt
 scripts/linux.sh screenshot status           # failed progress in a background tab
-scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the tabs back
+scripts/linux.sh screenshot restore          # quit, relaunch: restore-relaunch.png has the two tabs
+                                             # back; prints "restore-relaunch-check <name>: ok|FAIL"
 scripts/linux.sh screenshot processes        # quit, relaunch: the same shell and program carry
                                              # on; "processes-relaunch-check <what>: ok|FAIL"
 scripts/linux.sh screenshot timestamps       # Timestamps switch with a pane open, a new tab, a

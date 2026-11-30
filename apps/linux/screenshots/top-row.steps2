@@ -1,6 +1,9 @@
-# The window comes back full screen, without the row; the row comes back with the normal size.
+# The window comes back full screen, without the row; the row comes back with the normal size
+# and with the selected tab in view.
 expect-windows 1
 check-size restored 912x582 fullscreen
 top-bars restored 0
 window-state unfullscreen
 top-bars restored-row 30
+exec sleep 1
+selected-tab restored-tab in-view

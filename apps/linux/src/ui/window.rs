@@ -744,6 +744,7 @@ impl KukkaWindow {
         ));
         self.set_content(Some(&overview));
         self.track_tab_drags(&overview, &top_row.tab_bar, &tab_view);
+        Self::show_selected_tab(&top_row.tab_bar);
 
         tab_view.connect_selected_page_notify(glib::clone!(
             #[weak(rename_to = win)]
@@ -1082,6 +1083,28 @@ impl KukkaWindow {
                 }
             }
         ));
+    }
+
+    /// Scrolls the tab bar to the selected tab each time the bar comes on screen. libadwaita
+    /// scrolls to each tab that opens, but not to a tab that is selected before it has a place
+    /// in the bar: a restored window would show its last tab.
+    fn show_selected_tab(bar: &adw::TabBar) {
+        bar.connect_map(|bar| {
+            let laid_out = Cell::new(false);
+            bar.add_tick_callback(move |bar, _| {
+                // Ticks come before the layout of their frame.
+                if !laid_out.replace(true) {
+                    return glib::ControlFlow::Continue;
+                }
+                // The tab bar scrolls on this signal.
+                if let Some(win) = bar.root().and_downcast::<Self>() {
+                    win.imp().syncing.set(true);
+                    win.tab_view().notify("selected-page");
+                    win.imp().syncing.set(false);
+                }
+                glib::ControlFlow::Break
+            });
+        });
     }
 
     fn set_tab_dragging(&self, dragging: bool) {

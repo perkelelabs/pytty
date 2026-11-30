@@ -1,4 +1,5 @@
-# First launch: two tabs, a split; quitting saves the session.
+# First launch: two tabs, a split; quitting saves the session. The second launch prints
+# "restore-relaunch-check <name>: ok|FAIL".
 do new_tab
 do split:right
 type cd /tmp\n

@@ -169,7 +169,8 @@ Cmd+9 and Alt+9 select the last tab.
 One row at the top of the window has the window controls, a button for a new tab, a button
 with the number of tabs (it shows all tabs) and the main menu (the button with three
 lines). Between them is the title of the window, or the tabs when the window has two tabs
-or more. When the tabs do not fit, the mouse wheel scrolls them.
+or more. When the tabs do not fit, the mouse wheel scrolls them. The selected tab is in view
+when a window opens or comes back, and at the end of full screen.
 
 To move the window, drag its title, the empty space to the right of the tabs, or one of
 the buttons. To move a tab, drag it: in the row, to another window, or out of the window.

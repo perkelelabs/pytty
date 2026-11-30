@@ -1,7 +1,8 @@
 # Drags with the mouse in the top row: COMPOSITOR=x11 (docker/mouse-drag.sh). The window moves
 # from the title (one tab), the drag gap and the buttons, and a drag on a button does not
 # click it. A drag on a tab moves the tab, not the window. A pane dragged by its title bar
-# over a tab selects that tab. Checks print "top-row-mouse-check <name>: ok|FAIL".
+# over a tab selects that tab. The mouse wheel scrolls many tabs away from the selected one;
+# the next selected tab comes in view. Checks print "top-row-mouse-check <name>: ok|FAIL".
 type PS1='$ '; clear; echo tab-o''ne\n
 expect tab-one
 exec /src/docker/mouse-drag.sh --check top-row-mouse title moves 370 15 470 95
@@ -25,3 +26,29 @@ check-text reordered-second tab-one
 do split:right
 exec /src/docker/mouse-drag.sh 300 42 210 15 1.5
 check-text pane-over-tab tab-two
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do new_tab
+do select_tab:1
+exec sleep 0.5
+selected-tab first-tab in-view
+exec w=$(xdotool search --onlyvisible --class kukka | tail -1); eval $(xdotool getwindowgeometry --shell $w); xdotool mousemove $((X + 335)) $((Y + 20)); sleep 0.5; xdotool click --repeat 5 --delay 100 5; sleep 1.5
+selected-tab wheel-scrolls out-of-view
+do next_tab
+exec sleep 0.5
+selected-tab next-tab in-view
