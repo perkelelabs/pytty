@@ -50,6 +50,21 @@ pub struct LinkOpenConfig {
     pub program: Option<String>,
 }
 
+impl LinkKind {
+    pub const ALL: [Self; 5] = [
+        Self::Web,
+        Self::Folder,
+        Self::Image,
+        Self::FileLine,
+        Self::File,
+    ];
+
+    /// The kind that the file and a settings form write as `value`.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
 impl Setting for Vec<LinkOpenConfig> {
     const KIND: OptionKind = OptionKind::Table;
     fn to_value(&self) -> ConfigValue {
@@ -416,6 +431,11 @@ fn fill(words: &[String], placeholder: &str, target: &str) -> Vec<String> {
         argv.push(target.to_owned());
     }
     argv
+}
+
+/// What is wrong with `rule`: `(field, message)`. A rule with a problem is not used.
+pub(crate) fn check_rule(rule: &LinkOpenConfig) -> Vec<Problem> {
+    OpenRule::compile(rule).err().unwrap_or_default()
 }
 
 /// The compiled rules of a config, and what was wrong with them.

@@ -23,6 +23,11 @@
 #define KUKKA_ENTRY_LINK_RULE 1
 
 /**
+ * `kind` of the entry functions: `[[links.open]]`.
+ */
+#define KUKKA_ENTRY_LINK_OPEN 2
+
+/**
  * A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
  */
 #define KUKKA_WINDOW_NORMAL 0
@@ -165,6 +170,10 @@ typedef enum {
    * The name of a profile (`kukka_app_profiles`), or NULL for all.
    */
   KUKKA_ENTRY_FIELD_KIND_PROFILE,
+  /**
+   * A command that starts a program. Added last, so the other values keep their numbers.
+   */
+  KUKKA_ENTRY_FIELD_KIND_PROGRAM,
 } KukkaEntryFieldKind;
 
 typedef enum {

@@ -498,7 +498,10 @@ fn field_title(kind: EntryKind, key: &str) -> String {
 /// The row that edits `field`, showing `value`.
 fn field_widget(field: &EntryField, value: Option<&str>, profiles: &[String]) -> FieldWidget {
     match field.kind {
-        EntryFieldKind::Text | EntryFieldKind::Regex | EntryFieldKind::Color => {
+        EntryFieldKind::Text
+        | EntryFieldKind::Regex
+        | EntryFieldKind::Color
+        | EntryFieldKind::Program => {
             let row = adw::EntryRow::builder()
                 .title(field.title)
                 .tooltip_text(field.help)

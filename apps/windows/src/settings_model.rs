@@ -600,9 +600,11 @@ pub fn parse_env(text: &str) -> Result<ConfigValue, String> {
 
 // ---- Triggers and Link Rules -------------------------------------------------------------
 
-/// The sections of the two lists and of the shortcuts; they have no options of the schema.
+/// The sections of the lists and of the shortcuts; they have no options of the schema. No page
+/// shows `OPEN_LINKS` yet.
 pub const TRIGGERS: &str = "triggers";
 pub const LINK_RULES: &str = "link-rules";
+pub const OPEN_LINKS: &str = "open-links";
 pub const SHORTCUTS: &str = "keyboard-shortcuts";
 
 /// The keys of the rows of a list page (not option keys): the entry that the page edits (with
@@ -692,7 +694,7 @@ pub fn entry_value(field: &EntryField, value: &ConfigValue) -> Option<String> {
 fn field_option(section: &'static str, field: &EntryField, value: Option<&str>) -> ConfigOption {
     let text = |value: Option<&str>| value.map_or(ConfigValue::Unset, ConfigValue::from);
     let (kind, default, value) = match field.kind {
-        EntryFieldKind::Text | EntryFieldKind::Regex => {
+        EntryFieldKind::Text | EntryFieldKind::Regex | EntryFieldKind::Program => {
             (OptionKind::Text, ConfigValue::Unset, text(value))
         }
         EntryFieldKind::Color => (OptionKind::Color, ConfigValue::Unset, text(value)),
@@ -737,6 +739,7 @@ pub fn entry_page(
     let section = match kind {
         EntryKind::Trigger => TRIGGERS,
         EntryKind::LinkRule => LINK_RULES,
+        EntryKind::LinkOpen => OPEN_LINKS,
     };
     let row = |key: &str, title: &'static str, help: String, value: &str, default: ConfigValue| {
         ConfigOption {
