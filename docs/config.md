@@ -25,11 +25,11 @@ kukka skips an entry that it cannot use and applies the rest of the file: an unk
 section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
 scheme or profile name. A skipped option has its default value (in a profile: the general
 setting), also after a reload when the file had a good value for it before. An item of
-`[[triggers]]`, `[[links.rules]]` or the `when` rules of a profile with a fault is skipped as
-a whole. A banner at the top of each terminal window shows the problems with their lines and
-columns until the file has none, so typos never pass silently; `kukka doctor` lists each
-one. Only a TOML syntax error (an unclosed quote or bracket, a key two times) stops the
-whole file: at start kukka uses the defaults, and after a change the previous settings stay
+`[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or the `when` rules of a profile with a
+fault is skipped as a whole. A banner at the top of each terminal window shows the problems
+with their lines and columns until the file has none, so typos never pass silently;
+`kukka doctor` lists each one. Only a TOML syntax error (an unclosed quote or bracket, a key two
+times) stops the whole file: at start kukka uses the defaults, and after a change the previous settings stay
 in effect. The settings window can change options while the file has problems. A change
 keeps the skipped entries of the other options as they are; the new value or the reset of
 an option replaces the skipped entries in it.
@@ -45,10 +45,10 @@ first in its sidebar while the file has problems, lists each problem in the word
 banner, with its line, what its fix removes and the same button. A problem of an option
 leads to the row of the option. A fix removes only the faulty entry, with the comment at the
 end of its line; the comments and blank lines above it and the rest of the file stay. An
-unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]` or `when` go
-as a whole, so kukka asks first and names the settings that go (one typo in a trigger does
-not make the trigger worthless: to keep it, correct the line in the file). A fix acts on the
-file as it is now, and only when the entry at that place is still the reported faulty one;
+unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]`,
+`[[links.open]]` or `when` go as a whole, so kukka asks first and names the settings that go
+(one typo in a trigger does not make the trigger worthless: to keep it, correct the line in the
+file). A fix acts on the file as it is now, and only when the entry at that place is still the reported faulty one;
 else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
 offers Open Configuration.
 
@@ -107,7 +107,7 @@ offers Open Configuration.
 | `timestamps` | bool | `false` | Show when each line was printed, in a column at the right of the pane: the terminal is 10 columns narrower. No times show while a full-screen program (vim, less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane. |
 | `timestamp_repeat_mark` | bool | `true` | With timestamps: a line printed in the same second as the line above it shows two thin vertical lines (a ditto mark) in place of the same time, so you see where a burst of output ends. Off: such lines show nothing. |
 | `option_as_alt` | `none`, `left`, `right`, `both` | `"none"` | macOS: which Option keys act as Alt/Meta instead of typing special characters. |
-| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. |
+| `close_on_exit` | bool | `true` | Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. The program of a link also does not close its pane then, but only when it ends with an error. |
 | `grapheme_clustering` | bool | `true` | Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027). |
 | `bold_is_bright` | bool | `false` | Bold text in colours 0-7 uses the bright variants. |
 | `minimum_contrast` | number, 1 to 21 | `1.0` | Raise text to this WCAG contrast ratio against its background; 1.0 is off, 4.5 is AA. |
@@ -213,10 +213,86 @@ On Linux the desktop limits some options; the settings window says so on each ro
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `editor` | string | `""` | Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler. |
+| `editor` | string | `""` | Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click. |
 | `editor_in_terminal` | bool | `false` | Run the editor in a new tab (for terminal editors such as vim). |
 | `handlers` | table | `{}` | Detached commands for OSC 8 hyperlinks, keyed by lowercase URI scheme, e.g. `{ issue = ["tracker", "open", "{url}"] }`. Each argument keeps its spacing. `{url}` expands to the original URI in arguments only. With no placeholder the URI is appended. |
 | `rules` | table | `{}` | Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones. The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host. |
+| `open` | table | `{}` | `[[links.open]]` rules (name, kind, pattern, open, program): the first one that matches a link selects what opens it. |
+
+### `[[links.open]]`: the program that opens a link
+
+Each `[[links.open]]` table is a rule. The first rule that matches a link selects what opens it
+(ADR 0020). `[[links.rules]]` finds the text of a link and does not select a program, and a
+command of `handlers` comes before these rules for the OSC 8 hyperlinks of its scheme. **Open
+Configuration** uses `editor` and no rule.
+
+| Field | Value |
+|---|---|
+| `name` | A name for the rule (optional) |
+| `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
+| `pattern` | The links of the kind that the rule is for; unset: all |
+| `open` | `program` (default), `window` (the program in a new kukka window), `tab` (the program in a new kukka tab), `editor`, `file_manager` or `system` (the default application) |
+| `program` | For `program`, `window` and `tab`: the command |
+
+| `kind` | Links | Without a rule |
+|---|---|---|
+| `web` | `http` and `https` addresses | The browser of the system |
+| `folder` | Folders | The file manager |
+| `image` | Files with the extension png, jpg, jpeg, gif, webp, svg, bmp, tif, tiff, avif, heic, ico or jxl | The default application |
+| `file_line` | Files with a line (`src/main.rs:12`), also images | `editor`, else the default application |
+| `file` | All other files | `editor`, else the default application |
+
+Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
+
+- A web address: upper and lower case are the same. In the host, `*` stays in the host; after
+  it, `*` matches all characters. Thus `https://github.com/acme-*` matches
+  `https://github.com/Acme-Labs/x/pull/1` and not `https://github.com/other/acme-x`, and
+  `https://*.example.com/*` does not match `https://other.org/?q=https://x.example.com/`. Without
+  `https://` or `http://` the pattern is for both, and without a path it is for all pages of the
+  host (`https://example.com/` is only the front page). A port is a part of the host.
+- A file or a folder: a pattern without `/` is for the name (`*.md`). A pattern with `/` is for
+  the full path and starts with `/`, `~/` (your home directory), a drive or a wildcard. In a
+  path, `*` stays in one directory and `**` crosses directories. The case of the letters counts.
+
+The command starts with the name or the path of a program. kukka gives it the arguments as
+they are, and no shell reads them: quotes only keep the spaces of an argument. `{url}` is the
+address; for files `{path}` is the full path, and `{line}` and `{column}` are the place in it
+(1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
+`links.editor` (with `editor_in_terminal` in a tab, in the directory of its pane), and is the
+default application when that is empty.
+
+A new window has the size of the settings, also when you click in the hotkey window. A new tab
+opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a
+window of tmux. Both start in the folder that you click, or in the folder of the file; for a web
+address a window starts where new windows do and a tab in the directory of its pane. They close when
+the program ends (`close_on_exit`), but they stay open when it ends with an error less than 3 seconds after it
+starts, before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D
+closes the pane. When a program cannot start, kukka tells the reason.
+
+A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
+placeholder or an `open` that does not fit the kind.
+
+```toml
+[[links.open]]
+name = "Rust"
+kind = "web"
+pattern = "https://github.com/rust-lang/*"
+open = "program"
+program = "microsoft-edge {url}"
+
+[[links.open]]
+name = "Images"
+kind = "image"
+open = "program"
+program = "eog {path}"
+
+[[links.open]]
+name = "Markdown"
+kind = "file"
+pattern = "*.md"
+open = "window"
+program = "glow -p {path}"
+```
 
 ## `[badge]` Badge
 
@@ -310,9 +386,12 @@ Then:
   Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
   same.
 
-A command that a script or the editor of a link gives closes its pane as before. Typed
+The program of a link (a rule of `links.open`, the editor) in a window or a tab also stays
+ended, but only when it ends with an error: a viewer that ends with status 0 closes its pane.
+A command that a script gives closes its pane as before. Typed
 input decides first: a shell that you end with `exit` or Ctrl+D closes its pane, also
-one second after it started. The exit status does not decide: `exit` gives the status of
+one second after it started. For your login shell and a command of this file the exit status
+does not decide: `exit` gives the status of
 the last command, and a program such as `true` ends with status 0 but leaves nothing to
 see.
 

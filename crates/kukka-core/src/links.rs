@@ -6,18 +6,21 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use kukka_pty::PathKind;
 use kukka_vt::{CellPoint, ScreenPoint, Vt};
 use regex::{Captures, Regex};
 
 use crate::action::Platform;
+use crate::path_kinds::PathKinds;
 use crate::session::Cwd;
 
 /// What opening a match does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkAction {
-    /// Open it as a URL; `www.` gets `https://`.
+    /// Open it as a URL; `www.` gets `https://`. A `file://` address of this machine opens
+    /// as a file when the file exists.
     Url,
     /// An email address, opened as `mailto:`.
     Email,
@@ -58,6 +61,7 @@ impl LinkRule {
 pub struct LinkRules {
     rules: Vec<LinkRule>,
     handlers: BTreeMap<String, Vec<String>>,
+    paths: Arc<PathKinds>,
 }
 
 impl LinkRules {
@@ -66,6 +70,7 @@ impl LinkRules {
         Self {
             rules: extra.into_iter().chain(BUILT_IN.iter().cloned()).collect(),
             handlers: BTreeMap::new(),
+            paths: Arc::default(),
         }
     }
 
@@ -74,7 +79,7 @@ impl LinkRules {
         self
     }
 
-    fn hyperlink_target(&self, uri: String) -> LinkTarget {
+    fn hyperlink_target(&self, uri: String, cwd: Option<&Cwd>) -> LinkTarget {
         if let Some((scheme, _)) = uri.split_once(':')
             && let Some(command) = self.handlers.get(&scheme.to_ascii_lowercase())
             && let Some((program, args)) = command.split_first()
@@ -86,7 +91,7 @@ impl LinkRules {
             }
             LinkTarget::Handler(argv)
         } else {
-            LinkTarget::Url(uri)
+            url_target(uri, cwd, &self.paths)
         }
     }
 
@@ -145,6 +150,8 @@ pub enum LinkTarget {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// The path is a folder.
+        directory: bool,
     },
 }
 
@@ -185,7 +192,7 @@ pub(crate) fn hit_test(
             text: uri.clone(),
             start,
             end,
-            target: Some(rules.hyperlink_target(uri)),
+            target: Some(rules.hyperlink_target(uri, cwd)),
             rule: "osc8".to_owned(),
         });
     }
@@ -203,7 +210,7 @@ pub(crate) fn hit_test(
             if whole.end() <= byte {
                 continue;
             }
-            let Some((range, target)) = resolve(&rule.action, &caps, cwd) else {
+            let Some((range, target)) = resolve(&rule.action, &caps, cwd, &rules.paths) else {
                 continue;
             };
             if !range.contains(&byte) {
@@ -236,7 +243,7 @@ pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> O
             if whole.range() != (0..text.len()) {
                 return None;
             }
-            resolve(&rule.action, &caps, cwd)?.1
+            resolve(&rule.action, &caps, cwd, &rules.paths)?.1
         })
 }
 
@@ -246,6 +253,7 @@ fn resolve(
     action: &LinkAction,
     caps: &Captures<'_>,
     cwd: Option<&Cwd>,
+    paths: &PathKinds,
 ) -> Option<(Range<usize>, Option<LinkTarget>)> {
     let whole = caps.get(0)?;
     let text = whole.as_str();
@@ -258,7 +266,7 @@ fn resolve(
             } else {
                 url.to_owned()
             };
-            (at(url.len()), Some(LinkTarget::Url(full)))
+            (at(url.len()), Some(url_target(full, cwd, paths)))
         }
         LinkAction::Email => {
             let email = text.trim_end_matches('.');
@@ -271,13 +279,13 @@ fn resolve(
             if cwd.is_some_and(|c| !c.is_local()) {
                 return None;
             }
-            let (len, target) = file_target(text, cwd.map(|c| c.path.as_path()))?;
+            let (len, target) = file_target(text, cwd.map(|c| c.path.as_path()), paths)?;
             (at(len), Some(target))
         }
         LinkAction::Template(template) => {
             let mut url = String::new();
             caps.expand(template, &mut url);
-            (at(text.len()), Some(LinkTarget::Url(url)))
+            (at(text.len()), Some(url_target(url, cwd, paths)))
         }
         LinkAction::Select => (at(text.len()), None),
     })
@@ -307,10 +315,32 @@ fn trim_url(url: &str) -> &str {
     &url[..end]
 }
 
+/// The file of a `file://` address of this machine when it exists, else the address.
+fn url_target(url: String, cwd: Option<&Cwd>, paths: &PathKinds) -> LinkTarget {
+    file_url_target(&url, cwd, paths).unwrap_or(LinkTarget::Url(url))
+}
+
+fn file_url_target(url: &str, cwd: Option<&Cwd>, paths: &PathKinds) -> Option<LinkTarget> {
+    if !url.get(..7)?.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let address = Cwd::parse(url)?;
+    // In a remote directory, an address without a host is a file of that machine.
+    if !address.is_local() || cwd.is_some_and(|c| !c.is_local()) {
+        return None;
+    }
+    let mut path = address.path.to_str()?;
+    if cfg!(windows) {
+        // `file:///C:/x` names `C:/x`.
+        path = path.trim_start_matches('/');
+    }
+    file_target(path, None, paths).map(|(_, target)| target)
+}
+
 /// An existing file named by `text` (`path`, `path:line` or `path:line:column`, a trailing
 /// period allowed), resolved against `cwd` and the home directory. Returns the length of
 /// the text that names it.
-fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
+fn file_target(text: &str, cwd: Option<&Path>, paths: &PathKinds) -> Option<(usize, LinkTarget)> {
     // `:column` and `:line` from the end, so a drive letter (`C:\x`) stays in the path.
     let mut path = text;
     let mut numbers = Vec::new();
@@ -330,7 +360,7 @@ fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
     if path.is_empty() {
         return None;
     }
-    let resolved = resolve_path(path, cwd)?;
+    let (resolved, directory) = resolve_path(path, cwd, paths)?;
     let len = if numbers.is_empty() {
         path.len()
     } else {
@@ -342,11 +372,13 @@ fn file_target(text: &str, cwd: Option<&Path>) -> Option<(usize, LinkTarget)> {
             path: resolved,
             line: numbers.first().copied(),
             column: numbers.get(1).copied(),
+            directory,
         },
     ))
 }
 
-fn resolve_path(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+/// The full path, and whether it is a folder; `None` when nothing is there.
+fn resolve_path(path: &str, cwd: Option<&Path>, paths: &PathKinds) -> Option<(PathBuf, bool)> {
     let candidate = if let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
         etcetera::home_dir().ok()?.join(rest)
     } else {
@@ -357,7 +389,10 @@ fn resolve_path(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
             cwd?.join(path)
         }
     };
-    candidate.exists().then_some(candidate)
+    match paths.kind(&candidate)? {
+        PathKind::Missing => None,
+        kind => Some((candidate, kind == PathKind::Folder)),
+    }
 }
 
 #[cfg(test)]
@@ -380,7 +415,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kukka-links-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
-        let target = |text: &str| file_target(text, Some(&dir));
+        let paths = PathKinds::default();
+        let target = |text: &str| file_target(text, Some(&dir), &paths);
         assert_eq!(
             target("src/main.rs:12:5"),
             Some((
@@ -388,21 +424,62 @@ mod tests {
                 LinkTarget::File {
                     path: dir.join("src/main.rs"),
                     line: Some(12),
-                    column: Some(5)
+                    column: Some(5),
+                    directory: false,
                 }
             ))
         );
+        assert!(matches!(
+            target("src"),
+            Some((
+                3,
+                LinkTarget::File {
+                    directory: true,
+                    ..
+                }
+            ))
+        ));
         // End of a sentence.
         assert_eq!(target("src/main.rs.").map(|t| t.0), Some(11));
         assert_eq!(target("src/missing.rs:3"), None);
         assert_eq!(
-            file_target("src/main.rs", None),
+            file_target("src/main.rs", None, &paths),
             None,
             "relative without a cwd"
         );
         let absolute = dir.join("src/main.rs");
-        assert!(file_target(absolute.to_str().unwrap(), None).is_some());
+        assert!(file_target(absolute.to_str().unwrap(), None, &paths).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Flatpak: the paths are those of the host, which the sandbox does not have.
+    #[cfg(unix)]
+    #[test]
+    fn the_lookup_tells_what_a_path_is() {
+        let paths = PathKinds::with_lookup(|path| match path.to_str() {
+            Some("/host/notes.md") => Ok(PathKind::File),
+            Some("/host/folder") => Ok(PathKind::Folder),
+            Some("/host/slow") => Err(std::io::ErrorKind::TimedOut.into()),
+            _ => Ok(PathKind::Missing),
+        });
+        let cwd = Path::new("/host");
+        for (text, line, directory) in [
+            ("/host/notes.md", None, Some(false)),
+            ("notes.md:7", Some(7), Some(false)),
+            ("folder", None, Some(true)),
+            ("/host/slow", None, None),
+            // The file system of this process has it, the host does not.
+            (env!("CARGO_MANIFEST_DIR"), None, None),
+        ] {
+            let target = file_target(text, Some(cwd), &paths).map(|(_, target)| target);
+            let expected = directory.map(|directory| LinkTarget::File {
+                path: cwd.join(text.split(':').next().unwrap()),
+                line,
+                column: None,
+                directory,
+            });
+            assert_eq!(target, expected, "{text}");
+        }
     }
 
     #[test]
@@ -459,7 +536,7 @@ mod tests {
         )
         .unwrap();
         let caps = rule.regex.captures("see KUK-42 now").unwrap();
-        let (range, target) = resolve(&rule.action, &caps, None).unwrap();
+        let (range, target) = resolve(&rule.action, &caps, None, &PathKinds::default()).unwrap();
         assert_eq!(range, 4..10);
         assert_eq!(
             target,
@@ -495,15 +572,91 @@ mod tests {
         );
         assert_eq!(target(9), LinkTarget::Url("https://example.org".into()));
         assert_eq!(
-            rules.hyperlink_target("https:x".into()),
+            rules.hyperlink_target("https:x".into(), None),
             LinkTarget::Handler(vec!["web viewer".into(), "https:x".into()])
         );
         for uri in ["other:foo", "empty:foo"] {
             assert_eq!(
-                rules.hyperlink_target(uri.into()),
+                rules.hyperlink_target(uri.into(), None),
                 LinkTarget::Url(uri.into())
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_addresses_of_this_machine_lead_to_files() {
+        let host = kukka_pty::hostname().unwrap();
+        let paths = PathKinds::with_lookup(|path| match path.to_str() {
+            Some("/host/a b.md") => Ok(PathKind::File),
+            Some("/host/folder") => Ok(PathKind::Folder),
+            _ => Ok(PathKind::Missing),
+        });
+        let rules = LinkRules {
+            paths: Arc::new(paths),
+            ..LinkRules::default()
+        };
+        let file = |line, column| LinkTarget::File {
+            path: "/host/a b.md".into(),
+            line,
+            column,
+            directory: false,
+        };
+        let folder = LinkTarget::File {
+            path: "/host/folder".into(),
+            line: None,
+            column: None,
+            directory: true,
+        };
+        let url = |url: &str| LinkTarget::Url(url.into());
+        let here = Cwd::parse("file://localhost/host").unwrap();
+        let elsewhere = Cwd::parse("file://other.invalid/host").unwrap();
+        for (address, cwd, expected) in [
+            ("file:///host/a%20b.md", &here, file(None, None)),
+            ("FILE://LocalHost/host/a%20b.md", &here, file(None, None)),
+            ("file:///host/folder", &here, folder.clone()),
+            (&format!("file://{host}/host/folder"), &here, folder),
+            // As Node.js prints them.
+            ("file:///host/a%20b.md:3:7", &here, file(Some(3), Some(7))),
+            // Not there, or not here.
+            ("file:///host/none", &here, url("file:///host/none")),
+            (
+                "file://other.invalid/host/folder",
+                &here,
+                url("file://other.invalid/host/folder"),
+            ),
+            (
+                "file:///host/folder",
+                &elsewhere,
+                url("file:///host/folder"),
+            ),
+            (
+                "ssh://localhost/host/folder",
+                &here,
+                url("ssh://localhost/host/folder"),
+            ),
+        ] {
+            assert_eq!(
+                rules.hyperlink_target(address.into(), Some(cwd)),
+                expected,
+                "OSC 8 {address}"
+            );
+            assert_eq!(
+                text_target(address, &rules, Some(cwd)),
+                Some(expected),
+                "printed {address}"
+            );
+        }
+        // A handler of the scheme comes first, for OSC 8 only.
+        let rules = rules.with_handlers([("file".into(), vec!["viewer".into()])].into());
+        assert_eq!(
+            rules.hyperlink_target("file:///host/folder".into(), Some(&here)),
+            LinkTarget::Handler(vec!["viewer".into(), "file:///host/folder".into()])
+        );
+        assert!(matches!(
+            text_target("file:///host/folder", &rules, Some(&here)),
+            Some(LinkTarget::File { .. })
+        ));
     }
 
     #[test]

@@ -1,0 +1,127 @@
+# The Open Links page of the preferences: a user selects the program that opens a link, with no
+# edit of the file, and a click uses it. The Program field has more checks in
+# open-links-program. Checks print "open-links-check <name>: ok|FAIL".
+# Fake programs in PATH. Each writes its name and arguments to /src/build/linux/open-links-ran.txt;
+# glow then waits for a line, as a pager does.
+exec mkdir -p ~/.config/kukka /tmp/notes && printf '#!/bin/sh\necho "${0##*/} $* in $(pwd)" >> /src/build/linux/open-links-ran.txt\n' > /usr/local/bin/firefox && for p in microsoft-edge eog glow; do cp /usr/local/bin/firefox /usr/local/bin/$p; done && printf 'echo "Glow shows $*"\nread x\n' >> /usr/local/bin/glow && chmod 755 /usr/local/bin/* && rm -f /src/build/linux/open-links-ran.txt && echo '# note' > /tmp/notes/a.md && echo x > /tmp/notes/a.png
+exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs open-links
+prefs-in-view empty No rules yet. Each link opens as usual.
+shot empty
+# The first rule: Add, Web address (the first kind), a pattern, Program, Microsoft Edge, Save.
+prefs-row Add Rule
+exec sleep 0.5
+prefs-combo kinds Kind of link=[Web address]|Folder|Image|File with a line number|Other file
+prefs-combo browsers Program=[Select a Program]|Firefox|Microsoft Edge|Choose Program…|Custom Command
+prefs-subtitle draft-kind Kind of link: Web address
+prefs-subtitle draft-open Open with: Program
+prefs-subtitle draft-program Program: Select a Program
+prefs-shows draft-no-problem Select the program that opens these links != Select
+prefs-shows draft-no-command Command != Command
+shot draft
+prefs-text Only links that match = https://github.com/AMD-*
+exec sleep 0.3
+prefs-in-view no-program Select the program that opens these links
+shot no-program
+prefs-choose Program=Microsoft Edge
+exec sleep 0.5
+prefs-combo edge Program=Select a Program|Firefox|[Microsoft Edge]|Choose Program…|Custom Command
+prefs-combo edge-open Open with=[Program]|Program in a new window|Program in a new tab|Editor|File manager|System default
+prefs-shows edge-no-command Command != Command
+prefs-cut edge-cut
+shot edge
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; printf '%s\n' '# mine' '[links]' '' '[[links.open]]' 'kind = "web"' 'pattern = "https://github.com/AMD-*"' 'open = "program"' 'program = "microsoft-edge {url}"' | diff - $c && echo "open-links-check web-written: ok" || { echo "open-links-check web-written: FAIL"; cat $c; }
+prefs-shows web-summary https://github.com/AMD-* = Web address: Microsoft Edge
+shot saved
+# The second rule: Other file, a pattern, "Program in a new window", Glow, Save.
+prefs-row Add Rule
+exec sleep 0.5
+prefs-choose Kind of link=Other file
+exec sleep 0.3
+prefs-combo viewers Program=[Select a Program]|Glow (Markdown)|less|Choose Program…|Custom Command
+prefs-text Only links that match = *.md
+prefs-choose Open with=Program in a new window
+prefs-choose Program=Glow (Markdown)
+exec sleep 0.5
+prefs-cut glow-cut
+shot glow
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -qx 'kind = "file"' $c && grep -qx 'pattern = "\*.md"' $c && grep -qx 'open = "window"' $c && grep -qx 'program = "glow -p {path}"' $c && grep -q '^# mine' $c && echo "open-links-check file-written: ok" || { echo "open-links-check file-written: FAIL"; cat $c; }
+prefs-shows file-summary *.md = Other file: Glow (Markdown) in a new window
+shot two-rules
+# A click uses them: Edge for the page, Glow in a window for the note. Another page starts neither.
+type clear && echo https://github.com/AMD-AGI/spur/pull/$((1+1)) https://example.com/x /tmp/notes/a.md\n
+expect pull/2 https://example.com/x /tmp/notes/a.md
+ctrl-click 12 0
+exec for i in $(seq 100); do [ -s /src/build/linux/open-links-ran.txt ] && break; sleep 0.05; done; grep -q '^microsoft-edge https://github.com/AMD-AGI/spur/pull/2 in ' /src/build/linux/open-links-ran.txt && echo "open-links-check click-edge: ok" || { echo "open-links-check click-edge: FAIL"; cat /src/build/linux/open-links-ran.txt; }
+ctrl-click 46 0
+exec sleep 0.5; [ "$(wc -l < /src/build/linux/open-links-ran.txt)" = 1 ] && echo "open-links-check click-other: ok" || { echo "open-links-check click-other: FAIL"; cat /src/build/linux/open-links-ran.txt; }
+ctrl-click 65 0
+expect-windows 2
+exec for i in $(seq 100); do grep -q ^glow /src/build/linux/open-links-ran.txt && break; sleep 0.05; done; grep -qx 'glow -p /tmp/notes/a.md in /tmp/notes' /src/build/linux/open-links-ran.txt && echo "open-links-check click-glow: ok" || { echo "open-links-check click-glow: FAIL"; cat /src/build/linux/open-links-ran.txt; }
+type-all \n
+exec sleep 0.5
+check-window glow-closed windows=1 tabs=1 panes=1 size=912x582
+# A rule for images. Then the order buttons: it goes first, then one place down.
+prefs-row Add Rule
+exec sleep 0.5
+prefs-choose Kind of link=Image
+prefs-choose Program=Eye of GNOME
+exec sleep 0.5
+prefs-row Save
+exec sleep 0.5
+type clear && echo /tmp/notes/a.png $((1+2))\n
+expect a.png 3
+ctrl-click 12 0
+exec for i in $(seq 100); do grep -q a.png /src/build/linux/open-links-ran.txt && break; sleep 0.05; done; grep -q '^eog /tmp/notes/a.png in ' /src/build/linux/open-links-ran.txt && echo "open-links-check click-image: ok" || { echo "open-links-check click-image: FAIL"; cat /src/build/linux/open-links-ran.txt; }
+prefs-click Image > Move Up
+exec sleep 0.5
+prefs-click Image > Move Up
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "image" kind = "web" kind = "file" ' ] && echo "open-links-check up: ok" || { echo "open-links-check up: FAIL"; cat $c; }
+prefs-click Image > Move Down
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "web" kind = "image" kind = "file" ' ] && echo "open-links-check down: ok" || { echo "open-links-check down: FAIL"; cat $c; }
+shot order
+# Remove asks first.
+prefs-click Image > Remove rule
+exec sleep 0.3
+dialog-shows ask-remove = The rule Image is removed
+dialog-response remove
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; ! grep -q image $c && grep -q '^# mine' $c && grep -q 'microsoft-edge' $c && echo "open-links-check remove: ok" || { echo "open-links-check remove: FAIL"; cat $c; }
+# Search finds the page.
+prefs search:open links
+exec sleep 0.5
+prefs-row Open Links
+exec sleep 0.5
+prefs-in-view search Add Rule
+# A narrow window shows all texts.
+prefs-resize 360 720
+prefs-row https://github.com/AMD-*
+exec sleep 0.5
+prefs-cut narrow-cut
+shot narrow
+prefs-focus Program
+exec sleep 0.3
+shot narrow-program
+# A rule that has a problem in the file: the Problems page leads to the Open Links page. The rule
+# in the place of one that was open stays open, and shows its problem.
+prefs-resize 900 720
+exec printf '[[links.open]]\nname = "Wrong"\nkind = "file"\npattern = "notes/*.md"\nprogram = "eog"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.5
+prefs problems
+exec sleep 0.3
+problems problem start it with /
+prefs-row A pattern with a / is the full path: start it with /, ~/ or **/: kukka ignores this rule
+exec sleep 0.5
+prefs-in-view problem-page A pattern with a / is the full path: start it with /, ~/ or **/
+shot problem
+exec echo "final config:"; cat ~/.config/kukka/config.toml

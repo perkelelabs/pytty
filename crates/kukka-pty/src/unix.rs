@@ -21,6 +21,7 @@ use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rustix::fs::{Mode, OFlags};
@@ -236,6 +237,29 @@ fn spawn_child(command: &Command, tty: &CStr, launcher: Option<&Path>) -> io::Re
 
 /// Start a process in its own session with no terminal. Reap it off the UI thread.
 pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::Result<()> {
+    reap_in_background(start_detached(argv, env)?, |_| {})
+}
+
+/// How long a program of the user is watched for an error: one that cannot do its work (no
+/// such file, no such app for `open -a`) ends at once.
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Like [`spawn_detached`]. `failed` gets the exit status, on another thread, of a process
+/// that ends with an error within `limit`.
+pub(crate) fn spawn_watched(
+    argv: &[String],
+    limit: Duration,
+    failed: impl FnOnce(ExitStatus) + Send + 'static,
+) -> io::Result<()> {
+    let started = Instant::now();
+    reap_in_background(start_detached(argv, &[])?, move |status| {
+        if !status.success() && started.elapsed() < limit {
+            failed(status);
+        }
+    })
+}
+
+fn start_detached(argv: &[String], env: &[(String, String)]) -> io::Result<Pid> {
     let argv = argv
         .iter()
         .map(|arg| c_string(OsStr::new(arg)))
@@ -244,8 +268,7 @@ pub(crate) fn spawn_detached(argv: &[String], env: &[(String, String)]) -> io::R
         .iter()
         .map(|(key, value)| (OsStr::new(key), Some(OsStr::new(value))));
     let envp = env_strings(&environment(std::env::vars_os().collect(), changes))?;
-    let pid = posix_spawn_child(&argv[0], &argv, &envp, Stdio::Tty(c"/dev/null"), None)?;
-    reap_in_background(pid)
+    posix_spawn_child(&argv[0], &argv, &envp, Stdio::Tty(c"/dev/null"), None)
 }
 
 /// Start a long-lived helper in its own session, with this process's environment and `/`
@@ -263,17 +286,28 @@ pub(crate) fn spawn_service(argv: &[OsString], stdout: RawFd, stderr: &Path) -> 
         stderr: &stderr,
     };
     let pid = posix_spawn_child(&argv[0], &argv, &envp, stdio, Some(c"/"))?;
-    reap_in_background(pid)
+    reap_in_background(pid, |_| {})
 }
 
-/// Wait for a child nobody else waits for, so it does not stay a zombie.
-fn reap_in_background(pid: Pid) -> io::Result<()> {
+/// Wait for a child nobody else waits for, so it does not stay a zombie, then call `ended`.
+fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()
         .name("kukka-detached".into())
         .spawn(move || {
-            let _ = retry_eintr(|| rustix::process::waitpid(Some(pid), WaitOptions::empty()));
+            if let Ok(status) = reap(pid) {
+                ended(status);
+            }
         })?;
     Ok(())
+}
+
+fn reap(pid: Pid) -> io::Result<ExitStatus> {
+    retry_eintr(|| rustix::process::waitpid(Some(pid), WaitOptions::empty()))?
+        .map(|(_, status)| ExitStatus {
+            code: status.exit_status(),
+            signal: status.terminating_signal(),
+        })
+        .ok_or_else(|| io::Error::other("waitpid returned no status"))
 }
 
 fn env_strings(vars: &[(OsString, OsString)]) -> io::Result<Vec<CString>> {
@@ -784,13 +818,7 @@ impl Child {
             )
         })?;
         let mut reaped = self.reaped.lock();
-        let status =
-            retry_eintr(|| rustix::process::waitpid(Some(self.pid), WaitOptions::empty()))?
-                .map(|(_, status)| ExitStatus {
-                    code: status.exit_status(),
-                    signal: status.terminating_signal(),
-                })
-                .ok_or_else(|| io::Error::other("waitpid returned no status"))?;
+        let status = reap(self.pid)?;
         *reaped = true;
         Ok(*self.status.get_or_init(|| status))
     }
@@ -866,6 +894,27 @@ mod tests {
         // The read ends with an error once the child is gone, after it wrote everything.
         let _ = pty.reader.read_to_string(&mut output);
         assert_eq!(output.trim(), "--scope-exec /bin/echo /bin/echo a b");
+    }
+
+    #[test]
+    fn a_watched_program_reports_an_early_failure() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let run = |script: &str, limit: Duration| {
+            let (sender, receiver) = channel();
+            let argv = ["/bin/sh", "-c", script].map(String::from);
+            spawn_watched(&argv, limit, move |status| sender.send(status).unwrap()).unwrap();
+            // The sender goes when the program has ended.
+            receiver.recv_timeout(Duration::from_secs(10))
+        };
+        let long = Duration::from_secs(60);
+        assert_eq!(run("exit 3", long).map(|status| status.code), Ok(Some(3)));
+        let killed = run("kill -TERM $$", long).map(|status| status.signal);
+        assert_eq!(killed, Ok(Some(libc::SIGTERM)));
+        assert_eq!(run("exit 0", long), Err(RecvTimeoutError::Disconnected));
+        let late = run("sleep 0.1; exit 3", Duration::from_millis(1));
+        assert_eq!(late, Err(RecvTimeoutError::Disconnected));
+        assert!(spawn_watched(&["/no/such/program".into()], long, |_| {}).is_err());
     }
 
     #[test]

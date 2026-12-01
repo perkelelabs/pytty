@@ -23,7 +23,10 @@ valid TOML (for example a missing quote or bracket) does kukka read none of it: 
 gives the line, and the previous settings stay in effect (at start, the defaults).
 
 If something does not work as expected, run `kukka doctor` in a kukka window: it checks the
-config, fonts, shell integration and the terminal setup and says what to fix.
+config, fonts, shell integration and the terminal setup and says what to fix. When you report
+a problem, give the version: `kukka --version` prints it (in the Flatpak, outside kukka:
+`flatpak run dev.kukka.Kukka --version`). A release has a number such as `1.2.3`; a build of
+another commit has the name of that commit, such as `git-4ec246b4f4`.
 
 The settings window edits the same file and keeps your comments. From a shell:
 
@@ -296,7 +299,8 @@ is macOS's built-in bash 3.2 (install a newer bash, or use zsh). Turn it off wit
 
 Hold Cmd (macOS) or Ctrl (Windows, Linux) and point at text: URLs, email addresses and
 file paths underline, and a click opens them. A path followed by `:line` or `:line:column`
-opens there in your editor:
+opens there in your editor. An address such as `file:///home/me/notes.md` opens as that file
+when the file is on this computer:
 
 ```toml
 [links]
@@ -306,7 +310,9 @@ editor = "code --goto {path}:{line}:{column}"
 # editor_in_terminal = true
 ```
 
-Without an editor, files open with the system's default application. The editor also
+Without an editor, files open with the system's default application. Folders open in the file
+manager and images in their default application, also with an editor. A terminal editor starts in
+the directory of the pane that you click in. The editor also
 opens the config file (**Open Configuration**, and the edit button next to the file in
 Settings); without one, the system's default application for `.toml` files opens it.
 kukka does not read `$EDITOR`.
@@ -319,6 +325,77 @@ file chooser: a chosen program of a known editor gets the arguments of that edit
 path with spaces gets quotes. A command whose program kukka cannot find or run is not saved,
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
+
+### Open Links: the program that opens a link
+
+A link opens as usual without a rule: a web address in the browser of the system, a folder in the
+file manager, an image in its default application, and another file in the editor, or in its
+default application when no editor is set. The **Open Links** page of Settings (Preferences on Linux)
+is after Link Rules. Its rules select another program for some links.
+
+Some web pages in Microsoft Edge, and all other pages in the browser of the system:
+
+1. Click **Add Rule** (Windows: **New rule**).
+2. **Kind of link**: Web address.
+3. **Only links that match**: `https://github.com/rust-lang/*`. The `*` stands for any text.
+4. **Open with**: Program.
+5. **Program**: Microsoft Edge.
+6. Click **Save** (Windows: **Add Rule**).
+
+Markdown files in Glow, in a new kukka window that closes when Glow ends:
+
+1. Click **Add Rule** (Windows: **New rule**).
+2. **Kind of link**: Other file.
+3. **Only links that match**: `*.md`.
+4. **Open with**: Program in a new window.
+5. **Program**: Glow (Markdown).
+6. Click **Save** (Windows: **Add Rule**).
+
+The **Program** list has the programs that kukka finds on your computer for this kind of link. For
+another program, choose its file, or type a command. A program that kukka cannot find is not saved,
+and Settings tells why. The first rule that matches a link wins, so move a rule up to put it before
+another. Remove asks first. A program from the list also sets **Open with**: a program of the
+terminal such as Glow opens in a new kukka window. (On Linux a tab that you selected stays.)
+
+The kinds of link are: **Web address**, **Folder**, **Image** (by the extension of the file), **File
+with a line number** (such as `main.rs:12`) and **Other file**. **Open with** can also be the editor
+(for a file or a folder), the file manager or the default of the system. A new window or tab
+starts in the folder of the file and closes when the program ends. If the program ends with an
+error right after it starts, it stays open and a line tells the exit status: Enter starts the program
+again, Ctrl+D closes it.
+
+In the file the rules are `[[links.open]]`:
+
+```toml
+# Some web pages in another browser. The other pages open in the browser of the system.
+[[links.open]]
+name = "Rust"
+kind = "web"
+pattern = "https://github.com/rust-lang/*"
+open = "program"
+program = "microsoft-edge {url}"
+
+# Images in an image viewer.
+[[links.open]]
+name = "Images"
+kind = "image"
+open = "program"
+program = "eog {path}"
+
+# Markdown files in Glow, in a new kukka window that closes when Glow ends.
+[[links.open]]
+name = "Markdown"
+kind = "file"
+pattern = "*.md"
+open = "window"
+program = "glow -p {path}"
+```
+
+`kind` is `web`, `folder`, `image`, `file_line` or `file`. `open` is `program`, `window` or `tab` (the
+program in a new kukka window or tab), `editor`, `file_manager` or `system`. The patterns and
+placeholders are in [config.md](config.md#linksopen-the-program-that-opens-a-link).
+
+### Link Rules: your own links
 
 Add your own patterns, for example ticket numbers that open in a browser: on Linux in
 Preferences > Link Rules, on Windows in Settings > Link Rules ("New link rule": a name, a

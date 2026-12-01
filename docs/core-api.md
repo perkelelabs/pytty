@@ -277,7 +277,7 @@ for example "Needs two or more panes".
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
 | `find` | Find | `ShowFind`; the find bar calls `search_query` |
 | `find_next` `find_previous` | Find Next... | `SearchUpdated` (next walks into older output) |
-| `open_link` | Open Link | `Pane { event: OpenUrl / OpenFile }` for the underlined link or a selection that is one (disabled otherwise) |
+| `open_link` | Open Link | opens the underlined link or a selection that is one (disabled otherwise): the core starts the program of a rule or the editor, else `Pane { event: OpenUrl / OpenFile / ShowInFileManager }` |
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
@@ -289,7 +289,7 @@ for example "Needs two or more panes".
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `FontSizeChanged { window, points }` (per window, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
-| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the pane's `OpenFile { path, .. }`; `cmd+alt+,` / `ctrl+alt+,` |
+| `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the core starts the editor; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
@@ -320,7 +320,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 |---|---|
 | `WindowOpened(id)` / `WindowClosed(id)` | Create / close the native window (quit after the last one where that is the platform norm). |
 | `LayoutChanged(id)` | Re-read `snapshot(id)`, create views for new panes, drop views of closed ones, move focus. |
-| `Pane { pane, event }` | Session events: `OpenUrl(url)`, `OpenFile { path, line, column }` (open them), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
+| `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
@@ -341,7 +341,9 @@ pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), belo
 contents of the old one, and a config warning names the command (see [Problems](#problems)).
 The login shell, and with `close_on_exit = false` any program, stays ended: `key` takes
 Enter (start it again, a new pane in the same place) and Ctrl+D (close the pane) for it.
-A command given through `SpawnOptions::command` closes as before. Thus the pane id of a
+The program of a link (below, [Links](#links-and-smart-selection)) in a window or a tab stays ended
+too, but only when it ended at once with an error. A command given through
+`SpawnOptions::command` closes as before. Thus the pane id of a
 pane can change after its `ChildExited`: frontends drop the views of panes that leave the
 layout and make views for new ones, as for tmux.
 
@@ -622,6 +624,15 @@ or short hostname count as local. An unqualified machine name also matches its `
 name. Host comparisons ignore ASCII case and a trailing dot. A plain OSC 1337
 `CurrentDir` updates the path and keeps the last OSC 7 host.
 
+A `file://` address (an OSC 8 hyperlink, a `url` match or the result of a URL template) is
+a file target when it names no host or a local one, its decoded path exists and the shell
+is not in a remote directory; a `:line` or `:line:column` at its end counts. Any other
+`file://` address is a URL.
+
+`kukka_pty::path_kind` tells if a path exists: the host agent in the Flatpak, which gets
+100 ms, and the file system elsewhere. The core keeps each answer for one second, because a
+hover asks on each pointer motion. Without an answer, the text is not a file link.
+
 ```rust
 let modifier = ws.link_modifier();                  // Cmd on macOS, Ctrl elsewhere
 // pointer motion: underline links only while the modifier is held
@@ -635,7 +646,7 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   of the scrollback, so they stay valid while scrolling; `session.to_viewport(p)`
   converts). A configured OSC 8 link has `LinkTarget::Handler(argv)`. Other targets are
   `LinkTarget::Url(String)` or `LinkTarget::File { path, line,
-  column }`; `None` for select-only matches. `rule` is the rule name, `osc8` for
+  column, directory }` (`directory`: the path is a folder); `None` for select-only matches. `rule` is the rule name, `osc8` for
   hyperlinks.
 - `ws.hit_test(pane, cell)` answers without side effects (context menus, tooltips).
 - `ws.set_hover(pane, Some(cell))` underlines the openable link there: its cells carry
@@ -644,10 +655,29 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   asked for with OSC 22, else `MouseShape::Default` (the arrow) while the program has mouse
   reporting on, else `MouseShape::Text` (the I-beam).
 - `ws.open_link(pane, Some(cell))`, or the `open_link` action (link under the pointer, else
-  a selection that is a URL or an existing file), emits the pane's `Event::OpenUrl(url)`
-  or `Event::OpenFile { path, line, column }` (through `WorkspaceEvent::Pane`): open URLs
-  with the system handler and files in the configured editor. The core runs configured
-  OSC 8 handlers itself when the link is opened.
+  a selection that is a URL or an existing file), opens the link. The core runs configured
+  OSC 8 handlers and asks `config.open_with` for the others
+  (`workspace/link_opening.rs`, in the next `poll_events`). It starts the program of a rule and
+  the editor itself. A frontend gets an event of the pane (`WorkspaceEvent::Pane`) only for what
+  needs the platform, and reads no link option of the config:
+
+| Event | Frontend does |
+|---|---|
+| `OpenUrl(url)` | Open the address with the default application of the system (the browser for a web address) |
+| `OpenFile { path, line, column, directory }` | Open the file or the folder with its default application of the system. `path` is absolute; `line` and `column` are for an application that can use them |
+| `ShowInFileManager { path, directory }` | `directory`: show the folder `path`. Else: show the folder of the file `path` with the file selected |
+| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `KUKKA_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
+| `WorkspaceEvent::WindowOpened`, `LayoutChanged` | As always: the program of a rule can run in a new window or tab |
+
+- A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
+  window of tmux's, where it is a tab of kukka (`perform_with(NewTab)` asks tmux for a window and
+  drops the command). Both start in the folder of the link. The editor in a tab
+  (`links.editor_in_terminal`) starts in the directory of the pane.
+- `session.start_program(argv)` starts a program of the user outside the terminal (the core
+  uses it for handlers, rules and the editor; a frontend can use it for a program of the
+  system): on the host in the Flatpak, directly elsewhere. It does not
+  wait. `Event::ProgramFailed { program, error }` follows when the program cannot start, and
+  on Linux and macOS also when it ends with an error in the first 3 s.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
   the pointer (any rule, also git hashes and addresses).
 - `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`
@@ -1311,17 +1341,18 @@ last field of `KukkaConfigOption`) names what it counts.
 
 ### Triggers and link rules as entries
 
-A settings window lists and edits `[[triggers]]` and `[[links.rules]]` as entries, with one
-code path for both lists (`config/entries.rs`). An `EntryKind` (`Trigger`, `LinkRule`)
-describes the list; an entry is `EntryValues = Vec<Option<String>>`, one text value for each
-field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend builds its form
-from the fields and needs no code for each kind.
+A settings window lists and edits `[[triggers]]`, `[[links.rules]]` and `[[links.open]]` as
+entries, with one code path for all lists (`config/entries.rs`). An `EntryKind` (`Trigger`,
+`LinkRule`, `LinkOpen`) describes the list; an entry is `EntryValues = Vec<Option<String>>`, one
+text value for each field of `kind.fields()` (`None`: not set; a switch is `"true"`). A frontend
+builds its form from the fields and needs no code for each kind.
 
 ```rust
 kind.title() / description() / add_label() / noun() / empty_text()   // the texts of the list
 kind.fields() -> &[EntryField { key, title, help, kind, choices, default, only_when }]
 config.entries(kind) -> Vec<EntryValues>            // the list, in file order
-config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"
+config.entry_summary(kind, &values) -> (title, subtitle)   // "error: (.*)", "Highlight"; "*.md",
+                                                    // "Other file: Glow (Markdown) in a new window"
 config.check_entry(kind, &values) -> Vec<FieldProblem { field, message }>
 config::check_regex("(") -> Some("Invalid regex: unclosed group")   // also "The regex is empty"
 ws.add_entry(kind, &values)?        // at the end of the list
@@ -1332,26 +1363,35 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
 
 - `EntryFieldKind` says what the user edits: `Text`, `Regex` (check it while typing with
   `check_regex`), `Color` (`#rrggbb` or a name), `Choice` (one of `choices`; `default` applies
-  when the value is `None`, so a form that has the default selected passes `None`), `Bool`,
-  `Profile` (a profile name or `None` for all). `only_when: Some((field, values))` says that
-  a field matters only while another field has one of the values (the colour of a trigger
-  only for `highlight`): the form hides it, and the core ignores its value when it is hidden.
+  when the value is `None`, so a form that has the default selected passes `None`, and
+  `config.entries` gives `None` for it), `Bool`, `Profile` (a profile name or `None` for all),
+  `Program` (a command that starts a program: see `kukka_core::link_programs` under
+  [Links](#links-and-semantic-history)). `only_when: Some((field, values))` says that a field
+  matters only while another field has one of the values (the colour of a trigger only for
+  `highlight`): the form hides it, and the core ignores its value when it is hidden.
 - The `text` of a trigger is shown and taken with backslash escapes: the form shows a line
   break as `\n`, a carriage return as `\r`, a tab as `\t` and a backslash as `\\`, and the
   core turns them back before it writes (`hunter2\n` becomes `text = "hunter2\n"`), so a
   basic user can type a Return. Another backslash stays as typed. The help of the field says so.
 - Triggers have `regex`, `action` (highlight, notify, send_text, set_user_var, mark), `color`,
   `text_color`, `text`, `var`, `instant` and `profile`; link rules have `name`, `regex`,
-  `url` and `action` (select, url, email, file).
+  `url` and `action` (select, url, email, file); the rules of Open Links
+  (`LinkOpen`) have `name`, `kind` (web, folder, image, file_line, file), `pattern`, `open`
+  (program, window, tab, editor, file_manager, system) and `program`, which shows only for
+  `open` program, window and tab. `LinkKind::from_value` turns the value of `kind` (`None`: the
+  default `web`) into the kind for `link_programs`. `check_entry` does not look for the program:
+  a settings window writes the rule only when `editors::check_command` finds it.
 - `check_entry` is what the config would say about the entry, with the profiles of the
   config: a regex that is empty or does not compile, a colour that is no colour, `send_text`
   without `text`, `set_user_var` without `var`, a profile that does not exist, a link rule
-  with `url` and `action`. The edits refuse an entry with a problem: `ConfigError::Invalid`
-  with the key `triggers.<index>.<field>` (`links.rules.<index>.<field>`); nothing is written.
+  with `url` and `action`, a rule of Open Links with a bad pattern, without its program, or with
+  a command, a placeholder or an `open` that does not fit. The edits refuse an entry with a
+  problem: `ConfigError::Invalid` with the key `triggers.<index>.<field>`
+  (`links.rules.<index>.<field>`, `links.open.<index>.<field>`); nothing is written.
 - An `index` is the place in `config.entries(kind)`. The items that kukka skips (ADR 0004)
   are not in that list and stay in the file as written; the writer finds the right item of the
   file. The order of the file is the order of the list: triggers all run in that order, and
-  the first link rule that matches wins.
+  the first link rule and the first rule of Open Links that matches wins.
 - The writes are `ConfigFile::add_entry`, `set_entry`, `delete_entry` and `move_entry`, which
   the workspace methods call and then apply the config (`ConfigReloaded`), like
   `set_profile_rules`. They keep the comments of the file: a changed field keeps the comment
@@ -1361,9 +1401,9 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
 The C ABI gives the same to Swift (`crates/kukka-ffi/src/entries.rs`; `kind` is
-`KUKKA_ENTRY_TRIGGER` or `KUKKA_ENTRY_LINK_RULE`; an entry is an array of `count` strings
-with NULL for a value that is not set): `kukka_entry_text(kind, which)` (0 title, 1
-description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
+`KUKKA_ENTRY_TRIGGER`, `KUKKA_ENTRY_LINK_RULE` or `KUKKA_ENTRY_LINK_OPEN`; an entry is an array
+of `count` strings with NULL for a value that is not set): `kukka_entry_text(kind, which)`
+(0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
 `KukkaEntryField` for each field), `kukka_app_entries` (a `KukkaEntry` for each entry: the
 values, the title and subtitle, and its first problem or NULL), `kukka_app_entry_summary`
 (title and subtitle of a draft), `kukka_app_check_entry` (calls back for each problem of a
@@ -1379,9 +1419,9 @@ skipped and the rest of the file applies (ADR 0004, `config/check.rs`): an unkno
 section, a value of the wrong type, a number outside the range of its option, a value that
 the kind of its option does not take (`PercentOrCount`). The skipped option has its default
 (a field of a profile: the general setting), also when the previous file had a good value
-for it. An item of `[[triggers]]`, `[[links.rules]]` or `profiles.<name>.when` with a fault is
-skipped as a whole. `config.load_problems()` lists the skipped entries in file order, with
-messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
+for it. An item of `[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or
+`profiles.<name>.when` with a fault is skipped as a whole. `config.load_problems()` lists the
+skipped entries in file order, with messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
 ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
 to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
 value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
@@ -1447,7 +1487,7 @@ whose command does not start runs the login shell instead (`spawn_pane`), also i
 sessions, new tabs and splits. Both add a warning at the entry, for example
 ``program `/no/such` does not exist; panes start your login shell instead``, and send
 `ConfigReloaded` again without a reload when the warnings change. Commands given through
-`SpawnOptions::command` (scripting, the editor of a link) are not replaced: their error
+`SpawnOptions::command` (scripting, the program of a link) are not replaced: their error
 goes to the caller. Settings windows check a new program before they write it:
 `config.find_program(profile, program) -> Result<PathBuf, ProgramError>` (`None`: the
 default profile) blocks, so call it on a worker thread with a clone of the config; `~/` is
@@ -1542,14 +1582,12 @@ preset with light and dark colours keeps one of them.
 `[[links.rules]]` add smart selection rules (`name`, `regex`, then `url` with `$0`/`$1`...
 for a URL template, or `action` = `select`/`url`/`email`/`file`), tried before the built-in
 ones; `config.link_rules()` compiles them once and new sessions get them through
-`session_config`, existing panes on reload. Invalid regexes are warnings. For
-`Event::OpenFile { path, line, column }`, `config.editor_command(path, line, column)` gives
+`session_config`, existing panes on reload. Invalid regexes are warnings.
+`config.editor_command(path, line, column)` gives
 the `links.editor` command with `{path}`, `{line}`, `{column}` filled in, or `None` for the
-system's handler; with `links.editor_in_terminal` run it in a new tab
-(`perform_with(Action::NewTab, pane, &SpawnOptions { command, .. })`), otherwise as a
-detached process. The `open_config` action uses the same editor: with `links.editor` set,
-it sends the pane's `Event::OpenFile { path, line: None, column: None }` for the config
-file, else `WorkspaceEvent::OpenConfig(path)` for the system's handler.
+system's handler. The core runs it, in a new tab with `links.editor_in_terminal`, otherwise as a
+detached process. The `open_config` action uses the editor and no rule; without an editor it
+sends `WorkspaceEvent::OpenConfig(path)` for the system's handler.
 
 `kukka_core::editors` is for the editor chooser of a settings window.
 `known_editors(platform)` is the table of known editors (name, programs to look for,
@@ -1562,6 +1600,44 @@ gives the reason why a `links.editor` value cannot run: a quote that is not clos
 program that is missing or cannot run. `editor_for_program(platform, path)` turns a program
 that the user chose into the command of the known editor of that name (or of that macOS app
 bundle), and `program_command(path)` quotes any other program.
+
+`[[links.open]]` selects what opens a link (`config/link_open.rs`, ADR 0020, the rules and
+patterns are in [config.md](config.md#linksopen-the-program-that-opens-a-link)).
+`config.open_with(&item)` gives the answer for one link:
+
+```rust
+OpenItem::Address(uri)                                       // each URI; only http and https have rules
+OpenItem::File { path, line, column, directory }             // `path` is absolute
+
+OpenWith::System                                             // the default application of the system
+OpenWith::FileManager                                        // show the folder, or the file in its folder
+OpenWith::Editor { argv }                                    // `links.editor`
+OpenWith::Command { argv, place: OpenPlace::{Detached, Window, Tab} }
+```
+
+The first rule that matches wins, else the default of the kind: the file manager for a folder,
+`links.editor` (in a tab with `links.editor_in_terminal`) for a file that is no image, else the
+system. `argv` is for the program, not for a shell. The rules compile once for each config. A rule
+with a problem is not used, and the problem is one of `config.diagnostics`. The
+`Handler` of an OSC 8 hyperlink (`links.handlers`) comes before `open_with`. Only the workspace
+calls `open_with` (see [Links](#links-and-smart-selection)).
+
+`kukka_core::link_programs` is for the `Program` field of a rule. `known_programs(platform, kind)`
+is the table of known programs for a `LinkKind` (browsers, image viewers, programs of the terminal
+for files). `programs_to_find`, `installed_programs(platform, kind, state)` and
+`program_for_path(platform, kind, path)` are as for editors and give a
+`ProgramChoice { name, command, place }`: `command` is the `program` of the rule and
+`choice.open()` its `open` (`window` for a program of the terminal). `chosen_command(platform,
+path)` is the command for a chosen program that is not known (`open -a` for a macOS app), and
+`editors::check_command` checks that the program of a command exists. `describe_command(platform,
+kind, command)` is the command for a person, as `config.entry_summary` shows it: the name of a known
+program ("Microsoft Edge"), else the command without its placeholders. The C ABI
+(`crates/kukka-ffi/src/link_programs.rs`; `kind` is the value of the field, NULL for its default):
+`kukka_installed_link_programs(kind, callback, userdata)` gives a `KukkaLinkProgram { name, command,
+open }` for each known program that is installed, `kukka_link_program_for_path(kind, program,
+callback, userdata)` gives one for a program or an app that the user chose (`name` is NULL when it
+is not known; `open` is NULL when the form keeps its value), and `kukka_editor_problem` is
+`check_command`.
 
 ### Sections
 
@@ -1654,14 +1730,23 @@ leading dash). Before the spawn the program is found as `posix_spawnp` would, bu
 fails the spawn with a `ProgramError` inside the `io::Error`. `find_program(&Command) ->
 Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: as
 `CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
-agent's `FindProgram` request). The environment gets
+agent's `FindProgram` request). `path_kind(&Path) -> io::Result<PathKind>` tells what the
+programs in the terminals see at a path: `Missing`, `File` or `Folder` (in Flatpak the host
+agent's `PathKind` request, with a limit of 100 ms). `spawn_on_host(argv, failed)` starts a
+program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
+`spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
+error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded
 `conpty.dll` (with `OpenConsole.exe`) next to the executable when present, which also gets
 `PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES` (0x08, current value from microsoft/terminal
 `conpty-static.h`); otherwise kernel32's pseudo console with no flags. Default shell:
-`pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`.
+`pwsh.exe` on `PATH`, else Windows PowerShell, else `%COMSPEC%`. The program is found before the
+spawn, in the directories where `CreateProcessW` looks, and `CreateProcessW` gets its full
+path. The arguments of a `.cmd` or `.bat` file, which cmd.exe runs, are quoted for cmd.exe, so
+text in them (`&`, `|`, `%VAR%`, `"`) cannot run a command (see
+[windows.md](windows.md#conpty)).
 
 Terminals can also live in another process (Unix): `Daemon::connect(dir, program)` reaches
 the persistent daemon `kukka-ptyd` for a private state directory (starting it when none

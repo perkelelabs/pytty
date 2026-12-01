@@ -19,11 +19,20 @@ use serde_json::Value;
 
 /// Control the running kukka.
 #[derive(Debug, Parser)]
-#[command(name = "kukka", version, about, long_about = None)]
+#[command(name = "kukka", version = kukka_version::VERSION, about, long_about = None, after_help = APP_HELP)]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
 }
+
+/// How to start the app, whose own `--help` this one replaces.
+const APP_HELP: &str = if cfg!(windows) {
+    "Without a command, kukka starts the app: kukka [--cwd DIR] [--toggle-quick-terminal]"
+} else if cfg!(target_os = "macos") {
+    ""
+} else {
+    "Without a command, kukka starts the app: kukka [--toggle-quick-terminal]"
+};
 
 #[derive(Debug, clap::Args)]
 struct PaneArg {
@@ -202,7 +211,7 @@ where
     let known = Cli::command()
         .get_subcommands()
         .any(|c| c.get_name() == first)
-        || first == "help";
+        || ["help", "--help", "-h", "--version", "-V"].contains(&first);
     if !known {
         return None;
     }
@@ -518,11 +527,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_subcommands_are_for_the_cli() {
+    fn only_subcommands_help_and_version_are_for_the_cli() {
         assert!(run(["kukka"]).is_none());
-        assert!(run(["kukka", "-e", "vim"]).is_none());
+        for arg in ["-e", "-q", "--cwd", "--gapplication-service", "/tmp", "x:y"] {
+            assert!(run(["kukka", arg]).is_none(), "{arg} is for the app");
+        }
         assert_eq!(run(["kukka", "list", "--bogus"]), Some(ExitCode::from(2)));
-        assert_eq!(run(["kukka", "help"]), Some(ExitCode::SUCCESS));
+        for arg in ["help", "--help", "-h", "--version", "-V"] {
+            assert_eq!(run(["kukka", arg]), Some(ExitCode::SUCCESS), "{arg}");
+        }
     }
 
     #[test]

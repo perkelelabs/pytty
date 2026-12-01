@@ -23,6 +23,11 @@
 #define KUKKA_ENTRY_LINK_RULE 1
 
 /**
+ * `kind` of the entry functions: `[[links.open]]`.
+ */
+#define KUKKA_ENTRY_LINK_OPEN 2
+
+/**
  * A window shown normally (`kukka_app_set_window_state`, `kukka_app_window_state`).
  */
 #define KUKKA_WINDOW_NORMAL 0
@@ -165,6 +170,10 @@ typedef enum {
    * The name of a profile (`kukka_app_profiles`), or NULL for all.
    */
   KUKKA_ENTRY_FIELD_KIND_PROFILE,
+  /**
+   * A command that starts a program. Added last, so the other values keep their numbers.
+   */
+  KUKKA_ENTRY_FIELD_KIND_PROGRAM,
 } KukkaEntryFieldKind;
 
 typedef enum {
@@ -268,8 +277,8 @@ typedef enum {
    */
   KUKKA_EVENT_KIND_OPEN_URL,
   /**
-   * Open the file `text` at line `count` / column `index` (0 / -1 when not given):
-   * `kukka_app_open_file`, else the system's handler.
+   * Open the file or folder `text` (`code` is 1 for a folder) with the system's default
+   * application. `count` is its line and `index` its column (0 / -1 when not given).
    */
   KUKKA_EVENT_KIND_OPEN_FILE,
   /**
@@ -294,6 +303,16 @@ typedef enum {
    * desktop: its pane came into view or closed. One event for each notification.
    */
   KUKKA_EVENT_KIND_WITHDRAW_NOTIFICATION,
+  /**
+   * Show `text` in the file manager: a folder (`code` is 1), or the folder of a file with
+   * the file selected. A link of `pane` was opened.
+   */
+  KUKKA_EVENT_KIND_SHOW_IN_FILE_MANAGER,
+  /**
+   * A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
+   * the program, `text` the reason.
+   */
+  KUKKA_EVENT_KIND_PROGRAM_FAILED,
 } KukkaEventKind;
 
 /**
@@ -945,6 +964,27 @@ typedef struct {
   uint64_t content_present;
 } KukkaSurfaceTimeline;
 
+/**
+ * One program. Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The name in the menu; NULL for a program that is not known.
+   */
+  const char *name;
+  /**
+   * The `program` of the rule.
+   */
+  const char *command;
+  /**
+   * The `open` of the rule. NULL: keep the current value (it is not known if the program
+   * needs a terminal).
+   */
+  const char *open;
+} KukkaLinkProgram;
+
+typedef void (*KukkaLinkProgramCallback)(void *userdata, const KukkaLinkProgram *program);
+
 typedef void (*KukkaListItemCallback)(void *userdata, const char *item);
 
 /**
@@ -1191,7 +1231,8 @@ extern "C" {
 uint32_t kukka_abi_version(void);
 
 /**
- * Library version as a static NUL-terminated UTF-8 string. Never free it.
+ * The version to show to people (`1.2.3`, `git-4ec246b4f4`) as a static NUL-terminated UTF-8
+ * string. Never free it.
  */
 const char *kukka_version(void);
 
@@ -1577,9 +1618,9 @@ KukkaShortcut kukka_parse_shortcut(const char *text);
 void kukka_installed_editors(KukkaEditorCallback callback, void *userdata);
 
 /**
- * Why `command` cannot be the `links.editor` value, for example "Cannot find the program
- * “x”" (owned, `kukka_string_free`); NULL when it can run (or it is empty: the system's
- * handler).
+ * Why `command` cannot be the `links.editor` value or the `program` of a rule of Open Links, for
+ * example "Cannot find the program “x”" (owned, `kukka_string_free`); NULL when it can run (or it
+ * is empty: the system's handler).
  *
  * # Safety
  * `command` is NULL or a valid string.
@@ -1735,8 +1776,9 @@ void kukka_app_take_notifications(KukkaApp *app, KukkaEventCallback callback, vo
 bool kukka_app_set_hover(KukkaApp *app, uint64_t pane, float x, float y, bool held);
 
 /**
- * A click with the link modifier held: opens the link at (`x`, `y`) (`OPEN_URL` /
- * `OPEN_FILE` follow). Returns false when there is none; then the click is a normal one.
+ * A click with the link modifier held: opens the link at (`x`, `y`). The core starts the
+ * program of a rule or the editor, or `OPEN_URL`, `OPEN_FILE` or `SHOW_IN_FILE_MANAGER`
+ * follows. Returns false when there is no link; then the click is a normal one.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).
@@ -1750,12 +1792,12 @@ bool kukka_app_open_link(KukkaApp *app, uint64_t pane, float x, float y);
 KukkaMouseShape kukka_app_mouse_shape(KukkaApp *app, uint64_t pane);
 
 /**
- * Opens a file from `OPEN_FILE` with `links.editor` (in a new tab with
- * `links.editor_in_terminal`, else as a detached process). Returns false when no editor is
- * configured: open it with the system's handler.
+ * Returns false and does nothing. The core starts the editor, and `OPEN_FILE` is only for
+ * the system's default application: the function stays for a frontend that still calls it and
+ * opens the file itself on false.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `path` is a valid string.
+ * Always safe: no argument is read.
  */
 bool kukka_app_open_file(KukkaApp *app,
                          uint64_t pane,
@@ -2173,6 +2215,32 @@ void kukka_surface_debug_record_screens(KukkaSurface *surface, bool on);
  * `surface` is live.
  */
 char *kukka_surface_debug_screens_take(KukkaSurface *surface);
+
+/**
+ * Calls `callback` for each known program that is installed (found in `PATH` or at its usual
+ * place), in the order of the menu. `kind` is the `kind` of the rule (NULL: its default);
+ * nothing for another text.
+ *
+ * # Safety
+ * `kind` is NULL or a valid string; `callback` is valid.
+ */
+void kukka_installed_link_programs(const char *kind,
+                                   KukkaLinkProgramCallback callback,
+                                   void *userdata);
+
+/**
+ * Calls `callback` once with the values of the rule for `program`, a path or an app bundle that
+ * the user chose: those of the known program for this `kind`, else the command that starts it
+ * (`name` NULL). A command without a placeholder gets the link at its end. `kind` as for
+ * `kukka_installed_link_programs`.
+ *
+ * # Safety
+ * `kind` and `program` are NULL or valid strings; `callback` is valid.
+ */
+void kukka_link_program_for_path(const char *kind,
+                                 const char *program,
+                                 KukkaLinkProgramCallback callback,
+                                 void *userdata);
 
 /**
  * The title of item `index` (from 0) of the list option `key`: "Path to command", then

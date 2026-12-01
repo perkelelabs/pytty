@@ -25,6 +25,7 @@ mod features;
 mod import;
 mod input;
 mod latency;
+mod link_programs;
 mod lists;
 mod logging;
 mod problems;
@@ -35,6 +36,7 @@ mod snapshot;
 mod surface;
 
 use std::ffi::{CStr, CString, c_char};
+use std::sync::LazyLock;
 
 pub use app::*;
 pub use config::*;
@@ -45,6 +47,7 @@ pub use features::*;
 pub use import::*;
 pub use input::*;
 pub use latency::*;
+pub use link_programs::*;
 pub use logging::*;
 pub use problems::*;
 pub use search::*;
@@ -61,10 +64,12 @@ pub extern "C" fn kukka_abi_version() -> u32 {
     KUKKA_ABI_VERSION
 }
 
-/// Library version as a static NUL-terminated UTF-8 string. Never free it.
+/// The version to show to people (`1.2.3`, `git-4ec246b4f4`) as a static NUL-terminated UTF-8
+/// string. Never free it.
 #[unsafe(no_mangle)]
 pub extern "C" fn kukka_version() -> *const c_char {
-    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+    static VERSION: LazyLock<CString> = LazyLock::new(|| c_string(kukka_version::VERSION));
+    VERSION.as_ptr()
 }
 
 /// Frees a string returned as owned by this library. NULL is ignored.

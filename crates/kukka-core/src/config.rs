@@ -13,6 +13,7 @@ mod command;
 mod diagnostic;
 mod entries;
 pub(crate) mod file;
+mod link_open;
 mod link_rules;
 mod private_fs;
 mod problems;
@@ -39,6 +40,8 @@ pub use command::{COMMAND_OPTIONS, ProgramError, split_command_line};
 pub use diagnostic::ConfigDiagnostic;
 pub use entries::{EntryField, EntryFieldKind, EntryKind, EntryValues, FieldProblem, check_regex};
 pub use file::{ConfigFile, ConfigWatcher};
+pub(crate) use link_open::PLACEHOLDERS;
+pub use link_open::{LinkKind, LinkOpenConfig, LinkOpener, OpenItem, OpenPlace, OpenWith};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use private_fs::{create_private_dir, write_private};
 pub use problems::{BannerMore, ConfigProblem, FixConfirmation, ProblemBanner, ProblemFix};
@@ -223,7 +226,7 @@ section! {
         timestamp_repeat_mark: bool = true, "Timestamp repeat mark";
         /// macOS: which Option keys act as Alt/Meta instead of typing special characters.
         option_as_alt: OptionAsAltName = OptionAsAltName::None, "Option as Alt";
-        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell.
+        /// Close a pane when its program ends. Your login shell or the command of the settings does not close its pane when it ends less than 3 seconds after it starts, before you type in it: the pane shows why it ended, and the command gives its place to your login shell. The program of a link also does not close its pane then, but only when it ends with an error.
         close_on_exit: bool = true, "Close on exit";
         /// Treat grapheme clusters (emoji sequences, combining marks) as one character (mode 2027).
         grapheme_clustering: bool = true, "Grapheme clustering";
@@ -460,7 +463,7 @@ section! {
 section! {
     /// `[links]`: smart selection rules and the editor for semantic history.
     pub struct LinksConfig {
-        /// Command that opens clicked file paths and the config file: `{path}`, `{line}`, `{column}` are filled in; empty uses the system's handler.
+        /// Command that opens the config file and the files that you click, but not folders and images: `{path}`, `{line}` and `{column}` are filled in; empty uses the default application of the system. A rule of `links.open` can select another program for a file that you click.
         editor: String = String::new(), "Editor";
         /// Run the editor in a new tab (for terminal editors such as vim).
         editor_in_terminal: bool = false, "Editor runs in a tab";
@@ -470,6 +473,8 @@ section! {
         /// Extra `[[links.rules]]` (name, regex, then url or action), tried before the built-in ones.
         /// The file action checks the local disk only when the last OSC 7 directory is local or no host was reported. OSC 8 links work on any host.
         rules: Vec<LinkRuleConfig> = Vec::new(), "Rules";
+        /// `[[links.open]]` rules (name, kind, pattern, open, program): the first one that matches a link selects what opens it.
+        open: Vec<LinkOpenConfig> = Vec::new(), "Open Links";
     }
 }
 
@@ -583,6 +588,8 @@ struct Source {
     rules: OnceLock<Arc<auto::CompiledRules>>,
     /// Link rules, compiled on first use.
     links: OnceLock<link_rules::CompiledLinks>,
+    /// The rules that select the program of a link, compiled on first use.
+    open: OnceLock<link_open::CompiledOpen>,
     /// Triggers, compiled on first use.
     triggers: OnceLock<triggers::CompiledTriggers>,
     /// The entries that kukka skipped, in file order.
@@ -619,6 +626,11 @@ impl Source {
     fn links(&self, config: &Config) -> &link_rules::CompiledLinks {
         self.links
             .get_or_init(|| link_rules::CompiledLinks::compile(config))
+    }
+
+    fn open(&self, config: &Config) -> &link_open::CompiledOpen {
+        self.open
+            .get_or_init(|| link_open::CompiledOpen::compile(config))
     }
 }
 
@@ -756,6 +768,7 @@ impl Config {
             keybinding_order: keybinding_order(text),
             rules: OnceLock::new(),
             links: OnceLock::new(),
+            open: OnceLock::new(),
             triggers: OnceLock::new(),
             problems,
             removals,
@@ -1211,6 +1224,7 @@ impl Config {
         out.extend(self.keybindings(platform).1);
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
+        out.extend(self.link_open_diagnostics());
         out.extend(self.trigger_diagnostics());
         for (index, feature) in self.shell_integration.features.iter().enumerate() {
             if !crate::shell_integration::FEATURES.contains(&feature.as_str()) {

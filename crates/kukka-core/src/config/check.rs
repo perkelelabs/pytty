@@ -30,7 +30,7 @@ pub(super) struct Skipped {
 #[derive(Debug, Default)]
 pub(super) struct Skips {
     pub entries: Vec<Skipped>,
-    /// The items that went from each list of tables (`triggers`, `links.rules`,
+    /// The items that went from each list of tables (`triggers`, `links.rules`, `links.open`,
     /// `profiles.<name>.when`): the path of the list and the indexes in the file, in order.
     pub items: Vec<(Vec<String>, Vec<usize>)>,
 }
@@ -201,6 +201,7 @@ fn item_name(path: &[Step]) -> (&'static str, String) {
     match str_keys(list).as_slice() {
         ["triggers"] => ("trigger", format!("trigger {number}")),
         ["links", "rules"] => ("link rule", format!("link rule {number}")),
+        ["links", "open"] => ("rule", format!("rule {number} of Open Links")),
         ["profiles", name, "when"] => (
             "rule",
             format!("rule {number} of {}", header(&["profiles", name])),

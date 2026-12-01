@@ -1,40 +1,75 @@
-//! The editors of the triggers and the link rules (a page each): one expander row for each entry of the list, with a row for each field of
+//! The editors of the triggers, the link rules and the rules of Open Links (a page each): one
+//! expander row for each entry of the list, with a row for each field of
 //! `EntryKind::fields`, a Save row, and buttons that move or remove the entry. "Add" opens an
-//! empty entry that is written when it is saved. One module serves both lists, because the
+//! empty entry that is written when it is saved. One module serves all lists, because the
 //! core describes the fields (`EntryField`) and checks and writes the entries
 //! (`Config::check_entry`, `Workspace::add_entry`, `set_entry`, `delete_entry`,
 //! `move_entry`). The form shows what is wrong with a draft as the core finds it; Save is off
-//! until the entry has no problem and differs from the saved one.
+//! until the entry has no problem and differs from the saved one. The core does not look for the
+//! program of a rule, because it is on the host: the Program field does (`program_field.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{EntryField, EntryFieldKind, EntryKind, EntryValues};
+use kukka_core::config::{
+    EntryField, EntryFieldKind, EntryKind, EntryValues, FieldProblem, LinkKind, LinkOpener,
+    OpenPlace,
+};
+use kukka_core::link_programs::ProgramChoice;
 
 use super::app::with_ws;
 use super::preferences::Prefs;
+use super::program_field::{self, Change, Found, ProgramField};
 
 /// The stack name of the Triggers page.
 pub const TRIGGERS_PAGE: &str = "triggers";
 /// The stack name of the Link Rules page.
 pub const LINK_RULES_PAGE: &str = "link-rules";
+/// The stack name of the Open Links page.
+pub const OPEN_LINKS_PAGE: &str = "open-links";
 
-/// The widget of one field.
+/// A help text of more characters has a button in place of a subtitle: a subtitle of this
+/// length leaves no space for the selection of a combo row.
+const LONG_HELP: usize = 100;
+
+/// The widgets of one field.
 enum FieldWidget {
     Entry(adw::EntryRow),
     /// The values of the items: a choice (`Some(id)`), or a profile (`None`: all).
     Combo(adw::ComboRow, Vec<Option<String>>),
     Switch(adw::SwitchRow),
+    Program(Rc<ProgramField>),
 }
 
 impl FieldWidget {
-    fn widget(&self) -> gtk::Widget {
+    fn rows(&self) -> Vec<gtk::Widget> {
         match self {
-            Self::Entry(row) => row.clone().upcast(),
-            Self::Combo(row, _) => row.clone().upcast(),
-            Self::Switch(row) => row.clone().upcast(),
+            Self::Entry(row) => vec![row.clone().upcast()],
+            Self::Combo(row, _) => vec![row.clone().upcast()],
+            Self::Switch(row) => vec![row.clone().upcast()],
+            Self::Program(program) => program.rows().into(),
+        }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        match self {
+            Self::Program(program) => program.set_visible(visible),
+            _ => self.rows().iter().for_each(|row| row.set_visible(visible)),
+        }
+    }
+
+    fn set_wrong(&self, wrong: bool) {
+        if let Self::Program(program) = self {
+            return program.set_wrong(wrong);
+        }
+        for row in self.rows() {
+            if wrong {
+                row.add_css_class("error");
+            } else {
+                row.remove_css_class("error");
+            }
         }
     }
 }
@@ -52,7 +87,7 @@ struct Item {
     save: adw::ButtonRow,
     up: gtk::Button,
     down: gtk::Button,
-    /// The user changed a field: from then on the form shows problems.
+    /// The user changed a field: from then on the form of a draft shows problems.
     touched: Cell<bool>,
 }
 
@@ -69,6 +104,8 @@ pub struct EntryEditor {
     expand: Cell<Option<usize>>,
     /// The rows are in the group.
     built: Cell<bool>,
+    /// For the Program fields.
+    found: Found,
     prefs: Weak<Prefs>,
 }
 
@@ -80,6 +117,25 @@ fn button(icon: &str, tooltip: &str) -> gtk::Button {
         .css_classes(["flat"])
         .build();
     button.update_property(&[gtk::accessible::Property::Label(tooltip)]);
+    button
+}
+
+/// The button that shows `help`, in a row that has no place for the text.
+pub fn help_button(help: &str) -> gtk::MenuButton {
+    let label = gtk::Label::builder()
+        .label(help)
+        .wrap(true)
+        .max_width_chars(45)
+        .xalign(0.0)
+        .build();
+    let button = gtk::MenuButton::builder()
+        .icon_name("help-about-symbolic")
+        .tooltip_text("Help")
+        .popover(&gtk::Popover::builder().child(&label).build())
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label("Help")]);
     button
 }
 
@@ -117,8 +173,16 @@ impl EntryEditor {
             shown: RefCell::default(),
             expand: Cell::new(None),
             built: Cell::new(false),
+            found: Found::default(),
             prefs,
         });
+        if kind
+            .fields()
+            .iter()
+            .any(|f| f.kind == EntryFieldKind::Program)
+        {
+            editor.find_programs();
+        }
         editor.add.connect_activated(glib::clone!(
             #[weak]
             editor,
@@ -128,7 +192,22 @@ impl EntryEditor {
         editor
     }
 
-    /// The page of the list (Triggers, Link Rules).
+    /// Finds the programs that the Program fields offer.
+    fn find_programs(self: &Rc<Self>) {
+        let editor = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let found = program_field::find().await;
+            let (Some(found), Some(editor)) = (found, editor.upgrade()) else {
+                return;
+            };
+            editor.found.replace(found);
+            for item in editor.items.borrow().iter() {
+                item.programs().for_each(|(_, p)| p.update_choices());
+            }
+        });
+    }
+
+    /// The page of the list (Triggers, Link Rules, Open Links).
     pub fn page(self: &Rc<Self>) -> adw::PreferencesPage {
         let page = adw::PreferencesPage::new();
         page.add(&self.group);
@@ -223,18 +302,19 @@ impl EntryEditor {
     }
 }
 
+/// What field `key` has in `values`, or its default.
+fn value_of<'a>(kind: EntryKind, values: &'a EntryValues, key: &str) -> Option<&'a str> {
+    let fields = kind.fields();
+    let at = fields.iter().position(|f| f.key == key)?;
+    Some(values[at].as_deref().unwrap_or(fields[at].default))
+}
+
 /// Whether `field` shows with `values`: the field that `only_when` names has one of its
 /// values, or its default.
 fn is_shown(kind: EntryKind, field: &EntryField, values: &EntryValues) -> bool {
-    let Some((key, wanted)) = field.only_when else {
-        return true;
-    };
-    let fields = kind.fields();
-    let Some(at) = fields.iter().position(|f| f.key == key) else {
-        return true;
-    };
-    let current = values[at].as_deref().unwrap_or(fields[at].default);
-    wanted.contains(&current)
+    field.only_when.is_none_or(|(key, wanted)| {
+        value_of(kind, values, key).is_none_or(|current| wanted.contains(&current))
+    })
 }
 
 impl Item {
@@ -260,8 +340,10 @@ impl Item {
             .iter()
             .zip(values)
             .map(|(field, value)| {
-                let widget = field_widget(field, value.as_deref(), profiles);
-                row.add_row(&widget.widget());
+                let widget = field_widget(editor, field, value.as_deref(), profiles);
+                for part in widget.rows() {
+                    row.add_row(&part);
+                }
                 (field, widget)
             })
             .collect();
@@ -313,8 +395,31 @@ impl Item {
                 FieldWidget::Switch(row) => {
                     row.connect_active_notify(move |_| changed());
                 }
+                FieldWidget::Program(program) => {
+                    let weak = Rc::downgrade(&item);
+                    program.connect_changed(move |change| {
+                        let Some(item) = weak.upgrade() else {
+                            return;
+                        };
+                        match change {
+                            Change::Checked => return item.refresh(),
+                            Change::Chosen(choice) => item.set_opener(&choice),
+                            Change::Edited => {}
+                        }
+                        changed();
+                    });
+                }
             }
         }
+        // An open entry says if its program is there.
+        item.row.connect_expanded_notify(glib::clone!(
+            #[weak]
+            item,
+            move |_| {
+                item.programs().for_each(|(_, p)| p.forget_check());
+                item.refresh();
+            }
+        ));
         item.save.connect_activated(glib::clone!(
             #[weak]
             item,
@@ -361,6 +466,9 @@ impl Item {
                     .flatten()
                     .filter(|value| value != field.default),
                 FieldWidget::Switch(row) => row.is_active().then(|| "true".to_owned()),
+                FieldWidget::Program(program) => {
+                    Some(program.command()).filter(|command| !command.is_empty())
+                }
             })
             .collect();
         for (i, (field, _)) in self.fields.iter().enumerate() {
@@ -377,36 +485,81 @@ impl Item {
             .map_or(EntryKind::Trigger, |editor| editor.kind)
     }
 
+    /// The Program fields, with their place in the values.
+    fn programs(&self) -> impl Iterator<Item = (usize, &Rc<ProgramField>)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, widget))| match widget {
+                FieldWidget::Program(program) => Some((i, program)),
+                _ => None,
+            })
+    }
+
+    /// Selects what `choice` runs in. A program of the terminal stays in a tab.
+    fn set_opener(&self, choice: &ProgramChoice) {
+        let Some((row, options)) = self.fields.iter().find_map(|(field, widget)| match widget {
+            FieldWidget::Combo(row, options) if field.key == "open" => Some((row, options)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let at = |opener: &str| options.iter().position(|o| o.as_deref() == Some(opener));
+        let in_tab = at(LinkOpener::Tab.as_str()) == Some(row.selected() as usize);
+        if choice.place == OpenPlace::Window && in_tab {
+            return;
+        }
+        if let Some(index) = at(choice.open()) {
+            row.set_selected(index as u32);
+        }
+    }
+
     /// Shows what the fields say: the title, the fields that matter, the problem, and whether
     /// Save works.
     fn refresh(&self) {
         let kind = self.kind();
         let values = self.values();
-        let (title, subtitle, problems) = with_ws(|ws| {
+        let (title, subtitle, mut problems) = with_ws(|ws| {
             let config = ws.config();
             let (title, subtitle) = config.entry_summary(kind, &values);
             (title, subtitle, config.check_entry(kind, &values))
         });
         self.row.set_title(&title);
         self.row.set_subtitle(&subtitle);
-        for (field, widget) in &self.fields {
-            let widget = widget.widget();
-            widget.set_visible(is_shown(kind, field, &values));
-            let wrong = self.touched.get() && problems.iter().any(|p| p.field == field.key);
-            if wrong {
-                widget.add_css_class("error");
-            } else {
-                widget.remove_css_class("error");
+        // A new entry has no problem before the first edit.
+        let show = self.touched.get() || self.index.get().is_some();
+        let mut checking = false;
+        for (i, program) in self.programs() {
+            let link_kind = value_of(kind, &values, "kind").and_then(LinkKind::from_value);
+            program.set_kind(link_kind.unwrap_or_default());
+            let key = kind.fields()[i].key;
+            let Some(command) = &values[i] else { continue };
+            if !self.row.is_expanded() || problems.iter().any(|p| p.field == key) {
+                continue;
+            }
+            match program.check(command) {
+                None => checking = true,
+                Some(Ok(())) => {}
+                Some(Err(message)) => {
+                    problems.push(FieldProblem {
+                        field: key,
+                        message,
+                    });
+                }
             }
         }
-        let shown = problems.first().filter(|_| self.touched.get());
+        for (field, widget) in &self.fields {
+            widget.set_visible(is_shown(kind, field, &values));
+            widget.set_wrong(show && problems.iter().any(|p| p.field == field.key));
+        }
+        let shown = problems.first().filter(|_| show);
         self.problem
             .set_title(shown.map_or("", |p| p.message.as_str()));
         self.problem
             .set_subtitle(&shown.map_or_else(String::new, |p| field_title(kind, p.field)));
         self.problem.set_visible(shown.is_some());
         self.save
-            .set_sensitive(problems.is_empty() && values != *self.saved.borrow());
+            .set_sensitive(problems.is_empty() && !checking && values != *self.saved.borrow());
     }
 
     /// Writes the entry: a draft is added at the end of the list.
@@ -415,6 +568,10 @@ impl Item {
         else {
             return;
         };
+        // The core does not look for the program of a rule.
+        if !self.save.is_sensitive() {
+            return;
+        }
         let written = match self.index.get() {
             Some(index) => {
                 editor.expand.set(Some(index));
@@ -495,9 +652,18 @@ fn field_title(kind: EntryKind, key: &str) -> String {
         .map_or_else(String::new, |f| f.title.to_owned())
 }
 
-/// The row that edits `field`, showing `value`.
-fn field_widget(field: &EntryField, value: Option<&str>, profiles: &[String]) -> FieldWidget {
+/// The widget that edits `field`, showing `value`.
+fn field_widget(
+    editor: &EntryEditor,
+    field: &EntryField,
+    value: Option<&str>,
+    profiles: &[String],
+) -> FieldWidget {
     match field.kind {
+        EntryFieldKind::Program => {
+            let (found, prefs) = (editor.found.clone(), editor.prefs.clone());
+            FieldWidget::Program(ProgramField::new(field, value, found, prefs))
+        }
         EntryFieldKind::Text | EntryFieldKind::Regex | EntryFieldKind::Color => {
             let row = adw::EntryRow::builder()
                 .title(field.title)
@@ -506,6 +672,9 @@ fn field_widget(field: &EntryField, value: Option<&str>, profiles: &[String]) ->
                 .build();
             if field.kind == EntryFieldKind::Regex {
                 row.add_css_class("monospace");
+            }
+            if field.help.len() > LONG_HELP {
+                row.add_suffix(&help_button(field.help));
             }
             FieldWidget::Entry(row)
         }
@@ -548,9 +717,17 @@ fn field_widget(field: &EntryField, value: Option<&str>, profiles: &[String]) ->
 }
 
 fn combo(field: &EntryField, labels: &[&str]) -> adw::ComboRow {
-    adw::ComboRow::builder()
+    let long_help = field.help.len() > LONG_HELP;
+    // Before the model: the row does not show the selection of a model that it already has.
+    let row = adw::ComboRow::builder()
         .title(field.title)
-        .subtitle(field.help)
-        .model(&gtk::StringList::new(labels))
-        .build()
+        .use_subtitle(long_help)
+        .build();
+    row.set_model(Some(&gtk::StringList::new(labels)));
+    if long_help {
+        row.add_suffix(&help_button(field.help));
+    } else {
+        row.set_subtitle(field.help);
+    }
+    row
 }

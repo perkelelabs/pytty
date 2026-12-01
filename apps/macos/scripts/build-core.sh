@@ -14,6 +14,10 @@ repo=$(cd "$pkg/../.." && pwd)
 ffi=$repo/crates/kukka-ffi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$repo/target/macos}
 export MACOSX_DEPLOYMENT_TARGET=14.0
+# shellcheck source=scripts/ci/lib.sh
+source "$repo/scripts/ci/lib.sh"
+# Without it, kukka-version asks git and builds again after each edit of a tracked file.
+export KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE-$(git_describe)}"
 
 case $config in
   debug) profile=debug; flags=(); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;

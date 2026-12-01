@@ -1,0 +1,45 @@
+# Links in the Flatpak: all programs start through `flatpak-spawn --host` (here a script that
+# records its arguments and runs the program, with /.flatpak-info as the sign of a sandbox).
+exec mkdir -p ~/.config/kukka && rm -f /src/build/linux/links-flatpak-*.txt && printf '[links.handlers]\ntest = ["record"]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+do reload_config
+exec printf '#!/bin/sh\necho "$*" >> /src/build/linux/links-flatpak-spawn.txt\nshift\nexec "$@"\n' > /usr/local/bin/flatpak-spawn && printf '#!/bin/sh\necho "$*" >> /src/build/linux/links-flatpak-ran.txt\n' > /usr/local/bin/record && cp /usr/local/bin/record /usr/local/bin/xdg-open && chmod +x /usr/local/bin/flatpak-spawn /usr/local/bin/record /usr/local/bin/xdg-open
+exec echo note > /tmp/note.txt && mkdir -p /tmp/folder && touch /.flatpak-info
+# Without an editor: xdg-open of the host, for a file and for a folder.
+type clear && echo /tmp/note.txt and /tmp/folder $((1+2))\n
+expect /tmp/folder 3
+ctrl-click 3 0
+exec sleep 0.3
+ctrl-click 22 0
+exec sleep 0.5; f=/src/build/linux/links-flatpak-spawn.txt; printf '%s\n' '--host xdg-open /tmp/note.txt' '--host xdg-open /tmp/folder' | diff - $f && echo "links-flatpak-check system: ok" || echo "links-flatpak-check system: FAIL"
+# A handler, then the editor.
+exec printf '\033]8;;test:x\033\\linked\033]8;;\033\\ text\n' > /tmp/osc8.txt
+type clear && cat /tmp/osc8.txt\n
+expect linked text
+ctrl-click 2 0
+exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host record test:x' && tail -1 /src/build/linux/links-flatpak-ran.txt | grep -qx 'test:x' && echo "links-flatpak-check handler: ok" || { echo "links-flatpak-check handler: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
+exec printf '[links]\neditor = "record {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+do reload_config
+type clear && echo /tmp/note.txt:$((1+2))\n
+expect /tmp/note.txt:3
+ctrl-click 3 0
+exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host record /tmp/note.txt' && echo "links-flatpak-check editor: ok" || { echo "links-flatpak-check editor: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
+# Rules of [[links.open]]: the program of a rule is on the host too, and a rule with a window runs its
+# program in a terminal, without `flatpak-spawn`.
+exec printf '[[links.open]]\npattern = "https://example.com/*"\nprogram = "record --new-window {url}"\n[[links.open]]\nkind = "file"\npattern = "*.txt"\nopen = "window"\nprogram = "sh -c \\"record window $1 in $(pwd); read x\\" sh {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+do reload_config
+type clear && echo https://example.com/$((1+1)) /tmp/note.txt\n
+expect https://example.com/2 /tmp/note.txt
+ctrl-click 3 0
+exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host record --new-window https://example.com/2' && tail -1 /src/build/linux/links-flatpak-ran.txt | grep -qx -- '--new-window https://example.com/2' && echo "links-flatpak-check rule: ok" || { echo "links-flatpak-check rule: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
+ctrl-click 25 0
+expect-windows 2
+exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-ran.txt | grep -qx 'window /tmp/note.txt in /tmp' && ! grep -q window.*note /src/build/linux/links-flatpak-spawn.txt && echo "links-flatpak-check rule-window: ok" || { echo "links-flatpak-check rule-window: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
+type-all \n
+exec sleep 0.5
+# `flatpak-spawn` starts and the program is missing: a toast says so (links-flatpak-gone.png).
+exec printf '\033]8;;gone:x\033\\linked\033]8;;\033\\ gone\n' > /tmp/osc8.txt
+type clear && cat /tmp/osc8.txt\n
+expect linked gone
+ctrl-click 2 0
+exec sleep 0.5
+shot gone

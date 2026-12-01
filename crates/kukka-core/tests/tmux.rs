@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use kukka_core::layout::LayoutNodeKind;
 use kukka_core::{
-    Action, Config, KeyCode, KeyEvent, Mods, Notify, PaneId, WindowId, Workspace, WorkspaceEvent,
+    Action, CellPoint, Config, KeyCode, KeyEvent, Mods, Notify, PaneId, WindowId, Workspace,
+    WorkspaceEvent,
 };
 
 /// Speaks tmux's control protocol: one window `@1` with pane `%1`, more on `new-window`.
@@ -46,8 +47,11 @@ struct Harness {
 
 impl Harness {
     fn start() -> (Self, PaneId) {
-        let mut config = Config::default();
-        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), FAKE_TMUX.into()];
+        Self::start_with(Config::default(), FAKE_TMUX)
+    }
+
+    fn start_with(mut config: Config, tmux: &str) -> (Self, PaneId) {
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), tmux.into()];
         let (wake, woken) = mpsc::channel();
         let (mut ws, _) = Workspace::new(
             config,
@@ -208,6 +212,60 @@ fn shows_tmux_windows_as_tabs() {
         h.text(gateway).contains("detached")
     });
     assert!(h.text(gateway).contains("[tmux control mode"));
+}
+
+/// A rule that opens a tab for a link: the tab is kukka's, in the window of the tmux pane.
+/// tmux gets no `new-window`, which would start a shell in place of the program.
+#[test]
+fn a_tab_of_a_link_in_a_tmux_pane_is_a_tab_of_kukka() {
+    let config = Config::from_toml(
+        r#"
+        [[links.open]]
+        kind = "web"
+        open = "tab"
+        program = '/bin/sh -c "echo opened:$1; read x" sh'
+        "#,
+    )
+    .unwrap();
+    let tmux = FAKE_TMUX.replace("hello pane %s", "https://example.com/pane/%s");
+    let (mut h, gateway) = Harness::start_with(config, &tmux);
+    let gateway_window = h.ws.window_of(gateway).unwrap();
+    h.wait("the tmux window", |h| {
+        h.tmux_window(gateway_window).is_some()
+    });
+    let window = h.tmux_window(gateway_window).unwrap();
+    let pane = h.panes(window)[0];
+    let link = |h: &Harness| {
+        (0..10)
+            .map(|row| CellPoint { col: 3, row })
+            .find(|&at| h.ws.hit_test(pane, at).is_some())
+    };
+    h.wait("the link", |h| link(h).is_some());
+
+    assert!(h.ws.open_link(pane, link(&h)));
+    h.wait("the tab", |h| h.panes(window).len() == 2);
+    let tab = h.panes(window)[1];
+    assert_eq!(h.ws.focused_pane(window), Some(tab));
+    h.wait("the program", |h| {
+        h.text(tab).contains("opened:https://example.com/pane/1")
+    });
+    let snapshot = h.ws.snapshot(window).unwrap();
+    assert_eq!(h.ws.tmux_cells(snapshot.tabs[1].id), None, "not tmux's");
+
+    // New tabs of the tmux pane are still tmux windows.
+    assert!(h.ws.perform(Action::NewTab, pane).unwrap());
+    h.wait("the second tmux window", |h| h.panes(window).len() == 3);
+
+    // tmux goes, the program stays.
+    assert!(
+        h.ws.key(gateway, &KeyEvent::press(KeyCode::Escape, Mods::empty()))
+            .unwrap()
+    );
+    h.wait("tmux's tabs to close", |h| h.panes(window) == [tab]);
+    h.ws.session(tab).unwrap().write(b"\n");
+    h.wait("the window to close", |h| {
+        h.events.contains(&WorkspaceEvent::WindowClosed(window))
+    });
 }
 
 #[test]

@@ -115,13 +115,15 @@ tab.
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen), from `ProblemBanner::of(ws.config_problems())` as on Linux: a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others, the button of the fix of the first problem ("Remove", "Reset to the Default"; `ChromeHit::BannerFix`), and "Open Configuration" (`open_config`) for one problem or "Show Problems" (the Problems page of the settings) for more. A fix that removes settings without a fault asks first in a task dialog (`dialogs::confirm_fix`, Cancel is the default); a fix that finds the file changed shows the reason in a task dialog and writes nothing. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
-| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core sends `OpenFile` instead); destroy all windows |
+| `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core starts the editor instead); destroy all windows |
 | `Bell` | `[notifications] bell`: `sound` plays the user's Default Beep (`MessageBeep`), `visual` flashes the pane (the core's `Frame::flash`, drawn by the renderer), `both`, `none`; `bell_attention` flashes the taskbar button when the window is in the background |
 | `Notification` (OSC 9 / 777) | Toast when `notifications.desktop` is on, skipped while the pane is in view (`Workspace::pane_in_view`: its window has the keyboard focus, its tab is selected and it is the focused pane) if `only_when_unfocused` (below); clicking it calls `activate_pane`. Falls back to the taskbar flash |
 | `WithdrawNotifications` | The toasts of a pane that came into view or closed leave the notification center (ADR 0002); `App::shutdown` removes the rest |
 | `ClipboardWrite` (OSC 52) | Written to the clipboard (`clipboard.osc52_write` is applied by the core) |
 | `ClipboardReadRequest` (OSC 52 read) | With `confirm` a task dialog asks first (Allow / Deny; Deny is the default, Esc denies); then `answer_clipboard_read` with the clipboard text, or `None` when refused (always `None` for the primary selection) |
-| `OpenUrl`, `OpenFile` | URLs with `ShellExecute`; files with `config.editor_command(path, line, column)` (`links.editor`) as a detached process, or in a new tab through `perform_with(NewTab, SpawnOptions { command })` with `links.editor_in_terminal`, else the system's handler |
+| `OpenUrl`, `OpenFile` | `ShellExecute` of the address or the file. The core starts the program of a rule (`[[links.open]]`) and the editor (`links.editor`) |
+| `ShowInFileManager` | `src/win/explorer.rs`, on a thread of its own with COM (the shell reads the folder, which can be slow on a network drive). A file: `SHOpenFolderAndSelectItems`, because the command line of `explorer.exe /select,` has quote rules of its own for spaces and commas. A folder, or a file that cannot be selected: `ShellExecuteEx` "open" of the folder, with a `\` at its end so that the shell does not run `folder.exe`. The shell shows its own message when the folder is not there |
+| `ProgramFailed` (a program of a link did not start) | A task dialog: "Cannot start <program>" and the reason |
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent. A pinned pane counts for the selected tab's dot only, not for every tab (it is in view whichever tab is selected, as the core's `tab_showing` says; `tab_model::status_panes`); OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
 | `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
@@ -146,7 +148,7 @@ tab.
 | Alt as Meta | `Alt+x` arrives as `WM_SYSKEYDOWN` + `WM_SYSCHAR`; delivered with `ALT`, the core encodes ESC-prefix / kitty. Lone Alt and F10 never enter menu mode. `Alt+F4` and `Alt+Space` stay native |
 | Text without keys | `WM_CHAR` (surrogate pairs joined), `WM_UNICHAR` (answers `UNICODE_NOCHAR` with TRUE): emoji panel, `SendInput` unicode; sent as `KeyEvent::text(KeyCode::Unidentified, ..)` |
 | IME | IMM32 (see decision below). `WM_IME_SETCONTEXT` clears `ISC_SHOWUICOMPOSITIONWINDOW`; the preedit goes to the focused pane with `Session::set_preedit(text, caret byte offset)` (the IME's caret is converted from UTF-16 units) and the renderer draws `Frame::preedit` at the cursor; commit text goes to the terminal; composition and candidate windows are placed at the cursor cell from the last frame (`CFS_EXCLUDE`), and an open composition is cancelled (and cleared in the old pane) when focus moves to another pane or tab |
-| Links | While Ctrl (`ws.link_modifier()`) is held, pointer motion and Ctrl going down or up call `set_hover(pane, cell)` so the link under the pointer is underlined; Ctrl-click calls `open_link` instead of selecting (`OpenUrl` / `OpenFile` follow). The pointer follows `Session::mouse_shape()`: a hand over links, else the program's OSC 22 shape mapped to the system cursors, else the arrow while the program has mouse reporting on, else the I-beam |
+| Links | While Ctrl (`ws.link_modifier()`) is held, pointer motion and Ctrl going down or up call `set_hover(pane, cell)` so the link under the pointer is underlined; Ctrl-click calls `open_link` instead of selecting (`OpenUrl`, `OpenFile` or `ShowInFileManager` follows, or the core starts a program). The pointer follows `Session::mouse_shape()`: a hand over links, else the program's OSC 22 shape mapped to the system cursors, else the arrow while the program has mouse reporting on, else the I-beam |
 | Mouse | `SetCapture` while a button is held so drags keep reporting; motion is sent with the held button; the pane's pointer over panes (see Links), size cursors over dividers |
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
@@ -288,7 +290,7 @@ profile) a multi-line edit with one `NAME=value` on each line (`settings_model::
 `parse_env`: blank lines skipped, sorted by name; a line without `NAME=` is refused in the
 status line; the core checks the names), written when the edit loses the focus. `ColorList`
 and `Table` options have no row (`settings_model::sections` drops them: colours come from
-schemes, link rules have their own page). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
+schemes, the lists of link rules have their own pages). Empty fields mean "default" (cue banner shows it) and write `Unset`; an empty `TextList` field writes `Unset`, or `[]` when the default has items (`config::schema::list_value`); an empty `TextList` field without default items shows
 what its items are (`ListLabels`: "Path to command, Argument 1, Argument 2" for
 `terminal.command`, "Family 1, Family 2, Family 3" for `font.fallback`). Changes commit on
 selection, click, Enter or leaving the field through `Workspace::set_config` (validated,
@@ -326,22 +328,27 @@ the profiles (also in the file) builds the page again; the rebuild is posted
 Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the
 file only.
 
-The Triggers and Link Rules pages (after Profiles; `settings_model::entry_page`, one list
-editor for both `EntryKind`s, everything from the core: `kind.fields()`, `config.entries`,
-`entry_summary`, `check_entry`, `ws.add_entry/set_entry/delete_entry/move_entry`) work like
-the Profiles page. The first card is a drop-down of the entries (their `entry_summary`
-titles) with the list's description as help (`kind.empty_text()` while the list is empty) and
-"New trigger" / "New link rule", which makes an empty draft with the first field focused.
+The Triggers, Link Rules and Open Links pages (after Profiles; `settings_model::entry_page`,
+one list editor for all `EntryKind`s, everything from the core: `kind.fields()`,
+`config.entries`, `entry_summary`, `check_entry`,
+`ws.add_entry/set_entry/delete_entry/move_entry`) work like the Profiles page. The first card
+is a drop-down of the entries (their `entry_summary` titles) with the list's description as
+help (`kind.empty_text()` while the list is empty) and "New trigger" / "New link rule" /
+"New rule", which makes an empty draft with the first field focused.
 A saved entry has an "Order" card ("Move up", "Move down", disabled at the ends) and a
 "Remove…" card (a task dialog before `ws.delete_entry`). Then one card for each field of the
 entry that its `only_when` shows: text and regex fields are edits, colours edit + swatch,
-choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`.
+choices drop-downs, switches checkboxes, the profile a drop-down of `profile_choices`, the
+program of a rule of Open Links the control of the editor (below).
 Changes of a saved entry are written when the field loses the focus or the choice changes
-(`ws.set_entry`), only when `check_entry` finds no problem. While the user types, and after
+(`ws.set_entry`), only when `check_entry` finds no problem and the program is found
+(`settings_model::entry_problems`). The rows get the new values before the reload
+(`update_entry_rows`), so that their controls and the focus stay. While the user types, and after
 each change, the help of a field with a problem shows the core's message in the error colour
 (`Row::problem`). A choice that shows or hides fields builds the page again (the rebuild
 keeps the scroll position, and the form's values stay in `Settings::entry` while they are
-invalid). A draft is written by its "Add trigger" / "Add link rule" button (`ws.add_entry`);
+invalid). A draft is written by its "Add Trigger" / "Add Link Rule" / "Add Rule" button
+(`ws.add_entry`);
 with a problem it shows the problems instead. The page follows a change of the file
 (`lists_changed`).
 
@@ -385,15 +392,20 @@ shortcut that the hotkey takes first, or why the hotkey does not work: `App::reg
 keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
 layout, and the status line shows it while Settings is open.
 
-The editor (`links.editor`) also has its own control: a wider card with the
-command edit and a button that shows the current choice ("System Default", the name of a
-known editor, or "Custom"). The button opens a menu: System Default, the known editors that
-are installed (`kukka_core::editors`, found in `PATH` as `std::process::Command` finds
-them: VS Code as `code.cmd`), "Browse for a Program..." (the shell's Open dialog). A known
-editor also writes `links.editor_in_terminal` (on for a terminal editor, else removed);
-System Default removes both. A chosen program of a known editor gets that editor's
-arguments, another program is quoted. A typed or chosen command whose program is not found
-is not written: the status line gives the reason (`editors::check_command`).
+A command (`settings_model::CommandRow`: the editor `links.editor`, and the program of a rule of
+Open Links) has its own control: a wider card with the command edit and a button that shows the
+current choice ("System Default" for the editor, "Choose" for a rule without a program, the name
+of a known program, or "Custom" for a command that the user typed). The button opens a menu: the
+known programs that are installed (found in `PATH` as `std::process::Command` finds them: VS Code
+as `code.cmd`; or in their usual install directory), after System Default for the editor, and
+"Choose Program..." (the shell's Open dialog). The editor has `kukka_core::editors`; a rule has
+`kukka_core::link_programs` for its kind of link, so another kind gives another list. A known editor
+also writes `links.editor_in_terminal` (on for a terminal editor, else removed); System Default
+removes both. A known program of a rule also sets what opens the link ("Program", or "Program in
+a new window" for a program of the terminal). A chosen file of a known program gets that program's
+arguments, another file is quoted and keeps where it runs. A typed or chosen command whose
+program is not found is not written: the status line (editor) or the help of the field (rule)
+gives the reason (`editors::check_command`).
 
 Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences }`, and from
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
@@ -486,6 +498,18 @@ sideloaded ConPTY (Windows Terminal's current one, grapheme-cluster widths) and 
 the kernel32 pseudo console. `conpty.dll` looks for `OpenConsole.exe` in its own directory
 first (then `<arch>\OpenConsole.exe`), so both files sit flat next to the exe. Binaries are never
 committed.
+
+The program of a pane can be a batch file (`.cmd`, `.bat`) whose arguments come from the
+terminal: a link in a rule of Open Links, a file for an editor in a tab. cmd.exe runs a batch file
+and reads its command line as commands, so `kukka-pty` (`conpty.rs`) starts
+`%SystemRoot%\System32\cmd.exe /e:ON /v:OFF /d /c` itself, with the quotes of
+`std::process::Command` (CVE-2024-24576). The file that `CreateProcessW` gets decides, as a full
+path without dots and spaces at its end (CVE-2024-43402). An argument with a line break for a
+batch file, or with a NUL character for any program, fails the spawn. A batch file with plain
+arguments (letters, digits and `#$*+-./:?@\_`) gets them without quotes. `/d` means that the
+AutoRun commands of cmd.exe do not run. cmd.exe as the program that the user writes
+(`cmd /c ...`) is not changed: there the arguments are commands, so do not put `{url}` or
+`{path}` in such a command.
 
 ## Packaging
 

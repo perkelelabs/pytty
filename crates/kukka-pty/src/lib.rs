@@ -8,7 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 mod unix;
@@ -211,6 +211,15 @@ impl ExitStatus {
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
+
+    /// Why a program that ended like this failed.
+    #[cfg(unix)]
+    fn failure(&self) -> String {
+        match self.code {
+            Some(code) => format!("exit status {code}"),
+            None => format!("signal {}", self.signal.unwrap_or_default()),
+        }
+    }
 }
 
 /// A spawned child process and its terminal, split into parts that can move to different
@@ -262,6 +271,31 @@ pub fn spawn_detached_with_env(argv: &[String], env: &[(String, String)]) -> io:
     }
 }
 
+/// Start a program of the user (for a link, an editor) outside the terminal and return
+/// without waiting for it. Inside Flatpak it runs on the host, never in the sandbox. A program
+/// that cannot start is an `Err`; inside Flatpak `failed` tells it, because `flatpak-spawn` itself
+/// starts. `failed` also gets the reason, on another thread, when the program ends with an error
+/// (an exit status that is not 0, or a signal) within 3 s. Not on Windows, where the exit status
+/// does not tell: `explorer.exe` ends with 1 after it showed a folder.
+pub fn spawn_on_host(
+    argv: &[String],
+    failed: impl FnOnce(String) + Send + 'static,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if flatpak::in_flatpak() && !argv.is_empty() {
+        return flatpak::spawn_on_host(argv, failed);
+    }
+    #[cfg(unix)]
+    if !argv.is_empty() {
+        return unix::spawn_watched(argv, unix::START_TIMEOUT, move |status| {
+            failed(status.failure());
+        });
+    }
+    #[cfg(windows)]
+    let _ = failed;
+    spawn_detached(argv)
+}
+
 /// Where [`spawn`] finds the program of `command`, without starting it. Unix: a path with a
 /// `/` as it is (a relative one in the working directory that the child gets), a bare name
 /// in the `PATH` of the child's environment ([`Command::env`] can set it). Windows, as
@@ -277,6 +311,39 @@ pub fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
         return found;
     }
     sys::find_program(command)
+}
+
+/// What is at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind {
+    /// Nothing, or nothing that this user can see.
+    Missing,
+    /// Anything but a folder.
+    File,
+    Folder,
+}
+
+impl PathKind {
+    /// What this process sees at `path`, at the end of symbolic links.
+    fn local(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Self::Folder,
+            Ok(_) => Self::File,
+            Err(_) => Self::Missing,
+        }
+    }
+}
+
+/// What the programs in the terminals see at `path`, which must be absolute. Inside a
+/// Flatpak sandbox, which does not have the files of the host, the host agent answers. It
+/// is an error when the agent does not answer within 100 ms or is still to be started;
+/// elsewhere the file system answers, however long that takes.
+pub fn path_kind(path: &Path) -> io::Result<PathKind> {
+    #[cfg(target_os = "linux")]
+    if let Some(kind) = flatpak::path_kind(path) {
+        return kind;
+    }
+    Ok(PathKind::local(path))
 }
 
 /// Why a program cannot start. `Display` completes "the program ...".
@@ -308,6 +375,17 @@ impl fmt::Display for ProgramError {
             Self::Directory => f.write_str("is a directory"),
             Self::NotExecutable => f.write_str("is not executable"),
             Self::Unchecked(reason) => write!(f, "cannot be checked: {reason}"),
+        }
+    }
+}
+
+impl ProgramError {
+    /// The problem as a message of its own. It does not name the directories of `PATH`, which
+    /// can be too long for one.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NotInPath(_) => "the program is not in PATH".to_owned(),
+            _ => format!("the program {self}"),
         }
     }
 }

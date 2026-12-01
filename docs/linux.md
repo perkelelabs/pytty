@@ -45,10 +45,13 @@ config; GTK mirrors it:
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
 | `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
-| `src/ui/entry_editor.rs` | The Triggers page and the Link Rules page: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
+| `src/ui/entry_editor.rs` | The Triggers, Link Rules and Open Links pages: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
-| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: installed editors, a checked custom command, a file chooser |
-| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): start the link editor, look for programs, the host path of a file from the portal |
+| `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: System Default, the installed editors, a checked custom command |
+| `src/ui/program_field.rs` | The Program field of a rule of Open Links: the installed programs for its kind of link, a program from the file chooser, a checked custom command |
+| `src/ui/program_chooser.rs` | The rows that the two share: the list, the command, the file chooser and the check of a command |
+| `src/ui/file_manager.rs` | Shows a folder, or a file in its folder, with the D-Bus service `org.freedesktop.FileManager1` |
+| `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
 | `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
@@ -203,7 +206,7 @@ page scrolls to its header, so its items can be below the visible part.
   `GtkFontDialogButton`, `Text` to `AdwEntryRow`, `Shortcut` (`hotkey.shortcut`) to the
   row and record dialog of the Keyboard Shortcuts page (see "Quick terminal and global
   hotkey"), `TextList` to a list editor, `Environment` to an environment editor and
-  `Profile` to a profile picker (see below); a table has the Triggers or Link Rules editor and the colour
+  `Profile` to a profile picker (see below); a table has the Triggers, Link Rules or Open Links editor and the colour
   lists have no row (colours come from schemes). Every edit is `ws.set_config(key,
   value)`: validated, written with the user's comments kept, applied at once
   (`ConfigReloaded`). Errors show as a toast in the window. On `ConfigReloaded` and
@@ -254,25 +257,42 @@ page scrolls to its header, so its items can be below the visible part.
   (rules without a field are left out). A pattern that the core refuses shows on its row
   in the error style. Search finds the page, "New Profile" and the field titles
   ("Profiles › Appearance"); the search result shows the Profiles page.
-- **Triggers and Link Rules pages** (`entry_editor.rs`). `EntryEditor` serves both lists
-  of tables, because the core describes the fields (`EntryKind::fields`, see
+- **Triggers, Link Rules and Open Links pages** (`entry_editor.rs`). `EntryEditor` serves the
+  lists of tables, because the core describes the fields (`EntryKind::fields`, see
   [core-api.md](core-api.md#triggers-and-link-rules-as-entries)). The Triggers page is
-  after Profiles in the sidebar; Link Rules is the page after it (the
-  `links.rules` option of the schema has no row on Other). The page
+  after Profiles in the sidebar; Link Rules and Open Links are the pages after it (the
+  `links.rules` and `links.open` options of the schema have no row on Other, and a problem about
+  them leads to their page). The page
   shows the description of the list and an `AdwExpanderRow` per entry, titled with the
   summary of its values (`Config::entry_summary`: the regular expression, "Highlight"),
   with up, down and remove buttons as suffixes and a row per field: an `AdwEntryRow` for
   text, a regular expression and a colour, an `AdwComboRow` for a choice and for the
-  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A field that
+  profile ("All profiles" first), an `AdwSwitchRow` for a switch. A help text of more than 100
+  characters is behind an info button (a popover); a choice then shows its selection as the
+  subtitle, because beside a long text the selection was cut to "...". A field that
   `only_when` hides is not shown (the colours of a trigger only for Highlight). "Add
-  Trigger" and "Add Link Rule" open an empty entry (a draft) that is written when saved.
-  Each change asks the core (`Config::check_entry`): a field with a problem has the
-  error style, the problem shows in a row with the message (after the first change of
-  the entry), and "Save" is off while there is a problem or nothing changed. Save writes
+  Trigger", "Add Link Rule" and "Add Rule" open an empty entry (a draft) that is written when
+  saved. Each change asks the core (`Config::check_entry`): a field with a problem has the
+  error style, the problem shows in a row with the message (for a draft after its first
+  change), and "Save" is off while there is a problem or nothing changed. Save writes
   `ws.set_entry` or, for a draft, `ws.add_entry`; the refresh builds the rows again when
   the list of the config changed (the expanded entry stays open), and a draft stays.
   Remove asks first (`AdwAlertDialog`; a draft goes at once), then `ws.delete_entry`;
-  up and down call `ws.move_entry`. Search finds "Triggers" and "Link Rules".
+  up and down call `ws.move_entry`. Search finds "Triggers", "Link Rules" and "Open Links".
+- **Program field** (`program_field.rs`, the program of a rule of Open Links). The value is a
+  command. The list has "Select a Program" (no command), the known programs that are installed
+  for the kind of link of the rule (`kukka_core::link_programs`), "Choose Program…" and Custom
+  Command. The Command row shows only for Custom Command, which starts with the command
+  that was selected. One host command finds the known programs of all kinds when the window
+  opens. A known program also sets "Open with" (`ProgramChoice::open`): a program of
+  the terminal needs a window, and it stays in a tab when the user selected a tab. "Choose
+  Program…" opens the file chooser; a known program (`link_programs::program_for_path`) gets
+  its arguments. When the kind changes, the list changes and the command stays: the core
+  says when its placeholder does not fit. The core does not look for the program, so the
+  field does: 150 ms after an edit and when the entry is opened, it asks the host
+  (`editors::check_command`). Only the result for the command that the form shows counts. Save
+  is off until that result is there and good; else the problem row of the form has the
+  reason. A rule of the file whose program is missing shows it when it is opened.
 - **Environment editor** (`env_editor.rs`): an `Environment` option is an
   `AdwExpanderRow` with a row "NAME=value" per variable, a Remove button and "Add
   Variable". A row is written when it is applied (all variables as one table) and when it
@@ -318,7 +338,8 @@ page scrolls to its header, so its items can be below the visible part.
   `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
   the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
   it, the "Command" entry row shows the command of the selection (hidden for System
-  Default) and has a "Choose Program" button (`GtkFileDialog`). The chooser also owns the
+  Default) and has a "Choose Program" button (`GtkFileDialog`). These two rows and the check
+  are `program_chooser.rs`, which the Program field of Open Links uses too. The chooser also owns the
   "Editor runs in a tab" switch: a known editor writes `links.editor_in_terminal` (on for
   a terminal editor, removed for the others), System Default removes both keys, and the
   switch is dimmed while no editor is set. A custom command (applied in the entry, or a
@@ -738,12 +759,16 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.
-  `OpenUrl` goes to `GtkUriLauncher`; `OpenFile { path, line, column }` runs
-  `config.editor_command` (in a new tab with `links.editor_in_terminal`, through
-  `perform_with(NewTab, SpawnOptions { command })`, else as a detached process with
-  `host::spawn`: inside Flatpak through `flatpak-spawn --host`, because the editor is a
-  host program), or `GtkFileLauncher` when no editor is set. When the editor cannot start,
-  a toast says why. The pointer follows `session.mouse_shape()`: a hand over links, else the program's
+  The core starts the program of a rule (`[[links.open]]`) and the editor. `OpenUrl` goes to
+  `GtkUriLauncher`; `OpenFile` (the default application) goes to `GtkFileLauncher`, and inside
+  Flatpak to `xdg-open` on the host. `ShowInFileManager` calls the D-Bus service
+  `org.freedesktop.FileManager1` (`file_manager.rs`): `ShowFolders` for a folder, `ShowItems` for a
+  file, which is then selected in its folder. The startup id of the call is an activation token of
+  the Wayland compositor, so the window of the file manager gets the focus. X11 and a compositor
+  without `xdg-activation` give no token. A desktop without the service opens the folder
+  as `OpenFile` does. A failure of these and `ProgramFailed` (a program that did not start)
+  show a toast with the reason. See "Links in the Flatpak". The
+  pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
 - **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
@@ -1263,7 +1288,8 @@ shell and exit statuses come from the agent, because host PIDs are invisible in 
 sandbox. The agent is a static musl binary, so it runs against any host's libc. If it does
 not say hello within 3 s, terminals run inside the sandbox. Finish args: `--device=all`
 (GPU rendering and host PTYs; it includes `dri`), Wayland/X11,
-`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`) and
+`--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`),
+`--talk-name=org.freedesktop.FileManager1` (a click on a folder) and
 `--filesystem=xdg-config/kukka:create` (the host's config; the core prefers
 `$HOST_XDG_CONFIG_HOME` in Flatpak).
 
@@ -1289,17 +1315,45 @@ runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
 `['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
 terminals, `KUKKA_HOST_AGENT` overrides the agent path.
 
-**The link editor in the Flatpak.** `links.editor` names a host program (`code`, `nvim`):
-the sandbox has only the GNOME runtime (it has `nano`, but no `code` or `vim`). Before
-this change kukka started a detached editor inside the sandbox, so `editor = "code"`
-failed with "No such file or directory" in the log and nothing opened; only
-`editor_in_terminal` (a tab, thus the host agent) worked. Now `host::spawn` runs the
-editor with `flatpak-spawn --host`. The Flatpak session helper finds the program in its own
-`PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin` first);
-the editor chooser looks for programs with the same `PATH` (`flatpak-spawn --host /bin/sh
--c ...`), and so do terminal tabs (the host agent runs from the same helper). A program
-from the file chooser portal comes as a path in the document portal
-(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the chooser asks the portal for its host path
+**Links in the Flatpak.** The sandbox has the GNOME runtime (it has `nano`, but no `code`
+and no browser), it does not have the home directory, and its `/tmp` and `/usr` are not
+those of the host. Thus these parts of a link use the host:
+
+- **The path.** A path is a link only when it exists. `kukka_pty::path_kind` asks the host
+  agent (`PathKind` request, ADR 0021) and waits for 100 ms at most. The core keeps each
+  answer, also no answer, for one second (`path_kinds.rs`). Without an answer the text is
+  not a link. The first lookup starts an agent that does not run (panes of the pty daemon
+  do not need it), so the text can become a link one second later.
+- **The program.** A program of `links.handlers`, a rule (`[[links.open]]`) and an editor that
+  are not in a window or a tab start
+  with `flatpak-spawn --host` (`Session::start_program`, `kukka_pty::spawn_on_host`). There
+  is no fallback to the sandbox. The Flatpak session helper finds the program in its own
+  `PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin`
+  first). Windows and tabs use the same `PATH` (the host agent runs from the same helper), and
+  the editor chooser too (`flatpak-spawn --host /bin/sh -c ...`). `flatpak-spawn` itself
+  always starts, so a program that ends with an error in the first 3 s is a failure. The
+  host agent (`FindProgram`) then tells if the program is missing; else the toast gives the
+  exit status. kukka does not read the error text of `flatpak-spawn`: the program gets the
+  same stderr, and a pipe there breaks when kukka quits before the program ends.
+- **The system application.** A web address goes to `GtkUriLauncher`, because the portal
+  runs on the host. A file or folder of `OpenFile` opens with `xdg-open` on the host:
+  `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
+- **The file manager.** `org.freedesktop.FileManager1` is a service of the host. Without
+  `--talk-name=org.freedesktop.FileManager1` the sandbox does not see it ("ServiceUnknown",
+  tested with the installed Flatpak, 2026-11-30). The permission is small: the service only shows
+  files and folders. `flatpak-builder-lint` has no finding for it. Without the service, `xdg-open`
+  on the host opens the folder.
+
+`startup.run` starts in the sandbox. The real sandbox of the installed Flatpak was tested
+(2026-11-30) with a small program that uses this `kukka-pty` and this agent: paths in the
+home directory and `/usr/bin/nautilus` have the correct kind (0.03 to 0.07 ms for each
+lookup), `/app/bin/kukka` is missing, a host program starts, and each failure comes back: a
+program that is missing, that is not executable or that ends with status 4. The screenshot
+preset `links-flatpak` runs the native app with a fake `flatpak-spawn`. Not tested: the
+complete app in a real Flatpak (`docker/flatpak-test.sh` has a check for it).
+
+A program from the file chooser portal comes as a path in the document portal
+(`$XDG_RUNTIME_DIR/doc/<id>/<name>`); the program chooser asks the portal for its host path
 (`org.freedesktop.portal.Documents.GetHostPaths`, xdg-desktop-portal 1.17 and later). Not
 verified in a real Flatpak (the screenshot presets run the native binary).
 
@@ -1408,6 +1462,12 @@ Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl stan
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
 bump it with the extension) as the agent's sysroot; the app itself builds with the plain
 extension.
+
+A Flatpak that is not a release adds its [version](building.md#version) to the installed
+metainfo as a release of the type `snapshot` (a build command of the manifest), because
+`flatpak info` and `flatpak list` show the version of the newest release there. The manifest
+gets `KUKKA_GIT_DESCRIBE` from the environment of `flatpak-builder` with `secret-env`,
+because the value of a variable in `env` is fixed.
 
 ### Before publishing
 
@@ -1585,7 +1645,18 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-siz
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
-scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor
+scripts/linux.sh screenshot links            # Ctrl-hover underline; Ctrl-click runs links.editor,
+                                             # also for a file:// address; the toast of a
+                                             # handler that cannot start; rules of
+                                             # [[links.open]] with a program, a window and a
+                                             # tab ("links-check <name>: ok|FAIL")
+COMPOSITOR=x11 scripts/linux.sh screenshot links-flatpak  # the programs of links go through
+                                             # `flatpak-spawn --host` (a fake one); prints
+                                             # "links-flatpak-check <name>: ok|FAIL"
+scripts/linux.sh screenshot file-manager     # a fake org.freedesktop.FileManager1: a folder, a
+                                             # file, an error (toast), and no service; with
+                                             # COMPOSITOR=sway or mutter also the activation
+                                             # token; "file-manager-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", "zoom" and
                                              # "pane" (disabled actions dimmed, last), the
                                              # end of the full list, Enter on a disabled row
@@ -1679,6 +1750,14 @@ COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Lin
                                              # at a line, custom commands that are refused,
                                              # the file chooser (xclip and xdotool), Open in
                                              # Text Editor; prints "editor-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot open-links  # the Open Links page with fake programs:
+                                             # two rules made in the window, clicks on links
+                                             # that use them, order, remove, search, a narrow
+                                             # window; "open-links-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot open-links-program  # its Program field: the list of
+                                             # each kind of link, commands that are refused,
+                                             # the file chooser, a check that ends late;
+                                             # "open-links-program-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot search-scroll  # preferences search: a click on a
                                              # result scrolls the row into view (a new window,
                                              # a shown page, Keyboard Shortcuts, a list option,

@@ -1,6 +1,7 @@
-//! The lists of tables that a settings window edits as entries: the triggers and the link
-//! rules (`kukka_core::config::EntryKind`). An entry is an array of strings, one for each
-//! field of `kukka_entry_fields` (NULL: not set), so one set of functions serves both lists.
+//! The lists of tables that a settings window edits as entries: the triggers, the link rules
+//! and the rules of Open Links (`kukka_core::config::EntryKind`). An entry is an array of
+//! strings, one for each field of `kukka_entry_fields` (NULL: not set), so one set of functions
+//! serves all lists.
 //! A form shows the fields, `kukka_app_check_entry` says what is wrong, and the edit
 //! functions write the config file (comments kept) and apply it. The index of an entry is its
 //! place in `kukka_app_entries`.
@@ -17,6 +18,8 @@ use crate::{c_string, owned_string, read_str};
 pub const KUKKA_ENTRY_TRIGGER: u32 = 0;
 /// `kind` of the entry functions: `[[links.rules]]`.
 pub const KUKKA_ENTRY_LINK_RULE: u32 = 1;
+/// `kind` of the entry functions: `[[links.open]]`.
+pub const KUKKA_ENTRY_LINK_OPEN: u32 = 2;
 
 /// What the user types into a field.
 #[repr(C)]
@@ -33,6 +36,8 @@ pub enum KukkaEntryFieldKind {
     Bool,
     /// The name of a profile (`kukka_app_profiles`), or NULL for all.
     Profile,
+    /// A command that starts a program. Added last, so the other values keep their numbers.
+    Program,
 }
 
 /// One field of an entry. Strings and arrays valid during the callback.
@@ -87,6 +92,7 @@ fn kind_of(kind: u32) -> Option<EntryKind> {
     match kind {
         KUKKA_ENTRY_TRIGGER => Some(EntryKind::Trigger),
         KUKKA_ENTRY_LINK_RULE => Some(EntryKind::LinkRule),
+        KUKKA_ENTRY_LINK_OPEN => Some(EntryKind::LinkOpen),
         _ => None,
     }
 }
@@ -163,6 +169,7 @@ pub unsafe extern "C" fn kukka_entry_fields(
                 EntryFieldKind::Choice => KukkaEntryFieldKind::Choice,
                 EntryFieldKind::Bool => KukkaEntryFieldKind::Bool,
                 EntryFieldKind::Profile => KukkaEntryFieldKind::Profile,
+                EntryFieldKind::Program => KukkaEntryFieldKind::Program,
             },
             choices: choices.as_ptr(),
             choice_count: choices.len(),
@@ -424,11 +431,43 @@ mod tests {
         out.push(text(unsafe { &*field }.key));
     }
 
+    unsafe extern "C" fn collect_kinds(userdata: *mut c_void, field: *const KukkaEntryField) {
+        let out = unsafe { &mut *userdata.cast::<Vec<String>>() };
+        let field = unsafe { &*field };
+        let program = matches!(field.kind, KukkaEntryFieldKind::Program);
+        out.push(format!("{}: {program}", text(field.key)));
+    }
+
     unsafe extern "C" fn collect_entries(userdata: *mut c_void, entry: *const KukkaEntry) {
         let out = unsafe { &mut *userdata.cast::<Vec<(String, String, Option<String>)>>() };
         let e = unsafe { &*entry };
         let problem = (!e.problem.is_null()).then(|| text(e.problem));
         out.push((text(e.title), text(e.subtitle), problem));
+    }
+
+    #[test]
+    fn the_rules_of_open_links_are_a_list() {
+        let title = kukka_entry_text(KUKKA_ENTRY_LINK_OPEN, 0);
+        assert_eq!(text(title), "Open Links");
+        unsafe { crate::kukka_string_free(title) };
+        let mut fields: Vec<String> = Vec::new();
+        unsafe {
+            kukka_entry_fields(
+                KUKKA_ENTRY_LINK_OPEN,
+                Some(collect_kinds),
+                (&raw mut fields).cast(),
+            )
+        };
+        assert_eq!(
+            fields,
+            [
+                "name: false",
+                "kind: false",
+                "pattern: false",
+                "open: false",
+                "program: true"
+            ]
+        );
     }
 
     #[test]

@@ -57,7 +57,9 @@ fn with_server(name: &str, script: impl FnOnce(PathBuf) + Send + 'static) -> Vec
 fn drives_the_workspace() {
     let app = with_server("drive", |socket| {
         let mut c = Client::connect_to(&socket).unwrap();
-        assert_eq!(c.call(Command::Hello).unwrap()["protocol"], json!(1));
+        let hello = c.call(Command::Hello).unwrap();
+        assert_eq!(hello["protocol"], json!(1));
+        assert_eq!(hello["version"], json!(kukka_version::VERSION));
 
         let list = |c: &mut Client| -> Vec<WindowInfo> {
             serde_json::from_value(c.call(Command::List).unwrap()).unwrap()

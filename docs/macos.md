@@ -206,9 +206,11 @@ config. The Swift side mirrors it and does platform work only:
 - **Links.** While Cmd is held, pointer moves and modifier changes call
   `kukka_app_set_hover`: the core underlines the hyperlink or detected URL / path under the
   pointer and `kukka_app_mouse_shape` turns the cursor into a pointing hand. Cmd-click runs
-  `kukka_app_open_link`; the core answers with `OPEN_URL` (opened with `NSWorkspace`) or
-  `OPEN_FILE` (`config.editor_command` with line and column, in a new tab when
-  `editor_in_terminal`, else the default app). Smoke runs only log what would open.
+  `kukka_app_open_link`; the core starts the program of a rule (`[[links.open]]`) and the
+  editor, or answers with `OPEN_URL` or `OPEN_FILE`, opened with `NSWorkspace`
+  (`kukka_app_open_file` is always false). `SHOW_IN_FILE_MANAGER` has no handler yet: a click on a
+  folder does nothing. A program that does not
+  start goes to the log. Smoke runs only log what would open.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
   focus-on-click); an `IGNORED` right click shows the context menu (core actions). Scrolling
   goes to `kukka_app_scroll` in lines (trackpad points divided by the cell height, wheel
@@ -328,7 +330,7 @@ config. The Swift side mirrors it and does platform work only:
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
   core's `open_config` action (it writes the template if the file is missing; with
-  `links.editor` set the core answers with `OPEN_FILE`, so the editor opens it).
+  `links.editor` set the core starts the editor).
   `links.editor` has its own row (`EditorRow`): a picker with System Default, the known
   editors that are installed (`kukka_installed_editors`: found in the app's `PATH`, which
   from the Finder is only the system directories, or at their usual place such as

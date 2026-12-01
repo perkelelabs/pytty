@@ -326,6 +326,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
+    /// The standard panel, with the version of `kukka --version` (Info.plist has only numbers).
+    @IBAction func showAbout(_ sender: Any?) {
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: Core.version])
+    }
+
     @IBAction func toggleSecureKeyboardEntry(_ sender: Any?) {
         SecureInput.shared.isRequested.toggle()
     }

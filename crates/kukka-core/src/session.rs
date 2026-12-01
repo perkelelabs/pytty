@@ -213,14 +213,31 @@ pub enum Event {
     /// The search's match count, selection or completeness changed: new output, the
     /// history search in the background, find next/previous. Only the latest is queued.
     SearchUpdated(SearchStatus),
-    /// Open a URL (a link was opened): with the system's handler.
+    /// Open a URL with the system's default application, for example the browser. (From a
+    /// session: a link was opened. The workspace asks the rules first, and a frontend gets
+    /// this only when the system opens it.)
     OpenUrl(String),
-    /// Open a file (semantic history: a path, maybe with a position, was opened) in the
-    /// configured editor or with the system's handler.
+    /// Open a file or a folder with the system's default application for it. (From a session
+    /// and to a frontend as [`Event::OpenUrl`].)
     OpenFile {
         path: PathBuf,
         line: Option<u32>,
         column: Option<u32>,
+        /// The path is a folder.
+        directory: bool,
+    },
+    /// Show a folder in the file manager, or the folder of a file with the file selected.
+    /// Only from the workspace.
+    ShowInFileManager {
+        path: PathBuf,
+        /// The path is a folder.
+        directory: bool,
+    },
+    /// A program for a link or an editor did not start, or ended with an error in the first 3 s
+    /// after [`Session::start_program`] (that is not reported on Windows): tell the user.
+    ProgramFailed {
+        program: String,
+        error: String,
     },
     /// The program sent a file to be saved (OSC 1337 File with `inline=0`, iTerm2's
     /// `it2dl`). Ask the user before writing it anywhere, e.g. to the downloads folder.
@@ -1899,15 +1916,41 @@ impl Session {
         };
         self.shared.push_events([match target {
             LinkTarget::Handler(argv) => {
-                if let Err(err) = kukka_pty::spawn_detached(&argv) {
-                    eprintln!("kukka: hyperlink handler {}: {err}", argv[0]);
-                }
+                self.start_program(&argv);
                 return true;
             }
             LinkTarget::Url(url) => Event::OpenUrl(url),
-            LinkTarget::File { path, line, column } => Event::OpenFile { path, line, column },
+            LinkTarget::File {
+                path,
+                line,
+                column,
+                directory,
+            } => Event::OpenFile {
+                path,
+                line,
+                column,
+                directory,
+            },
         }]);
         true
+    }
+
+    /// Start a program of the user for this pane, outside its terminal, and do not wait for
+    /// it: on the host inside Flatpak ([`kukka_pty::spawn_on_host`]).
+    /// [`Event::ProgramFailed`] says why it did not start, or that it ended with an error in the
+    /// first 3 s (not on Windows).
+    pub fn start_program(&self, argv: &[String]) {
+        // The program can outlive the pane.
+        let shared = Arc::downgrade(&self.shared);
+        let program = argv.first().cloned().unwrap_or_default();
+        let failed = move |error| {
+            if let Some(shared) = shared.upgrade() {
+                shared.push_events([Event::ProgramFailed { program, error }]);
+            }
+        };
+        if let Err(err) = kukka_pty::spawn_on_host(argv, failed.clone()) {
+            failed(err.to_string());
+        }
     }
 
     /// What [`Session::open_link`] would open.

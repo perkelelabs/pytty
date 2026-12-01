@@ -16,23 +16,32 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::remote::{Client, Link, Server};
-use crate::{Command, ProgramError, Pty, PtySize};
+use crate::{Command, ExitStatus, PathKind, ProgramError, Pty, PtySize, unix};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
 const AGENT_IN_APP: &str = "libexec/kukka-host-agent";
+/// How long a path lookup waits for the agent: the UI thread asks while the pointer moves.
+const PATH_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// Running inside a Flatpak sandbox (`KUKKA_PTY_NATIVE=1` forces native terminals).
-pub(crate) fn in_sandbox() -> bool {
-    Path::new("/.flatpak-info").exists() && std::env::var_os("KUKKA_PTY_NATIVE").is_none()
+pub(crate) fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
 }
+
+/// The terminals run on the host: inside Flatpak, unless `KUKKA_PTY_NATIVE=1` forces native
+/// terminals.
+pub(crate) fn in_sandbox() -> bool {
+    in_flatpak() && std::env::var_os("KUKKA_PTY_NATIVE").is_none()
+}
+
+static AGENT: OnceLock<Option<Arc<Client>>> = OnceLock::new();
 
 /// The agent connection, started on first use; `None` outside Flatpak or when the agent
 /// cannot run on the host (then terminals run inside the sandbox).
 fn agent() -> Option<Arc<Client>> {
-    static AGENT: OnceLock<Option<Arc<Client>>> = OnceLock::new();
     AGENT
         .get_or_init(|| {
             if !in_sandbox() {
@@ -63,6 +72,46 @@ pub(crate) fn default_shell_program() -> Option<OsString> {
 
 pub(crate) fn find_program(command: &Command) -> Option<Result<PathBuf, ProgramError>> {
     agent().map(|client| client.find_program(command))
+}
+
+/// Never starts the agent on the caller's thread, which waits for [`PATH_TIMEOUT`] at most.
+/// (Panes that a new launch takes over from the daemon do not start it.)
+pub(crate) fn path_kind(path: &Path) -> Option<io::Result<PathKind>> {
+    if !in_sandbox() {
+        return None;
+    }
+    let Some(agent) = AGENT.get() else {
+        std::thread::spawn(agent);
+        return Some(Err(io::ErrorKind::WouldBlock.into()));
+    };
+    Some(agent.as_ref()?.path_kind(path, PATH_TIMEOUT))
+}
+
+/// Starts `argv` on the host. `flatpak-spawn` itself starts, and ends with an error when the
+/// program cannot: `failed` then gets the reason.
+pub(crate) fn spawn_on_host(
+    argv: &[String],
+    failed: impl FnOnce(String) + Send + 'static,
+) -> io::Result<()> {
+    let program = Command::new(&argv[0]);
+    unix::spawn_watched(&on_host(argv), unix::START_TIMEOUT, move |status| {
+        failed(start_failure(find_program(&program), status));
+    })
+}
+
+/// `argv` as the arguments of a process that runs it on the host.
+fn on_host(argv: &[String]) -> Vec<String> {
+    let prefix = ["flatpak-spawn", "--host"].map(String::from);
+    prefix.into_iter().chain(argv.iter().cloned()).collect()
+}
+
+/// Why a program on the host failed. Only `status` comes back from it; `found` is where the
+/// host agent, which has the `PATH` that starts programs, finds it now.
+fn start_failure(found: Option<Result<PathBuf, ProgramError>>, status: ExitStatus) -> String {
+    match found {
+        Some(Err(err)) if !matches!(err, ProgramError::Unchecked(_)) => err.reason(),
+        _ => status.failure(),
+    }
 }
 
 /// Start the agent on the host with one end of a socket pair, and greet it.
@@ -175,4 +224,49 @@ pub fn socket_from_args(args: impl IntoIterator<Item = OsString>) -> io::Result<
         .map_err(|_| io::Error::other("--socket-fd takes a number"))?;
     // SAFETY: the descriptor was handed to this process for exactly this purpose.
     Ok(unsafe { UnixStream::from_raw_fd(fd) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_of_the_user_start_through_flatpak_spawn() {
+        let argv = ["code", "--goto", "/a b:1:1"].map(String::from);
+        assert_eq!(
+            on_host(&argv),
+            ["flatpak-spawn", "--host", "code", "--goto", "/a b:1:1"]
+        );
+    }
+
+    #[test]
+    fn a_failed_start_says_why() {
+        let status = |code| ExitStatus {
+            code: Some(code),
+            signal: None,
+        };
+        let missing = Some(Err(ProgramError::NotInPath("/usr/bin:/bin".into())));
+        assert_eq!(
+            start_failure(missing, status(1)),
+            "the program is not in PATH"
+        );
+        let found = Some(Err(ProgramError::NotExecutable));
+        assert_eq!(
+            start_failure(found, status(1)),
+            "the program is not executable"
+        );
+        // The program is there and failed, or nobody can look for it.
+        for found in [
+            Some(Ok("/usr/bin/xdg-open".into())),
+            Some(Err(ProgramError::Unchecked("agent gone".into()))),
+            None,
+        ] {
+            assert_eq!(start_failure(found, status(4)), "exit status 4");
+        }
+        let killed = ExitStatus {
+            code: None,
+            signal: Some(15),
+        };
+        assert_eq!(start_failure(None, killed), "signal 15");
+    }
 }

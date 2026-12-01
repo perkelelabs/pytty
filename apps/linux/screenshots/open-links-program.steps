@@ -1,0 +1,102 @@
+# The Program field of the Open Links page: the list for each kind of link, the program that sets
+# where it runs, Custom Command and its check, the file chooser, rules of the file, and a
+# check whose result comes late. Run with COMPOSITOR=x11: xdotool types into the Command row and
+# pastes into the file chooser. Checks print "open-links-program-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka /opt/view && printf '#!/bin/sh\n' > /usr/local/bin/firefox && for p in /usr/local/bin/microsoft-edge /usr/local/bin/eog /usr/local/bin/glow "/opt/view/my viewer"; do cp /usr/local/bin/firefox "$p"; done && chmod 755 /usr/local/bin/* "/opt/view/my viewer" && echo text > /opt/view/notes.txt
+exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs open-links
+# A known program sets where it runs: Glow in a window when "Open with" is Program. The user
+# selected a tab: it stays.
+prefs-row Add Rule
+exec sleep 0.5
+prefs-choose Kind of link=Other file
+prefs-choose Program=Glow (Markdown)
+exec sleep 0.3
+prefs-combo sets-window Open with=Program|[Program in a new window]|Program in a new tab|Editor|File manager|System default
+prefs-choose Open with=Program in a new tab
+prefs-choose Program=less
+exec sleep 0.3
+prefs-combo keeps-tab Open with=Program|Program in a new window|[Program in a new tab]|Editor|File manager|System default
+# Another kind: the list changes, and the command that does not fit shows its problem.
+prefs-choose Kind of link=Web address
+exec sleep 0.3
+prefs-combo kind-changed Program=Select a Program|Firefox|Microsoft Edge|Choose Program…|[Custom Command]
+prefs-value kind-command Command = less -+F {path}
+prefs-in-view kind-problem {path} is not for this kind of link: use {url}
+shot kind-problem
+prefs-choose Program=Firefox
+exec sleep 0.3
+prefs-combo sets-program Open with=[Program]|Program in a new window|Program in a new tab|Editor|File manager|System default
+# The row hides when no program opens the link.
+prefs-choose Kind of link=Folder
+prefs-choose Open with=System default
+exec sleep 0.3
+prefs-shows no-program-row Program != Program
+shot system
+prefs-choose Open with=Program
+prefs-choose Kind of link=Image
+prefs-choose Program=Select a Program
+exec sleep 0.3
+prefs-combo images Program=[Select a Program]|Eye of GNOME|Choose Program…|Custom Command
+# Custom Command: a program that does not exist, or that cannot run, is not saved.
+prefs-choose Program=Custom Command
+exec sleep 0.3
+exec xdotool type --delay 5 'nosuch-viewer {path}' && sleep 0.8
+prefs-in-view missing-shown Cannot find the program “nosuch-viewer”
+prefs-row Save
+exec sleep 0.3; grep -q nosuch ~/.config/kukka/config.toml && echo "open-links-program-check missing-not-saved: FAIL" || echo "open-links-program-check missing-not-saved: ok"
+shot missing
+exec xdotool key ctrl+a && xdotool type --delay 5 '/opt/view/notes.txt' && sleep 0.8
+prefs-in-view noexec-shown “/opt/view/notes.txt” is not an executable file
+# The placeholder of another kind is a problem of the core.
+exec xdotool key ctrl+a && xdotool type --delay 5 'eog {url}' && sleep 0.8
+prefs-in-view url-shown {url} is not for this kind of link: use {path}
+exec xdotool key ctrl+a && xdotool type --delay 5 'eog --fullscreen' && sleep 0.8
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -qx 'program = "eog --fullscreen"' $c && grep -qx 'kind = "image"' $c && grep -qx 'open = "program"' $c && echo "open-links-program-check custom-written: ok" || { echo "open-links-program-check custom-written: FAIL"; cat $c; }
+prefs-shows custom-summary Image = Image: eog --fullscreen
+shot custom
+# The file chooser: the path is pasted (Ctrl+L, Ctrl+V), the location entry completes typed text.
+# A known program gets its arguments, another program is quoted. Cancel changes nothing.
+prefs-choose Program=Choose Program…
+exec sleep 1.5 && xdotool key Escape && sleep 0.5
+prefs-value cancelled Command = eog --fullscreen
+prefs-combo cancelled-item Program=Select a Program|Eye of GNOME|Choose Program…|[Custom Command]
+prefs-choose Program=Choose Program…
+exec sleep 1.5 && printf %s '/usr/local/bin/eog' | xclip -selection clipboard >/dev/null 2>&1 && xdotool key ctrl+l && sleep 0.3 && xdotool key ctrl+a ctrl+v && sleep 0.5 && import -window root /src/build/linux/open-links-program-dialog.png && xdotool key Return && sleep 1
+prefs-value chosen-known Command = /usr/local/bin/eog {path}
+prefs-choose Program=Choose Program…
+exec sleep 1.5 && printf %s '/opt/view/my viewer' | xclip -selection clipboard >/dev/null 2>&1 && xdotool key ctrl+l && sleep 0.3 && xdotool key ctrl+a ctrl+v && sleep 0.5 && xdotool key Return && sleep 1
+prefs-value chosen-quoted Command = '/opt/view/my viewer'
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -qx "program = \"'/opt/view/my viewer'\"" $c && echo "open-links-program-check chosen-written: ok" || { echo "open-links-program-check chosen-written: FAIL"; cat $c; }
+# Rules of the file: a known command shows as its program, and one that is missing shows why, with
+# no edit. The first rule is open, because the rule in its place was.
+exec printf '[[links.open]]\nname = "Docs"\npattern = "docs.example.com"\nprogram = "firefox {url}"\n\n[[links.open]]\nname = "Old"\nkind = "file"\nopen = "window"\nprogram = "gone-viewer {path}"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec sleep 0.8
+prefs-combo file-known Program=Select a Program|[Firefox]|Microsoft Edge|Choose Program…|Custom Command
+prefs-row Docs
+exec sleep 0.5
+prefs-row Old
+exec sleep 0.5
+prefs-combo file-custom Program=Select a Program|Glow (Markdown)|less|Choose Program…|[Custom Command]
+prefs-in-view file-problem Cannot find the program “gone-viewer”
+shot file-problem
+# A result that comes after a later edit does not count. The lookup of one program is slow here:
+# /.flatpak-info makes kukka use `flatpak-spawn`, a script that waits for that program.
+exec printf '#!/bin/sh\ncase "$*" in *slow-viewer*) touch /tmp/slow-started; sleep 1.2 ;; esac\nshift\nexec "$@"\n' > /usr/local/bin/flatpak-spawn && chmod +x /usr/local/bin/flatpak-spawn && touch /.flatpak-info
+prefs-text Command = slow-viewer {path}
+exec sleep 0.6
+prefs-text Command = glow {path}
+exec sleep 1.5; [ -e /tmp/slow-started ] && echo "open-links-program-check late-started: ok" || echo "open-links-program-check late-started: FAIL"
+prefs-shows late-ignored Cannot find the program “slow-viewer” != Cannot
+prefs-row Save
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -qx 'program = "glow {path}"' $c && ! grep -q slow $c && echo "open-links-program-check late-saved: ok" || { echo "open-links-program-check late-saved: FAIL"; cat $c; }
+exec echo "final config:"; cat ~/.config/kukka/config.toml

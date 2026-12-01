@@ -12,6 +12,7 @@
 mod broadcast;
 mod command_check;
 mod ended;
+mod link_opening;
 mod processes;
 mod restore;
 mod tmux;
@@ -106,7 +107,7 @@ pub enum WorkspaceEvent {
     },
     ToggleFullscreen(WindowId),
     /// Open the config file with the system's handler (it exists; a template was written if
-    /// not). With `links.editor` set, the pane's [`Event::OpenFile`] comes instead.
+    /// not). Not sent with `links.editor` set: the core starts the editor.
     OpenConfig(PathBuf),
     /// The config file was (re)loaded; `warnings` lists entries that were ignored, with
     /// their line and column: first the entries that kukka skipped (unknown keys, values of
@@ -1039,6 +1040,30 @@ impl Workspace {
         Ok(window)
     }
 
+    /// A new tab in the window of `pane`, in the directory of `pane` when `spawn` has none.
+    /// Also in a window of tmux's it is a tab of kukka. `None` when `pane` is gone.
+    fn open_tab(
+        &mut self,
+        pane: PaneId,
+        spawn: &SpawnOptions,
+        at_start: bool,
+    ) -> Result<Option<PaneId>> {
+        let (Some(window), Some(session)) = (self.window_of(pane), self.session(pane)) else {
+            return Ok(None);
+        };
+        let size = session.pane_size();
+        let opened = self.spawn_pane(window, size, Some(pane), spawn)?;
+        self.change_layout(window, |layout| {
+            if at_start {
+                layout.insert_tab(0, Tab::new(opened));
+            } else {
+                layout.add_tab(opened);
+            }
+            true
+        });
+        Ok(Some(opened))
+    }
+
     /// Remember where a window is (call when it moves or resizes); saved with the session.
     pub fn set_window_frame(&mut self, window: WindowId, frame: WindowFrame) {
         if let Some(w) = self.window_mut(window) {
@@ -1752,8 +1777,9 @@ impl Workspace {
     }
 
     /// Open the link at a cell (a click with [`Workspace::link_modifier`] held), or with
-    /// `None` the underlined link or the selection. The pane's
-    /// [`Event::OpenUrl`] or [`Event::OpenFile`] follows; returns whether there was one.
+    /// `None` the underlined link or the selection; returns whether there was one. The next
+    /// [`Workspace::poll_events`] starts the program of a rule or the editor, or gives the
+    /// pane's [`Event::OpenUrl`], [`Event::OpenFile`] or [`Event::ShowInFileManager`].
     pub fn open_link(&mut self, pane: PaneId, at: Option<CellPoint>) -> bool {
         self.session(pane).is_some_and(|s| s.open_link(at))
     }
@@ -2085,15 +2111,8 @@ impl Workspace {
                 self.open_window_with(Some(size), spawn)?;
             }
             Action::NewTab | Action::NewTabAtStart => {
-                let pane = self.spawn_pane(window, size, Some(target), spawn)?;
-                self.change_layout(window, |layout| {
-                    if action == Action::NewTabAtStart {
-                        layout.insert_tab(0, Tab::new(pane));
-                    } else {
-                        layout.add_tab(pane);
-                    }
-                    true
-                });
+                let at_start = action == Action::NewTabAtStart;
+                return Ok(self.open_tab(target, spawn, at_start)?.is_some());
             }
             Action::Split(dir) => {
                 if !self
@@ -2241,17 +2260,7 @@ impl Workspace {
                     return Ok(false);
                 }
                 let path = file.path().to_owned();
-                // The editor of clicked paths opens it too, when one is set.
-                if self.config.editor_command(&path, None, None).is_some() {
-                    self.push(WorkspaceEvent::Pane {
-                        pane: target,
-                        event: Event::OpenFile {
-                            path,
-                            line: None,
-                            column: None,
-                        },
-                    });
-                } else {
+                if !self.open_in_editor(target, &path) {
                     self.push(WorkspaceEvent::OpenConfig(path));
                 }
             }
@@ -2308,7 +2317,8 @@ impl Workspace {
     /// Drain everything that happened since the last call: session events from every pane
     /// (exited panes are closed when `close_on_exit` is set, unless the program ended right
     /// after it started: then the pane stays), config reloads, and the workspace's own events.
-    /// Call it on every notification.
+    /// A link that the user opened opens here, unless the platform opens it. Call it on every
+    /// notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
         let reloaded = self.reloaded.lock().take();
@@ -2317,6 +2327,7 @@ impl Workspace {
         }
         self.take_command_check();
         let mut exited = Vec::new();
+        let mut links = Vec::new();
         let mut moved = Vec::new();
         let mut badges = Vec::new();
         let mut regroup = HashSet::new();
@@ -2325,6 +2336,10 @@ impl Workspace {
                 if let Event::SearchUpdated(status) = event {
                     self.events
                         .push(WorkspaceEvent::SearchUpdated { pane, status });
+                    continue;
+                }
+                if link_opening::opened_link(&event).is_some() {
+                    links.push((pane, event));
                     continue;
                 }
                 match &event {
@@ -2364,6 +2379,9 @@ impl Workspace {
         // What badges show (host, directory, title, job, variables) may have changed.
         for pane in moved {
             self.refresh_badge(pane);
+        }
+        for (pane, event) in links {
+            self.open_link_of(pane, event);
         }
         for (pane, status) in exited {
             self.program_ended(pane, status);
@@ -4156,7 +4174,8 @@ mod tests {
             "no editor: the system's handler opens it, {events:?}"
         );
 
-        ws.set_config("links.editor", "vim").unwrap();
+        // This editor is missing: the failure shows that the core starts it.
+        ws.set_config("links.editor", "/no/such/editor").unwrap();
         ws.poll_events();
         assert!(ws.perform(Action::OpenConfig, pane).unwrap());
         let events = ws.poll_events();
@@ -4165,8 +4184,8 @@ mod tests {
                 e,
                 WorkspaceEvent::Pane {
                     pane: p,
-                    event: Event::OpenFile { path: file, line: None, column: None },
-                } if *p == pane && *file == path
+                    event: Event::ProgramFailed { program, .. },
+                } if *p == pane && program == "/no/such/editor"
             )),
             "{events:?}"
         );

@@ -15,7 +15,7 @@ enum MainMenu {
         let services = NSMenu(title: "Services")
         NSApp.servicesMenu = services
         main.addItem(submenu(appName, [
-            item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("About \(appName)", #selector(AppDelegate.showAbout(_:))),
             .separator(),
             action("preferences", title: "Settings\u{2026}"),
             action("open_config", title: "Open Config File"),

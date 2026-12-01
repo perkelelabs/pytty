@@ -1,5 +1,5 @@
-//! The two lists of tables that a settings window edits as entries: `[[triggers]]` and
-//! `[[links.rules]]`. An entry is a row of text values, one for each field of
+//! The lists of tables that a settings window edits as entries: `[[triggers]]`,
+//! `[[links.rules]]` and `[[links.open]]`. An entry is a row of text values, one for each field of
 //! [`EntryKind::fields`] (`None`: not set), so a frontend needs no code for each kind: it
 //! builds its form from the fields, and the core checks and writes.
 //!
@@ -16,11 +16,14 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use super::link_open::{LinkKind, LinkOpenConfig, LinkOpener, check_rule as check_open_rule};
 use super::link_rules::{LinkRuleConfig, check_rule};
 use super::profiles::{comment_lines, keep_comments, last_position};
 use super::schema::{Choice, OptionKind, Setting};
 use super::triggers::{TriggerActionName, TriggerConfig, compile_one, regex_problem};
 use super::{Config, ConfigError, ConfigFile};
+use crate::action::Platform;
+use crate::link_programs::describe_command;
 
 /// A list of the config that is edited as entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub enum EntryKind {
     Trigger,
     /// `[[links.rules]]`.
     LinkRule,
+    /// `[[links.open]]`.
+    LinkOpen,
 }
 
 /// How a settings window edits a field.
@@ -46,6 +51,9 @@ pub enum EntryFieldKind {
     Bool,
     /// The name of a profile of the config (or `None`: all panes).
     Profile,
+    /// A command: a program that the window offers ([`crate::link_programs`]), a program that the
+    /// user chooses, or a command that the user types.
+    Program,
 }
 
 /// One field of an entry.
@@ -205,8 +213,52 @@ const LINK_RULE_FIELDS: &[EntryField] = &[
     },
 ];
 
+const LINK_OPEN_FIELDS: &[EntryField] = &[
+    field(
+        "name",
+        "Name",
+        "A name for the rule, such as Work pages. It can be empty.",
+        EntryFieldKind::Text,
+    ),
+    EntryField {
+        choices: choices::<LinkKind>(),
+        default: "web",
+        ..field(
+            "kind",
+            "Kind of link",
+            "Web address: a page that starts with https:// or http://. Image: a picture file, such as PNG or JPEG. File with a line number: a path such as src/main.rs:12. Other file: a file that is none of these.",
+            EntryFieldKind::Choice,
+        )
+    },
+    field(
+        "pattern",
+        "Only links that match",
+        "Empty: all links of this kind. * stands for any text. Web address: https://github.com/acme-* matches the pages that start like this, and https://example.com all pages of that site. File or folder: *.md is the name, ~/notes/* the path, and ~/notes/** also matches in the folders below it.",
+        EntryFieldKind::Text,
+    ),
+    EntryField {
+        choices: choices::<LinkOpener>(),
+        default: "program",
+        ..field(
+            "open",
+            "Open with",
+            "Program: starts a program. Program in a new window or tab: kukka runs it there, for a program of the terminal such as Glow. Editor: the editor of the Links settings. File manager: shows the folder, and selects the file. System default: the application that your system uses.",
+            EntryFieldKind::Choice,
+        )
+    },
+    EntryField {
+        only_when: Some(("open", &["program", "window", "tab"])),
+        ..field(
+            "program",
+            "Program",
+            "The program that opens the link, such as firefox, or a command such as glow -p {path}. {url} is the web address, {path} the file, {line} and {column} the place in it. Without {url} or {path}, the link goes at the end.",
+            EntryFieldKind::Program,
+        )
+    },
+];
+
 impl EntryKind {
-    pub const ALL: [EntryKind; 2] = [EntryKind::Trigger, EntryKind::LinkRule];
+    pub const ALL: [EntryKind; 3] = [EntryKind::Trigger, EntryKind::LinkRule, EntryKind::LinkOpen];
 
     /// The key of the list in the file, as the keys of [`ConfigError::Invalid`] begin
     /// (`triggers.2.regex`).
@@ -214,6 +266,7 @@ impl EntryKind {
         match self {
             Self::Trigger => "triggers",
             Self::LinkRule => "links.rules",
+            Self::LinkOpen => "links.open",
         }
     }
 
@@ -221,6 +274,7 @@ impl EntryKind {
         match self {
             Self::Trigger => &["triggers"],
             Self::LinkRule => &["links", "rules"],
+            Self::LinkOpen => &["links", "open"],
         }
     }
 
@@ -229,6 +283,7 @@ impl EntryKind {
         match self {
             Self::Trigger => "Triggers",
             Self::LinkRule => "Link Rules",
+            Self::LinkOpen => "Open Links",
         }
     }
 
@@ -241,6 +296,9 @@ impl EntryKind {
             Self::LinkRule => {
                 "A link rule teaches kukka a pattern, such as the number of a ticket: double-clicking text that matches selects it, and the rule can open an address. The first rule that matches wins, and your rules come before the built-in ones for web addresses, e-mail addresses and file paths."
             }
+            Self::LinkOpen => {
+                "A rule selects the program that opens a link. The first rule that matches the link wins. A link without a rule opens as usual: a web address in your browser, a folder in the file manager, an image in its default application, and another file in the editor or its default application."
+            }
         }
     }
 
@@ -249,6 +307,7 @@ impl EntryKind {
         match self {
             Self::Trigger => "Add Trigger",
             Self::LinkRule => "Add Link Rule",
+            Self::LinkOpen => "Add Rule",
         }
     }
 
@@ -257,6 +316,7 @@ impl EntryKind {
         match self {
             Self::Trigger => "trigger",
             Self::LinkRule => "link rule",
+            Self::LinkOpen => "rule",
         }
     }
 
@@ -265,6 +325,7 @@ impl EntryKind {
         match self {
             Self::Trigger => "No triggers yet.",
             Self::LinkRule => "No link rules yet. The built-in rules still work.",
+            Self::LinkOpen => "No rules yet. Each link opens as usual.",
         }
     }
 
@@ -273,6 +334,7 @@ impl EntryKind {
         match self {
             Self::Trigger => TRIGGER_FIELDS,
             Self::LinkRule => LINK_RULE_FIELDS,
+            Self::LinkOpen => LINK_OPEN_FIELDS,
         }
     }
 
@@ -322,6 +384,15 @@ impl EntryKind {
             table.insert(field.key.to_owned(), value);
         }
         table
+    }
+
+    /// The choice field with a value that is none of its choices.
+    fn wrong_choice(self, values: &[Option<String>]) -> &'static str {
+        let wrong = self.fields().iter().zip(values).find(|(field, value)| {
+            let known = |value: &String| field.choices.iter().any(|c| c.value == value);
+            field.kind == EntryFieldKind::Choice && !value.as_ref().is_none_or(known)
+        });
+        wrong.map_or("", |(field, _)| field.key)
     }
 
     /// Whether a form shows and takes `field` with backslash escapes: the text of a trigger
@@ -401,6 +472,12 @@ impl EntryKind {
         self.fields()
             .iter()
             .map(|field| match table.get(field.key)? {
+                // A form that has the default selected gives `None` too.
+                toml::Value::String(text)
+                    if field.kind == EntryFieldKind::Choice && text == field.default =>
+                {
+                    None
+                }
                 toml::Value::String(text) => Some(self.encode(field, text)),
                 toml::Value::Boolean(true) => Some("true".to_owned()),
                 _ => None,
@@ -409,14 +486,14 @@ impl EntryKind {
     }
 
     /// The fields to write: a value (or `None` to remove the key). A trigger always has its
-    /// `action`.
+    /// `action`, and a rule of Open Links its `kind` and `open`.
     fn toml_fields(self, values: &[Option<String>]) -> Vec<(&'static str, Option<Value>)> {
         self.fields()
             .iter()
             .zip(self.normalized(values))
             .map(|(field, value)| {
                 let value = match (field.kind, value) {
-                    (EntryFieldKind::Choice, None) if self == Self::Trigger => {
+                    (EntryFieldKind::Choice, None) if self != Self::LinkRule => {
                         Some(Value::from(field.default))
                     }
                     (_, None) => None,
@@ -453,6 +530,7 @@ impl Config {
         match kind {
             EntryKind::Trigger => rows(kind, &self.triggers),
             EntryKind::LinkRule => rows(kind, &self.links.rules),
+            EntryKind::LinkOpen => rows(kind, &self.links.open),
         }
     }
 
@@ -485,6 +563,35 @@ impl Config {
                 };
                 (title.to_owned(), subtitle)
             }
+            EntryKind::LinkOpen => {
+                let what = label("kind").unwrap_or_default();
+                let pattern = text("pattern");
+                let title = match text("name").or(pattern) {
+                    Some(title) => title,
+                    None if values.iter().all(Option::is_none) => "New rule",
+                    None => what,
+                };
+                let mut subtitle = what.to_owned();
+                if let Some(pattern) = pattern.filter(|pattern| *pattern != title) {
+                    subtitle.push_str(&format!(" {pattern}"));
+                }
+                // "Program", "Program in a new window", "Editor".
+                let how = label("open").unwrap_or_default();
+                let program = text("program").zip(how.strip_prefix("Program"));
+                subtitle.push_str(&match program {
+                    Some((command, place)) => {
+                        let link_kind = text("kind").and_then(LinkKind::from_value);
+                        let program = describe_command(
+                            Platform::current(),
+                            link_kind.unwrap_or_default(),
+                            command,
+                        );
+                        format!(": {program}{place}")
+                    }
+                    None => format!(": {how}"),
+                });
+                (title.to_owned(), subtitle)
+            }
         }
     }
 
@@ -493,31 +600,31 @@ impl Config {
     pub fn check_entry(&self, kind: EntryKind, values: &[Option<String>]) -> Vec<FieldProblem> {
         let table = kind.table(values);
         let problems = match kind {
-            EntryKind::Trigger => table
-                .try_into::<TriggerConfig>()
-                .map(|trigger| {
-                    let mut problems = Vec::new();
-                    compile_one(
-                        &trigger,
-                        &|name| self.profiles.contains_key(name),
-                        &mut problems,
-                    );
-                    problems
-                })
-                .map_err(|_| "action"),
+            EntryKind::Trigger => table.try_into::<TriggerConfig>().map(|trigger| {
+                let mut problems = Vec::new();
+                compile_one(
+                    &trigger,
+                    &|name| self.profiles.contains_key(name),
+                    &mut problems,
+                );
+                problems
+            }),
             EntryKind::LinkRule => table
                 .try_into::<LinkRuleConfig>()
-                .map(|rule| check_rule(&rule))
-                .map_err(|_| "action"),
+                .map(|rule| check_rule(&rule)),
+            EntryKind::LinkOpen => table
+                .try_into::<LinkOpenConfig>()
+                .map(|rule| check_open_rule(&rule)),
         };
         match problems {
             Ok(problems) => problems
                 .into_iter()
                 .map(|(field, message)| FieldProblem { field, message })
                 .collect(),
-            Err(field) => vec![FieldProblem {
-                field,
-                message: "This is not an action of kukka".to_owned(),
+            // Only a choice can have a value that the struct does not read.
+            Err(_) => vec![FieldProblem {
+                field: kind.wrong_choice(values),
+                message: "This is not a choice of kukka".to_owned(),
             }],
         }
     }
@@ -1153,6 +1260,299 @@ text = "$0"
             "the trigger gets a real newline"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_choice_that_is_the_default_has_no_value() {
+        // As a form gives it back, so that an unchanged entry equals the saved one.
+        let (dir, file) = temp_file(
+            "default-choice",
+            "[[triggers]]\nregex = 'a'\naction = \"highlight\"\n",
+        );
+        let kind = EntryKind::Trigger;
+        let entries = file.load().unwrap().entries(kind);
+        assert_eq!(entries, [entry(kind, &[("regex", "a")])]);
+        file.set_entry(kind, 0, &entries[0]).unwrap();
+        assert!(text_of(&file).contains("action = \"highlight\""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const OPEN_RULES: &str = r##"# My config
+[links]
+editor = "code {path}" # my editor
+
+# company pages
+[[links.open]]
+name = "AMD GitHub"
+kind = "web"
+pattern = "https://github.com/AMD-*" # with the page of the organization
+open = "program"
+program = "microsoft-edge {url}"
+
+# notes
+[[links.open]]
+kind = "file"
+pattern = "*.md"
+open = "window"
+program = "glow -p {path}"
+
+[keybindings]
+# a comment that ends the file
+"##;
+
+    #[test]
+    fn lists_the_rules_of_open_links() {
+        let (dir, file) = temp_file("open-list", OPEN_RULES);
+        let kind = EntryKind::LinkOpen;
+        assert_eq!((kind.key(), kind.title()), ("links.open", "Open Links"));
+        let keys: Vec<&str> = kind.fields().iter().map(|f| f.key).collect();
+        assert_eq!(keys, ["name", "kind", "pattern", "open", "program"]);
+        for field in kind.fields() {
+            assert!(!field.title.is_empty() && !field.help.is_empty());
+            let choices: Vec<&str> = field.choices.iter().map(|c| c.value).collect();
+            let expected: &[&str] = match field.key {
+                "kind" => &["web", "folder", "image", "file_line", "file"],
+                "open" => &[
+                    "program",
+                    "window",
+                    "tab",
+                    "editor",
+                    "file_manager",
+                    "system",
+                ],
+                _ => &[],
+            };
+            assert_eq!(choices, expected);
+        }
+        let program = &kind.fields()[4];
+        assert_eq!(program.kind, EntryFieldKind::Program);
+        assert_eq!(
+            program.only_when,
+            Some(("open", &["program", "window", "tab"][..]))
+        );
+
+        let config = file.load().unwrap();
+        let entries = config.entries(kind);
+        assert_eq!(
+            entries,
+            [
+                entry(
+                    kind,
+                    &[
+                        ("name", "AMD GitHub"),
+                        ("pattern", "https://github.com/AMD-*"),
+                        ("program", "microsoft-edge {url}"),
+                    ]
+                ),
+                entry(
+                    kind,
+                    &[
+                        ("kind", "file"),
+                        ("pattern", "*.md"),
+                        ("open", "window"),
+                        ("program", "glow -p {path}"),
+                    ]
+                ),
+            ]
+        );
+        let summary = |values: &EntryValues| config.entry_summary(kind, values);
+        let (title, subtitle) = summary(&entries[0]);
+        assert_eq!(title, "AMD GitHub");
+        // The command of the file is the one of Linux.
+        let edge = if cfg!(any(windows, target_os = "macos")) {
+            "microsoft-edge"
+        } else {
+            "Microsoft Edge"
+        };
+        assert_eq!(
+            subtitle,
+            format!("Web address https://github.com/AMD-*: {edge}")
+        );
+        assert_eq!(
+            summary(&entries[1]),
+            (
+                "*.md".into(),
+                "Other file: Glow (Markdown) in a new window".into()
+            )
+        );
+        assert_eq!(
+            summary(&entry(kind, &[("kind", "image"), ("open", "system")])),
+            ("Image".into(), "Image: System default".into())
+        );
+        let subtitle = |open: &str, program: &str| {
+            let pairs = [("kind", "file"), ("open", open), ("program", program)];
+            let pairs = if program.is_empty() {
+                &pairs[..2]
+            } else {
+                &pairs[..]
+            };
+            summary(&entry(kind, pairs)).1
+        };
+        for (open, program, expected) in [
+            ("program", "viewer {path}", "Other file: viewer"),
+            (
+                "window",
+                "viewer -x {path}",
+                "Other file: viewer -x in a new window",
+            ),
+            (
+                "tab",
+                "glow -p {path}",
+                "Other file: Glow (Markdown) in a new tab",
+            ),
+            ("tab", "", "Other file: Program in a new tab"),
+            ("editor", "", "Other file: Editor"),
+            ("file_manager", "", "Other file: File manager"),
+            ("system", "", "Other file: System default"),
+        ] {
+            assert_eq!(subtitle(open, program), expected);
+        }
+        assert_eq!(
+            summary(&kind.empty_values()),
+            ("New rule".into(), "Web address: Program".into())
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn checks_a_draft_of_a_rule_of_open_links() {
+        let config = Config::default();
+        let kind = EntryKind::LinkOpen;
+        let check = |pairs: &[(&str, &str)]| {
+            config
+                .check_entry(kind, &entry(kind, pairs))
+                .into_iter()
+                .map(|p| (p.field, p.message))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            check(&[]),
+            [(
+                "program",
+                "Select the program that opens these links".to_owned()
+            )]
+        );
+        assert_eq!(check(&[("program", "firefox")]), []);
+        assert_eq!(check(&[("open", "system")]), []);
+        assert_eq!(
+            check(&[("open", "system"), ("program", "firefox")]),
+            [],
+            "a hidden program is not a problem"
+        );
+        assert_eq!(
+            check(&[("pattern", "["), ("program", "'x")])
+                .iter()
+                .map(|(field, _)| *field)
+                .collect::<Vec<_>>(),
+            ["pattern", "program"]
+        );
+        assert_eq!(check(&[("open", "editor")])[0].0, "open");
+        assert_eq!(
+            check(&[("kind", "page"), ("program", "x")]),
+            [("kind", "This is not a choice of kukka".to_owned())]
+        );
+        assert_eq!(
+            check(&[("open", "browser")]),
+            [("open", "This is not a choice of kukka".to_owned())]
+        );
+    }
+
+    #[test]
+    fn edits_of_open_links_keep_comments_and_the_rest_of_the_file() {
+        let (dir, file) = temp_file("open-edit", OPEN_RULES);
+        let kind = EntryKind::LinkOpen;
+        let names = |config: &Config| -> Vec<String> {
+            config
+                .links
+                .open
+                .iter()
+                .map(|rule| rule.program.clone().unwrap_or_default())
+                .collect()
+        };
+        // Add: after the last rule, before `[keybindings]`, with the choices that are defaults.
+        let new = entry(kind, &[("program", "firefox")]);
+        let config = file.add_entry(kind, &new).unwrap();
+        assert_eq!(
+            names(&config),
+            ["microsoft-edge {url}", "glow -p {path}", "firefox"]
+        );
+        let text = text_of(&file);
+        assert!(
+            text.contains(
+                "\n[[links.open]]\nkind = \"web\"\nopen = \"program\"\nprogram = \"firefox\"\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            before(&text, "program = \"firefox\"", "[keybindings]"),
+            "{text}"
+        );
+        // Change: the comment after a value stays, and a field that goes is removed.
+        let changed = entry(
+            kind,
+            &[
+                ("pattern", "https://github.com/AMD-AGI/*"),
+                ("open", "system"),
+            ],
+        );
+        let config = file.set_entry(kind, 0, &changed).unwrap();
+        assert_eq!(names(&config)[0], "");
+        let text = text_of(&file);
+        assert!(
+            text.contains(
+                "# company pages\n[[links.open]]\nkind = \"web\"\npattern = \"https://github.com/AMD-AGI/*\" # with the page of the organization\nopen = \"system\"\n\n"
+            ),
+            "{text}"
+        );
+        // Move: the comment goes with its rule.
+        let config = file.move_entry(kind, 1, 0).unwrap();
+        assert_eq!(names(&config), ["glow -p {path}", "", "firefox"]);
+        let text = text_of(&file);
+        assert!(before(&text, "# notes", "*.md"), "{text}");
+        assert!(before(&text, "*.md", "# company pages"), "{text}");
+        assert!(before(&text, "# company pages", "AMD-AGI"), "{text}");
+        // Delete: its comment stays.
+        let config = file.delete_entry(kind, 0).unwrap();
+        assert_eq!(names(&config), ["", "firefox"]);
+        let text = text_of(&file);
+        assert!(text.contains("# notes") && !text.contains("glow"), "{text}");
+        assert!(text.contains("# My config"), "{text}");
+        assert!(text.contains("editor = \"code {path}\" # my editor"));
+        assert!(text.contains("# a comment that ends the file"));
+        // A bad draft is refused, with the key of its field.
+        let err = file
+            .add_entry(kind, &entry(kind, &[("pattern", "["), ("program", "x")]))
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("links.open.2.pattern: Invalid pattern"),
+            "{err}"
+        );
+        assert_eq!(text_of(&file), text, "nothing is written");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn creates_the_list_of_open_links() {
+        let kind = EntryKind::LinkOpen;
+        let image = entry(kind, &[("kind", "image"), ("program", "eog {path}")]);
+        for text in [
+            "",
+            "[links]\neditor = \"vim\" # mine\n",
+            "[font]\nsize = 14\n",
+        ] {
+            let (dir, file) = temp_file("open-create", text);
+            let config = file.add_entry(kind, &image).unwrap();
+            assert_eq!(config.links.open.len(), 1, "{text}");
+            assert_eq!(config.diagnostics(crate::Platform::current()), []);
+            let written = text_of(&file);
+            assert!(written.starts_with(text), "{written}");
+            assert!(
+                written.contains("[[links.open]]\nkind = \"image\"\n"),
+                "{written}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

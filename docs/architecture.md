@@ -37,6 +37,7 @@ crates/
   kukka-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
   kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
   kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
+  kukka-version  The version that kukka shows to people (docs/building.md#version)
   kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
   kukka-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
                  outlive the app (`[restore] processes`); see "The pty daemon" below
@@ -137,7 +138,9 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   version both sides tolerate unknown messages (an unknown request is answered with a
   failure, an unknown reply dropped) and extra fields (1.1 added `FindProgram`, the
   Flatpak's check of a command on the host; a 1.0 agent fails it, and the check says that
-  it did not run). An incompatible change bumps the
+  it did not run. 1.2 added `PathKind`, which tells the Flatpak if a path of the host is a
+  file, a folder or missing (ADR 0021); an older agent fails it, and paths are not links).
+  An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end
   (logged once; they are not restored).

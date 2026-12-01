@@ -215,7 +215,7 @@ fn execute(
     let err = |e: kukka_core::Error| e.to_string();
     match command {
         Command::Hello => Ok(json!({
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": kukka_version::VERSION,
             "protocol": PROTOCOL_VERSION,
             "pid": std::process::id(),
         })),

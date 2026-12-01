@@ -706,6 +706,32 @@ fn opening_an_osc8_link_runs_the_handler_with_the_original_uri() {
     std::fs::remove_file(output).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_handler_that_cannot_start_is_reported() {
+    let mut config = kukka_core::Config::default();
+    let missing = "/no/such/handler";
+    (config.links.handlers).insert("example".into(), vec![missing.into()]);
+    let Some(mut h) = Harness::spawn_with(
+        &[
+            "/bin/sh",
+            "-c",
+            r"printf '\033]8;;example:x\007open\033]8;;\007'; read x",
+        ],
+        |session| session.link_rules = config.link_rules(),
+    ) else {
+        return;
+    };
+    h.wait_for_text("open");
+    assert!(h.session.open_link(Some(CellPoint { col: 1, row: 0 })));
+    h.wait_for("the failure", |h| {
+        h.events.iter().any(
+            |event| matches!(event, Event::ProgramFailed { program, .. } if program == missing),
+        )
+    });
+    h.session.write(b"\n");
+}
+
 // Semantic history resolves paths against the directory the shell reports (OSC 7).
 #[cfg(unix)]
 #[test]
@@ -714,13 +740,13 @@ fn file_paths_with_positions_open_in_the_editor() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
     let script = format!(
-        "printf '\\033]7;file://localhost{}\\007src/main.rs:12:5: error'; read x",
+        "printf '\\033]7;file://localhost{}\\007src/main.rs:12:5: error\\r\\nsrc'; read x",
         dir.display()
     );
     let Some(mut h) = Harness::spawn(&["/bin/sh", "-c", &script]) else {
         return;
     };
-    h.wait_for_text("error");
+    h.wait_for("the folder", |h| h.lines().iter().any(|l| l == "src"));
     let hit = h.session.hit_test(CellPoint { col: 3, row: 0 }).unwrap();
     assert_eq!(hit.text, "src/main.rs:12:5");
     assert_eq!(
@@ -728,17 +754,37 @@ fn file_paths_with_positions_open_in_the_editor() {
         Some(LinkTarget::File {
             path: dir.join("src/main.rs"),
             line: Some(12),
-            column: Some(5)
+            column: Some(5),
+            directory: false,
         })
     );
     assert!(h.session.open_link(Some(CellPoint { col: 0, row: 0 })));
     h.wait_for("the open request", |h| {
-        h.events
-            .iter()
-            .any(|e| matches!(e, Event::OpenFile { line: Some(12), .. }))
+        h.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::OpenFile {
+                    line: Some(12),
+                    directory: false,
+                    ..
+                }
+            )
+        })
     });
     // Not a file: nothing to open there.
     assert!(!h.session.open_link(Some(CellPoint { col: 20, row: 0 })));
+    assert!(h.session.open_link(Some(CellPoint { col: 0, row: 1 })));
+    h.wait_for("the open request for the folder", |h| {
+        h.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::OpenFile {
+                    directory: true,
+                    ..
+                }
+            )
+        })
+    });
     h.session.write(b"\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

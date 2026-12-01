@@ -24,7 +24,7 @@ pub struct KukkaEditor {
 pub type KukkaEditorCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, editor: *const KukkaEditor)>;
 
-fn program_state(program: &str) -> editors::ProgramState {
+pub(crate) fn program_state(program: &str) -> editors::ProgramState {
     editors::program_state(program, std::env::var_os("PATH").as_deref())
 }
 
@@ -72,9 +72,9 @@ pub unsafe extern "C" fn kukka_installed_editors(
     }
 }
 
-/// Why `command` cannot be the `links.editor` value, for example "Cannot find the program
-/// “x”" (owned, `kukka_string_free`); NULL when it can run (or it is empty: the system's
-/// handler).
+/// Why `command` cannot be the `links.editor` value or the `program` of a rule of Open Links, for
+/// example "Cannot find the program “x”" (owned, `kukka_string_free`); NULL when it can run (or it
+/// is empty: the system's handler).
 ///
 /// # Safety
 /// `command` is NULL or a valid string.

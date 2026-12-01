@@ -7,6 +7,7 @@ mod compositor;
 mod dialogs;
 mod download;
 mod dragdrop;
+mod explorer;
 mod findbar;
 mod fonts;
 mod frame;

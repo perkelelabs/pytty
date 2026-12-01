@@ -13,6 +13,28 @@ fn template_parses_to_the_defaults() {
     assert!(config.diagnostics(Platform::current()).is_empty());
 }
 
+/// The example of the template for `[[links.open]]`, with its comment marks removed, is a rule
+/// that works.
+#[test]
+fn the_rule_of_the_template_opens_links() {
+    let example: String = TEMPLATE
+        .lines()
+        .skip_while(|line| !line.starts_with("# [[links.open]]"))
+        .take_while(|line| line.starts_with("# "))
+        .map(|line| format!("{}\n", &line[2..]))
+        .collect();
+    let config = Config::from_toml(&example).unwrap();
+    assert_eq!(config.diagnostics(Platform::current()), [], "{example}");
+    let address = "https://github.com/rust-lang/rust";
+    assert_eq!(
+        config.open_with(&OpenItem::Address(address)),
+        OpenWith::Command {
+            argv: vec!["firefox".into(), address.into()],
+            place: OpenPlace::Detached,
+        }
+    );
+}
+
 /// Every option appears in the template, commented out or set, under its section.
 #[test]
 fn template_lists_every_option() {
@@ -636,6 +658,24 @@ fn skips_each_fault_alone() {
             format!(
                 "unknown setting `url2` in link rule 1: {}",
                 ignores_this("link rule")
+            ),
+        ),
+        (
+            "[[links.open]]\nkind = \"web\"\nprogram = \"x\"\nurl = \"u\"\n",
+            "links.open.0.url",
+            4,
+            format!(
+                "unknown setting `url` in rule 1 of Open Links: {}",
+                ignores_this("rule")
+            ),
+        ),
+        (
+            "[[links.open]]\nkind = \"page\"\nprogram = \"x\"\n",
+            "links.open.0.kind",
+            2,
+            format!(
+                "`kind` in rule 1 of Open Links must be one of \"web\", \"folder\", \"image\", \"file_line\", \"file\", not \"page\": {}",
+                ignores_this("rule")
             ),
         ),
         (

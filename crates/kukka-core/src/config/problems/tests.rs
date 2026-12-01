@@ -89,6 +89,12 @@ fn each_fault_has_a_fix_that_says_what_goes() {
             Some("Remove link rule 1?"),
         ),
         (
+            "[[links.open]]\nkind = \"web\"\nprogram = \"x\"\nurl = \"u\"\n",
+            "Remove",
+            "Remove rule 1 of Open Links (3 settings)",
+            Some("Remove rule 1 of Open Links?"),
+        ),
+        (
             "[profiles.work]\nwhen = [{ host = \"prod*\", usr = \"root\" }]\n",
             "Remove",
             "Remove rule 1 of [profiles.work] (2 settings)",

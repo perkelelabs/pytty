@@ -18,6 +18,7 @@ kukka-core = { version = "0.1.0", path = "../kukka-core" }
 kukka-ipc = { version = "0.1.0", path = "../kukka-ipc" }
 kukka-render = { version = "0.1.0", path = "../kukka-render" }
 kukka-text = { version = "0.1.0", path = "../kukka-text" }
+kukka-version = { version = "0.1.0", path = "../kukka-version" }
 serde_json = "1.0.154"
 
 [target.'cfg(windows)'.dependencies]

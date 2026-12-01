@@ -1,0 +1,36 @@
+# The file manager: a click on a folder, and on a file with a rule for the file manager, calls
+# org.freedesktop.FileManager1 (the fake service file-manager.py writes the calls to a file).
+# Without the service the system's handler opens the folder, or the folder of the file.
+# Checks print "file-manager-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka "/tmp/a b" /tmp/refuse && echo x > "/tmp/a b/c.md" && rm -f /src/build/linux/file-manager-*.txt && printf '[[links.open]]\nkind = "file"\npattern = "*.md"\nopen = "file_manager"\n' > ~/.config/kukka/config.toml
+do reload_config
+# OSC 8 hyperlinks: a path with a space is no link in plain text.
+exec printf '\033]8;;file:///tmp/a%%20b\033\\folder\033]8;;\033\\ \033]8;;file:///tmp/a%%20b/c.md\033\\a-file\033]8;;\033\\ \033]8;;file:///tmp/refuse\033\\locked\033]8;;\033\\ here\n' > /tmp/osc8.txt
+type clear && cat /tmp/osc8.txt\n
+expect folder a-file locked here
+# No service: the default application of folders gets the folder, twice.
+exec mkdir -p ~/.local/share/applications && printf '#!/bin/sh\necho "$1" >> /src/build/linux/file-manager-default.txt\n' > /usr/local/bin/fake-files && chmod +x /usr/local/bin/fake-files && printf '[Desktop Entry]\nType=Application\nName=Fake Files\nExec=/usr/local/bin/fake-files %%u\nMimeType=inode/directory;\n' > ~/.local/share/applications/fake-files.desktop && printf '[Default Applications]\ninode/directory=fake-files.desktop\n' > ~/.config/mimeapps.list
+ctrl-click 2 0
+exec for i in $(seq 100); do [ -s /src/build/linux/file-manager-default.txt ] && break; sleep 0.05; done; grep -qxE '(file:///tmp/a%20b|/tmp/a b)/?' /src/build/linux/file-manager-default.txt && echo "file-manager-check no-service-folder: ok" || { echo "file-manager-check no-service-folder: FAIL"; cat /src/build/linux/file-manager-default.txt; }
+ctrl-click 10 0
+exec for i in $(seq 100); do [ "$(wc -l < /src/build/linux/file-manager-default.txt)" = 2 ] && break; sleep 0.05; done; [ "$(sort -u /src/build/linux/file-manager-default.txt | wc -l)" = 1 ] && [ "$(wc -l < /src/build/linux/file-manager-default.txt)" = 2 ] && echo "file-manager-check no-service-file: ok" || { echo "file-manager-check no-service-file: FAIL"; cat /src/build/linux/file-manager-default.txt; }
+# No service and no application for folders: a toast (file-manager-no-app.png).
+exec rm ~/.local/share/applications/fake-files.desktop ~/.config/mimeapps.list
+ctrl-click 2 0
+exec sleep 0.7
+shot no-app
+# With the service: the folder, and the file selected in its folder.
+exec python3 -I /src/apps/linux/screenshots/file-manager.py /src/build/linux/file-manager-calls.txt >/dev/null 2>&1 & gdbus wait --session --timeout 10 org.freedesktop.FileManager1 && echo "file-manager-check service: ok" || echo "file-manager-check service: FAIL"
+ctrl-click 2 0
+exec for i in $(seq 100); do [ -s /src/build/linux/file-manager-calls.txt ] && break; sleep 0.05; done; grep -q '^ShowFolders file:///tmp/a%20b ' /src/build/linux/file-manager-calls.txt && echo "file-manager-check folder: ok" || { echo "file-manager-check folder: FAIL"; cat /src/build/linux/file-manager-calls.txt; }
+ctrl-click 10 0
+exec for i in $(seq 100); do grep -q ShowItems /src/build/linux/file-manager-calls.txt && break; sleep 0.05; done; tail -1 /src/build/linux/file-manager-calls.txt | grep -q '^ShowItems file:///tmp/a%20b/c.md ' && echo "file-manager-check file: ok" || { echo "file-manager-check file: FAIL"; cat /src/build/linux/file-manager-calls.txt; }
+# Wayland (sway, mutter): the call has an activation token, so the file manager gets the focus.
+exec case $COMPOSITOR in sway|mutter) ! grep -q no-id /src/build/linux/file-manager-calls.txt && echo "file-manager-check token: ok" || echo "file-manager-check token: FAIL" ;; esac
+# An error of the service: a toast with its text (file-manager-refused.png), no second way. The
+# first toast shows for 5 s.
+exec sleep 5
+ctrl-click 17 0
+exec sleep 0.7
+shot refused
+exec cat /src/build/linux/file-manager-calls.txt; [ "$(wc -l < /src/build/linux/file-manager-default.txt)" = 2 ] && [ "$(wc -l < /src/build/linux/file-manager-calls.txt)" = 3 ] && echo "file-manager-check once: ok" || echo "file-manager-check once: FAIL"
