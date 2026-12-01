@@ -1058,6 +1058,66 @@ STEPS
   echo "checks: settings without profiles ok"
 }
 
+# The title of the Settings window is the name of the selected tab on each path that selects
+# one: the core's Keyboard Shortcuts action, "Show Problems" of the config banner, a tab
+# chosen while the window is open, and Settings closed and opened again (on the tab it had).
+# It said "Untitled" on all of them (issue 25).
+check main settings-title
+check_settings_title() {
+  # Two problems: the banner's second button is "Show Problems" (with one, "Open Configuration").
+  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$KUKKA_CONFIG"
+  # wait:0.5: AppKit changed the title after the selection, and nothing else marks it.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:show_shortcuts
+wait:0.5
+windows:$tmp/title-shortcuts.txt
+settings:close
+bannermore
+wait:0.5
+windows:$tmp/title-problems.txt
+settings:terminal
+wait:0.5
+windows:$tmp/title-terminal.txt
+settings:close
+action:showSettings:
+wait:0.5
+windows:$tmp/title-settings.txt
+settings:close
+quit
+STEPS
+  local file want
+  for file in shortcuts:"Keyboard Shortcuts" problems:"Problems (2)" terminal:Terminal settings:Terminal; do
+    want=${file#*:} file=$tmp/title-${file%%:*}.txt
+    grep -q "controller SettingsWindowController title \"$want\"\$" "$file" \
+      || fail "the Settings window is not titled \"$want\": $(grep SettingsWindowController "$file")"
+  done
+  : > "$KUKKA_CONFIG"
+  echo "checks: Settings window titles ok"
+}
+
+# `snapshot:` writes a PNG of the terminal window and of the Settings window (600 points
+# wide) without the Screen Recording permission (ScreenCaptureKit, issue 25).
+check main snapshot
+check_snapshot() {
+  rm -f "$tmp/snap-terminal.png" "$tmp/snap-settings.png"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+snapshot:$tmp/snap-terminal.png
+settings:font
+snapshot:$tmp/snap-settings.png
+settings:close
+quit
+STEPS
+  local png width
+  for png in "$tmp/snap-terminal.png" "$tmp/snap-settings.png"; do
+    [[ -s $png ]] || fail "snapshot: no $(basename "$png")"
+  done
+  width=$(sips -g pixelWidth "$tmp/snap-settings.png" | awk '/pixelWidth/ { print $2 }')
+  ((width == 600 || width == 1200)) || fail "snapshot: the Settings window is $width pixels wide"
+  echo "checks: snapshots of the terminal and the Settings window ok"
+}
+
 # Profile choosers with profiles: the value of the file is selected; a profile is written,
 # None removes the key. The same chooser is on the Hotkey Window tab.
 check main profile-choosers

@@ -50,10 +50,6 @@ enum FocusPolicy {
     /// activation notification, so the state is also looked at ten times a second.
     static func guardSmokeTest() {
         guard isSmokeTest else { return }
-        func stolen(_ what: String) {
-            FileHandle.standardError.write(Data("kukka smoke: FOCUS STOLEN, \(what)\n".utf8))
-            exit(3)
-        }
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             stolen("the app became active")
@@ -68,5 +64,11 @@ enum FocusPolicy {
             }
         }
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Ends the smoke run. Nonisolated: the observers' and the timer's closures are `@Sendable`.
+    private nonisolated static func stolen(_ what: String) -> Never {
+        FileHandle.standardError.write(Data("kukka smoke: FOCUS STOLEN, \(what)\n".utf8))
+        exit(3)
     }
 }

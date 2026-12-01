@@ -275,6 +275,8 @@ cbindgen regenerates `crates/kukka-ffi/include/kukka.h`. The first release build
 libghostty-vt with Zig for x86_64 and takes a few minutes, once per user (see the cache in
 [Core crates](#core-crates)); after that builds are incremental.
 `KUKKA_SKIP_CORE=1` reuses the existing xcframework (when the Rust crates are mid-change).
+`KUKKA_SWIFT_WARNINGS_AS_ERRORS=1` makes a warning of the Swift build an error; the CI build
+(`scripts/ci/macos.sh build`) sets it, so keep `just build` free of Swift warnings.
 Output goes to `target/macos/app/<config>/Kukka.app` (override with `KUKKA_APP_DIR`). The
 bundle is signed ad-hoc with the hardened runtime and `Resources/Kukka.entitlements`; set
 `KUKKA_SIGN_IDENTITY` to a Developer ID identity for distribution. `Resources/AppIcon.icns`
