@@ -676,7 +676,7 @@ n panes that each drew their prompt, `windows:<n>` n core windows with the hotke
 lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
 has a text that contains it, `nosheet` no window has a sheet; a script that starts with `until:`
 starts at once instead of after 1 s), `snapshot:<png>`
-(the app captures its own window, no permission needed; in a busy VM the capture can show
+(the app captures its own window with its sheet, no permission needed; in a busy VM the capture can show
 a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
 screen its frame, title bar, pin button, terminal frame, grid and title), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
@@ -709,6 +709,7 @@ problem, the installed editors, and the value, choices and note of each option o
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
 Settings tab's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
+`appearance:dark` / `appearance:light` (the app's appearance; empty: the system's),
 `field:<text>` (type into the tab's first editable field and press Return),
 `choose:<path>` (click the button right of that field, the editor's "Choose…", with the
 Open panel skipped), `openpanel:<path>` (the next Open panel is skipped and returns the path, for a

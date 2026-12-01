@@ -64,8 +64,9 @@ import KukkaCore
 ///                       (a sheet on a window has a text that contains it), nosheet (no
 ///                       window has a sheet). A script that
 ///                       starts with until: starts at once, not after the usual 1 s
-///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
-///                       Screen Recording permission is needed)
+///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
+///                       windows, so no Screen Recording permission is needed)
+///   appearance:<dark|light>  the app's appearance (empty: the system's)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
@@ -521,6 +522,8 @@ enum DebugAutomation {
             return Double(arg) ?? 0.5
         case "snapshot":
             snapshot(to: arg)
+        case "appearance":
+            NSApp.appearance = arg.isEmpty ? nil : NSAppearance(named: arg == "dark" ? .darkAqua : .aqua)
         case "layout":
             var out = "---\n"
             for group in windows.groups.values.sorted(by: { $0.id < $1.id }) {
@@ -1222,8 +1225,13 @@ enum DebugAutomation {
     private static func snapshot(to path: String) {
         guard let window = snapshotOverride ?? targetWindow else { return }
         if ProcessInfo.processInfo.environment["KUKKA_TRACE_EVENTS"] != nil { NSLog("kukka debug: snapshot \(path)") }
-        let id = CGWindowID(window.windowNumber)
-        guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution])
+        // With its sheet on top, as the user sees it.
+        let ids = [window.attachedSheet, window].compactMap { $0.map { CGWindowID($0.windowNumber) } }
+        // The array holds the IDs themselves, not objects.
+        var values = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        guard let list = CFArrayCreate(nil, &values, values.count, nil),
+              let image = CGImage(windowListFromArrayScreenBounds: .null, windowArray: list,
+                                  imageOption: [.boundsIgnoreFraming, .bestResolution])
         else {
             NSLog("kukka debug: snapshot failed")
             return
