@@ -426,7 +426,10 @@ Goldens live per platform in `crates/kukka-render/tests/golden/{macos,linux}` be
 platform rasterizes with its own stack and fallback fonts. They use the bundled JetBrains Mono
 (`crates/kukka-text/testdata/fonts`, OFL) and the built-in Symbols Nerd Font, so installed
 fonts do not matter; CJK and emoji come from the system, so an OS update that changes those
-fonts needs a golden update. A mismatch
+fonts needs a golden update. The macOS goldens are for macOS 26: they pass on 26.4.1 (Apple
+silicon, 2026-12-01) and on the `macos-26` runner of CI. On macOS 27.2 `wide` (CJK and emoji)
+differs in 52 pixels (issue 20); update a golden on a newer macOS only when CI runs that
+version too. A mismatch
 writes `<name>.actual.png` and `<name>.diff.png` under the cargo target dir (the failure
 message has the path), and so does a missing golden (`<name>.actual.png`). Tolerance: channel
 difference 16 on at most 0.1 % of the pixels. Windows goldens come from CI (real Windows,

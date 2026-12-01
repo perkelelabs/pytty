@@ -2,6 +2,7 @@
 import AppKit
 import KukkaModel
 import KukkaCore
+import ScreenCaptureKit
 
 /// Scripted smoke test for debug builds, driven by the KUKKA_DEBUG_SCRIPT environment
 /// variable: one step per line, run in order once the app has launched.
@@ -75,6 +76,8 @@ import KukkaCore
 ///   screens:<path>      stop recording and write it: per frame "pane <n> frame <ns>" (when it
 ///                       was presented), then a "|<text>" line per row (what the pane showed)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
+///   texts:<path>        the text fields of each visible window: a "window <class> title <t>"
+///                       line, then a "text <value>" line per field (the About panel)
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
 ///   searches:<path>     every pane with a search (Find or Find in All Panes) and its matches
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
@@ -182,6 +185,8 @@ enum DebugAutomation {
             case "switch":
                 let (action, path) = splitLast(arg)
                 measureSwitch(action, path: path, done: next)
+            case "snapshot":
+                snapshot(to: arg, done: next)
             case "scroll":
                 let parts = arg.split(separator: ":", maxSplits: 2)
                 guard parts.count == 3, let points = Double(parts[0]), let count = Int(parts[1]),
@@ -519,8 +524,6 @@ enum DebugAutomation {
             if parts.count == 2 { targetWindow?.setContentSize(NSSize(width: parts[0], height: parts[1])) }
         case "wait":
             return Double(arg) ?? 0.5
-        case "snapshot":
-            snapshot(to: arg)
         case "layout":
             var out = "---\n"
             for group in windows.groups.values.sorted(by: { $0.id < $1.id }) {
@@ -576,6 +579,16 @@ enum DebugAutomation {
             let out = NSApp.windows.map { w in
                 "\(Unmanaged.passUnretained(w).toOpaque()) \(Swift.type(of: w)) visible \(w.isVisible)"
                     + " controller \(w.windowController.map { "\(Swift.type(of: $0))" } ?? "-") title \(w.title.debugDescription)"
+            }.joined(separator: "\n")
+            try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "texts":
+            func fields(_ view: NSView) -> [String] {
+                ((view as? NSTextField).map { ["text \($0.stringValue.debugDescription)"] } ?? [])
+                    + view.subviews.flatMap(fields)
+            }
+            let out = NSApp.windows.filter(\.isVisible).map { w in
+                (["window \(Swift.type(of: w)) title \(w.title.debugDescription)"]
+                    + (w.contentView.map(fields) ?? [])).joined(separator: "\n")
             }.joined(separator: "\n")
             try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "searches":
@@ -1221,17 +1234,38 @@ enum DebugAutomation {
     /// A window snapshots capture instead of the terminal (the Settings window).
     private static var snapshotOverride: NSWindow?
 
-    private static func snapshot(to path: String) {
-        guard let window = snapshotOverride ?? targetWindow else { return }
+    /// Writes a PNG of one window of the app, then calls `done`. ScreenCaptureKit gives a
+    /// process its own windows without the Screen Recording permission (`currentProcess`),
+    /// also while no window is key and the app is not active. (`CGWindowListCreateImage`,
+    /// used before, is deprecated since macOS 14.)
+    private static func snapshot(to path: String, done: @escaping () -> Void) {
+        guard let window = snapshotOverride ?? targetWindow else { return done() }
         if ProcessInfo.processInfo.environment["KUKKA_TRACE_EVENTS"] != nil { NSLog("kukka debug: snapshot \(path)") }
-        let id = CGWindowID(window.windowNumber)
-        guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution])
-        else {
-            NSLog("kukka debug: snapshot failed")
-            return
+        guard #available(macOS 14.4, *) else {
+            NSLog("kukka debug: snapshot needs macOS 14.4")
+            return done()
         }
-        let rep = NSBitmapImageRep(cgImage: image)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: path))
+        let id = CGWindowID(window.windowNumber)
+        Task {
+            defer { done() }
+            do {
+                guard let found = try await SCShareableContent.currentProcess.windows.first(where: { $0.windowID == id }) else {
+                    return NSLog("kukka debug: snapshot failed, ScreenCaptureKit does not list window \(id)")
+                }
+                let filter = SCContentFilter(desktopIndependentWindow: found)
+                let config = SCStreamConfiguration()
+                let scale = CGFloat(filter.pointPixelScale)
+                config.width = Int(filter.contentRect.width * scale)
+                config.height = Int(filter.contentRect.height * scale)
+                config.ignoreShadowsSingleWindow = true
+                config.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                let rep = NSBitmapImageRep(cgImage: image)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(filePath: path))
+            } catch {
+                NSLog("kukka debug: snapshot failed: \(error)")
+            }
+        }
     }
 }
 

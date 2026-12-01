@@ -666,8 +666,9 @@ n panes that each drew their prompt, `windows:<n>` n core windows with the hotke
 `tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
 lines of what `notifications:` writes contain the text; a script that starts with `until:`
 starts at once instead of after 1 s), `snapshot:<png>`
-(the app captures its own window, no permission needed; in a busy VM the capture can show
-a frame older than the pane's last), `layout:<txt>` (core windows and
+(the app captures its own window with ScreenCaptureKit, which gives a process its own
+windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
+for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
 screen its frame, title bar, pin button, terminal frame, grid and title), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
@@ -693,7 +694,7 @@ broadcast chooser a held shortcut asked for, in the format of `menu:`; empty whe
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
@@ -728,7 +729,8 @@ EOF
 directory for the run) and fails on the first broken behaviour, e.g. Ctrl-C (`ctrl:c`) not
 interrupting `sleep`. It also checks session restore (the hotkey panel and a closed window do
 not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
-(`options:`), the
+(`options:`), the title of the Settings window on each path that selects a tab (`windows:`),
+the version of the About panel against `kukka --version`, `status` and `doctor` (`texts:`), the
 editor chooser and the shortcut recorder, and a `terminal.command` that cannot start. The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
 requires the same shell pid, the screen as it was and the program still answering; then

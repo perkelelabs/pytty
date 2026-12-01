@@ -61,32 +61,36 @@ final class SettingsWindowController: NSWindowController {
                id: Self.linkRulesTab, title: EntryKind.linkRule.title)
         addTab(NSHostingController(rootView: ShortcutsEditorView(model: model)),
                id: Self.shortcutsTab, title: "Keyboard Shortcuts")
-        window?.title = tabs.tabViewItems.first?.label ?? "Settings"
+        tabs.syncTitle()
     }
 
     /// Adds, updates or removes the Problems page, first, with the number of problems.
     private func syncProblemsTab() {
         let index = tabs.tabViewItems.firstIndex { $0.identifier as? String == Self.problemsTab }
         let count = model.problems.count
+        let title = "Problems (\(count))"
         switch (index, count) {
         case (nil, 0): break
         case (let index?, 0): tabs.removeTabViewItem(tabs.tabViewItems[index])
-        case (let index?, _): tabs.tabViewItems[index].label = "Problems (\(count))"
+        case (let index?, _): Self.setTitle(title, of: tabs.tabViewItems[index])
         case (nil, _):
-            let item = NSTabViewItem(viewController: NSHostingController(rootView: ProblemsView(model: model)))
-            item.identifier = Self.problemsTab
-            item.label = "Problems (\(count))"
-            item.image = NSImage(systemSymbolName: Self.icons[Self.problemsTab]!, accessibilityDescription: "Problems")
-            tabs.insertTabViewItem(item, at: 0)
+            addTab(NSHostingController(rootView: ProblemsView(model: model)), id: Self.problemsTab, title: title, at: 0)
         }
+        tabs.syncTitle()
     }
 
-    private func addTab(_ controller: NSViewController, id: String, title: String) {
+    /// The tab's label and its page's title, which the window shows while the tab is selected.
+    private static func setTitle(_ title: String, of item: NSTabViewItem) {
+        item.label = title
+        item.viewController?.title = title
+    }
+
+    private func addTab(_ controller: NSViewController, id: String, title: String, at index: Int? = nil) {
         let item = NSTabViewItem(viewController: controller)
         item.identifier = id
-        item.label = title
+        Self.setTitle(title, of: item)
         item.image = NSImage(systemSymbolName: Self.icons[id] ?? "gearshape", accessibilityDescription: title)
-        tabs.addTabViewItem(item)
+        if let index { tabs.insertTabViewItem(item, at: index) } else { tabs.addTabViewItem(item) }
     }
 
     func show() {
@@ -108,6 +112,16 @@ final class SettingsWindowController: NSWindowController {
 private final class SettingsTabs: NSTabViewController {
     override func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
         super.tabView(tabView, didSelect: item)
-        view.window?.title = item?.label ?? "Settings"
+        syncTitle()
+    }
+
+    /// The window follows the title of its content view controller, this one. With only
+    /// `window.title` set, a tab change left the window titled "Untitled" (issue 25), so the
+    /// controller and each page carry the tab's name too.
+    func syncTitle() {
+        let label = tabViewItems.indices.contains(selectedTabViewItemIndex)
+            ? tabViewItems[selectedTabViewItemIndex].label : "Settings"
+        title = label
+        view.window?.title = label
     }
 }

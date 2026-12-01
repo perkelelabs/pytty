@@ -327,8 +327,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The standard panel, with the version of `kukka --version` (Info.plist has only numbers).
+    /// Without the build number of Info.plist, which the panel adds in parentheses: it is the
+    /// count of commits, which the commit in the version already says (issue 32).
     @IBAction func showAbout(_ sender: Any?) {
-        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: Core.version])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: Core.version, .version: ""])
     }
 
     @IBAction func toggleSecureKeyboardEntry(_ sender: Any?) {

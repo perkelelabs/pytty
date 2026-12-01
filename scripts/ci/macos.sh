@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # macOS CI steps (docs/ci.md#macos), the same commands a local run uses:
-#   scripts/ci/macos.sh build        KukkaCore.xcframework and the debug Kukka.app (bundle.sh debug)
+#   scripts/ci/macos.sh build        KukkaCore.xcframework and the debug Kukka.app (bundle.sh debug),
+#                                    failing on a warning of the Swift build
 #   scripts/ci/macos.sh test         cargo tests of the macOS crates (not the render goldens), swift test
 #   scripts/ci/macos.sh goldens      render goldens (crates/kukka-render/tests/golden/macos)
 #   scripts/ci/macos.sh gui [dir]    smoke run with snapshots into dir (default build/macos), then
@@ -22,7 +23,7 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 
 step_build() {
   cbindgen_bin >/dev/null
-  "$scripts/bundle.sh" debug
+  KUKKA_SWIFT_WARNINGS_AS_ERRORS=1 "$scripts/bundle.sh" debug
 }
 
 # The crates the macOS app is built from; kukka-windows, kukka-setup, kukka-linux and the

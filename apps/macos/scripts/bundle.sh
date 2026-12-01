@@ -31,6 +31,8 @@ case $config in
   local) build=(swift build --package-path "$pkg" -c release --scratch-path "$pkg/.build/local") ;;
   *) echo "usage: $0 [debug|release|bench|local]" >&2; exit 2 ;;
 esac
+# CI (scripts/ci/macos.sh build) fails on a warning of the Swift build (issue 25).
+[[ -z ${KUKKA_SWIFT_WARNINGS_AS_ERRORS:-} ]] || build+=(-Xswiftc -warnings-as-errors)
 bin=$("${build[@]}" --show-bin-path)
 # SwiftPM does not relink when only the xcframework's library changed: drop a stale binary.
 lib=$(find "$pkg/Frameworks/KukkaCore.xcframework" -name libkukka.a | head -1)

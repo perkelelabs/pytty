@@ -1058,6 +1058,92 @@ STEPS
   echo "checks: settings without profiles ok"
 }
 
+# The title of the Settings window is the name of the selected tab on each path that selects
+# one: the core's Keyboard Shortcuts action, "Show Problems" of the config banner, a tab
+# chosen while the window is open, and Settings closed and opened again (on the tab it had).
+# It said "Untitled" on all of them (issue 25).
+check main settings-title
+check_settings_title() {
+  # Two problems: the banner's second button is "Show Problems" (with one, "Open Configuration").
+  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$KUKKA_CONFIG"
+  # wait:0.5: AppKit changed the title after the selection, and nothing else marks it.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:show_shortcuts
+wait:0.5
+windows:$tmp/title-shortcuts.txt
+settings:close
+bannermore
+wait:0.5
+windows:$tmp/title-problems.txt
+settings:terminal
+wait:0.5
+windows:$tmp/title-terminal.txt
+settings:close
+action:showSettings:
+wait:0.5
+windows:$tmp/title-settings.txt
+settings:close
+quit
+STEPS
+  local file want
+  for file in shortcuts:"Keyboard Shortcuts" problems:"Problems (2)" terminal:Terminal settings:Terminal; do
+    want=${file#*:} file=$tmp/title-${file%%:*}.txt
+    grep -q "controller SettingsWindowController title \"$want\"\$" "$file" \
+      || fail "the Settings window is not titled \"$want\": $(grep SettingsWindowController "$file")"
+  done
+  : > "$KUKKA_CONFIG"
+  echo "checks: Settings window titles ok"
+}
+
+# The About panel shows the version that `kukka --version`, `kukka status` and the app line of
+# `kukka doctor` show, without the build number of Info.plist (issue 32).
+check main about-version
+check_about_version() {
+  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  local version
+  version=$("$cli" --version)
+  version=${version#kukka }
+  [[ $version =~ ^(git-[0-9a-f]{10}(-dirty)?|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "kukka --version: $version"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+menuitem:Kukka>About Kukka
+texts:$tmp/about.txt
+type:clear; '$cli' status > '$tmp/status.txt'; '$cli' doctor > '$tmp/doctor.txt'; echo "cli-""done"
+enter
+until:text:cli-done
+quit
+STEPS
+  grep -A3 '^window NSPanel ' "$tmp/about.txt" | grep -qx "text \"$version\"" \
+    || fail "the About panel does not show $version: $(cat "$tmp/about.txt")"
+  grep -qw -- "$version" "$tmp/status.txt" || fail "kukka status does not show $version: $(cat "$tmp/status.txt")"
+  grep 'app' "$tmp/doctor.txt" | grep -q "kukka $version answers" \
+    || fail "the app line of kukka doctor does not show $version: $(cat "$tmp/doctor.txt")"
+  echo "checks: About panel, kukka --version, status and doctor show $version"
+}
+
+# `snapshot:` writes a PNG of the terminal window and of the Settings window (600 points
+# wide) without the Screen Recording permission (ScreenCaptureKit, issue 25).
+check main snapshot
+check_snapshot() {
+  rm -f "$tmp/snap-terminal.png" "$tmp/snap-settings.png"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+snapshot:$tmp/snap-terminal.png
+settings:font
+snapshot:$tmp/snap-settings.png
+settings:close
+quit
+STEPS
+  local png width
+  for png in "$tmp/snap-terminal.png" "$tmp/snap-settings.png"; do
+    [[ -s $png ]] || fail "snapshot: no $(basename "$png")"
+  done
+  width=$(sips -g pixelWidth "$tmp/snap-settings.png" | awk '/pixelWidth/ { print $2 }')
+  ((width == 600 || width == 1200)) || fail "snapshot: the Settings window is $width pixels wide"
+  echo "checks: snapshots of the terminal and the Settings window ok"
+}
+
 # Profile choosers with profiles: the value of the file is selected; a profile is written,
 # None removes the key. The same chooser is on the Hotkey Window tab.
 check main profile-choosers
