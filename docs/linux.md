@@ -755,7 +755,11 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   that, which blurs text and drops hairlines (box drawing). See Verification for the check.
 - **Mouse.** A legacy event controller forwards press, release and motion in surface
   pixels to `Workspace::mouse` (selection, click counting, reporting, focus). `Ignored`
-  right clicks open the context menu, middle clicks paste the primary selection.
+  right clicks open the context menu, middle clicks paste the primary selection. While
+  `selection_autoscrolling` says a selection drag left the pane (GTK keeps sending motion
+  during the implicit grab), a `glib::timeout_add_local` of `SELECTION_AUTOSCROLL_INTERVAL`
+  ticks `selection_autoscroll_tick` until it returns false; release and dispose stop it.
+  Preset `selection-autoscroll` checks it.
 - **Links.** While the link modifier (`ws.link_modifier()`, Ctrl) is held, motion calls
   `set_hover(pane, cell)` so the link under the pointer is underlined (pressing or
   releasing Ctrl updates it in place); Ctrl-click calls `open_link` instead of selecting.

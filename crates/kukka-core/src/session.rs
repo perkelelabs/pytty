@@ -61,6 +61,13 @@ const PARSE_PIECE: usize = 64 * 1024;
 const HANDBACK: Duration = Duration::from_millis(5);
 const PARSER_LINGER: Duration = Duration::from_secs(10);
 const WHEEL_LINES: isize = 3;
+
+/// How often a frontend calls [`Session::selection_autoscroll_tick`] while
+/// [`Session::selection_autoscrolling`] says so.
+pub const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Lines a selection autoscroll tick scrolls per row the pointer is outside the pane
+/// (20 lines a second per row: the farther out, the faster, like iTerm2).
+const AUTOSCROLL_LINES_PER_ROW: f64 = 0.4;
 /// How long the exit report waits for the child's remaining output.
 const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long leaving a daemon session waits for the reader to parse what it has read.
@@ -825,6 +832,10 @@ struct InputSide {
     /// A quadruple click selected a smart selection match; the rest of the gesture is
     /// ignored.
     smart_selected: bool,
+    /// The selection drag asked for a block (Alt held).
+    rectangle: bool,
+    /// Fraction of a line left over from selection autoscroll ticks.
+    autoscroll_remainder: f64,
     /// Text the input method is composing, with the caret as a byte offset.
     preedit: Option<(String, usize)>,
 }
@@ -1039,6 +1050,8 @@ impl Session {
                 clicks: 0,
                 last_click: None,
                 smart_selected: false,
+                rectangle: false,
+                autoscroll_remainder: 0.0,
                 preedit: None,
             }),
             cursor_blinking: AtomicBool::new(false),
@@ -1335,6 +1348,58 @@ impl Session {
         Ok(outcome)
     }
 
+    /// A selection drag left the pointer above or below the pane, where the view should
+    /// scroll (iTerm2, Ghostty): call [`Session::selection_autoscroll_tick`] every
+    /// [`SELECTION_AUTOSCROLL_INTERVAL`] until it returns `false`. Check after each
+    /// [`MouseOutcome::Selection`]; the pointer standing still outside sends no events.
+    pub fn selection_autoscrolling(&self) -> bool {
+        let input = self.pointer.lock();
+        let vt = self.shared.vt.lock();
+        autoscroll_wanted(&vt, &input).is_some()
+    }
+
+    /// Scroll the view toward the pointer outside the pane (faster the farther out it is)
+    /// and extend the selection to the pointer's row in the scrolled view. Returns whether
+    /// to keep ticking: `false` once the button is up, the pointer is back inside, or the
+    /// screen has no scrollback (the alternate screen).
+    pub fn selection_autoscroll_tick(&self) -> Result<bool> {
+        let mut input = self.pointer.lock();
+        let mut vt = self.shared.vt.lock();
+        let Some(up) = autoscroll_wanted(&vt, &input) else {
+            input.autoscroll_remainder = 0.0;
+            return Ok(false);
+        };
+        let size = vt.size();
+        let (x, y) = input.pointer;
+        let outside = if up {
+            -y
+        } else {
+            y - size.surface_height() as f32
+        };
+        let rows = (outside.max(0.0) / size.cell_height.max(1) as f32).floor() + 1.0;
+        let total = input.autoscroll_remainder + f64::from(rows) * AUTOSCROLL_LINES_PER_ROW;
+        let lines = total.trunc().min(f64::from(size.rows.max(1)));
+        input.autoscroll_remainder = (total - lines).min(1.0);
+        if lines < 1.0 {
+            return Ok(true);
+        }
+        let before = (vt.viewport_top(), vt.selection_range());
+        let keep = vt.selection_autoscroll_tick(
+            cell_at(size, x, y),
+            (f64::from(x), f64::from(y)),
+            input.rectangle,
+            // Whole lines, at most a screen.
+            lines as usize,
+        )?;
+        let moved = before != (vt.viewport_top(), vt.selection_range());
+        drop(vt);
+        drop(input);
+        if moved {
+            self.shared.mark_dirty();
+        }
+        Ok(keep)
+    }
+
     /// Wheel scrolling when the program does not report the mouse: arrow keys for
     /// full-screen programs that asked for them (DECSET 1007), else the viewport.
     fn wheel(&self, vt: &mut Vt, lines: isize) -> Result<MouseOutcome> {
@@ -1372,6 +1437,8 @@ impl Session {
                 vt.selection_press(at, pos, now, self.double_click)?;
                 input.selecting = true;
                 input.smart_selected = false;
+                input.rectangle = false;
+                input.autoscroll_remainder = 0.0;
                 // Word and line selection are the engine's; the fourth click in a row
                 // selects the smart selection match under the pointer.
                 let repeated = input.last_click.is_some_and(|(time, cell)| {
@@ -1390,7 +1457,8 @@ impl Session {
             }
             (MouseAction::Motion, _) if input.selecting => {
                 if !input.smart_selected {
-                    vt.selection_drag(at, pos, event.mods.contains(Mods::ALT))?;
+                    input.rectangle = event.mods.contains(Mods::ALT);
+                    vt.selection_drag(at, pos, input.rectangle)?;
                 }
                 MouseOutcome::Selection
             }
@@ -2980,6 +3048,15 @@ fn cell_at(size: GridSize, x: f32, y: f32) -> CellPoint {
         col: axis(x, size.padding_x, size.cell_width, size.cols),
         row: axis(y, size.padding_y, size.cell_height, size.rows),
     }
+}
+
+/// Where a selection drag wants the view to scroll (`Some(true)`: up into history), while
+/// the left button is held for it and the screen has scrollback to show.
+fn autoscroll_wanted(vt: &Vt, input: &InputSide) -> Option<bool> {
+    if !input.selecting || input.smart_selected || vt.alt_screen() {
+        return None;
+    }
+    vt.selection_autoscroll()
 }
 
 /// End the selection because input goes to the program; returns whether there was one.

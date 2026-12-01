@@ -227,9 +227,53 @@ pub unsafe extern "C" fn kukka_app_scroll(
     ))
 }
 
+/// Milliseconds between calls of `kukka_app_selection_autoscroll_tick` (the core's
+/// `SELECTION_AUTOSCROLL_INTERVAL`).
+pub const KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS: u32 = 20;
+
+/// A selection drag in `pane` left the pointer above or below it: start a repeating timer on
+/// the main thread that calls `kukka_app_selection_autoscroll_tick` every
+/// `KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS`. Check after each `KUKKA_MOUSE_OUTCOME_SELECTION`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_selection_autoscrolling(app: *mut KukkaApp, pane: u64) -> bool {
+    let app = unsafe { self::app(app) };
+    app.ws.selection_autoscrolling(self::pane(pane))
+}
+
+/// One selection autoscroll step: scrolls the pane toward the pointer outside it (faster the
+/// farther out) and extends the selection. Returns false when the timer should stop: the
+/// button is up, the pointer is back inside, the screen has no scrollback or the pane closed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_selection_autoscroll_tick(
+    app: *mut KukkaApp,
+    pane: u64,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    log_err(
+        "selection autoscroll",
+        app.ws.selection_autoscroll_tick(self::pane(pane)),
+    )
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autoscroll_interval_matches_core() {
+        use kukka_core::SELECTION_AUTOSCROLL_INTERVAL;
+        assert_eq!(
+            u128::from(KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS),
+            SELECTION_AUTOSCROLL_INTERVAL.as_millis()
+        );
+    }
 
     #[test]
     fn mod_bits_match_core() {

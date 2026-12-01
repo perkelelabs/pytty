@@ -49,8 +49,8 @@ pub use layout::{
 pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
 pub use palette::{PaletteError, PaletteItem, PaletteKind};
 pub use session::{
-    Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result, SelectionRange, Session,
-    SessionConfig, Wakeup,
+    Cwd, Error, Event, MouseOutcome, PasteOutcome, RemoteHost, Result,
+    SELECTION_AUTOSCROLL_INTERVAL, SelectionRange, Session, SessionConfig, Wakeup,
 };
 pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};

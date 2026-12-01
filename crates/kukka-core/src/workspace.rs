@@ -1584,6 +1584,24 @@ impl Workspace {
         Ok(outcome)
     }
 
+    /// A selection drag in `pane` left the pointer outside it: the frontend calls
+    /// [`Workspace::selection_autoscroll_tick`] every
+    /// [`SELECTION_AUTOSCROLL_INTERVAL`](crate::SELECTION_AUTOSCROLL_INTERVAL) on its UI
+    /// thread until that returns `false`. Check after each [`MouseOutcome::Selection`].
+    pub fn selection_autoscrolling(&self, pane: PaneId) -> bool {
+        self.session(pane)
+            .is_some_and(|session| session.selection_autoscrolling())
+    }
+
+    /// One step of selection autoscroll ([`Session::selection_autoscroll_tick`]); `false`
+    /// (stop ticking) once the drag ended, the pointer is back inside or the pane is gone.
+    pub fn selection_autoscroll_tick(&self, pane: PaneId) -> Result<bool> {
+        match self.session(pane) {
+            Some(session) => session.selection_autoscroll_tick(),
+            None => Ok(false),
+        }
+    }
+
     /// Text copy mode copied: to the clipboard, and on Linux the primary selection too (as a
     /// mouse selection).
     fn copy_text(&mut self, text: String) {

@@ -78,6 +78,8 @@ const TIMER_BLINK: usize = 1;
 const TIMER_DROPDOWN_HIDE: usize = 3;
 /// Refreshes the find bar's match count while it is open (output keeps arriving).
 const TIMER_FIND_COUNT: usize = 4;
+/// Selection autoscroll while a drag holds the pointer above or below its pane.
+const TIMER_SELECTION_AUTOSCROLL: usize = 5;
 const FIND_COUNT_MS: u32 = 250;
 /// Re-evaluate the active look after focus moved between this window and its find bar.
 const WM_APP_ACTIVE: u32 = WM_APP + 5;
@@ -173,6 +175,8 @@ struct State {
     pressed_keys: HashSet<KeyCode>,
     /// Pane receiving the current mouse drag.
     mouse_pane: Option<PaneId>,
+    /// The pane whose selection autoscroll timer runs.
+    autoscroll_pane: Option<PaneId>,
     /// Last pointer position over the client area, and the pane with an underlined link.
     pointer: Option<(f32, f32)>,
     link_hover: Option<PaneId>,
@@ -334,6 +338,7 @@ impl Window {
                 wheel: WheelAccumulator::default(),
                 pressed_keys: HashSet::new(),
                 mouse_pane: None,
+                autoscroll_pane: None,
                 pointer: None,
                 link_hover: None,
                 divider_drag: None,
@@ -2133,12 +2138,53 @@ impl Window {
                 if outcome != MouseOutcome::Ignored {
                     self.app.wake_renderer();
                 }
+                if outcome == MouseOutcome::Selection {
+                    self.start_selection_autoscroll(pane);
+                }
                 outcome
             }
             Err(err) => {
                 log!("mouse failed: {err}");
                 MouseOutcome::Ignored
             }
+        }
+    }
+
+    /// A selection drag left the pointer above or below the pane: the core scrolls on a
+    /// timer, as the pointer standing still there sends no events. It stops when a tick says
+    /// so (button up, pointer back inside, pane gone), at the release and when capture goes.
+    fn start_selection_autoscroll(&self, pane: PaneId) {
+        if self.state.borrow().autoscroll_pane.is_some()
+            || !self.app.ws().selection_autoscrolling(pane)
+        {
+            return;
+        }
+        self.state.borrow_mut().autoscroll_pane = Some(pane);
+        let ms = u32::try_from(kukka_core::SELECTION_AUTOSCROLL_INTERVAL.as_millis()).unwrap_or(20);
+        // SAFETY: a timer on our own window.
+        unsafe { SetTimer(Some(self.hwnd()), TIMER_SELECTION_AUTOSCROLL, ms, None) };
+    }
+
+    fn selection_autoscroll_tick(&self) {
+        let pane = self.state.borrow().autoscroll_pane;
+        let keep = pane.is_some_and(|pane| {
+            self.app
+                .ws()
+                .selection_autoscroll_tick(pane)
+                .inspect_err(|err| log!("selection autoscroll failed: {err}"))
+                .unwrap_or(false)
+        });
+        if keep {
+            self.app.wake_renderer();
+        } else {
+            self.stop_selection_autoscroll();
+        }
+    }
+
+    fn stop_selection_autoscroll(&self) {
+        if self.state.borrow_mut().autoscroll_pane.take().is_some() {
+            // SAFETY: our own window's timer.
+            let _ = unsafe { KillTimer(Some(self.hwnd()), TIMER_SELECTION_AUTOSCROLL) };
         }
     }
 
@@ -2364,6 +2410,9 @@ impl Window {
     }
 
     fn on_button_up(&self, button: MouseButton, lp: LPARAM) {
+        if button == MouseButton::Left {
+            self.stop_selection_autoscroll();
+        }
         if button != MouseButton::Left && self.state.borrow().tab_drag.is_some() {
             return;
         }
@@ -3134,6 +3183,7 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
+                self.stop_selection_autoscroll();
                 if self.state.borrow_mut().tab_drag.take().is_some() {
                     self.state.borrow_mut().pressed = ChromeHit::None;
                     self.app.ws().set_tab_dragging(self.core, false);
@@ -3337,6 +3387,10 @@ impl Window {
             }
             WM_TIMER if wp.0 == debug::TIMER_SCRIPT => {
                 self.script_tick();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_SELECTION_AUTOSCROLL => {
+                self.selection_autoscroll_tick();
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_BLINK => {

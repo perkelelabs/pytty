@@ -17,7 +17,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use kukka_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent,
-    MouseOutcome, MouseShape, PaneId, SearchCover, Session,
+    MouseOutcome, MouseShape, PaneId, SELECTION_AUTOSCROLL_INTERVAL, SearchCover, Session,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -65,6 +65,8 @@ mod imp {
         pub needs_render: Cell<bool>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
+        /// Selection autoscroll while a drag holds the pointer above or below the pane.
+        pub autoscroll: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
         /// Runs `TRIM_DELAY_MS`, then `DROP_SPARE_DELAY_MS`, after the last render.
         pub trim: RefCell<Option<glib::SourceId>>,
@@ -128,6 +130,9 @@ mod imp {
                 menu.unparent();
             }
             if let Some(source) = self.blink.take() {
+                source.remove();
+            }
+            if let Some(source) = self.autoscroll.take() {
                 source.remove();
             }
             if let Some(source) = self.trim.take() {
@@ -379,6 +384,11 @@ impl TerminalWidget {
         self.imp().tick.borrow().is_some()
     }
 
+    /// The selected text, as it would be copied (tests).
+    pub fn selected_text(&self) -> Option<String> {
+        self.session()?.selected_text()
+    }
+
     /// Text currently on screen, rows joined with newlines (accessibility, tests).
     pub fn screen_text(&self) -> String {
         self.session()
@@ -544,12 +554,58 @@ impl TerminalWidget {
             x: (x * scale) as f32,
             y: (y * scale) as f32,
         };
+        if action == MouseAction::Release {
+            self.stop_selection_autoscroll();
+        }
         match with_ws(|ws| ws.mouse(pane, &event)) {
-            Ok(outcome) => Some(outcome),
+            Ok(outcome) => {
+                if outcome == MouseOutcome::Selection {
+                    self.start_selection_autoscroll(pane);
+                }
+                Some(outcome)
+            }
             Err(err) => {
                 glib::g_warning!("kukka", "mouse: {err}");
                 None
             }
+        }
+    }
+
+    /// A selection drag left the pointer above or below the pane: the core scrolls on a
+    /// timer, as the pointer standing still there sends no events. It stops when a tick
+    /// says so (button up, pointer back inside, pane gone), at the release and at dispose.
+    fn start_selection_autoscroll(&self, pane: PaneId) {
+        let imp = self.imp();
+        if imp.autoscroll.borrow().is_some() || !with_ws(|ws| ws.selection_autoscrolling(pane)) {
+            return;
+        }
+        let source = glib::timeout_add_local(
+            SELECTION_AUTOSCROLL_INTERVAL,
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let keep = with_ws(|ws| ws.selection_autoscroll_tick(pane))
+                        .inspect_err(|err| glib::g_warning!("kukka", "autoscroll: {err}"))
+                        .unwrap_or(false);
+                    if keep {
+                        glib::ControlFlow::Continue
+                    } else {
+                        // Ended by returning Break: the id must not be removed again.
+                        term.imp().autoscroll.take();
+                        glib::ControlFlow::Break
+                    }
+                }
+            ),
+        );
+        imp.autoscroll.replace(Some(source));
+    }
+
+    fn stop_selection_autoscroll(&self) {
+        if let Some(source) = self.imp().autoscroll.take() {
+            source.remove();
         }
     }
 

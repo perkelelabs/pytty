@@ -212,7 +212,11 @@ config. The Swift side mirrors it and does platform work only:
   folder does nothing. A program that does not
   start goes to the log. Smoke runs only log what would open.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
-  focus-on-click); an `IGNORED` right click shows the context menu (core actions). Scrolling
+  focus-on-click); an `IGNORED` right click shows the context menu (core actions). While
+  `kukka_app_selection_autoscrolling` says a selection drag left the pane, a `Timer` in the
+  common run loop modes calls `kukka_app_selection_autoscroll_tick` every
+  `KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS` until it returns false (stopped at mouse up and
+  teardown too); `checks.sh selection-autoscroll` drags past the bottom in the VM. Scrolling
   goes to `kukka_app_scroll` in lines (trackpad points divided by the cell height, wheel
   lines as they are); the core keeps the fractions and routes it like a wheel (programs
   with mouse reporting, arrow keys on the alternate screen, else the viewport).

@@ -27,6 +27,10 @@ import KukkaCore
 ///   ime:<text>          set IME marked text (preedit), as an input method would
 ///   commit:<text>       commit IME text (insertText), ending the composition
 ///   drag:<x1>,<y1>,<x2>,<y2>  left-drag in the focused pane (view points, top-left)
+///   mouse:<down|drag|up>:<x>,<y>  one left-button event in the focused pane (view points,
+///                       top-left; outside the pane allowed): a drag held across steps.
+///                       Not a press at the window's edge: AppKit then waits for real
+///                       events to tell a resize
 ///   hover:<x>,<y>       move the pointer there with Cmd held (link hover, view points)
 ///   cmdclick:<x>,<y>    Cmd-click there (opens the link; smoke runs log it)
 ///   click:<pane>:<fx>,<fy>  click pane <pane>'s terminal at that fraction of its size,
@@ -401,6 +405,15 @@ enum DebugAutomation {
         case "drag":
             let v = arg.split(separator: ",").compactMap { Double($0) }
             if v.count == 4, let view = focusedView { drag(view, from: NSPoint(x: v[0], y: v[1]), to: NSPoint(x: v[2], y: v[3])) }
+        case "mouse":
+            let (kind, at) = split(arg)
+            let v = at.split(separator: ",").compactMap { Double($0) }
+            let types: [String: NSEvent.EventType] = ["down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp]
+            guard v.count == 2, let type = types[kind], let view = focusedView else {
+                NSLog("kukka debug: bad step \(step)")
+                break
+            }
+            sendMouse(type, to: view, at: NSPoint(x: v[0], y: v[1]))
         case "hover":
             let v = arg.split(separator: ",").compactMap { Double($0) }
             guard v.count == 2, let view = focusedView else { break }
@@ -1169,18 +1182,23 @@ enum DebugAutomation {
     }
 
     private static func drag(_ view: TerminalView, from: NSPoint, to: NSPoint) {
-        guard let window = view.window else { return }
         let steps = 8
         for i in 0...steps + 1 {
             let t = Double(min(i, steps)) / Double(steps)
             let p = NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
             let type: NSEvent.EventType = i == 0 ? .leftMouseDown : (i == steps + 1 ? .leftMouseUp : .leftMouseDragged)
-            guard let event = NSEvent.mouseEvent(
-                with: type, location: view.convert(p, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-            window.sendEvent(event)
+            sendMouse(type, to: view, at: p)
         }
+    }
+
+    /// A left-button event at a point of the view (view points, may be outside it), through
+    /// its window as AppKit delivers it.
+    private static func sendMouse(_ type: NSEvent.EventType, to view: TerminalView, at point: NSPoint) {
+        guard let window = view.window, let event = NSEvent.mouseEvent(
+            with: type, location: view.convert(point, to: nil), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+        window.sendEvent(event)
     }
 
     private static func describe(_ menu: NSMenu?, depth: Int) -> String {

@@ -11,6 +11,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   or in the text config; automatic reload on file change; the settings windows select the
   default and hotkey profile from the profiles of the file
 - Search: regex, highlight all matches, jump between matches, search across tabs
+- Selection autoscroll: dragging a selection above or below a pane scrolls the history,
+  faster the farther out the pointer is, and the selection follows
 - Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
   semantic history (`path:line` opens in the configured editor, chosen in Settings from the
   installed editors or as a checked custom command; it also opens the config file)
