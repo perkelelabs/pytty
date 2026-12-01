@@ -143,7 +143,9 @@ const LINUX_FILES: &[KnownProgram] = &[
 
 const LINUX_LINES: &[KnownProgram] = &[terminal("less", &["less"], LESS_AT_LINE)];
 
-// An app is looked for by the program in its bundle, and starts with `open -a`.
+// An app is looked for by the program in its bundle, in /Applications and then in the
+// ~/Applications of the user (Safari and Preview are always in the system), and starts with
+// `open -a`.
 const MACOS_BROWSERS: &[KnownProgram] = &[
     browser(
         "Safari",
@@ -151,30 +153,60 @@ const MACOS_BROWSERS: &[KnownProgram] = &[
     ),
     browser(
         "Firefox",
-        &["/Applications/Firefox.app/Contents/MacOS/firefox"],
+        &[
+            "/Applications/Firefox.app/Contents/MacOS/firefox",
+            "~/Applications/Firefox.app/Contents/MacOS/firefox",
+        ],
     ),
     browser(
         "Google Chrome",
-        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+        &[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ],
     ),
     browser(
         "Microsoft Edge",
-        &["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+        &[
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "~/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ],
     ),
     browser(
         "Chromium",
-        &["/Applications/Chromium.app/Contents/MacOS/Chromium"],
+        &[
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "~/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ],
     ),
     browser(
         "Brave",
-        &["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"],
+        &[
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "~/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ],
     ),
     browser(
         "Vivaldi",
-        &["/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"],
+        &[
+            "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+            "~/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+        ],
     ),
-    browser("Opera", &["/Applications/Opera.app/Contents/MacOS/Opera"]),
-    browser("Arc", &["/Applications/Arc.app/Contents/MacOS/Arc"]),
+    browser(
+        "Opera",
+        &[
+            "/Applications/Opera.app/Contents/MacOS/Opera",
+            "~/Applications/Opera.app/Contents/MacOS/Opera",
+        ],
+    ),
+    browser(
+        "Arc",
+        &[
+            "/Applications/Arc.app/Contents/MacOS/Arc",
+            "~/Applications/Arc.app/Contents/MacOS/Arc",
+        ],
+    ),
 ];
 
 const MACOS_IMAGES: &[KnownProgram] = &[
@@ -182,10 +214,19 @@ const MACOS_IMAGES: &[KnownProgram] = &[
         "Preview",
         &["/System/Applications/Preview.app/Contents/MacOS/Preview"],
     ),
-    images("qView", &["/Applications/qView.app/Contents/MacOS/qView"]),
+    images(
+        "qView",
+        &[
+            "/Applications/qView.app/Contents/MacOS/qView",
+            "~/Applications/qView.app/Contents/MacOS/qView",
+        ],
+    ),
     images(
         "XnView MP",
-        &["/Applications/XnViewMP.app/Contents/MacOS/xnviewmp"],
+        &[
+            "/Applications/XnViewMP.app/Contents/MacOS/xnviewmp",
+            "~/Applications/XnViewMP.app/Contents/MacOS/xnviewmp",
+        ],
     ),
 ];
 
@@ -614,6 +655,27 @@ mod tests {
                 .iter()
                 .any(|p| p.starts_with(&home) && p.ends_with("chrome.exe")),
             "{programs:?}"
+        );
+    }
+
+    #[test]
+    fn a_mac_app_in_the_applications_folder_of_the_user_opens_through_its_bundle() {
+        let home = etcetera::home_dir().unwrap().to_string_lossy().into_owned();
+        let firefox = format!("{home}/Applications/Firefox.app/Contents/MacOS/firefox");
+        let found = installed_programs(Platform::MacOs, LinkKind::Web, |program| {
+            if program == firefox {
+                ProgramState::Found
+            } else {
+                ProgramState::Missing
+            }
+        });
+        let commands: Vec<&str> = found.iter().map(|c| c.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            [format!(
+                "open -a {} {{url}}",
+                program_command(&format!("{home}/Applications/Firefox.app"))
+            )]
         );
     }
 
