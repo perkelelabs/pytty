@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The Settings window: a native toolbar-style tab per config section, each a SwiftUI form
-/// built from the core's schema, the Profiles page after Terminal, and the Triggers, Link Rules and Keyboard Shortcuts pages last.
+/// built from the core's schema, the Profiles page after Terminal, and the Triggers, Link Rules,
+/// Open Links and Keyboard Shortcuts pages last.
 final class SettingsWindowController: NSWindowController {
     let model: SettingsModel
     private let tabs = SettingsTabs()
@@ -12,6 +13,7 @@ final class SettingsWindowController: NSWindowController {
     /// The pages of the lists and the shortcuts, after the sections of the schema.
     static let triggersTab = "triggers"
     static let linkRulesTab = "link-rules"
+    static let openLinksTab = "open-links"
     static let shortcutsTab = "shortcuts"
     /// The Problems page: first, only while the config has problems.
     static let problemsTab = "problems"
@@ -22,6 +24,7 @@ final class SettingsWindowController: NSWindowController {
         SettingsWindowController.profilesTab: "person.2",
         SettingsWindowController.triggersTab: "bolt",
         SettingsWindowController.linkRulesTab: "link",
+        SettingsWindowController.openLinksTab: "arrow.up.forward.app",
         SettingsWindowController.shortcutsTab: "command",
         SettingsWindowController.problemsTab: "exclamationmark.triangle",
     ]
@@ -59,6 +62,8 @@ final class SettingsWindowController: NSWindowController {
                id: Self.triggersTab, title: EntryKind.trigger.title)
         addTab(NSHostingController(rootView: EntriesView(model: model, kind: .linkRule)),
                id: Self.linkRulesTab, title: EntryKind.linkRule.title)
+        addTab(NSHostingController(rootView: EntriesView(model: model, kind: .linkOpen)),
+               id: Self.openLinksTab, title: EntryKind.linkOpen.title)
         addTab(NSHostingController(rootView: ShortcutsEditorView(model: model)),
                id: Self.shortcutsTab, title: "Keyboard Shortcuts")
         tabs.syncTitle()

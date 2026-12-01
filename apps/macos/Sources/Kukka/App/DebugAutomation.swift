@@ -65,10 +65,13 @@ import ScreenCaptureKit
 ///                       panes, each drew its prompt), windows:<n> (n core windows, the
 ///                       hotkey panel's included), tabs:<n> (the focused pane's window has
 ///                       n tabs), log:<text> (a line of what notifications: writes contains
-///                       the text), logs:<n>:<text> (n such lines or more). A script that
+///                       the text), logs:<n>:<text> (n such lines or more), sheet:<text>
+///                       (a sheet on a window has a text that contains it), nosheet (no
+///                       window has a sheet). A script that
 ///                       starts with until: starts at once, not after the usual 1 s
-///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
-///                       Screen Recording permission is needed)
+///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
+///                       windows, so no Screen Recording permission is needed)
+///   appearance:<dark|light>  the app's appearance (empty: the system's)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order)
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
@@ -119,7 +122,8 @@ import ScreenCaptureKit
 ///   problem:<path>      the config banner: its text, whether each terminal window and the
 ///                       hotkey panel has it, the labels of its two buttons
 ///   bannerfix / bannermore  press the fix / second button of a terminal window's banner
-///   alert:<path>        the sheet that asks before a fix: its texts and buttons
+///   alert:<path>        the sheet of a window (the one that asks before a fix, a program
+///                       that did not start): its texts and buttons
 ///   alertpress:<title>  press that button of the sheet
 ///   problems:<path>     the rows of the Problems page (title | fix label)
 ///   problemfix:<n>      press the fix button of row n of the Problems page
@@ -131,6 +135,8 @@ import ScreenCaptureKit
 ///                       and press Return (field:nosuch {path})
 ///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
 ///                       Open panel is skipped and returns the path
+///   openpanel:<path>    the next Open panel of the Settings is skipped and returns the path
+///                       (ui-ax presses the button)
 ///   hotkey              toggle the hotkey window
 ///   quit             quit and end the programs in the panes (`quit_and_end_programs`), so
 ///                       a run leaves none behind
@@ -262,6 +268,14 @@ enum DebugAutomation {
             let (n, text) = split(value)
             guard let n = Int(n) else { return nil }
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
+        case "nosheet":
+            return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "sheet":
+            return {
+                NSApp.windows.lazy.compactMap(\.attachedSheet).contains { sheet in
+                    subviews(of: NSTextField.self, in: sheet).contains { $0.stringValue.contains(value) }
+                }
+            }
         default:
             return nil
         }
@@ -524,6 +538,8 @@ enum DebugAutomation {
             if parts.count == 2 { targetWindow?.setContentSize(NSSize(width: parts[0], height: parts[1])) }
         case "wait":
             return Double(arg) ?? 0.5
+        case "appearance":
+            NSApp.appearance = arg.isEmpty ? nil : NSAppearance(named: arg == "dark" ? .darkAqua : .aqua)
         case "layout":
             var out = "---\n"
             for group in windows.groups.values.sorted(by: { $0.id < $1.id }) {
@@ -791,6 +807,8 @@ enum DebugAutomation {
             editor.selectAll(nil)
             editor.insertText(arg, replacementRange: editor.selectedRange())
             editor.insertNewline(nil)
+        case "openpanel":
+            chosenFile = URL(filePath: arg)
         case "choose":
             chosenFile = URL(filePath: arg)
             guard let window = AppDelegate.shared.settingsWindow.window, let field = editableField(in: window) else {
@@ -835,7 +853,8 @@ enum DebugAutomation {
         "chooser",
     ]
 
-    /// What the next Open panel of the Settings returns instead of showing (`choose:`).
+    /// What the next Open panel of the Settings returns instead of showing (`choose:`,
+    /// `openpanel:`).
     static var chosenFile: URL?
 
     /// The first editable text field of a window (the Settings tab shown).
@@ -1246,18 +1265,35 @@ enum DebugAutomation {
             return done()
         }
         let id = CGWindowID(window.windowNumber)
+        // With its sheet on top, as the user sees it.
+        let sheetID = window.attachedSheet.map { CGWindowID($0.windowNumber) }
+        let frame = window.frame
+        let screenFrame = (window.screen ?? NSScreen.main)?.frame ?? .zero
         Task {
             defer { done() }
             do {
-                guard let found = try await SCShareableContent.currentProcess.windows.first(where: { $0.windowID == id }) else {
+                let content = try await SCShareableContent.currentProcess
+                guard let found = content.windows.first(where: { $0.windowID == id }) else {
                     return NSLog("kukka debug: snapshot failed, ScreenCaptureKit does not list window \(id)")
                 }
-                let filter = SCContentFilter(desktopIndependentWindow: found)
+                let filter: SCContentFilter
                 let config = SCStreamConfiguration()
-                let scale = CGFloat(filter.pointPixelScale)
-                config.width = Int(filter.contentRect.width * scale)
-                config.height = Int(filter.contentRect.height * scale)
-                config.ignoreShadowsSingleWindow = true
+                if let sheetID, let sheet = content.windows.first(where: { $0.windowID == sheetID }),
+                   let display = content.displays.first(where: { $0.frame.intersects(found.frame) }) ?? content.displays.first {
+                    // The window and its sheet composited, cropped to the window (top-left origin).
+                    filter = SCContentFilter(display: display, including: [found, sheet])
+                    config.sourceRect = CGRect(x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,
+                                               width: frame.width, height: frame.height)
+                    let scale = CGFloat(filter.pointPixelScale)
+                    config.width = Int(frame.width * scale)
+                    config.height = Int(frame.height * scale)
+                } else {
+                    filter = SCContentFilter(desktopIndependentWindow: found)
+                    let scale = CGFloat(filter.pointPixelScale)
+                    config.width = Int(filter.contentRect.width * scale)
+                    config.height = Int(filter.contentRect.height * scale)
+                    config.ignoreShadowsSingleWindow = true
+                }
                 config.showsCursor = false
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 let rep = NSBitmapImageRep(cgImage: image)

@@ -207,10 +207,13 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_set_hover`: the core underlines the hyperlink or detected URL / path under the
   pointer and `kukka_app_mouse_shape` turns the cursor into a pointing hand. Cmd-click runs
   `kukka_app_open_link`; the core starts the program of a rule (`[[links.open]]`) and the
-  editor, or answers with `OPEN_URL` or `OPEN_FILE`, opened with `NSWorkspace`
-  (`kukka_app_open_file` is always false). `SHOW_IN_FILE_MANAGER` has no handler yet: a click on a
-  folder does nothing. A program that does not
-  start goes to the log. Smoke runs only log what would open.
+  editor, or answers with `OPEN_URL` or `OPEN_FILE` (the default application: `NSWorkspace`) or
+  `SHOW_IN_FILE_MANAGER` (Finder). Finder opens a folder and selects a file
+  (`activateFileViewerSelecting`). It also selects a package (an app), because to open it would
+  start it. `PROGRAM_FAILED` is a sheet on the window of the pane ("Cannot start <program>: <reason>"): a
+  program or the editor did not start, or ended with an error in the first 3 s (`open -a` with an
+  app that is gone). A second failure waits until the first sheet is closed. Smoke runs only log
+  what would open or show; the sheet of a failure shows in them too, and is logged.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
   focus-on-click); an `IGNORED` right click shows the context menu (core actions). While
   `kukka_app_selection_autoscrolling` says a selection drag left the pane, a `Timer` in the
@@ -321,12 +324,13 @@ config. The Swift side mirrors it and does platform work only:
   host, user, directory and program field, written through `kukka_app_set_profile_rules`
   when a field is submitted or a rule removed; a rule with no field is not written; each rule
   has its own field titles, "Rule 1 host").
-  The last three tabs are Triggers and Link Rules (`EntriesView.swift`: rows from
+  The last four tabs are Triggers, Link Rules and Open Links (`EntriesView.swift`: rows from
   `kukka_app_entries` with Move Up, Move Down, Edit and Remove; Remove asks with an
   `NSAlert` sheet; a sheet edits an entry with a control per `kukka_entry_fields` field, the
   profile picker says `empty_label`, a field hidden by `only_when` is passed as NULL, the
   problems come from `kukka_app_check_entry` at each change and Save is off while there is
-  one) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
+  one; `links.rules` and `links.open` have no row on the Links tab, and a problem about them leads
+  to their tab) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
   shortcuts of an action, a Remove button each, an "Add Shortcut" recorder that asks before it
   takes a shortcut from another action (`kukka_app_shortcut_owner`), "Revert"). It replaces the
   read-only shortcuts window: `show_shortcuts` opens this tab. Every change goes
@@ -342,7 +346,16 @@ config. The Swift side mirrors it and does platform work only:
   Command; a field with the command and "Choose…" (`NSOpenPanel`, an app bundle of a known
   editor gives its CLI, `kukka_editor_for_program`). A known editor also writes
   `links.editor_in_terminal`. A custom command whose program cannot run is not written:
-  the reason (`kukka_editor_problem`) shows under the field.
+  the reason (`kukka_editor_problem`) shows under the field. The control is `ProgramPicker`.
+  The Program field of a rule of Open Links (`LinkProgramField`) uses it too: "Select a Program",
+  the installed programs for the kind of link of the rule (`kukka_installed_link_programs`) and
+  Custom Command. "Choose…" takes a program or an app (`kukka_link_program_for_path`): a known one
+  gives its command, another app `open -a <app>`, which gets the link at its end. A program of the
+  list and an app also set "Open with": the program, or the program in a new window for a program
+  of the terminal. When the kind of link changes, the list changes, and a program of the old list
+  goes away; a typed command stays (`ProgramChoice` in `KukkaModel`). Save is off while the
+  program of the rule cannot be found. An app is found in `/Applications` and in
+  `~/Applications`.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
   window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
@@ -664,9 +677,10 @@ app exits with status 5 and logs the condition and the focused pane's screen: `p
 focused pane drew its first text, `text:<text>` its screen contains the text, `panes:<n>`
 n panes that each drew their prompt, `windows:<n>` n core windows with the hotkey panel,
 `tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
-lines of what `notifications:` writes contain the text; a script that starts with `until:`
+lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
+has a text that contains it, `nosheet` no window has a sheet; a script that starts with `until:`
 starts at once instead of after 1 s), `snapshot:<png>`
-(the app captures its own window with ScreenCaptureKit, which gives a process its own
+(the app captures its own window and its sheet with ScreenCaptureKit, which gives a process its own
 windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
 for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
@@ -700,9 +714,11 @@ problem, the installed editors, and the value, choices and note of each option o
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
 Settings tab's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
+`appearance:dark` / `appearance:light` (the app's appearance; empty: the system's),
 `field:<text>` (type into the tab's first editable field and press Return),
 `choose:<path>` (click the button right of that field, the editor's "Choose…", with the
-Open panel skipped), `hotkey`, `quit` (quits and ends the programs in the panes, as
+Open panel skipped), `openpanel:<path>` (the next Open panel is skipped and returns the path, for a
+"Choose…" that `ui-ax` presses), `hotkey`, `quit` (quits and ends the programs in the panes, as
 `quit_and_end_programs` does, so a run leaves no shell and no pty daemon behind) and
 `quit:keep` (quits as the user does: with `[restore] processes` the programs keep running
 for the next run with the same `KUKKA_STATE_DIR`). After a step that changes something the
@@ -749,13 +765,14 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (66 checks in 374 s on
-2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
+the order of the full run. `vm.sh checks` runs all of them (68 checks; on 2026-12-01
+the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
+`links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
 `vm.sh checks <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
-The groups are `main` (`checks.sh`), `round2`, `problems` and `editors` (the files below).
+The groups are `main` (`checks.sh`), `round2`, `problems`, `editors` and `links` (the files below).
 Each check prints its time (`checks: [ctrl-c] 4 s`); a failure names the check. The full run
 keeps the config file and the state directory from one check to the next (session restore
 brings back what the check before left, unless the check removes it); a selection starts
@@ -778,6 +795,14 @@ one, environment variables on Terminal and on a profile, and the automatic switc
 profile. In a sheet "Save" is the last
 button; the buttons of an `NSAlert` are in screen order (Cancel first).
 
+`scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder (Finder
+opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
+"File manager" rule, a file of a "System Default" rule, three programs that do not start (a
+rule's program that is missing, `links.editor = "nosuch"`, `open -a "No Such App"`) with their
+sheets, and two failures that come while no sheet is shown, whose sheets show one after the other. On the Open Links page: add, another kind of link (the list changes, a
+program of the old list goes, a typed command stays), a program that is missing, an app that the
+user chose (the sheet keeps its values), remove.
+
 `scripts/checks-round2.sh` (group `round2`) checks the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
 Profiles…", the profile menus and items, the window size with timestamps, a command that
 ends at once, `close_on_exit`, quit and restore, the palette's profile items and the frame of
@@ -794,8 +819,8 @@ again (an action that shows nothing is waited for 2 s and noted on stderr). The 
 the config file while they handle the action, so a check reads it right after, with no fixed
 sleep. `checks.sh` keeps a page's dump until the next action (`dumped`, `texts`, `axs`). The places
 are indexes, so a control added to or removed from a Settings page moves the indexes of the
-controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh` and
-`checks-editors.sh` for that page in the same change. The app waits for
+controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh`,
+`checks-editors.sh` and `checks-links.sh` for that page in the same change. The app waits for
 the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
 in full screen (the transition activates the app), the slide of the hotkey panel (the VM
 does not animate it), and a move or resize by the user (the delegate calls are only

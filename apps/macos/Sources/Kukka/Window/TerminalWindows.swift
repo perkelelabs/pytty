@@ -246,10 +246,12 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_OPEN_URL:
             if let text = event.text, let url = URL(string: text) { open(url) }
         case KUKKA_EVENT_KIND_OPEN_FILE:
-            guard let path = event.text else { return }
-            if !core.openFile(event.pane, path: path, line: Int(event.count), column: Int(event.index)) {
-                open(URL(filePath: path))
-            }
+            // The core starts the program of a rule and the editor: this is for the default app.
+            if let path = event.text { open(URL(filePath: path)) }
+        case KUKKA_EVENT_KIND_SHOW_IN_FILE_MANAGER:
+            if let path = event.text { showInFinder(path, isFolder: event.code != 0) }
+        case KUKKA_EVENT_KIND_PROGRAM_FAILED:
+            showProgramFailed(event.title ?? "", event.text ?? "", in: paneViews[event.pane]?.window)
         case KUKKA_EVENT_KIND_CLIPBOARD_READ:
             paneViews[event.pane]?.answerClipboardRead(primary: event.primary, confirm: event.code != 0)
         case KUKKA_EVENT_KIND_DOWNLOAD:
@@ -479,6 +481,35 @@ final class TerminalWindows: CoreDelegate {
             return
         }
         NSWorkspace.shared.open(url)
+    }
+
+    /// Finder shows a folder, or the folder of a file with the file selected (never in a smoke run).
+    private func showInFinder(_ path: String, isFolder: Bool) {
+        let url = URL(filePath: path)
+        let folder = url.resolvingSymlinksInPath()
+        // An app is a folder too: to open it starts it.
+        let opens = isFolder && !NSWorkspace.shared.isFilePackage(atPath: folder.path(percentEncoded: false))
+        if FocusPolicy.isSmokeTest {
+            attention.smokeLog.append("\(opens ? "open" : "select") in Finder \(path)")
+        } else if opens {
+            NSWorkspace.shared.open(folder)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// The program of a link or the editor did not start: a sheet on the window of the pane (a
+    /// second one waits for the first). A smoke run also logs it, and shows no modal alert.
+    private func showProgramFailed(_ program: String, _ error: String, in window: NSWindow?) {
+        let alert = NSAlert()
+        alert.messageText = "Cannot start \(program): \(error)"
+        alert.alertStyle = .warning
+        if FocusPolicy.isSmokeTest { attention.smokeLog.append(alert.messageText) }
+        if let window {
+            alert.beginSheetModal(for: window)
+        } else if !FocusPolicy.isSmokeTest {
+            alert.runModal()
+        }
     }
 
     /// A file a program sent (OSC 1337 File, `inline=0`): a save panel in ~/Downloads, as a

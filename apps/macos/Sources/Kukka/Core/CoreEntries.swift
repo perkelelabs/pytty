@@ -1,13 +1,14 @@
 import Foundation
 import KukkaCore
 
-// The lists of triggers and link rules ("entries"), the shortcuts and the tables of
-// strings (environment variables) of the core, copied out of the C callbacks.
+// The lists of triggers, link rules and rules of Open Links ("entries"), the shortcuts and the
+// tables of strings (environment variables) of the core, copied out of the C callbacks.
 
 /// A list of entries in the config.
-enum EntryKind: UInt32 {
+enum EntryKind: UInt32, CaseIterable {
     case trigger = 0
     case linkRule = 1
+    case linkOpen = 2
 
     private func text(_ which: UInt32) -> String {
         guard let raw = kukka_entry_text(rawValue, which) else { return "" }
@@ -60,6 +61,22 @@ struct ProfileRuleInfo: Equatable {
 struct EntryProblem {
     var field: String
     var message: String
+}
+
+/// A program for a rule of Open Links.
+struct LinkProgram {
+    /// nil for a chosen program that is not known.
+    var name: String?
+    /// The `program` of the rule.
+    var command: String
+    /// The `open` of the rule; nil: keep the current value.
+    var open: String?
+
+    init(_ p: KukkaLinkProgram) {
+        name = optional(p.name)
+        command = String(cString: p.command)
+        open = optional(p.open)
+    }
 }
 
 /// An action and the shortcuts it has.
@@ -178,6 +195,33 @@ extension Core {
         if call(&error) { return nil }
         defer { kukka_string_free(error) }
         return error.map { String(cString: $0) } ?? "the change could not be written"
+    }
+
+    // MARK: Programs of Open Links
+
+    /// The known programs for links of `kind` (a value of the field) that are installed, in the
+    /// order of the menu.
+    static func installedLinkPrograms(_ kind: String) -> [LinkProgram] {
+        var result: [LinkProgram] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_installed_link_programs(kind, { userdata, program in
+                guard let userdata, let program else { return }
+                userdata.assumingMemoryBound(to: [LinkProgram].self).pointee.append(LinkProgram(program.pointee))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The values of a rule for a program or an app that the user chose.
+    static func linkProgram(forPath path: String, kind: String) -> LinkProgram? {
+        var result: LinkProgram?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_link_program_for_path(kind, path, { userdata, program in
+                guard let userdata, let program else { return }
+                userdata.assumingMemoryBound(to: LinkProgram?.self).pointee = LinkProgram(program.pointee)
+            }, sink)
+        }
+        return result
     }
 
     // MARK: Shortcuts

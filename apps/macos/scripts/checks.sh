@@ -6,7 +6,7 @@
 #                                                with the checks they need first)
 #   apps/macos/scripts/checks.sh --list [...]    the checks (that would run) and their groups
 # Groups: main (this file), round2 (checks-round2.sh), problems (checks-problems.sh),
-# editors (checks-editors.sh). Each check is a function check_<name> registered with
+# editors (checks-editors.sh), links (checks-links.sh). Each check is a function check_<name> registered with
 # `check <group> <name> [<check it needs first>]`. The full run keeps one config file and state
 # directory from check to check (session restore brings back what the one before left); a
 # selection starts from an empty config and state like the full run.
@@ -1551,11 +1551,12 @@ STEPS
 }
 
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
-# Problems page (issue 10), and the editors of triggers, link rules, shortcuts and environment
-# variables (issue 13).
+# Problems page (issue 10), the editors of triggers, link rules, shortcuts and environment
+# variables (issue 13), and what opens a link.
 source "$here/checks-round2.sh"
 source "$here/checks-problems.sh"
 source "$here/checks-editors.sh"
+source "$here/checks-links.sh"
 
 # --- The runner -------------------------------------------------------------------------
 
