@@ -1242,6 +1242,167 @@ fn shows_inline_images() {
     h.session.write(b"\n");
 }
 
+/// Rows of the 24-row grid's surface (no padding), in pixels.
+const SURFACE_H: f32 = 24.0 * CELL_H as f32;
+
+impl Harness {
+    /// A left-button drag event at surface pixels (outside the pane allowed).
+    fn drag_px(&self, action: MouseAction, x: f32, y: f32) -> MouseOutcome {
+        self.session
+            .mouse(&MouseEvent {
+                action,
+                button: Some(MouseButton::Left),
+                mods: Mods::empty(),
+                x,
+                y,
+            })
+            .unwrap()
+    }
+
+    /// The `N` of the `row N` line at the top of the viewport.
+    fn top_row(&mut self) -> u32 {
+        self.session.fill_frame(&mut self.frame).unwrap();
+        let top = &self.lines()[0];
+        top.strip_prefix("row ")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("top line {top:?} is not a row"))
+    }
+
+    /// Autoscroll ticks (as a frontend's timer calls them) until `done`; panics when a
+    /// tick says to stop first, or after `max` ticks.
+    fn autoscroll_until(&mut self, max: usize, what: &str, done: impl Fn(&Harness) -> bool) {
+        for _ in 0..max {
+            self.session.fill_frame(&mut self.frame).unwrap();
+            if done(self) {
+                return;
+            }
+            assert!(
+                self.session.selection_autoscroll_tick().unwrap(),
+                "autoscroll stopped before {what}\nscreen:\n{}",
+                self.lines().join("\n")
+            );
+        }
+        panic!(
+            "{what} not reached in {max} ticks\nscreen:\n{}",
+            self.lines().join("\n")
+        );
+    }
+}
+
+/// Dragging a selection below the pane scrolls the view down while the pointer stays there
+/// (no more mouse events: the frontend's timer ticks), and the selection follows to the
+/// pointer's row: it spans more than a screen.
+#[test]
+fn selection_drag_below_the_pane_scrolls_down() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    h.session.scroll(Scroll::Top);
+    h.wait_for("the top of the history", |h| h.lines()[0] == "row 0");
+    let below = (3.5 * CELL_W as f32, SURFACE_H + 2.5 * CELL_H as f32);
+    assert_eq!(h.click(MouseAction::Press, 0, 0), MouseOutcome::Selection);
+    assert_eq!(
+        h.drag_px(MouseAction::Motion, below.0, below.1),
+        MouseOutcome::Selection
+    );
+    assert!(
+        h.session.selection_autoscrolling(),
+        "a drag below the pane asks for ticks"
+    );
+    h.autoscroll_until(500, "the bottom", |h| h.lines()[23].starts_with('$'));
+    assert_eq!(
+        h.drag_px(MouseAction::Release, below.0, below.1),
+        MouseOutcome::Selection
+    );
+    assert!(!h.session.selection_autoscrolling());
+    assert!(
+        !h.session.selection_autoscroll_tick().unwrap(),
+        "ticks stop at the release"
+    );
+    let text = h.session.selected_text().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.len() > 24,
+        "selection spans {} lines: {text:?}",
+        lines.len()
+    );
+    assert_eq!(lines.first(), Some(&"row 0"));
+    assert!(lines.contains(&"row 59"), "{text:?}");
+    h.session.write(b"\n");
+}
+
+/// Dragging above the pane scrolls up into the history, the farther out the faster, and
+/// the selection grows to the top row of each new view. Back inside, the ticks stop.
+#[test]
+fn selection_drag_above_the_pane_scrolls_up() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    let bottom = h.top_row();
+    let x = 2.5 * CELL_W as f32;
+    assert_eq!(h.click(MouseAction::Press, 1, 23), MouseOutcome::Selection);
+    // Just above the pane: slow.
+    h.drag_px(MouseAction::Motion, x, -0.5 * CELL_H as f32);
+    assert!(h.session.selection_autoscrolling());
+    for _ in 0..10 {
+        assert!(h.session.selection_autoscroll_tick().unwrap());
+    }
+    let near = bottom - h.top_row();
+    assert!(near > 0, "ten ticks just above the pane did not scroll");
+    // Five rows above: faster.
+    h.drag_px(MouseAction::Motion, x, -5.5 * CELL_H as f32);
+    let before = h.top_row();
+    for _ in 0..10 {
+        assert!(h.session.selection_autoscroll_tick().unwrap());
+    }
+    let far = before - h.top_row();
+    assert!(
+        far > near,
+        "five rows out scrolled {far} lines in ten ticks, one row out {near}"
+    );
+    h.autoscroll_until(500, "the top of the history", |h| h.lines()[0] == "row 0");
+    // Back inside the pane: no more ticks, the view stays.
+    h.drag_px(MouseAction::Motion, x, 2.5 * CELL_H as f32);
+    assert!(!h.session.selection_autoscrolling());
+    assert!(!h.session.selection_autoscroll_tick().unwrap());
+    assert_eq!(h.top_row(), 0);
+    // Out again at the left edge: the selection starts the top row.
+    h.drag_px(MouseAction::Motion, 0.0, -0.5 * CELL_H as f32);
+    h.drag_px(MouseAction::Release, 0.0, -0.5 * CELL_H as f32);
+    let text = h.session.selected_text().unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines.len() > 24,
+        "selection spans {} lines: {text:?}",
+        lines.len()
+    );
+    assert_eq!(lines.first(), Some(&"row 0"));
+    assert!(text.contains("row 59"), "{text:?}");
+    h.session.write(b"\n");
+}
+
+/// The alternate screen has no scrollback: a drag out of it asks for no ticks.
+#[cfg(unix)]
+#[test]
+fn selection_drag_out_of_the_alternate_screen_does_not_autoscroll() {
+    let Some(mut h) = Harness::spawn(&script(
+        "printf '\\033[?1049hfull screen'; read x",
+        "unused",
+    )) else {
+        return;
+    };
+    h.wait_for_text("full screen");
+    let below = (3.5 * CELL_W as f32, SURFACE_H + 2.5 * CELL_H as f32);
+    assert_eq!(h.click(MouseAction::Press, 0, 0), MouseOutcome::Selection);
+    h.drag_px(MouseAction::Motion, below.0, below.1);
+    assert!(!h.session.selection_autoscrolling());
+    assert!(!h.session.selection_autoscroll_tick().unwrap());
+    h.drag_px(MouseAction::Release, below.0, below.1);
+    h.session.write(b"\n");
+}
+
 #[test]
 fn wheel_scrolls_the_viewport() {
     let Some(mut h) = Harness::spawn(&sixty_rows()) else {

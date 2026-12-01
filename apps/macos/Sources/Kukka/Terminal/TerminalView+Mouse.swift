@@ -19,7 +19,35 @@ extension TerminalView {
         let p = pixelPosition(event)
         var e = KukkaMouseEvent(action: action, button: button, mods: event.modifierFlags.kukkaMods,
                                 x: Float(p.x), y: Float(p.y))
-        return kukka_app_mouse(core.handle, pane.raw, &e)
+        let outcome = kukka_app_mouse(core.handle, pane.raw, &e)
+        if outcome == KUKKA_MOUSE_OUTCOME_SELECTION { startSelectionAutoscroll() }
+        return outcome
+    }
+
+    /// A selection drag left the pointer above or below the pane: the core scrolls on a
+    /// timer, as the pointer standing still there sends no events. The timer stops when a
+    /// tick says so (button up, pointer back inside), at the release and at teardown.
+    private func startSelectionAutoscroll() {
+        guard autoscrollTimer == nil, kukka_app_selection_autoscrolling(core.handle, pane.raw) else { return }
+        let interval = Double(KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS) / 1000
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            let keep = MainActor.assumeIsolated { self?.selectionAutoscrollTick() ?? false }
+            if !keep { timer.invalidate() }
+        }
+        // Common modes: keeps ticking while AppKit tracks the mouse in a modal loop.
+        RunLoop.main.add(timer, forMode: .common)
+        autoscrollTimer = timer
+    }
+
+    private func selectionAutoscrollTick() -> Bool {
+        let keep = kukka_app_selection_autoscroll_tick(core.handle, pane.raw)
+        if !keep { autoscrollTimer = nil }
+        return keep
+    }
+
+    func stopSelectionAutoscroll() {
+        autoscrollTimer?.invalidate()
+        autoscrollTimer = nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -29,7 +57,10 @@ extension TerminalView {
         sendMouse(event, KUKKA_MOUSE_ACTION_PRESS, KUKKA_MOUSE_BUTTON_LEFT)
     }
 
-    override func mouseUp(with event: NSEvent) { sendMouse(event, KUKKA_MOUSE_ACTION_RELEASE, KUKKA_MOUSE_BUTTON_LEFT) }
+    override func mouseUp(with event: NSEvent) {
+        stopSelectionAutoscroll()
+        sendMouse(event, KUKKA_MOUSE_ACTION_RELEASE, KUKKA_MOUSE_BUTTON_LEFT)
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         // With mouse reporting on, the program gets the click; otherwise the context menu.

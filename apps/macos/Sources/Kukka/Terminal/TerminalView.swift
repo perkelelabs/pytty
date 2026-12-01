@@ -44,6 +44,8 @@ final class TerminalView: NSView {
     private let renderer: PaneRenderer
     private var trackingArea: NSTrackingArea?
     private var blinkTimer: Timer?
+    /// Selection autoscroll while a drag holds the pointer above or below the pane.
+    var autoscrollTimer: Timer?
 
     init(pane: PaneID, core: Core, fontSize: Double) {
         self.pane = pane
@@ -76,6 +78,7 @@ final class TerminalView: NSView {
         NotifyRouter.shared.unregister(pane: pane.raw)
         renderer.detach(freeing: surface, layer: layer)
         blinkTimer?.invalidate()
+        stopSelectionAutoscroll()
         surface = nil
     }
 

@@ -35,6 +35,8 @@
 //! | `problems <what> <texts>` / `problems <what> none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the Problems page of the open preferences window has one row for each of `texts` (separated by `\|`), in order, and the title of each row contains its text; or no row |
 //! | `problems-page <what> shown\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the Problems page of the open preferences window is in its sidebar (`shown`) or not |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
+//! | `mouse down\|drag\|up <col> <row>` | One left-button event at a cell (fractions, cells outside the pane allowed): a drag held across steps, through the widget's mouse path (selection autoscroll) |
+//! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
@@ -630,6 +632,26 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
             }
             "select" => select(win, arg),
+            "mouse" => mouse(win, arg),
+            "check-selection" => {
+                let (what, min) = arg.split_once(' ').unwrap_or((arg, "1"));
+                let min: usize = min.trim().parse().unwrap_or(1);
+                let text = win
+                    .focused_terminal()
+                    .and_then(|t| t.selected_text())
+                    .unwrap_or_default();
+                let lines = text.lines().count();
+                let ends = (
+                    text.lines().next().unwrap_or_default(),
+                    text.lines().last().unwrap_or_default(),
+                );
+                check(
+                    screenshot,
+                    what,
+                    lines >= min,
+                    &format!("{lines} lines, from {:?} to {:?}", ends.0, ends.1),
+                );
+            }
             "hover" | "ctrl-click" => {
                 let v: Vec<u16> = arg
                     .split_whitespace()
@@ -1487,6 +1509,30 @@ fn select(win: &KukkaWindow, arg: &str) {
     );
     term.send_mouse(MouseAction::Motion, Some(MouseButton::Left), x2, y2, state);
     term.send_mouse(MouseAction::Release, Some(MouseButton::Left), x2, y2, state);
+}
+
+/// One left-button event (`down`, `drag` or `up`) at a cell of the focused pane, through the
+/// widget's mouse path; fractional and out-of-pane cells (negative, past the last row) allowed.
+fn mouse(win: &KukkaWindow, arg: &str) {
+    let mut words = arg.split_whitespace();
+    let action = match words.next() {
+        Some("down") => MouseAction::Press,
+        Some("drag") => MouseAction::Motion,
+        Some("up") => MouseAction::Release,
+        _ => return eprintln!("KUKKA_DEBUG_SCRIPT: mouse down|drag|up <col> <row>"),
+    };
+    let v: Vec<f64> = words.filter_map(|v| v.parse().ok()).collect();
+    let (Some(term), &[col, row]) = (win.focused_terminal(), v.as_slice()) else {
+        return eprintln!("KUKKA_DEBUG_SCRIPT: mouse down|drag|up <col> <row>");
+    };
+    let ((cw, ch), padding) = term.cell_geometry();
+    term.send_mouse(
+        action,
+        Some(MouseButton::Left),
+        padding + col * cw,
+        padding + row * ch,
+        gtk::gdk::ModifierType::empty(),
+    );
 }
 
 /// Waits until no visible pane (in any window) has a frame pending for a few polls in a row

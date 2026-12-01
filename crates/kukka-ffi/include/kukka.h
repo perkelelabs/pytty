@@ -75,6 +75,12 @@
 #define KUKKA_MODS_SUPER_RIGHT (1 << 9)
 
 /**
+ * Milliseconds between calls of `kukka_app_selection_autoscroll_tick` (the core's
+ * `SELECTION_AUTOSCROLL_INTERVAL`).
+ */
+#define KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS 20
+
+/**
  * `KukkaLayoutNode::parent` of the root.
  */
 #define KUKKA_NO_PARENT UINT32_MAX
@@ -2145,6 +2151,26 @@ KukkaMouseOutcome kukka_app_mouse(KukkaApp *app, uint64_t pane, const KukkaMouse
  * `app` is a live `KukkaApp` (main thread).
  */
 KukkaMouseOutcome kukka_app_scroll(KukkaApp *app, uint64_t pane, double delta_lines);
+
+/**
+ * A selection drag in `pane` left the pointer above or below it: start a repeating timer on
+ * the main thread that calls `kukka_app_selection_autoscroll_tick` every
+ * `KUKKA_SELECTION_AUTOSCROLL_INTERVAL_MS`. Check after each `KUKKA_MOUSE_OUTCOME_SELECTION`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_selection_autoscrolling(KukkaApp *app, uint64_t pane);
+
+/**
+ * One selection autoscroll step: scrolls the pane toward the pointer outside it (faster the
+ * farther out) and extends the selection. Returns false when the timer should stop: the
+ * button is up, the pointer is back inside, the screen has no scrollback or the pane closed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_selection_autoscroll_tick(KukkaApp *app, uint64_t pane);
 
 /**
  * Arms a latency probe on `surface`: the next frame whose cell just left of the cursor holds

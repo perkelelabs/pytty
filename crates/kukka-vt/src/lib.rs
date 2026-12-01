@@ -33,7 +33,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use libghostty_vt::screen::TrackedGridRef;
-use libghostty_vt::selection::gesture::{DragEvent, Gesture, PressEvent, ReleaseEvent};
+use libghostty_vt::selection::gesture::{
+    Autoscroll, AutoscrollTickEvent, DragEvent, Gesture, PressEvent, ReleaseEvent,
+};
 use libghostty_vt::selection::{FormatOptions, Selection};
 use libghostty_vt::terminal::{
     ClipboardLocation, ClipboardMime, ColorScheme as GhosttyColorScheme, CompressionActivity,
@@ -117,7 +119,8 @@ impl GridSize {
         u32::from(self.cols) * self.cell_width + 2 * self.padding_x
     }
 
-    fn surface_height(&self) -> u32 {
+    /// The surface's height in pixels: the rows and the padding above and below them.
+    pub fn surface_height(&self) -> u32 {
         u32::from(self.rows) * self.cell_height + 2 * self.padding_y
     }
 }
@@ -302,6 +305,7 @@ pub struct Vt {
     gesture: Gesture<'static>,
     press: PressEvent<'static>,
     drag: DragEvent<'static>,
+    autoscroll_tick: AutoscrollTickEvent<'static>,
     release: ReleaseEvent<'static>,
     search: Option<search::SearchState>,
     /// The search status last handed out by `take_search_update`.
@@ -409,6 +413,7 @@ impl Vt {
             gesture: Gesture::new()?,
             press: PressEvent::new()?,
             drag: DragEvent::new()?,
+            autoscroll_tick: AutoscrollTickEvent::new()?,
             release: ReleaseEvent::new()?,
             search: None,
             search_reported: SearchStatus::default(),
@@ -1167,17 +1172,11 @@ impl Vt {
         pos: (f64, f64),
         rectangle: bool,
     ) -> Result<()> {
-        let size = self.size;
-        let grid_ref = viewport_ref(&self.term, size, at)?;
+        let grid_ref = viewport_ref(&self.term, self.size, at)?;
         self.drag
             .set_position(pos.0, pos.1)?
             .set_rectangle(rectangle)?;
-        let geometry = libghostty_vt::selection::gesture::Geometry {
-            columns: u32::from(size.cols),
-            cell_width: size.cell_width.max(1),
-            padding_left: size.padding_x,
-            screen_height: size.surface_height().max(1),
-        };
+        let geometry = self.gesture_geometry();
         if let Some(selection) =
             self.drag
                 .apply(&mut self.gesture, &self.term, grid_ref, geometry)?
@@ -1185,6 +1184,64 @@ impl Vt {
             self.term.set_selection(Some(&selection))?;
         }
         Ok(())
+    }
+
+    /// Where the selection gesture wants the viewport to scroll: the last drag left the
+    /// pointer above (`Some(true)`, up into history) or below (`Some(false)`) the surface.
+    /// `None` when it is inside, or no drag is under way.
+    pub fn selection_autoscroll(&self) -> Option<bool> {
+        match self.gesture.autoscroll(&self.term) {
+            Ok(Autoscroll::Up) => Some(true),
+            Ok(Autoscroll::Down) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// One step of selection autoscroll: scroll the viewport `lines` (at least one) the way
+    /// [`Vt::selection_autoscroll`] says, then extend the selection to `at` (the pointer's
+    /// cell, clamped to the viewport) in the scrolled view. Returns whether the gesture
+    /// still wants to scroll.
+    pub fn selection_autoscroll_tick(
+        &mut self,
+        at: CellPoint,
+        pos: (f64, f64),
+        rectangle: bool,
+        lines: usize,
+    ) -> Result<bool> {
+        let Some(up) = self.selection_autoscroll() else {
+            return Ok(false);
+        };
+        // The engine's tick scrolls one row; the rest first.
+        let extra = isize::try_from(lines.saturating_sub(1)).unwrap_or(isize::MAX);
+        if extra > 0 {
+            self.term
+                .scroll_viewport(ScrollViewport::Delta(if up { -extra } else { extra }));
+        }
+        let point = PointCoordinate {
+            x: at.col.min(self.size.cols.saturating_sub(1)),
+            y: u32::from(at.row.min(self.size.rows.saturating_sub(1))),
+        };
+        self.autoscroll_tick
+            .set_position(pos.0, pos.1)?
+            .set_rectangle(rectangle)?;
+        let geometry = self.gesture_geometry();
+        if let Some(selection) =
+            self.autoscroll_tick
+                .apply(&mut self.gesture, &self.term, point, geometry)?
+        {
+            self.term.set_selection(Some(&selection))?;
+        }
+        Ok(self.selection_autoscroll().is_some())
+    }
+
+    fn gesture_geometry(&self) -> libghostty_vt::selection::gesture::Geometry {
+        let size = self.size;
+        libghostty_vt::selection::gesture::Geometry {
+            columns: u32::from(size.cols),
+            cell_width: size.cell_width.max(1),
+            padding_left: size.padding_x,
+            screen_height: size.surface_height().max(1),
+        }
     }
 
     /// End the selection gesture.

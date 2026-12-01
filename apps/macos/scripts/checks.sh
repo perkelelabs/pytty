@@ -1435,6 +1435,35 @@ STEPS
   echo "checks: find bar narrow layout ok"
 }
 
+# A selection dragged below the pane scrolls it while the pointer stays there (no more mouse
+# events: the view's timer ticks the core), and the selection follows: from the top of the
+# history to the end of 300 lines of output, far more than the pane's ~20 rows.
+check main selection-autoscroll
+check_selection_autoscroll() {
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+resize:600x400
+type:seq 1001 1300
+enter
+until:text:1299
+core:scroll_to_top
+until:text:seq 1001 1300
+mouse:down:20,60
+mouse:drag:300,200
+mouse:drag:300,460
+until:text:1299
+mouse:up:300,460
+core:copy
+pbdump:$tmp/autoscroll-copy.txt
+quit
+STEPS
+  local lines
+  lines=$(wc -l <"$tmp/autoscroll-copy.txt")
+  ((lines > 250)) && grep -qx 1010 "$tmp/autoscroll-copy.txt" && grep -qx 1299 "$tmp/autoscroll-copy.txt" \
+    || fail "a selection dragged below the pane did not scroll to the end ($lines lines): $(head -c 400 "$tmp/autoscroll-copy.txt")"
+  echo "checks: selection autoscroll below the pane ok ($lines lines copied)"
+}
+
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
 # Problems page (issue 10), and the editors of triggers, link rules, shortcuts and environment
 # variables (issue 13).

@@ -1,0 +1,14 @@
+# A selection dragged below the pane scrolls it while the pointer stays there (no more mouse
+# events: the widget's timer ticks the core) and follows to the end of 300 lines of output.
+# Checks print "selection-autoscroll-check <name>: ok|FAIL".
+type PS1='$ '; clear; seq 1001 1300\n
+expect 1299
+do scroll_to_top
+expect 1001
+mouse down 0.2 0.5
+mouse drag 6 5
+mouse drag 6 80
+check-text scrolled-to-the-end 1299
+mouse up 6 80
+check-selection spans-the-history 250
+shot selected
